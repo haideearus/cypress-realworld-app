@@ -8277,6 +8277,36 @@
         "workflowSha": "208b46d876af98ca5a8ea2ebba5deaadfbb5508a"
       },
       "at": "2026-11-28T20:59:13.627Z"
+    },
+    "80d5ca2b9af96e43ff8e3e6f8449a7eda86eb959d4b35f75d7cb72f2cf6b1d37": {
+      "id": "80d5ca2b9af96e43ff8e3e6f8449a7eda86eb959d4b35f75d7cb72f2cf6b1d37",
+      "signal": {
+        "kind": "dependency-ci",
+        "lane": "dependency",
+        "number": 247,
+        "head": "1b550dd5909725cf68d63f6b4c594d2b92f1eb9e",
+        "criteriaHash": "a423a2104e7c24fb1c9fb5d45bf62d380e9a177989629720b1c57b32b4fa4bdf",
+        "revision": "208b46d876af98ca5a8ea2ebba5deaadfbb5508a",
+        "sourceRun": "46189398505",
+        "sourceAttempt": 1,
+        "actor": {
+          "login": "dependabot[bot]",
+          "id": 49699333
+        }
+      },
+      "producer": {
+        "runId": "46190246408",
+        "runAttempt": 1,
+        "workflowSha": "208b46d876af98ca5a8ea2ebba5deaadfbb5508a",
+        "actor": {
+          "login": "dependabot[bot]",
+          "id": 49699333
+        },
+        "event": "workflow_run"
+      },
+      "status": "intent",
+      "receiver": null,
+      "at": "2026-11-28T21:11:05.975Z"
     }
   }
 }
