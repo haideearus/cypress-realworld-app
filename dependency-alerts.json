@@ -295,7 +295,14 @@
       "trackingReason": "no-common-candidate",
       "phase": "tracking",
       "issue": 199,
-      "pr": null
+      "pr": null,
+      "widerChecks": [
+        {
+          "fingerprint": "de44df2ff19f4b01044f494b1f9f90c206c3c6c877ff2258b053368e6849f351",
+          "result": "wider-held",
+          "at": "2026-11-28T18:24:01.081Z"
+        }
+      ]
     },
     "5ccd5f1b7cd3c6b72c20b575da22a7c1fe18179b93b404fdd1e01302d01bc019": {
       "name": "js-yaml",
