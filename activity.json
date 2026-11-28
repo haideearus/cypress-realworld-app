@@ -8074,6 +8074,29 @@
       },
       "status": "intent",
       "commentId": null
+    },
+    "1740fadae5cabd24e01398894f58d3dd5e04bd2a1c9bfe5a414aeb4f8696d2b9": {
+      "event": {
+        "id": "1740fadae5cabd24e01398894f58d3dd5e04bd2a1c9bfe5a414aeb4f8696d2b9",
+        "producer": {
+          "runId": "46192528966",
+          "runAttempt": 1,
+          "workflow": "factory-deploy.yml",
+          "workflowSha": "4c3cabc82e92b3b4a12e7a5ab2181b0f50302aa0",
+          "phase": "job-141126407473",
+          "actor": "haideearus-software-factory[bot]"
+        },
+        "kind": "deployment",
+        "state": "cancelled",
+        "subject": 46192528966,
+        "head": "4c3cabc82e92b3b4a12e7a5ab2181b0f50302aa0",
+        "summary": "Production deployment job is cancelled; named human approval remains required.",
+        "links": [
+          "https://github.com/haideearus/cypress-realworld-app/actions/runs/46192528966"
+        ]
+      },
+      "status": "intent",
+      "commentId": null
     }
   },
   "lastMonitor": {
