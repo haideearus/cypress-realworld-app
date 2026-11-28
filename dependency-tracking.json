@@ -242,7 +242,8 @@
           "blocked": true,
           "bases": {
             "4c3cabc82e92b3b4a12e7a5ab2181b0f50302aa0": {
-              "refresh": "confirmed"
+              "refresh": "confirmed",
+              "stale": "requested"
             }
           }
         }
