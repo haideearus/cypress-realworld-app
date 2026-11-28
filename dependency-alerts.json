@@ -438,5 +438,5 @@
       "pr": null
     }
   },
-  "heldAfter": "glob"
+  "heldAfter": "minimatch"
 }
