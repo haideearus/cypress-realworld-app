@@ -7752,6 +7752,29 @@
       },
       "status": "intent",
       "commentId": null
+    },
+    "a5d5c84472cb5a5e95bfa38b002ff61de3d534f5c38a883ed0625e6dd866698e": {
+      "event": {
+        "id": "a5d5c84472cb5a5e95bfa38b002ff61de3d534f5c38a883ed0625e6dd866698e",
+        "producer": {
+          "runId": "46191906017",
+          "runAttempt": 1,
+          "workflow": "factory-ci.yml",
+          "workflowSha": "b583c69d4c0f8771af926a2286b7daf443a3fbbb",
+          "phase": "run",
+          "actor": "dependabot[bot]"
+        },
+        "kind": "ci",
+        "state": "success",
+        "subject": 46191906017,
+        "head": "b583c69d4c0f8771af926a2286b7daf443a3fbbb",
+        "summary": "Workflow factory-ci.yml is success. Check the linked run for authoritative evidence.",
+        "links": [
+          "https://github.com/haideearus/cypress-realworld-app/actions/runs/46191906017"
+        ]
+      },
+      "status": "intent",
+      "commentId": null
     }
   },
   "lastMonitor": {
