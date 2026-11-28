@@ -321,6 +321,22 @@
       },
       "status": "created",
       "issue": 314
+    },
+    "b604f3fafa7a2a32a953b5a2533daa28fa46a97b02867818d8f852bea0a3113c": {
+      "proof": {
+        "version": 1,
+        "head": "b5041c14c87d6a42735381a34a6caafad47238b7",
+        "ciRunId": "46194762610",
+        "charter": "functional-directory",
+        "day": "2026-11-29",
+        "key": "b604f3fafa7a2a32a953b5a2533daa28fa46a97b02867818d8f852bea0a3113c",
+        "runId": "46195559183",
+        "runAttempt": 1,
+        "workflowSha": "b5041c14c87d6a42735381a34a6caafad47238b7",
+        "workflowRef": "haideearus/cypress-realworld-app/.github/workflows/factory-discovery.yml@refs/heads/main"
+      },
+      "status": "intent",
+      "issue": null
     }
   }
 }
