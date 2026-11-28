@@ -8270,7 +8270,7 @@
         },
         "event": "workflow_run"
       },
-      "status": "intent",
+      "status": "sent",
       "receiver": null,
       "at": "2026-11-28T20:59:13.627Z"
     }
