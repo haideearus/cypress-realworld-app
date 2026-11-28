@@ -335,8 +335,8 @@
         "workflowSha": "b5041c14c87d6a42735381a34a6caafad47238b7",
         "workflowRef": "haideearus/cypress-realworld-app/.github/workflows/factory-discovery.yml@refs/heads/main"
       },
-      "status": "intent",
-      "issue": null
+      "status": "created",
+      "issue": 323
     }
   }
 }
