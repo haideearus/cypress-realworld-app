@@ -428,6 +428,14 @@
       "phase": "tracking",
       "issue": 321,
       "pr": null
+    },
+    "14ea4c7d610b9cc1d2379f51685daba8d3d1b1d728019aacfe742363891c712a": {
+      "name": "@vitest/mocker",
+      "day": "2026-11-28",
+      "trackingReason": "major-held",
+      "phase": "tracking-intent",
+      "issue": null,
+      "pr": null
     }
   },
   "heldAfter": "glob"
