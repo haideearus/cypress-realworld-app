@@ -8166,6 +8166,29 @@
       },
       "status": "intent",
       "commentId": null
+    },
+    "f4c203e8c67ec7b942f665e65b45f4f1377f70288cf77153b1e06e158d6aa33f": {
+      "event": {
+        "id": "f4c203e8c67ec7b942f665e65b45f4f1377f70288cf77153b1e06e158d6aa33f",
+        "producer": {
+          "runId": "46195559273",
+          "runAttempt": 1,
+          "workflow": "factory-discovery-intake.yml",
+          "workflowSha": "b5041c14c87d6a42735381a34a6caafad47238b7",
+          "phase": "finding-publish",
+          "actor": "haideearus-software-factory[bot]"
+        },
+        "kind": "discovery",
+        "state": "skipped",
+        "subject": 46195559273,
+        "head": "b5041c14c87d6a42735381a34a6caafad47238b7",
+        "summary": "Verified finding publication job observed; duplicate and quota decisions are in its receipts.",
+        "links": [
+          "https://github.com/haideearus/cypress-realworld-app/actions/runs/46195559273"
+        ]
+      },
+      "status": "intent",
+      "commentId": null
     }
   },
   "lastMonitor": {
