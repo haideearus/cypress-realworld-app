@@ -7936,6 +7936,29 @@
       },
       "status": "queued",
       "commentId": null
+    },
+    "0105c06ec43deccda5aa804a9537117f7f76b5ee4efaf352f4adbb826cc0cad2": {
+      "event": {
+        "id": "0105c06ec43deccda5aa804a9537117f7f76b5ee4efaf352f4adbb826cc0cad2",
+        "producer": {
+          "runId": "46192692244",
+          "runAttempt": 1,
+          "workflow": "factory-monitor.yml",
+          "workflowSha": "4c3cabc82e92b3b4a12e7a5ab2181b0f50302aa0",
+          "phase": "freshness",
+          "actor": "haideearus"
+        },
+        "kind": "monitor-recovered",
+        "state": "recovered",
+        "subject": 46192692244,
+        "head": "4c3cabc82e92b3b4a12e7a5ab2181b0f50302aa0",
+        "summary": "A newer successful production monitor completion was verified.",
+        "links": [
+          "https://github.com/haideearus/cypress-realworld-app/actions/runs/46192692244"
+        ]
+      },
+      "status": "intent",
+      "commentId": null
     }
   },
   "lastMonitor": {
