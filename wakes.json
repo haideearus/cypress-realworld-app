@@ -8508,7 +8508,7 @@
         },
         "event": "workflow_run"
       },
-      "status": "pending",
+      "status": "observed",
       "receiver": null,
       "at": "2026-11-28T22:15:07.675Z"
     },
@@ -8529,18 +8529,48 @@
         }
       },
       "producer": {
-        "runId": "46195734787",
+        "runId": "46212212259",
         "runAttempt": 1,
         "workflowSha": "b5041c14c87d6a42735381a34a6caafad47238b7",
         "actor": {
-          "login": "dependabot[bot]",
-          "id": 49699333
+          "login": "haideearus",
+          "id": 101267861
         },
         "event": "workflow_run"
       },
-      "status": "pending",
+      "status": "intent",
       "receiver": null,
-      "at": "2026-11-28T22:15:40.416Z"
+      "at": "2026-11-29T01:40:09.707Z"
+    },
+    "e4689fe007c36acbcf72ceeff65e3e50a0a8560208dd9f8c65449247c363b520": {
+      "id": "e4689fe007c36acbcf72ceeff65e3e50a0a8560208dd9f8c65449247c363b520",
+      "signal": {
+        "kind": "drain",
+        "lane": "dependency",
+        "number": 223,
+        "head": "b5041c14c87d6a42735381a34a6caafad47238b7",
+        "criteriaHash": "22dfb6ae14c7ff2744886f7ad6000f3482bfb7503e0b8e8764dba8ba574b279e",
+        "revision": "1",
+        "sourceRun": "46211844034",
+        "sourceAttempt": 1,
+        "actor": {
+          "login": "haideearus",
+          "id": 101267861
+        }
+      },
+      "producer": {
+        "runId": "46212212259",
+        "runAttempt": 1,
+        "workflowSha": "b5041c14c87d6a42735381a34a6caafad47238b7",
+        "actor": {
+          "login": "haideearus",
+          "id": 101267861
+        },
+        "event": "workflow_run"
+      },
+      "status": "observed",
+      "receiver": null,
+      "at": "2026-11-29T01:40:09.213Z"
     }
   }
 }
