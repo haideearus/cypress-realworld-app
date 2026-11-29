@@ -9730,6 +9730,29 @@
       },
       "status": "intent",
       "commentId": null
+    },
+    "9c02081497b5300a7c448a810ad1a98c3e8dd143410a4173f05bafec8dacbdbc": {
+      "event": {
+        "id": "9c02081497b5300a7c448a810ad1a98c3e8dd143410a4173f05bafec8dacbdbc",
+        "producer": {
+          "runId": "46260073415",
+          "runAttempt": 1,
+          "workflow": "factory-deploy.yml",
+          "workflowSha": "c1e2c92b45d30a8751bf568365c129840ae609c9",
+          "phase": "approval-approved",
+          "actor": "haideearus"
+        },
+        "kind": "deployment",
+        "state": "approved",
+        "subject": 46260073415,
+        "head": "c1e2c92b45d30a8751bf568365c129840ae609c9",
+        "summary": "The named owner approved the production deployment.",
+        "links": [
+          "https://github.com/haideearus/cypress-realworld-app/actions/runs/46260073415"
+        ]
+      },
+      "status": "intent",
+      "commentId": null
     }
   },
   "lastMonitor": {
