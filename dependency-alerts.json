@@ -443,6 +443,14 @@
       "phase": "tracking",
       "issue": 322,
       "pr": null
+    },
+    "35f6d2279c8d8c0dfc7a0950cdbc73dd7f7f4b7e669efa6cc468f7147fe9c205": {
+      "name": "basic-ftp",
+      "day": "2026-11-29",
+      "trackingReason": "major-held",
+      "phase": "tracking-intent",
+      "issue": null,
+      "pr": null
     }
   },
   "heldAfter": "minimatch"
