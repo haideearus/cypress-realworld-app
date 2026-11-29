@@ -8793,18 +8793,48 @@
         }
       },
       "producer": {
-        "runId": "46266355477",
+        "runId": "46269816130",
         "runAttempt": 1,
         "workflowSha": "e0660a39b05316eea211523f4e8157100ce25bb0",
         "actor": {
-          "login": "haideearus-software-factory[bot]",
-          "id": 356310548
+          "login": "haideearus",
+          "id": 101267861
         },
         "event": "workflow_run"
       },
-      "status": "pending",
+      "status": "intent",
       "receiver": null,
-      "at": "2026-11-29T13:14:10.235Z"
+      "at": "2026-11-29T13:53:26.665Z"
+    },
+    "83afc542eae62aab127e578c00cf08a23bf37cce3906fdd54678ee924c116c3f": {
+      "id": "83afc542eae62aab127e578c00cf08a23bf37cce3906fdd54678ee924c116c3f",
+      "signal": {
+        "kind": "drain",
+        "lane": "app",
+        "number": 331,
+        "head": "e0660a39b05316eea211523f4e8157100ce25bb0",
+        "criteriaHash": "22c12799cb607d363fbfaefa322193ce9a366a9f56ef7bdc43eff79b2160685f",
+        "revision": "1",
+        "sourceRun": "46268523392",
+        "sourceAttempt": 1,
+        "actor": {
+          "login": "haideearus",
+          "id": 101267861
+        }
+      },
+      "producer": {
+        "runId": "46269816130",
+        "runAttempt": 1,
+        "workflowSha": "e0660a39b05316eea211523f4e8157100ce25bb0",
+        "actor": {
+          "login": "haideearus",
+          "id": 101267861
+        },
+        "event": "workflow_run"
+      },
+      "status": "observed",
+      "receiver": null,
+      "at": "2026-11-29T13:53:26.115Z"
     }
   }
 }
