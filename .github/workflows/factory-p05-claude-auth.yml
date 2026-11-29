@@ -1,0 +1,160 @@
+name: P05 subscription route canary
+on:
+  push:
+    branches: [factory-canary/p05-claude-auth]
+permissions: {}
+
+jobs:
+  auth_status_only:
+    if: >-
+      ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+            toJSON(github.event.repository.private) == 'false' &&
+            github.event_name == 'push' && github.actor == 'haideearus' &&
+            github.ref == 'refs/heads/factory-canary/p05-claude-auth' &&
+            github.run_attempt == '1' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Prepare exact locked Claude binary before secrets are available
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          /usr/bin/mkdir -m 0700 "$RUNNER_TEMP/p05-claude-auth"
+          /usr/bin/curl --proto '=https' --tlsv1.2 --fail --silent --show-error --max-time 45 \
+            --output "$RUNNER_TEMP/p05-claude-auth/package.tgz" \
+            https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk-linux-x64/-/claude-agent-sdk-linux-x64-0.3.322.tgz
+          node -e '
+            const {createHash} = require("node:crypto");
+            const {readFileSync} = require("node:fs");
+            const actual = createHash("sha512").update(readFileSync(process.argv[1])).digest("base64");
+            const expected = "M/i7uV5wQf1kvjiPJr2KF5PeA9BpftUpMTtwE+DpQ0Tj+scthQXSMsEhDvau/Rh/MfFOc+UHED4tltignmA5+Q==";
+            if (actual !== expected) process.exit(1);
+          ' "$RUNNER_TEMP/p05-claude-auth/package.tgz"
+          /usr/bin/tar --extract --to-stdout --gzip --file "$RUNNER_TEMP/p05-claude-auth/package.tgz" \
+            package/claude > "$RUNNER_TEMP/p05-claude-auth/claude"
+          /usr/bin/chmod 0500 "$RUNNER_TEMP/p05-claude-auth/claude"
+
+      - name: Check subscription route and private binding without model usage
+        shell: bash
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          node - <<'NODE'
+          const { spawnSync } = require("node:child_process");
+          const { createHash, timingSafeEqual } = require("node:crypto");
+          const { mkdtempSync } = require("node:fs");
+          const { join } = require("node:path");
+
+          const digest = (value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+          function timestamp(value) {
+            const epoch = typeof value === "string" ? Date.parse(value) : NaN;
+            return Number.isFinite(epoch) && new Date(epoch).toISOString() === value ? epoch : NaN;
+          }
+          function bindingResult({ token, policy }, checkRoute, now = Date.now()) {
+            if (!token?.trim()) return "AUTH_SECRET_MISSING";
+            const route = checkRoute(token);
+            if (route === "network-unavailable") return "AUTH_NETWORK_ISOLATION_UNAVAILABLE";
+            if (route !== "oauth-selected") return "AUTH_ROUTE_UNCONFIRMED";
+            if (!policy?.trim()) return "AUTH_ROUTE_ONLY_POLICY_MISSING";
+            if (policy.length > 24000) return "AUTH_POLICY_INVALID";
+            let evidence;
+            try {
+              evidence = JSON.parse(policy);
+            } catch {
+              return "AUTH_POLICY_INVALID";
+            }
+            const claude = evidence?.controls?.claude;
+            const verified = timestamp(evidence?.verifiedAt);
+            const end = timestamp(evidence?.validUntil);
+            if (
+              evidence?.version !== 1 ||
+              evidence.additionalSpendUsd !== 0 ||
+              !digest(evidence.executionPolicyDigest) ||
+              !(verified <= now && now < end && verified < end) ||
+              claude?.status !== "verified" ||
+              claude.route !== "subscription-oauth" ||
+              !digest(claude.evidenceDigest) ||
+              !digest(claude.credentialFingerprint) ||
+              [claude.extraUsage, claude.usageCredits, claude.creditPurchases, claude.autoReload]
+                .some((value) => value !== false)
+            ) return "AUTH_POLICY_INVALID";
+            const actual = createHash("sha256").update(token).digest();
+            const expected = Buffer.from(claude.credentialFingerprint, "hex");
+            return timingSafeEqual(actual, expected)
+              ? "AUTH_ROUTE_AND_PRIVATE_BINDING_MATCH"
+              : "AUTH_CREDENTIAL_MISMATCH";
+          }
+
+          function checkIsolatedRoute(token) {
+            const dir = mkdtempSync(join(process.env.RUNNER_TEMP, "p05-auth-config-"));
+            const binary = join(process.env.RUNNER_TEMP, "p05-claude-auth", "claude");
+            const wrappers = [
+              "-n", "/usr/bin/unshare", "--net", "--", "/usr/bin/setpriv",
+              "--reuid", String(process.getuid()), "--regid", String(process.getgid()),
+              "--clear-groups", "--no-new-privs", "--",
+            ];
+            // The sudo/unshare child receives a narrow environment and the OAuth value
+            // only on stdin. The policy never reaches it. The pinned binary has no network.
+            const isolated = (program, input) => spawnSync(
+              "/usr/bin/sudo", [...wrappers, process.execPath, "-e", program, binary, dir], {
+                env: { PATH: "/usr/bin:/bin" },
+                input,
+                encoding: "utf8",
+                timeout: 12000,
+                maxBuffer: 32768,
+              }
+            );
+            const isolation = isolated(
+              "const fs = require('node:fs'); process.exit(fs.readFileSync('/proc/net/route', 'utf8').trim().split('\\n').length === 1 ? 0 : 5)"
+            );
+            if (isolation.status !== 0) return "network-unavailable";
+            const probe = isolated(String.raw`
+              const fs = require("node:fs");
+              const { spawnSync } = require("node:child_process");
+              const [binary, dir] = process.argv.slice(1);
+              const token = fs.readFileSync(0, "utf8");
+              const child = spawnSync(binary, ["auth", "status"], {
+                env: {
+                  PATH: "/usr/bin:/bin",
+                  HOME: dir,
+                  CLAUDE_CONFIG_DIR: dir,
+                  CLAUDE_CODE_OAUTH_TOKEN: token,
+                  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+                  DISABLE_TELEMETRY: "1",
+                  CLAUDE_CODE_ENABLE_TELEMETRY: "0",
+                },
+                cwd: dir,
+                encoding: "utf8",
+                timeout: 8000,
+                maxBuffer: 16384,
+              });
+              try {
+                const status = JSON.parse(child.stdout);
+                process.exit(child.status === 0 && status.loggedIn === true &&
+                  status.authMethod === "oauth_token" ? 0 : 1);
+              } catch {
+                process.exit(1);
+              }
+            `, token);
+            return probe.status === 0 ? "oauth-selected" : "unconfirmed";
+          }
+
+          if (require.main === module) {
+            let result = "AUTH_PROBE_INTERNAL_HOLD";
+            try {
+              result = bindingResult({
+                token: process.env.CLAUDE_CODE_OAUTH_TOKEN,
+                policy: process.env.FACTORY_ZERO_COST_POLICY,
+              }, checkIsolatedRoute);
+            } catch {
+              // Never expose subprocess output, environment, account fields or errors.
+            }
+            console.log(result);
+            if (result !== "AUTH_ROUTE_AND_PRIVATE_BINDING_MATCH") process.exitCode = 1;
+          }
+          module.exports = { bindingResult };
+          NODE
