@@ -132,14 +132,17 @@ function inputsToCheck(rows, runId) {
 function prioritizeContinuations(rows) {
   return rows.sort(
     (left, right) =>
-      Number(c.isDependencyContinuation(right.signal)) -
-      Number(c.isDependencyContinuation(left.signal))
+      Number(isDependencyFollowup(right.signal)) - Number(isDependencyFollowup(left.signal))
   );
 }
 
+const isDependencyFollowup = (signal) =>
+  c.isDependencyContinuation(signal) || c.isDependencyRefresh(signal);
+
 function continuationDeferred(state, signal, vars) {
-  if (!c.isDependencyContinuation(signal)) return false;
+  if (!isDependencyFollowup(signal)) return false;
   return (
+    (c.isDependencyRefresh(signal) && slots.usedCapacity(state) !== 0) ||
     Boolean(slots.pendingIntent(state)) ||
     require("./dependency-policy.cjs").pending(state, signal.number, new Date()) ||
     (state.featureTurn?.status === "waiting" &&
@@ -152,11 +155,11 @@ function continuationDeferred(state, signal, vars) {
 function pendingToCheck(rows, runId) {
   return [
     ...inputsToCheck(
-      rows.filter((row) => c.isDependencyContinuation(row.signal)),
+      rows.filter((row) => isDependencyFollowup(row.signal)),
       runId
     ),
     ...inputsToCheck(
-      rows.filter((row) => !c.isDependencyContinuation(row.signal)),
+      rows.filter((row) => !isDependencyFollowup(row.signal)),
       runId
     ),
   ].slice(0, MAX_SOURCE_CHECKS);
@@ -174,7 +177,7 @@ async function currentCIBase(api, signal) {
 function dependencyWakeAttempted(state, signal, vars) {
   // The verified predecessor's own recorded attempt is required for continuation.
   // verifySource rechecks that no successor has consumed the exact stage.
-  if (c.isDependencyContinuation(signal)) return false;
+  if (isDependencyFollowup(signal)) return false;
   const ticket = state.tickets[String(signal.number)];
   if (!ticket?.dependency?.attempts.some((attempt) => attempt.head === signal.head)) return false;
   if (!c.isFailedDependencyCI(signal)) return true;
@@ -419,8 +422,15 @@ async function recoverScheduledWake({ api, context, vars, store, ledger, produce
     }
   }
   if (!target && !stale.length) return { outcome: "idle" };
-  const currentHold = scheduleHold((await ledger.read()).state, limit);
+  const current = (await ledger.read()).state;
+  const currentHold = scheduleHold(current, limit);
   if (currentHold) return { outcome: currentHold };
+  if (
+    target &&
+    c.isDependencyRefresh(target.signal) &&
+    continuationDeferred(current, target.signal, vars)
+  )
+    return { outcome: "busy" };
   const claim = await store.update((current) => {
     if (Object.values(current.receipts).some(recentlyClaimed))
       return { state: current, duplicate: true };

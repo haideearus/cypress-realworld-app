@@ -444,13 +444,24 @@ If the proposal stays stale after its tracked refresh request, the scheduled
 scan can request one clean branch update through the repository App for that
 head and current base.
 
-After a factory compatibility commit, the scheduled scan requests a clean
-GitHub branch update on that original PR once per head and base. It verifies the
-merge parents and that the application patch survived before using the new
-head. Merge conflicts remain visible without consuming another model session.
+When CI passes on current `main`, **Factory event wake** can queue one stale
+native Dependabot PR that already has a factory compatibility commit. If the
+worker is busy, the receipt waits for capacity. **Dependency maintenance**
+records one clean branch update request for the original head and current
+base, then checks that GitHub used both expected merge parents and preserved
+the application patch. A confirmed refresh uses the same ticket and run to
+start fresh CI. Passing CI still needs fresh independent review within the
+ticket's remaining AI budget before a protected merge.
 
-Automatic refresh needs the optional `FACTORY_DEPENDABOT_REBASE_TOKEN` Actions
-secret. Create a fine-grained personal access token as the repository owner,
+If GitHub hasn't confirmed the update within the run's short observation
+window, the scheduled scan can adopt it once the exact update is visible.
+If the request response is lost, the factory looks for the recorded update
+without sending a second request. A rejected or unverified update leaves
+the slot free and consumes no AI session. Render approval stays manual.
+
+Automatic `@dependabot rebase` comments need the optional
+`FACTORY_DEPENDABOT_REBASE_TOKEN` Actions secret. Create a fine-grained personal
+access token as the repository owner,
 select only `cypress-realworld-app`, and grant only **Pull requests: Read and write**
 plus GitHub's required metadata permission. Save the token directly as an
 [Actions secret](https://github.com/haideearus/cypress-realworld-app/settings/secrets/actions).

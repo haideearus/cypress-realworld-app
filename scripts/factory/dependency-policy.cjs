@@ -160,8 +160,8 @@ function claimDependency(
     if (!config.eventPickup) throw new Error("Event pickup disabled");
     if (
       target?.number !== pr.number ||
-      target.head !== pr.head.sha ||
-      (target.compatibility && target.base !== pr.base.sha)
+      target.head !== (target.refresh ? refreshReceipt?.originalHead : pr.head.sha) ||
+      ((target.compatibility || target.refresh) && target.base !== pr.base.sha)
     )
       throw new Error("Dependency PR does not match the verified CI wake");
   }
@@ -315,6 +315,17 @@ function beginDependencyCompatibilityRefresh(
   policy.authorize(context);
   const state = structuredClone(original);
   const t = state.tickets[String(number)];
+  if (context.wake) {
+    const target = require("./trusted-wake.cjs").dependencyWakeTarget(context);
+    if (
+      !config.eventPickup ||
+      !target?.refresh ||
+      target.number !== number ||
+      target.head !== evidence?.head ||
+      target.base !== evidence?.base
+    )
+      throw new Error("Dependency refresh does not match the verified main CI wake");
+  }
   if (
     !config.enabled ||
     !config.automatic ||

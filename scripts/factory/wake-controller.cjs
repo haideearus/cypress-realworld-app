@@ -599,7 +599,11 @@ async function classifySignal({
     if (r.event === "push") {
       if (r.head_sha !== context.workflowSha || r.conclusion !== "success") return null;
       const main = await api.request("GET", `${ROOT}/git/ref/heads/main`);
-      return main.object?.sha === r.head_sha ? mainQueueSignal(api, r) : null;
+      if (main.object?.sha !== r.head_sha) return null;
+      const app = await mainQueueSignal(api, r);
+      if (!app) return null;
+      const { findCompatibilityRefresh } = require("./dependency-refresh-wake.cjs");
+      return (await findCompatibilityRefresh(api, state, r, vars)) ?? app;
     }
     if (r.event !== "pull_request" || !["success", "failure"].includes(r.conclusion)) return null;
     const config = alertWakeConfig(vars);
@@ -792,7 +796,11 @@ async function handleWake({
   if (controls.stop) return { outcome: "stopped" };
   if (vars.FACTORY_ENABLED !== "true" || vars.FACTORY_AUTOMATION_ENABLED !== "true")
     return { outcome: "disabled" };
-  if (c.isFailedDependencyCI(signal) || c.isDependencyContinuation(signal)) {
+  if (
+    c.isFailedDependencyCI(signal) ||
+    c.isDependencyContinuation(signal) ||
+    c.isDependencyRefresh(signal)
+  ) {
     if (queue.dependencyWakeAttempted(controls, signal, vars)) return { outcome: "ignored" };
     // A parent running an older controller cannot read this receipt kind. The
     // existing dependency scan can reconsider eligible work after release.
@@ -905,6 +913,15 @@ async function handleWake({
     c.validateWakes(state);
     const old = state.receipts[receipt.id];
     const oldDrain = completedDrain && state.receipts[completedDrain.id];
+    const previousMainWake =
+      (c.isDependencyRefresh(signal) || c.isMainQueueCheck(signal)) &&
+      Object.values(state.receipts).find(
+        (r) =>
+          r.id !== receipt.id &&
+          (c.isDependencyRefresh(r.signal) || c.isMainQueueCheck(r.signal)) &&
+          r.signal.sourceRun === signal.sourceRun
+      );
+    if (previousMainWake) return { state, duplicate: true, receiptId: previousMainWake.id };
     if ((old && old.status !== "pending") || alreadyDrained(state))
       return { state, duplicate: true };
     const newReceipts = Number(!old) + Number(Boolean(completedDrain && !oldDrain));
@@ -930,7 +947,7 @@ async function handleWake({
     }
     return { state, duplicate: false };
   });
-  if (claim.duplicate) return { outcome: "duplicate", receiptId: receipt.id };
+  if (claim.duplicate) return { outcome: "duplicate", receiptId: claim.receiptId ?? receipt.id };
   if (busy) return { outcome: "busy", receiptId: receipt.id };
   if (!dispatch) return { outcome: "observed", receiptId: receipt.id, ...diagnostics };
   return dispatchWake(api, store, receipt, diagnostics);
