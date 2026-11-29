@@ -9,14 +9,14 @@ const c = require("./lifecycle-contract.cjs"),
 const { secretLike } = require("./artifacts.cjs"),
   { scanFiles } = require("./secret-scan.cjs"),
   { assertZeroCostConfig } = require("./cost-guard.cjs"),
-  { normalizeUsage, identity, TOKEN_KEYS } = require("./usage-receipts.cjs");
+  { normalizeUsage, identity } = require("./usage-receipts.cjs");
 const RUNTIME = "factory-supervisor-sdk@0.3.322";
 const CAPABILITY_FIELDS = [
   "version",
   "runtime",
   "verified",
   "helperCoverage",
-  "maxInflight",
+  "cleanupReserveMs",
   "interruptionVerified",
   "checkpointVerified",
   "resetSignalVerified",
@@ -28,10 +28,12 @@ const CAPABILITY_FIELDS = [
 function validateCapability(value, role) {
   if (
     !c.exact(value, CAPABILITY_FIELDS) ||
-    value.version !== 1 ||
+    value.version !== 2 ||
     value.runtime !== RUNTIME ||
     value.verified !== true ||
-    value.helperCoverage !== "complete" ||
+    !["complete", "unknown"].includes(value.helperCoverage) ||
+    !Number.isSafeInteger(value.cleanupReserveMs) ||
+    value.cleanupReserveMs <= 0 ||
     ["interruptionVerified", "checkpointVerified", "resetSignalVerified"].some(
       (k) => value[k] !== true
     ) ||
@@ -43,9 +45,6 @@ function validateCapability(value, role) {
     value.roles.some((r) => !["code", "review", "plan", "discover"].includes(r)) ||
     (role && !value.roles.includes(role))
   )
-    c.fail("HOLD_RUNTIME_CAPABILITY", "HOLD_RUNTIME_CAPABILITY");
-  c.validateResources(value.maxInflight);
-  if (["inputTokens", "outputTokens", "runnerMs"].some((k) => value.maxInflight[k] === 0))
     c.fail("HOLD_RUNTIME_CAPABILITY", "HOLD_RUNTIME_CAPABILITY");
 }
 function validateGrant(value, role, toolPolicy) {
@@ -211,10 +210,9 @@ function createRuntime({
       validateCapability(cap, role);
       roles.validateToolPolicy(role, toolPolicy);
       validateGrant(grant, role, toolPolicy);
-      if (c.KEYS.some((k) => cap.maxInflight[k] > grant.reserved[k]))
-        return held("HOLD_INFLIGHT_RESERVATION");
+      if (cap.cleanupReserveMs >= grant.reserved.runnerMs) return held("HOLD_INFLIGHT_RESERVATION");
       // No inline boolean or injected evidence digest can unlock the real SDK.
-      // The shipped installed registry is empty; actual strict capability remains unproven.
+      // The shipped installed registry is empty; runner containment has yet to be verified.
       if ((production || !query) && !authority.verifyInstalledCapability(cap))
         return held("HOLD_RUNTIME_CAPABILITY");
       if (
@@ -270,9 +268,9 @@ function createRuntime({
       usageComplete: false,
       reservedRetained: true,
     });
+    const workWindowMs = grant.reserved.runnerMs - cap.cleanupReserveMs;
     const checkTime = () => {
-      if (elapsedNow() - started >= grant.reserved.runnerMs)
-        stop("RUNNER_RESOURCES_EXHAUSTED", true);
+      if (elapsedNow() - started >= workWindowMs) stop("RUNNER_RESOURCES_EXHAUSTED", true);
       if (signal?.aborted) externalStop();
     };
     function wait(promise) {
@@ -305,7 +303,7 @@ function createRuntime({
       if (stopReason) return outcome(stopReason);
       cancelDeadline = deadlineTimer(
         () => stop("RUNNER_RESOURCES_EXHAUSTED", true),
-        Math.max(1, grant.reserved.runnerMs - (elapsedNow() - started))
+        Math.max(1, workWindowMs - (elapsedNow() - started))
       );
       if (role === "review") checkpoint = null;
       if (checkpoint !== null) {
@@ -363,7 +361,6 @@ function createRuntime({
       )
         return held("HOLD_RUNTIME_CAPABILITY");
       const seen = new Map(),
-        totals = {},
         epoch = c.hash(randomUUID());
       invocation = execute({
         prompt,
@@ -483,20 +480,10 @@ function createRuntime({
           seen,
         });
         if (receipt.duplicate) continue;
-        for (const [key, value] of Object.entries(receipt.delta))
-          totals[key] = (totals[key] ?? 0) + value;
         const terminal = event.type === "result",
-          success =
-            terminal && event.subtype === "success" && event.is_error === false && receipt.complete;
-        const overrun = Object.entries(totals).some(([key, value]) => value > grant.reserved[key]);
-        const remainingBound =
-          TOKEN_KEYS.some(
-            (key) => grant.reserved[key] - (totals[key] ?? 0) < cap.maxInflight[key]
-          ) || grant.reserved.runnerMs - (elapsedNow() - started) < cap.maxInflight.runnerMs;
-        if (overrun || (!terminal && remainingBound)) stop("RUN_RESOURCES_EXHAUSTED");
+          success = terminal && event.subtype === "success" && event.is_error === false;
         if (terminal && event.is_error) stop("MODEL_STAGE_FAILED");
-        // Stop the SDK before an async persistence callback can permit more work.
-        // Persist known usage even when no more provider work is eligible.
+        // Report tokens as observations. Only the runner deadline can exhaust this stage allocation.
         await wait(
           onReceipt({
             ...receipt,
@@ -509,7 +496,7 @@ function createRuntime({
         checkTime();
         if (stopReason) return outcome(stopReason);
         if (!terminal) continue;
-        if (!success) return held("USAGE_INCOMPLETE");
+        if (!success) return held("MODEL_STAGE_FAILED");
         if (toolPolicy.outputSchema) {
           if (
             !c.record(event.structured_output) ||
@@ -529,7 +516,7 @@ function createRuntime({
           checkTime();
           if (stopReason) return outcome(stopReason);
         }
-        return { status: "completed", usageComplete: true, reservedRetained: true };
+        return { status: "completed", usageComplete: receipt.complete, reservedRetained: true };
       }
     } catch {
       return stopReason ? outcome(stopReason) : held("USAGE_INCOMPLETE");
@@ -561,12 +548,13 @@ function createRuntime({
 }
 function capabilityStatus() {
   return {
-    version: 1,
+    version: 2,
     runtime: RUNTIME,
     verified: false,
     reason: "HOLD_RUNTIME_CAPABILITY",
     helperCoverage: "unknown",
-    maxInflight: null,
+    enforcement: "runner-time",
+    cleanupReserveMs: null,
     modelCalls: 0,
   };
 }

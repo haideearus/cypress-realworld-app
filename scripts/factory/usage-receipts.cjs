@@ -106,7 +106,7 @@ function normalizeUsage({ event, scope, seen }) {
         messages: new Map(),
         snapshots: new Map(),
         emitted: {},
-        complete: false,
+        reportedComplete: false,
       };
   const sourceDigest = c.hash(event),
     eventId = c.hash({ fingerprint, uuid: event.uuid });
@@ -125,7 +125,8 @@ function normalizeUsage({ event, scope, seen }) {
       ...base,
       delta: {},
       duplicate: true,
-      complete: state.complete,
+      reportedComplete: state.reportedComplete,
+      complete: state.reportedComplete && scope.helperCoverage === "complete",
       kind:
         event.type === "result"
           ? "final"
@@ -134,7 +135,7 @@ function normalizeUsage({ event, scope, seen }) {
             : "snapshot",
     };
   }
-  state.complete = false;
+  state.reportedComplete = false;
   if (event.type === "assistant") {
     const message = event.message;
     if (
@@ -180,10 +181,7 @@ function normalizeUsage({ event, scope, seen }) {
       ...state.snapshots.keys(),
       ...[...state.messages.values()].map((m) => m.model),
     ]);
-    state.complete =
-      complete &&
-      [...known].every((model) => reported.has(model)) &&
-      scope.helperCoverage === "complete";
+    state.reportedComplete = complete && [...known].every((model) => reported.has(model));
   }
   const current = totals(state),
     delta = {};
@@ -201,7 +199,8 @@ function normalizeUsage({ event, scope, seen }) {
       event.type === "result" ? "final" : event.type === "interrupted" ? "interrupted" : "snapshot",
     delta,
     duplicate: false,
-    complete: state.complete,
+    reportedComplete: state.reportedComplete,
+    complete: state.reportedComplete && scope.helperCoverage === "complete",
   };
 }
 module.exports = { normalizeUsage, identity, TOKEN_KEYS };

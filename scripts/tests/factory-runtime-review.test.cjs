@@ -155,7 +155,7 @@ test("review: contradictory cumulative final and conversation reset are held", (
     /reset/i
   );
 });
-test("review: consumed headroom closes before an external receipt write or another iterator turn", async () => {
+test("review: consumed token observations do not spend runner headroom", async () => {
   let next = 0,
     request,
     abortedAtReceipt = false;
@@ -192,9 +192,9 @@ test("review: consumed headroom closes before an external receipt write or anoth
       await Promise.resolve();
     },
   });
-  assert.equal(next, 1);
-  assert.equal(abortedAtReceipt, true);
-  assert.equal(result.status, "held-resources");
+  assert.equal(next, 2);
+  assert.equal(abortedAtReceipt, false);
+  assert.equal(result.status, "completed");
 });
 test("review: a silent stream is stopped by the runner allocation deadline", async () => {
   let deadline,
@@ -245,10 +245,14 @@ test("review: cancellation during final receipt prevents output and completion",
   assert.equal(published, 0);
   assert.notEqual(result.status, "completed");
 });
-test("review: failed or incomplete final never reaches structured output handler", async () => {
-  for (const extra of [{ is_error: true, subtype: "error_max_turns" }, { modelUsage: undefined }]) {
+test("review: a valid result survives missing token data, while a failed result cannot publish", async () => {
+  for (const [extra, expectedPublish] of [
+    [{ is_error: true, subtype: "error_max_turns" }, 0],
+    [{ modelUsage: undefined }, 1],
+  ]) {
     let published = 0;
     const s = fixture({
+      capability: f.capability({ helperCoverage: "unknown" }),
       onStructuredOutput: async () => {
         published++;
       },
@@ -256,8 +260,10 @@ test("review: failed or incomplete final never reaches structured output handler
         yield f.result(3, { ...extra, structured_output: { ok: true } });
       },
     });
-    await s.run({ toolPolicy: outputPolicy() });
-    assert.equal(published, 0);
+    const result = await s.run({ toolPolicy: outputPolicy() });
+    assert.equal(published, expectedPublish);
+    assert.equal(result.status === "completed", Boolean(expectedPublish));
+    assert.equal(result.usageComplete, false);
   }
 });
 test("review: cancellation during scanning cannot publish a result", async () => {

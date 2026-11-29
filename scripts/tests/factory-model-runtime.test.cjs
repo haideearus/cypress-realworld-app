@@ -47,8 +47,7 @@ function setup(options = {}) {
 test("paid paths, missing capability or malformed grant hold before provider construction", async () => {
   for (const options of [
     { capability: f.capability({ verified: false }) },
-    { capability: f.capability({ helperCoverage: "unknown" }) },
-    { capability: f.capability({ maxInflight: null }) },
+    { capability: f.capability({ cleanupReserveMs: null }) },
     { ...f.cost(), env: { ...f.cost().env, ANTHROPIC_API_KEY: "fixture-only-forbidden" } },
   ]) {
     const s = setup(options);
@@ -159,7 +158,7 @@ test("trusted tools lock pins official SDK integrity and zero-capability executi
     lock.packages["node_modules/@anthropic-ai/claude-agent-sdk"].integrity,
     "sha512-r88ij7R3SPV2j3BtFuavgrbWZNE8SVVS42AOQ1KxlS+QnSwNNnUhmVXV3Es2dniZySBYX8ENebL43ffhiB0azw=="
   );
-  const s = setup({ capability: f.capability({ maxInflight: f.resources(0) }) });
+  const s = setup({ capability: f.capability({ cleanupReserveMs: 0 }) });
   assert.match((await s.run()).reason, /HOLD/);
   assert.equal(s.calls(), 0);
 });
@@ -178,8 +177,8 @@ test("model uses a fresh private configuration directory and duplicate receipts 
   assert.equal(s.receipts.length, 2);
 });
 
-test("zero measured in-flight bound is missing capability, never permission to start", async () => {
-  const s = setup({ capability: f.capability({ maxInflight: f.resources(0) }) });
+test("zero measured cleanup reserve is missing capability, never permission to start", async () => {
+  const s = setup({ capability: f.capability({ cleanupReserveMs: 0 }) });
   assert.match((await s.run()).reason, /HOLD/);
   assert.equal(s.calls(), 0);
 });
@@ -417,4 +416,32 @@ test("runtime diagnostics publish only typed stage status, never raw model or ac
     JSON.stringify(summarize({ status: "weird", reason: "private" })).includes("private"),
     false
   );
+});
+
+test("runner-time mode records tokens beyond the old vector and flags unknown helper usage", async () => {
+  const s = setup({ capability: f.capability({ helperCoverage: "unknown" }) });
+  const grant = f.grant();
+  for (const field of ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"])
+    grant.reserved[field] = 0;
+  const result = await s.run({ grant });
+  assert.equal(s.calls(), 1);
+  assert.equal(result.status, "completed");
+  assert.equal(result.usageComplete, false);
+  assert.equal(result.reservedRetained, true);
+  assert.equal(s.receipts[0].values.inputTokens, 3);
+  assert.equal(s.receipts.at(-1).reportedComplete, true);
+  assert.equal(s.receipts.at(-1).complete, false);
+});
+
+test("the model watchdog leaves the reserved cleanup window before the hard stage ceiling", async () => {
+  let watchdogMs;
+  const s = setup({
+    deadlineTimer: (callback, ms) => {
+      watchdogMs = ms;
+      return () => {};
+    },
+  });
+  const result = await s.run();
+  assert.equal(result.status, "completed");
+  assert.equal(watchdogMs, 990);
 });

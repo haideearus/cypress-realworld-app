@@ -133,11 +133,11 @@ function cost() {
 function capability(overrides = {}) {
   const authority = require("../../factory/runtime-authority.cjs");
   return {
-    version: 1,
+    version: 2,
     runtime,
     verified: true,
     helperCoverage: "complete",
-    maxInflight: resources(10),
+    cleanupReserveMs: 10,
     interruptionVerified: true,
     checkpointVerified: true,
     resetSignalVerified: true,

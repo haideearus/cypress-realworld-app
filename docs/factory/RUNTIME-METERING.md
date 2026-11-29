@@ -79,16 +79,17 @@ an inline evidence hash cannot enable the real SDK entry point. A protected,
 hash-verified installed record must match the measured controller source closure
 and SDK lock; the request separately binds its acceptance and effective tool policy.
 
-A verified capability must establish all helper coverage, a finite measured
-in-flight bound, interruption/stop behavior, checkpoint recovery and reset signals.
-A zero or missing in-flight measurement is not permission to run. The stream check
-alone is approximate and cannot prove a strict pre-request cap. Until the actual
-bound and coverage are proven, do not activate this runtime or remove old limits.
+The lifecycle quota is cumulative runner time. The stage watchdog stops the
+model stream when its monotonic work window expires and leaves the measured
+cleanup reserve inside the stage's allocation. GitHub job limits remain the
+outer containment boundary. Only terminal job evidence can release time in the
+ledger. An abort documents the local stop and leaves any provider-side tail unknown.
 
-A monotonic deadline derived from this stage's runner allocation also interrupts a
-silent stream. Resource headroom is checked before another iterator turn and before
-awaiting a receipt callback. These checks do not certify the actual SDK's request
-admission or background tail; that proof is still required before activation.
+The v2 runtime capability requires a positive measured cleanup window, verified
+interruption, checkpoint recovery and supported provider reset handling. The
+capability may record unknown helper coverage. In that case the provider's complete
+reported counters are retained as observations, and the receipt flags the broader
+coverage gap. An absent or inconsistent terminal report still holds the stage.
 
 Provider rejection parks the same grant/root with its reservation retained. Only
 a real active-session reset for an applicable included quota window becomes
@@ -115,13 +116,11 @@ it never authorizes a replacement allowance.
 
 ## Remaining activation evidence
 
-Local fixtures prove adapter behavior, not actual included capacity or strict
-metering. An included-only capability probe still needs verified private no-cost
-controls and separate owner authorization for that concrete probe. It must record
-actual event/model/helper coverage, maximum in-flight usage, stop latency,
-portable recovery and provider reset semantics. Keep unknowns explicit and collect
-shadow data under existing gates. No numeric Pro token quota or percentage is
-inferred from API-equivalent dollars.
+Before activation, verify the actual credential and included subscription route in
+the protected workflow. Collect the outer job deadline and cleanup evidence, stop
+latency, checkpoint recovery, and provider reset behavior. The fixture tests
+exercise the controller and do not provide a live capability record. Actual
+usage gaps remain visible without turning estimated tokens into a spend limit.
 
 The broker receives the expected setup digest as a fourth argument and verifies
 those exact bytes and the entire trusted helper closure before importing local
