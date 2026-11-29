@@ -60,7 +60,13 @@ function reviewForHead(ticket, grants) {
   );
 }
 
-function canClaimCompatibility(ticket, pr, config, grants = []) {
+function canClaimCompatibility(
+  ticket,
+  pr,
+  config,
+  grants = [],
+  { verifiedAppFailure = false } = {}
+) {
   if (
     !matchingNativeHead(ticket, pr, config) ||
     ticket.status !== "blocked" ||
@@ -70,20 +76,29 @@ function canClaimCompatibility(ticket, pr, config, grants = []) {
   )
     return false;
   const review = reviewForHead(ticket, grants);
-  return review
-    ? Boolean(blockedReview(ticket, review))
-    : !ticket.dependency.attempts.at(-1).compatibilityContinuation &&
-        (!d.compatibilityForHead(ticket) ||
-          (d.validArchivedCI(ticket.ci, ticket.head) && ticket.ci.passed === false));
+  if (review) return Boolean(blockedReview(ticket, review));
+  const failedCI = d.validArchivedCI(ticket.ci, ticket.head) && ticket.ci.passed === false;
+  return d.compatibilityForHead(ticket) ? verifiedAppFailure && failedCI : true;
 }
 
-function canResumeCompatibility(ticket, pr, config, grants = []) {
+function canResumeCompatibility(ticket, pr, config, grants = [], { retryCi = false } = {}) {
+  const attempts = ticket?.dependency?.attempts;
+  // A CI retry archives its failed request. A resume that merely rejoined
+  // an unresolved request still leaves that one retry available.
+  if (
+    attempts?.at(-1)?.compatibilityContinuation &&
+    (!retryCi || attempts.at(-2)?.ci?.passed === false)
+  )
+    return false;
   return Boolean(
     matchingNativeHead(ticket, pr, config) &&
       ["blocked", "awaiting_review"].includes(ticket.status) &&
       d.compatibilityForHead(ticket) &&
-      !ticket.dependency.attempts.at(-1).compatibilityContinuation &&
-      ticket.ci?.passed !== false &&
+      (retryCi
+        ? ticket.status === "blocked" &&
+          d.validArchivedCI(ticket.ci, ticket.head) &&
+          ticket.ci.passed === false
+        : ticket.ci?.passed !== false) &&
       budget.canReserve(ticket, "review", config) &&
       !grants.some((g) => g.ticket === pr.number && g.head === pr.head.sha && g.phase === "review")
   );
@@ -119,7 +134,7 @@ function claimDependency(
   config,
   now = new Date(),
   alertReceipt,
-  { compatibility = false, continuation = false, refreshReceipt } = {}
+  { compatibility = false, continuation = false, refreshReceipt, verifiedCI } = {}
 ) {
   policy.validateState(original);
   policy.assertNotStopped(original);
@@ -138,9 +153,11 @@ function claimDependency(
     throw new Error("Dependency factory disabled");
   const turns = require("./feature-turn.cjs");
   if (turns.priority(original, config, now)) throw Error(turns.WAITING);
+  const target = context.wake
+    ? require("./trusted-wake.cjs").dependencyWakeTarget(context)
+    : undefined;
   if (context.wake) {
     if (!config.eventPickup) throw new Error("Event pickup disabled");
-    const target = require("./trusted-wake.cjs").dependencyWakeTarget(context);
     if (
       target?.number !== pr.number ||
       target.head !== pr.head.sha ||
@@ -157,6 +174,20 @@ function claimDependency(
   const state = structuredClone(original),
     id = String(pr.number),
     previous = state.tickets[id];
+  if (
+    verifiedCI &&
+    (target ||
+      !d.validArchivedCI(previous?.ci, pr.head.sha) ||
+      previous.ci.passed !== false ||
+      previous.ci.runId !== verifiedCI.ci?.runId ||
+      previous.ci.requestId !== verifiedCI.ci?.requestId)
+  )
+    throw new Error("Dependency continuation CI changed while claiming");
+  const retryCi = target?.retryCi === true || verifiedCI?.kind === "dependency-ci-retry";
+  const verifiedAppFailure =
+    target?.ciFailure === true || verifiedCI?.kind === "dependency-ci-continuation";
+  if (target?.continuation && previous?.head !== pr.head.sha)
+    throw new Error("Dependency continuation head is no longer current");
   let reclaimed = {};
   if (
     refreshReceipt !== undefined &&
@@ -180,14 +211,22 @@ function claimDependency(
       throw new Error("Dependency ticket identity changed");
     if (previous.dependency.attempts.some((a) => a.head === pr.head.sha)) {
       const grants = Object.values(state.grants);
-      if (compatibility && canClaimCompatibility(previous, pr, config, grants)) {
+      if (
+        compatibility &&
+        !retryCi &&
+        canClaimCompatibility(previous, pr, config, grants, { verifiedAppFailure })
+      ) {
         const review = blockedReview(previous, reviewForHead(previous, grants));
         if (review) {
           previous.dependency.attempts.at(-1).review = review;
           delete previous.feedback;
         }
         reclaimed = { compatibilityReclaim: true };
-      } else if (continuation && canResumeCompatibility(previous, pr, config, grants))
+      } else if (
+        continuation &&
+        (!target?.continuation || retryCi) &&
+        canResumeCompatibility(previous, pr, config, grants, { retryCi })
+      )
         reclaimed = { compatibilityContinuation: true };
       else throw new Error("Dependency head already attempted");
       archiveCI(previous);
@@ -237,8 +276,9 @@ function claimDependency(
   t.head = pr.head.sha;
   t.status = "new";
   t.approval = null;
-  if (!reclaimed.compatibilityContinuation || !d.validArchivedCI(t.ci, t.head) || !t.ci.passed)
-    t.ci = null;
+  const pendingCI = t.ci?.head === t.head && t.ci.runId === null;
+  const passedCI = d.validArchivedCI(t.ci, t.head) && t.ci.passed;
+  if (!reclaimed.compatibilityContinuation || (!pendingCI && !passedCI)) t.ci = null;
   delete t.analysis;
   delete t.dependencyMergeRetry;
   slots.claimActive(

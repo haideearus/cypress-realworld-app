@@ -268,6 +268,7 @@ async function publishCompatibility(coordinator, number, grantId, bundle) {
 module.exports = {
   sources,
   analysisScope,
+  appFailed,
   verifyNativeFailure,
   verifyNativeFailureRun,
   planCompatibility,
