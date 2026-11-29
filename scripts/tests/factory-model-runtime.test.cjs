@@ -16,6 +16,9 @@ function setup(options = {}) {
   const runtime = require("../factory/model-runtime.cjs").createRuntime({
     ...f.cost(),
     capability: f.capability(),
+    sessionIdFactory: () => f.sessionId,
+    elapsedNow: () => 0,
+    onStructuredOutput: async () => {},
     query,
     scanOutput: async () => ({ clean: true }),
     now: () => Date.parse("2026-11-29T18:00:00.000Z"),
@@ -26,16 +29,19 @@ function setup(options = {}) {
     receipts,
     calls: () => calls,
     last: () => last,
-    run: (args) =>
-      runtime.runIncludedStage({
-        grant: f.grant(),
-        role: "code",
+    run: (args = {}) => {
+      const role = args.role || "code",
+        policy = args.toolPolicy || f.toolPolicy(role);
+      return runtime.runIncludedStage({
+        grant: f.grant(role, policy),
+        role,
         prompt: "Repair the synthetic fixture",
-        toolPolicy: { tools: ["Read", "Glob", "Grep", "Edit", "Write"] },
         checkpoint: null,
         onReceipt: async (receipt) => receipts.push(receipt),
         ...args,
-      }),
+        toolPolicy: policy,
+      });
+    },
   };
 }
 test("paid paths, missing capability or malformed grant hold before provider construction", async () => {
@@ -87,7 +93,7 @@ test("review_never_receives_coder_session or checkpoint", async () => {
   });
   await s.run({
     role: "review",
-    grant: f.grant("review"),
+    grant: f.grant("review", { tools: ["Read", "Glob", "Grep"] }),
     checkpoint: { sessionId: "coder-private", digest: f.hash("coder checkpoint") },
     toolPolicy: { tools: ["Read", "Glob", "Grep"] },
   });
@@ -103,7 +109,7 @@ test("provider rejection retains reservation and uses only an actual trusted res
         yield {
           type: "rate_limit_event",
           uuid: "quota",
-          session_id: "private-session-id",
+          session_id: f.sessionId,
           rate_limit_info: {
             status: "rejected",
             rateLimitType: "seven_day",
@@ -313,12 +319,7 @@ test("pinned discovery broker is bound to this grant with no arbitrary command o
     charter: "functional-feed",
     manifest: {},
     sourceHash: f.hash("{}"),
-    helperHashes: Object.fromEntries(
-      helperNames.map((name) => [
-        name,
-        f.hash(fs.readFileSync(path.join(__dirname, "../factory", name), "utf8")),
-      ])
-    ),
+    helperHashes: require("../factory/runtime-authority.cjs").sourceManifest(),
   };
   const text = JSON.stringify(setup);
   fs.writeFileSync(path.join(root, "setup.json"), text);

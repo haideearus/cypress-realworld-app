@@ -48,7 +48,7 @@ test("cache_and_auxiliary_usage_are_included without adding cache TTL splits or 
   assert.equal(receipt.complete, true);
   assert.equal(receipt.lifecycleId, f.grant().lifecycleId);
   assert.equal(receipt.grantId, f.grant().id);
-  assert.equal(JSON.stringify(receipt).includes("private-session-id"), false);
+  assert.equal(JSON.stringify(receipt).includes(f.sessionId), false);
   assert.equal(JSON.stringify(receipt).includes("private model text"), false);
 });
 test("per-model totals retain previous auxiliary usage as main-loop steps continue", () => {
@@ -59,7 +59,7 @@ test("per-model totals retain previous auxiliary usage as main-loop steps contin
     f.result(5, {
       modelUsage: { "claude-sonnet-5": f.modelUsage(5), "claude-haiku-4-5": f.modelUsage(2) },
     }),
-    f.assistant("m1", 8),
+    f.assistant("m1", 3),
     f.result(8, {
       uuid: "new-final",
       modelUsage: { "claude-sonnet-5": f.modelUsage(8), "claude-haiku-4-5": f.modelUsage(2) },
@@ -84,7 +84,7 @@ test("interruption_retains_unknown_usage and missing or excluded helpers never b
     false
   );
   const interrupted = normalize({
-    event: { type: "interrupted", uuid: "stop", session_id: "private-session-id" },
+    event: { type: "interrupted", uuid: "stop", session_id: f.sessionId },
     scope: f.scope(),
     seen: new Map(),
   });

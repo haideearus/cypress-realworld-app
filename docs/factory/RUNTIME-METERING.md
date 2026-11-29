@@ -23,8 +23,9 @@ credentials as a third-party hosted model service. See
 stage interface to trusted policy, private account evidence, SDK transport and
 collectors. The top-level `runIncludedStage` is also exported; without verified
 private evidence and capability it holds before importing the SDK. A different
-runtime invalidates the old cost-proof digest. Actual OAuth is compared with the
-private proof fingerprint immediately before launch and never goes into prompts,
+runtime or trusted controller/SDK-lock content invalidates the old cost-proof digest. Actual OAuth is compared with the
+private proof fingerprint immediately before launch, after asynchronous preparation;
+the same immutable credential and current nonexpired proof are used by the child and never goes into prompts,
 receipts, preparers, Git write clients, deployers or public diagnostics.
 
 The SDK child receives an explicit environment allowlist, a fresh private HOME
@@ -35,7 +36,9 @@ checkpoint/session. Planning has no tools. Discovery uses only the existing pinn
 broker, a matching setup digest/head/grant/run, fixed helper hashes and known MCP
 tool names; it keeps the existing sandbox contracts. Its credential stripping
 remains in the broker. No candidate can supply an executable or arbitrary server.
-File edits must also match the trusted role's paths. Structured output is bounded,
+File edits use path-scoped SDK auto-approval rules matching the trusted role,
+with unlisted edits denied. The callback is an additional check, not the authority
+for auto-approved tools. See [SDK permission flow](https://code.claude.com/docs/en/agent-sdk/permissions). Structured output is bounded,
 scanned and sent to a private handler; existing collectors must validate its schema
 and domain semantics before publication.
 
@@ -71,14 +74,26 @@ overshoot and does not span a resumed whole lifecycle. See
 [SDK field reference](https://code.claude.com/docs/en/agent-sdk/typescript) and
 [CLI limits](https://code.claude.com/docs/en/cli-reference).
 
+The installed `runtime-capabilities.json` registry is empty. Supplied booleans or
+an inline evidence hash cannot enable the real SDK entry point. A protected,
+hash-verified installed record must match the measured controller source closure
+and SDK lock; the request separately binds its acceptance and effective tool policy.
+
 A verified capability must establish all helper coverage, a finite measured
 in-flight bound, interruption/stop behavior, checkpoint recovery and reset signals.
 A zero or missing in-flight measurement is not permission to run. The stream check
 alone is approximate and cannot prove a strict pre-request cap. Until the actual
 bound and coverage are proven, do not activate this runtime or remove old limits.
 
+A monotonic deadline derived from this stage's runner allocation also interrupts a
+silent stream. Resource headroom is checked before another iterator turn and before
+awaiting a receipt callback. These checks do not certify the actual SDK's request
+admission or background tail; that proof is still required before activation.
+
 Provider rejection parks the same grant/root with its reservation retained. Only
-a real supported reset timestamp becomes `nextEligibleAt`; otherwise display
+a real active-session reset for an applicable included quota window becomes
+`nextEligibleAt`; overage/foreign/unknown signals never authorize resumption. An
+SDK internal retry or conversation reset stops and holds the same allocation. Otherwise display
 `QUOTA_RESET_UNKNOWN`. Never purchase credits, recharge, retry internally or run a
 model just to check capacity. An unexpected overage signal stops the stage.
 
@@ -88,7 +103,10 @@ model just to check capacity. An unexpected overage signal stops the stage.
 `restoreCheckpoint` to trusted storage outside candidate control. A checkpoint
 contains an exact-base regular-text patch, bounded test-evidence references and
 structured progress only. No transcript or resume session is retained. Both save
-and restore scan the payload; refs bind the source grant/root, base, head and digest.
+and restore scan the payload; refs bind the source grant/root, stage, controller version, accepted criteria,
+effective tool policy, base, head and digest. File records have exact schemas and
+must obey the originating role's edit scope. Save and restore apply the same
+serialized byte ceiling.
 A dirty checkout, mismatch, tampered file, symlink, failed scan or unsupported scope
 holds restoration before applying files. The trusted checkout adapter owns clean
 base verification and applying the validated patch without model credentials.
@@ -104,3 +122,9 @@ actual event/model/helper coverage, maximum in-flight usage, stop latency,
 portable recovery and provider reset semantics. Keep unknowns explicit and collect
 shadow data under existing gates. No numeric Pro token quota or percentage is
 inferred from API-equivalent dollars.
+
+The broker receives the expected setup digest as a fourth argument and verifies
+those exact bytes and the entire trusted helper closure before importing local
+modules. It uses the already-verified parsed setup. A changed setup or transitive
+helper is rejected before the broker can initialize. The legacy preparer and the
+disabled adapter both supply this pin.

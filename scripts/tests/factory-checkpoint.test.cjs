@@ -9,7 +9,11 @@ function setup(t, scan = async () => ({ clean: true })) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return {
     dir,
-    store: require("../factory/checkpoint.cjs").createCheckpointStore({ directory: dir, scan }),
+    store: require("../factory/checkpoint.cjs").createCheckpointStore({
+      directory: dir,
+      scan,
+      toolPolicy: f.toolPolicy("code"),
+    }),
   };
 }
 function input() {
@@ -71,6 +75,7 @@ test("scanned exact-base checkpoint restores on a clean fresh runner without a c
   let restored;
   const second = require("../factory/checkpoint.cjs").createCheckpointStore({
     directory: path.dirname(store.pathFor(ref.digest)),
+    toolPolicy: f.toolPolicy("code"),
     scan: async () => ({ clean: true }),
   });
   const result = await second.restoreCheckpoint({
@@ -149,6 +154,7 @@ test("failed scanner and tampered retained payload remain held", async (t) => {
   );
   const denied = require("../factory/checkpoint.cjs").createCheckpointStore({
     directory: dir,
+    toolPolicy: f.toolPolicy("code"),
     scan: async () => ({ clean: false }),
   });
   await assert.rejects(denied.saveCheckpoint(input()), /scan/i);

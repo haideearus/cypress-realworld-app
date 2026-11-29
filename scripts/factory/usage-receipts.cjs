@@ -41,26 +41,33 @@ function partial(value, fields) {
     }
   return out;
 }
+function modelTotals(state, model) {
+  const out = {},
+    baseline = state.snapshots.get(model) || {},
+    messages = [...state.messages.values()].filter((m) => m.model === model);
+  for (const key of TOKEN_KEYS) {
+    const known = messages.filter((m) => Object.hasOwn(m.values, key));
+    if (Object.hasOwn(baseline, key) || known.length) {
+      const value =
+        (baseline[key] ?? 0) +
+        known.reduce((n, m) => n + m.values[key] - (m.covered?.[key] ?? 0), 0);
+      if (!Number.isSafeInteger(value) || value < 0) c.fail("Invalid aggregate usage resource");
+      out[key] = value;
+    }
+  }
+  return out;
+}
 function totals(state) {
   const models = new Set([
       ...state.snapshots.keys(),
       ...[...state.messages.values()].map((m) => m.model),
     ]),
     out = {};
-  for (const model of models) {
-    const messages = [...state.messages.values()].filter((m) => m.model === model);
-    for (const key of TOKEN_KEYS) {
-      const known = messages.filter((m) => Object.hasOwn(m.values, key)),
-        snapshot = state.snapshots.get(model);
-      if (known.length || (snapshot && Object.hasOwn(snapshot, key))) {
-        const sum = known.reduce((n, m) => n + m.values[key], 0),
-          n = Math.max(sum, snapshot?.[key] ?? 0);
-        if (!Number.isSafeInteger(n)) c.fail("Invalid aggregate usage resource");
-        out[key] = (out[key] || 0) + n;
-        if (!Number.isSafeInteger(out[key])) c.fail("Invalid aggregate usage resource");
-      }
+  for (const model of models)
+    for (const [key, value] of Object.entries(modelTotals(state, model))) {
+      out[key] = (out[key] ?? 0) + value;
+      if (!Number.isSafeInteger(out[key])) c.fail("Invalid aggregate usage resource");
     }
-  }
   return out;
 }
 function normalizeUsage({ event, scope, seen }) {
@@ -75,6 +82,8 @@ function normalizeUsage({ event, scope, seen }) {
   )
     c.fail("Invalid usage scope");
   identity(scope.identity);
+  if (event?.type === "conversation_reset" || event?.subtype === "conversation_reset")
+    c.fail("Usage conversation reset requires reconciliation");
   if (!c.record(event) || !smallString(event.uuid) || event.session_id !== scope.sessionId)
     c.fail("Usage event scope mismatch");
   const fingerprint = c.hash({
@@ -140,7 +149,11 @@ function normalizeUsage({ event, scope, seen }) {
     if (old && old.model !== message.model) c.fail("Usage message model identity conflict");
     const next = { ...(old?.values || {}) };
     for (const [k, v] of Object.entries(values)) next[k] = Math.max(next[k] ?? 0, v);
-    state.messages.set(message.id, { model: message.model, values: next });
+    state.messages.set(message.id, {
+      model: message.model,
+      values: next,
+      covered: old?.covered || {},
+    });
   } else if (event.type === "result") {
     const zeroed = event.subtype === "error_during_execution";
     const entries = c.record(event.modelUsage) ? Object.entries(event.modelUsage) : [];
@@ -149,15 +162,18 @@ function normalizeUsage({ event, scope, seen }) {
       for (const [model, value] of entries) {
         if (!/^[a-zA-Z0-9_.-]{1,128}$/.test(model)) c.fail("Invalid usage model identity");
         const next = partial(value, MODEL_FIELDS),
-          old = state.snapshots.get(model) || {};
-        if (
-          TOKEN_KEYS.some(
-            (k) => Object.hasOwn(old, k) && Object.hasOwn(next, k) && next[k] < old[k]
-          )
-        )
-          c.fail("Cumulative usage decrease or reset requires reconciliation");
+          old = state.snapshots.get(model) || {},
+          observed = modelTotals(state, model);
+        if (TOKEN_KEYS.some((k) => Object.hasOwn(next, k) && next[k] < (observed[k] ?? 0)))
+          c.fail("Cumulative usage is smaller than observed usage; reset requires reconciliation");
         complete &&= TOKEN_KEYS.every((k) => Object.hasOwn(next, k));
         state.snapshots.set(model, { ...old, ...next });
+        for (const message of state.messages.values())
+          if (message.model === model) {
+            message.covered ??= {};
+            for (const key of Object.keys(next))
+              if (Object.hasOwn(message.values, key)) message.covered[key] = message.values[key];
+          }
       }
     const reported = new Set(entries.map(([model]) => model));
     const known = new Set([

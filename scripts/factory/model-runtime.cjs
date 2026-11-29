@@ -1,61 +1,88 @@
 const fs = require("node:fs"),
   path = require("node:path"),
-  os = require("node:os");
-const { secretLike } = require("./artifacts.cjs");
-const { scanFiles } = require("./secret-scan.cjs");
-const { randomUUID } = require("node:crypto");
-const c = require("./lifecycle-contract.cjs");
-const { assertZeroCostConfig } = require("./cost-guard.cjs");
-const { normalizeUsage, identity } = require("./usage-receipts.cjs");
+  os = require("node:os"),
+  { performance } = require("node:perf_hooks"),
+  { randomUUID } = require("node:crypto");
+const c = require("./lifecycle-contract.cjs"),
+  authority = require("./runtime-authority.cjs"),
+  roles = require("./role-policy.cjs");
+const { secretLike } = require("./artifacts.cjs"),
+  { scanFiles } = require("./secret-scan.cjs"),
+  { assertZeroCostConfig } = require("./cost-guard.cjs"),
+  { normalizeUsage, identity, TOKEN_KEYS } = require("./usage-receipts.cjs");
 const RUNTIME = "factory-supervisor-sdk@0.3.322";
-const TOOLS = new Set(["Read", "Glob", "Grep", "Edit", "Write"]);
-function validateCapability(capability) {
+const CAPABILITY_FIELDS = [
+  "version",
+  "runtime",
+  "verified",
+  "helperCoverage",
+  "maxInflight",
+  "interruptionVerified",
+  "checkpointVerified",
+  "resetSignalVerified",
+  "evidenceDigest",
+  "controllerVersion",
+  "sdkLockDigest",
+  "roles",
+];
+function validateCapability(value, role) {
   if (
-    !c.exact(capability, [
-      "version",
-      "runtime",
-      "verified",
-      "helperCoverage",
-      "maxInflight",
-      "interruptionVerified",
-      "checkpointVerified",
-      "resetSignalVerified",
-      "evidenceDigest",
-    ]) ||
-    capability.version !== 1 ||
-    capability.runtime !== RUNTIME ||
-    capability.verified !== true ||
-    capability.helperCoverage !== "complete" ||
+    !c.exact(value, CAPABILITY_FIELDS) ||
+    value.version !== 1 ||
+    value.runtime !== RUNTIME ||
+    value.verified !== true ||
+    value.helperCoverage !== "complete" ||
     ["interruptionVerified", "checkpointVerified", "resetSignalVerified"].some(
-      (k) => capability[k] !== true
+      (k) => value[k] !== true
     ) ||
-    !c.stringMatch(c.DIGEST, capability.evidenceDigest)
+    !c.stringMatch(c.DIGEST, value.evidenceDigest) ||
+    value.controllerVersion !== authority.controllerVersion() ||
+    value.sdkLockDigest !== authority.sdkLockDigest() ||
+    !Array.isArray(value.roles) ||
+    new Set(value.roles).size !== value.roles.length ||
+    value.roles.some((r) => !["code", "review", "plan", "discover"].includes(r)) ||
+    (role && !value.roles.includes(role))
   )
     c.fail("HOLD_RUNTIME_CAPABILITY", "HOLD_RUNTIME_CAPABILITY");
-  c.validateResources(capability.maxInflight);
-  if (["inputTokens", "outputTokens", "runnerMs"].some((k) => capability.maxInflight[k] === 0))
+  c.validateResources(value.maxInflight);
+  if (["inputTokens", "outputTokens", "runnerMs"].some((k) => value.maxInflight[k] === 0))
     c.fail("HOLD_RUNTIME_CAPABILITY", "HOLD_RUNTIME_CAPABILITY");
 }
-function validateGrant(grant, role) {
+function validateGrant(value, role, toolPolicy) {
   if (
-    !c.exact(grant, ["id", "lifecycleId", "role", "head", "policyId", "reserved", "identity"]) ||
-    !c.stringMatch(c.MUTATION, grant.id) ||
-    !c.stringMatch(c.ID, grant.lifecycleId) ||
-    !c.stringMatch(c.SHA, grant.head) ||
-    !c.stringMatch(c.DIGEST, grant.policyId) ||
-    grant.role !== role ||
-    !["code", "review", "plan", "discover"].includes(role)
+    !c.exact(value, [
+      "id",
+      "lifecycleId",
+      "role",
+      "head",
+      "policyId",
+      "reserved",
+      "identity",
+      "controllerVersion",
+      "acceptanceDigest",
+      "toolPolicyDigest",
+    ]) ||
+    !c.stringMatch(c.MUTATION, value.id) ||
+    !c.stringMatch(c.ID, value.lifecycleId) ||
+    !c.stringMatch(c.SHA, value.head) ||
+    !c.stringMatch(c.DIGEST, value.policyId) ||
+    value.role !== role ||
+    !["code", "review", "plan", "discover"].includes(role) ||
+    value.controllerVersion !== authority.controllerVersion() ||
+    !c.stringMatch(c.DIGEST, value.acceptanceDigest) ||
+    value.toolPolicyDigest !== c.hash(toolPolicy)
   )
     c.fail("HOLD_GRANT_IDENTITY", "HOLD_GRANT_IDENTITY");
-  c.validateResources(grant.reserved);
-  identity(grant.identity);
-  if (grant.head !== grant.identity.head) c.fail("HOLD_GRANT_IDENTITY", "HOLD_GRANT_IDENTITY");
+  c.validateResources(value.reserved);
+  identity(value.identity);
+  if (value.head !== value.identity.head) c.fail("HOLD_GRANT_IDENTITY", "HOLD_GRANT_IDENTITY");
 }
-function includedEnvironment(env, configurationDirectory) {
+function includedEnvironment(env, directory) {
   const child = {};
   for (const key of [
     "PATH",
     "SYSTEMROOT",
+    "SystemRoot",
     "WINDIR",
     "TEMP",
     "TMP",
@@ -65,28 +92,17 @@ function includedEnvironment(env, configurationDirectory) {
     "CLAUDE_CODE_OAUTH_TOKEN",
   ])
     if (typeof env[key] === "string") child[key] = env[key];
-  return {
+  return Object.freeze({
     ...child,
-    HOME: configurationDirectory,
-    USERPROFILE: configurationDirectory,
-    CLAUDE_CONFIG_DIR: path.join(configurationDirectory, ".claude"),
+    HOME: directory,
+    USERPROFILE: directory,
+    CLAUDE_CONFIG_DIR: path.join(directory, ".claude"),
     DISABLE_AUTOUPDATER: "1",
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     DISABLE_TELEMETRY: "1",
     DISABLE_ERROR_REPORTING: "1",
-  };
+  });
 }
-const BROKER_HELPERS = Object.freeze([
-  "discovery-broker.cjs",
-  "discovery-browser.cjs",
-  "discovery-sandbox.cjs",
-  "discovery-oracles.cjs",
-  "discovery-contract.cjs",
-  "discovery-evidence.cjs",
-  "discovery-functional.cjs",
-  "artifacts.cjs",
-  "policy.cjs",
-]);
 function brokerConfiguration(proof, grant) {
   if (
     !c.exact(proof, ["root", "digest"]) ||
@@ -109,7 +125,8 @@ function brokerConfiguration(proof, grant) {
   const text = fs.readFileSync(file, "utf8");
   if (c.hash(text) !== proof.digest) c.fail("HOLD_DISCOVERY_BROKER", "HOLD_DISCOVERY_BROKER");
   const prepared = JSON.parse(text),
-    dc = require("./discovery-contract.cjs");
+    dc = require("./discovery-contract.cjs"),
+    helpers = authority.sourceManifest();
   if (
     !c.exact(prepared.identity, ["head", "grantId"]) ||
     prepared.identity.head !== grant.head ||
@@ -119,12 +136,9 @@ function brokerConfiguration(proof, grant) {
     !dc.FUNCTIONAL_CHARTERS.includes(prepared.charter) ||
     !c.record(prepared.manifest) ||
     dc.digest(prepared.manifest) !== prepared.sourceHash ||
-    !c.exact(prepared.helperHashes, BROKER_HELPERS)
+    c.json(prepared.helperHashes) !== c.json(helpers)
   )
     c.fail("HOLD_DISCOVERY_BROKER", "HOLD_DISCOVERY_BROKER");
-  for (const name of BROKER_HELPERS)
-    if (c.hash(fs.readFileSync(path.join(__dirname, name), "utf8")) !== prepared.helperHashes[name])
-      c.fail("HOLD_DISCOVERY_BROKER", "HOLD_DISCOVERY_BROKER");
   return {
     discovery: {
       type: "stdio",
@@ -132,116 +146,93 @@ function brokerConfiguration(proof, grant) {
       args: [
         path.join(__dirname, "discovery-broker.cjs"),
         proof.root,
-        prepared.helperHashes["discovery-broker.cjs"],
+        helpers["discovery-broker.cjs"],
+        proof.digest,
       ],
       env: {},
     },
   };
-}
-function editablePath(root, target, patterns) {
-  if (typeof target !== "string" || !target || /^[~$]/.test(target) || /[\0\r\n]/.test(target))
-    return false;
-  const resolved = path.resolve(root, target),
-    relative = path.relative(root, resolved);
-  if (
-    !relative ||
-    relative.startsWith(".." + path.sep) ||
-    relative === ".." ||
-    path.isAbsolute(relative)
-  )
-    return false;
-  const canonical = relative.split(path.sep).join("/");
-  if (
-    !patterns.some((pattern) =>
-      pattern.endsWith("/**") ? canonical.startsWith(pattern.slice(0, -2)) : canonical === pattern
-    )
-  )
-    return false;
-  for (let cursor = resolved; cursor !== root; cursor = path.dirname(cursor)) {
-    if (fs.existsSync(cursor) && fs.lstatSync(cursor).isSymbolicLink()) return false;
-  }
-  return true;
 }
 function createRuntime({
   env = process.env,
   services,
   capability = null,
   query,
+  production = false,
   restoreCheckpoint,
   discoverySetup,
   onStructuredOutput,
   scanOutput = scanFiles,
   now = Date.now,
+  sessionIdFactory = randomUUID,
+  elapsedNow = () => performance.now(),
+  deadlineTimer = (callback, ms) => {
+    const timer = setTimeout(callback, Math.min(ms, 2147483647));
+    return () => clearTimeout(timer);
+  },
 } = {}) {
-  async function runIncludedStage({
-    grant,
-    role,
-    prompt,
-    toolPolicy,
-    checkpoint = null,
-    onReceipt,
-    signal,
-  }) {
+  async function runIncludedStage(request) {
     const held = (reason) => ({
       status: "held-evidence",
       reason,
       usageComplete: false,
       reservedRetained: true,
     });
-    let cost,
+    const started = elapsedNow();
+    let grant,
+      toolPolicy,
+      cap,
+      initialCost,
+      initialEnv,
+      initialServices,
+      role,
+      prompt,
+      onReceipt,
+      signal,
+      checkpoint,
       mcpServers = {},
       mcpTools = [],
       root;
     try {
-      if (env.FACTORY_CLAUDE_RUNTIME !== RUNTIME) return held("HOLD_RUNTIME_CAPABILITY");
-      cost = assertZeroCostConfig({ env, services, requiresModel: true, now: now() });
-      validateCapability(capability);
-      validateGrant(grant, role);
-      if (c.KEYS.some((k) => capability.maxInflight[k] > grant.reserved[k]))
+      ({ role, prompt, onReceipt, signal } = request);
+      checkpoint = request.checkpoint ?? null;
+      grant = structuredClone(request.grant);
+      toolPolicy = structuredClone(request.toolPolicy);
+      cap = structuredClone(capability);
+      initialEnv = Object.freeze({ ...env });
+      initialServices = structuredClone(services);
+      if (initialEnv.FACTORY_CLAUDE_RUNTIME !== RUNTIME) return held("HOLD_RUNTIME_CAPABILITY");
+      initialCost = assertZeroCostConfig({
+        env: initialEnv,
+        services: initialServices,
+        requiresModel: true,
+        now: now(),
+      });
+      validateCapability(cap, role);
+      roles.validateToolPolicy(role, toolPolicy);
+      validateGrant(grant, role, toolPolicy);
+      if (c.KEYS.some((k) => cap.maxInflight[k] > grant.reserved[k]))
         return held("HOLD_INFLIGHT_RESERVATION");
+      // No inline boolean or injected evidence digest can unlock the real SDK.
+      // The shipped installed registry is empty; actual strict capability remains unproven.
+      if ((production || !query) && !authority.verifyInstalledCapability(cap))
+        return held("HOLD_RUNTIME_CAPABILITY");
       if (
         typeof prompt !== "string" ||
         !prompt.trim() ||
         Buffer.byteLength(prompt) > 200000 ||
-        typeof onReceipt !== "function" ||
-        !c.record(toolPolicy) ||
-        Object.keys(toolPolicy).some(
-          (k) => !["tools", "editablePaths", "outputSchema", "discoveryMcp"].includes(k)
-        ) ||
-        !Array.isArray(toolPolicy.tools) ||
-        new Set(toolPolicy.tools).size !== toolPolicy.tools.length ||
-        toolPolicy.tools.some((t) => !TOOLS.has(t)) ||
-        (role !== "code" && toolPolicy.tools.some((t) => ["Edit", "Write"].includes(t)))
+        typeof onReceipt !== "function"
       )
         return held("HOLD_TOOL_POLICY");
-      if (
-        toolPolicy.editablePaths !== undefined &&
-        (!Array.isArray(toolPolicy.editablePaths) ||
-          toolPolicy.editablePaths.some(
-            (p) =>
-              typeof p !== "string" ||
-              !/^[a-zA-Z0-9_./*-]{1,240}$/.test(p) ||
-              p.startsWith("/") ||
-              p.split("/").some((part) => part === "..")
-          ))
-      )
-        return held("HOLD_TOOL_POLICY");
-      if (
-        toolPolicy.outputSchema !== undefined &&
-        (!c.record(toolPolicy.outputSchema) ||
-          typeof onStructuredOutput !== "function" ||
-          Buffer.byteLength(c.json(toolPolicy.outputSchema)) > 24000)
-      )
+      if (toolPolicy.outputSchema && typeof onStructuredOutput !== "function")
         return held("HOLD_OUTPUT_HANDLER");
-      if (toolPolicy.discoveryMcp !== undefined) {
-        if (toolPolicy.discoveryMcp !== true || role !== "discover" || toolPolicy.tools.length)
-          return held("HOLD_TOOL_POLICY");
+      if (role === "discover") {
         mcpServers = brokerConfiguration(discoverySetup, grant);
         mcpTools = require("./discovery-broker.cjs")
           .tools()
-          .map((tool) => "mcp__discovery__" + tool.name);
+          .map((t) => "mcp__discovery__" + t.name);
       }
-      root = path.resolve(env.GITHUB_WORKSPACE || process.cwd());
+      root = path.resolve(initialEnv.GITHUB_WORKSPACE || process.cwd());
     } catch (error) {
       return held(
         [
@@ -250,46 +241,137 @@ function createRuntime({
           "HOLD_RUNTIME_CAPABILITY",
           "HOLD_GRANT_IDENTITY",
           "HOLD_DISCOVERY_BROKER",
+          "HOLD_TOOL_POLICY",
         ].includes(error.code)
           ? error.code
           : "HOLD_RUNTIME_CAPABILITY"
       );
     }
     if (signal?.aborted) return held("STOPPED");
-    if (role === "review") checkpoint = null;
-    if (checkpoint !== null) {
-      if (role !== "code" || typeof restoreCheckpoint !== "function")
-        return held("CHECKPOINT_UNTRUSTED");
-      const restored = await restoreCheckpoint(checkpoint, grant);
-      if (restored?.ok !== true) return held("CHECKPOINT_UNTRUSTED");
-    }
-    // Real SDK import is lazy and cannot occur until all private financial and
-    // runtime capability gates pass. No general Messages client or provider fallback.
-    const controller = new AbortController(),
-      abort = () => controller.abort();
-    signal?.addEventListener("abort", abort, { once: true });
-    const seen = new Map(),
-      totals = {},
-      epoch = randomUUID();
-    let sessionId = null,
-      complete = false,
+    const execution = new AbortController(),
+      watchdog = new AbortController();
+    let stopReason = null,
       invocation,
-      configurationDirectory;
+      iterator,
+      configurationDirectory,
+      cancelDeadline;
+    const stop = (reason, interruptWaits = false) => {
+      stopReason ??= reason;
+      execution.abort();
+      if (interruptWaits) watchdog.abort();
+    };
+    const externalStop = () => stop("STOPPED", true);
+    signal?.addEventListener("abort", externalStop, { once: true });
+    const outcome = (reason) => ({
+      status: ["RUN_RESOURCES_EXHAUSTED", "RUNNER_RESOURCES_EXHAUSTED"].includes(reason)
+        ? "held-resources"
+        : "held-evidence",
+      reason,
+      usageComplete: false,
+      reservedRetained: true,
+    });
+    const checkTime = () => {
+      if (elapsedNow() - started >= grant.reserved.runnerMs)
+        stop("RUNNER_RESOURCES_EXHAUSTED", true);
+      if (signal?.aborted) externalStop();
+    };
+    function wait(promise) {
+      const pending = Promise.resolve(promise);
+      if (watchdog.signal.aborted) {
+        pending.catch(() => {});
+        return Promise.reject(Error("Stage interrupted"));
+      }
+      return new Promise((resolve, reject) => {
+        const abort = () => {
+          cleanup();
+          reject(Error("Stage interrupted"));
+        };
+        const cleanup = () => watchdog.signal.removeEventListener("abort", abort);
+        watchdog.signal.addEventListener("abort", abort, { once: true });
+        pending.then(
+          (value) => {
+            cleanup();
+            resolve(value);
+          },
+          (error) => {
+            cleanup();
+            reject(error);
+          }
+        );
+      });
+    }
     try {
-      if (signal?.aborted) controller.abort();
-      if (controller.signal.aborted) return held("STOPPED");
+      checkTime();
+      if (stopReason) return outcome(stopReason);
+      cancelDeadline = deadlineTimer(
+        () => stop("RUNNER_RESOURCES_EXHAUSTED", true),
+        Math.max(1, grant.reserved.runnerMs - (elapsedNow() - started))
+      );
+      if (role === "review") checkpoint = null;
+      if (checkpoint !== null) {
+        if (role !== "code" || typeof restoreCheckpoint !== "function")
+          return held("CHECKPOINT_UNTRUSTED");
+        let restored;
+        try {
+          restored = await wait(restoreCheckpoint(checkpoint, structuredClone(grant)));
+        } catch {
+          if (stopReason) return outcome(stopReason);
+          return held("CHECKPOINT_UNTRUSTED");
+        }
+        if (restored?.ok !== true) return held("CHECKPOINT_UNTRUSTED");
+      }
+      checkTime();
+      if (stopReason) return outcome(stopReason);
       const execute =
         query ||
-        (await import("./runtime-tools/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs")).query;
-      if (controller.signal.aborted) return held("STOPPED");
+        (await wait(import("./runtime-tools/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs")))
+          .query;
+      checkTime();
+      if (stopReason) return outcome(stopReason);
       configurationDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "factory-model-config-"));
       fs.mkdirSync(path.join(configurationDirectory, ".claude"), { mode: 0o700 });
+      // Snapshot and validate the exact credential/config actually handed to the child,
+      // after every async preparation/import. No further await precedes construction.
+      const launchEnv = Object.freeze({ ...env }),
+        launchServices = structuredClone(services);
+      let boundaryCost;
+      try {
+        boundaryCost = assertZeroCostConfig({
+          env: launchEnv,
+          services: launchServices,
+          requiresModel: true,
+          now: now(),
+        });
+      } catch (error) {
+        return held(error.code || "HOLD_COST_CONFIGURATION");
+      }
+      if (
+        launchEnv.CLAUDE_CODE_OAUTH_TOKEN !== initialEnv.CLAUDE_CODE_OAUTH_TOKEN ||
+        boundaryCost.policyDigest !== initialCost.policyDigest
+      )
+        return held("HOLD_COST_CONFIGURATION");
+      validateCapability(cap, role);
+      validateGrant(grant, role, toolPolicy);
+      if ((production || !query) && !authority.verifyInstalledCapability(cap))
+        return held("HOLD_RUNTIME_CAPABILITY");
+      checkTime();
+      if (stopReason) return outcome(stopReason);
+      const sessionId = sessionIdFactory();
+      if (
+        typeof sessionId !== "string" ||
+        !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(sessionId)
+      )
+        return held("HOLD_RUNTIME_CAPABILITY");
+      const seen = new Map(),
+        totals = {},
+        epoch = c.hash(randomUUID());
       invocation = execute({
         prompt,
         checkpoint: null,
         options: {
           model: "claude-sonnet-5",
-          env: includedEnvironment(env, configurationDirectory),
+          sessionId,
+          env: includedEnvironment(launchEnv, configurationDirectory),
           persistSession: false,
           settingSources: [],
           settings: { disableAllHooks: true, enableAllProjectMcpServers: false },
@@ -310,7 +392,7 @@ function createRuntime({
               }
             : {}),
           tools: [...toolPolicy.tools],
-          allowedTools: [...toolPolicy.tools, ...mcpTools],
+          allowedTools: [...roles.allowedRules(toolPolicy), ...mcpTools],
           disallowedTools: [
             "Bash",
             "PowerShell",
@@ -321,37 +403,69 @@ function createRuntime({
             "NotebookEdit",
           ],
           permissionMode: "dontAsk",
-          abortController: controller,
+          abortController: execution,
           canUseTool: async (name, input) =>
             mcpTools.includes(name) ||
-            (TOOLS.has(name) &&
-              toolPolicy.tools.includes(name) &&
+            (toolPolicy.tools.includes(name) &&
               (!["Edit", "Write"].includes(name) ||
-                editablePath(root, input?.file_path, toolPolicy.editablePaths || [])))
+                roles.editablePath(root, input?.file_path, toolPolicy)))
               ? { behavior: "allow" }
               : { behavior: "deny", message: "Tool outside trusted role policy" },
         },
       });
-      for await (const event of invocation) {
-        if (controller.signal.aborted) return held("STOPPED");
+      iterator = invocation[Symbol.asyncIterator]();
+      for (;;) {
+        checkTime();
+        if (stopReason) return outcome(stopReason);
+        const item = await wait(iterator.next());
+        checkTime();
+        if (stopReason) return outcome(stopReason);
+        if (item.done) return held("USAGE_INCOMPLETE");
+        const event = item.value;
+        if (event?.type === "conversation_reset" || event?.subtype === "conversation_reset") {
+          stop("USAGE_SCOPE_RESET");
+          return held("USAGE_SCOPE_RESET");
+        }
+        if (event?.session_id !== sessionId) {
+          stop("HOLD_USAGE_SCOPE");
+          return held("HOLD_USAGE_SCOPE");
+        }
+        if (event.type === "system" && event.subtype === "api_retry") {
+          stop(event.error_status === 429 ? "QUOTA_RESET_UNKNOWN" : "SDK_RETRY_PENDING");
+          return event.error_status === 429
+            ? {
+                status: "waiting-provider",
+                reason: "QUOTA_RESET_UNKNOWN",
+                nextEligibleAt: null,
+                usageComplete: false,
+                reservedRetained: true,
+              }
+            : held("SDK_RETRY_PENDING");
+        }
         if (event.type === "rate_limit_event") {
           const info = event.rate_limit_info;
           if (
             info?.overageEnabled === true ||
             info?.isUsingOverage === true ||
-            info?.overageInUse === true
+            info?.overageInUse === true ||
+            info?.rateLimitType === "overage"
           ) {
-            controller.abort();
+            stop("PAID_PATH_FORBIDDEN");
             return held("PAID_PATH_FORBIDDEN");
           }
           if (info?.status === "rejected") {
-            controller.abort();
+            const applicable = ["five_hour", "seven_day", "seven_day_sonnet"].includes(
+                info.rateLimitType
+              ),
+              milliseconds = Number.isSafeInteger(info.resetsAt) ? info.resetsAt * 1000 : NaN;
             const reset =
-              Number.isSafeInteger(info.resetsAt) &&
-              info.resetsAt > 0 &&
-              info.resetsAt * 1000 > now()
-                ? new Date(info.resetsAt * 1000).toISOString()
+              applicable &&
+              Number.isSafeInteger(milliseconds) &&
+              milliseconds > now() &&
+              milliseconds <= 8640000000000000
+                ? new Date(milliseconds).toISOString()
                 : null;
+            stop("PROVIDER_QUOTA_EXHAUSTED");
             return {
               status: "waiting-provider",
               reason: reset ? "PROVIDER_QUOTA_EXHAUSTED" : "QUOTA_RESET_UNKNOWN",
@@ -363,68 +477,71 @@ function createRuntime({
           continue;
         }
         if (!["assistant", "result"].includes(event.type)) continue;
-        sessionId ??= event.session_id;
         const receipt = normalizeUsage({
           event,
-          scope: {
-            ...grant,
-            sessionId,
-            usageEpoch: c.hash(epoch),
-            helperCoverage: capability.helperCoverage,
-          },
+          scope: { ...grant, sessionId, usageEpoch: epoch, helperCoverage: cap.helperCoverage },
           seen,
         });
         if (receipt.duplicate) continue;
         for (const [key, value] of Object.entries(receipt.delta))
-          totals[key] = (totals[key] || 0) + value;
-        await onReceipt({
-          ...receipt,
-          values: structuredClone(receipt.delta),
-          accounting: "delta",
-          observedAt: new Date(now()).toISOString(),
-          policyDigest: cost.policyDigest,
-        });
-        complete = receipt.complete;
-        if (Object.entries(totals).some(([key, value]) => value > grant.reserved[key])) {
-          controller.abort();
-          return {
-            status: "held-resources",
-            reason: "RUN_RESOURCES_EXHAUSTED",
-            usageComplete: false,
-            reservedRetained: true,
-          };
-        }
-        if (event.type === "result" && toolPolicy.outputSchema) {
+          totals[key] = (totals[key] ?? 0) + value;
+        const terminal = event.type === "result",
+          success =
+            terminal && event.subtype === "success" && event.is_error === false && receipt.complete;
+        const overrun = Object.entries(totals).some(([key, value]) => value > grant.reserved[key]);
+        const remainingBound =
+          TOKEN_KEYS.some(
+            (key) => grant.reserved[key] - (totals[key] ?? 0) < cap.maxInflight[key]
+          ) || grant.reserved.runnerMs - (elapsedNow() - started) < cap.maxInflight.runnerMs;
+        if (overrun || (!terminal && remainingBound)) stop("RUN_RESOURCES_EXHAUSTED");
+        if (terminal && event.is_error) stop("MODEL_STAGE_FAILED");
+        // Stop the SDK before an async persistence callback can permit more work.
+        // Persist known usage even when no more provider work is eligible.
+        await wait(
+          onReceipt({
+            ...receipt,
+            values: structuredClone(receipt.delta),
+            accounting: "delta",
+            observedAt: new Date(now()).toISOString(),
+            policyDigest: boundaryCost.policyDigest,
+          })
+        );
+        checkTime();
+        if (stopReason) return outcome(stopReason);
+        if (!terminal) continue;
+        if (!success) return held("USAGE_INCOMPLETE");
+        if (toolPolicy.outputSchema) {
           if (
             !c.record(event.structured_output) ||
             Buffer.byteLength(c.json(event.structured_output)) > 250000 ||
             secretLike(c.json(event.structured_output))
           )
             return held("HOLD_OUTPUT_EVIDENCE");
-          if (
-            (
-              await scanOutput([
-                { path: "structured-result.json", content: c.json(event.structured_output) },
-              ])
-            )?.clean !== true
-          )
-            return held("HOLD_OUTPUT_EVIDENCE");
-          await onStructuredOutput(structuredClone(event.structured_output));
+          const scan = await wait(
+            scanOutput([
+              { path: "structured-result.json", content: c.json(event.structured_output) },
+            ])
+          );
+          checkTime();
+          if (stopReason) return outcome(stopReason);
+          if (scan?.clean !== true) return held("HOLD_OUTPUT_EVIDENCE");
+          await wait(onStructuredOutput(structuredClone(event.structured_output)));
+          checkTime();
+          if (stopReason) return outcome(stopReason);
         }
-        if (event.type === "result" && event.is_error)
-          return { ...held("MODEL_STAGE_FAILED"), usageComplete: complete, reservedRetained: true };
+        return { status: "completed", usageComplete: true, reservedRetained: true };
       }
-      return complete
-        ? { status: "completed", usageComplete: true, reservedRetained: true }
-        : { ...held("USAGE_INCOMPLETE") };
     } catch {
-      controller.abort();
-      return held("USAGE_INCOMPLETE");
+      return stopReason ? outcome(stopReason) : held("USAGE_INCOMPLETE");
     } finally {
-      signal?.removeEventListener("abort", abort);
-      controller.abort();
+      cancelDeadline?.();
+      signal?.removeEventListener("abort", externalStop);
+      execution.abort();
+      watchdog.abort();
       try {
         invocation?.close?.();
+        const returning = iterator?.return?.();
+        returning?.catch?.(() => {});
         if (configurationDirectory) {
           const target = path.resolve(configurationDirectory),
             temporaryRoot = path.resolve(os.tmpdir()) + path.sep;
@@ -443,8 +560,6 @@ function createRuntime({
   return { runIncludedStage };
 }
 function capabilityStatus() {
-  // This is a source readiness declaration, never a capacity or model probe.
-  // No live receipt establishing helper coverage and an in-flight bound exists.
   return {
     version: 1,
     runtime: RUNTIME,

@@ -230,7 +230,7 @@ assert.throws(() => legacyV2Reader(schema3Fixture), /schema|version/i);
 
 ### Task 4: P03 - Meter the actual subscription runtime and preserve checkpoints
 
-**Execution status:** Disabled source implemented and locally tested; independent review and actual included-only capability proof remain pending. No new runtime is activated.
+**Execution status:** Disabled source implemented, independently reviewed and corrected locally. Actual included-only capability proof remains pending. No new runtime is activated.
 
 **Depends on:** P01, P02. **Implements:** F03, F05, F06, F09.
 
@@ -252,7 +252,7 @@ assert.equal(reviewInvocation.resumeSessionId, undefined);
 - [x] Run `node --test scripts/tests/factory-model-runtime.test.cjs scripts/tests/factory-usage-receipts.test.cjs scripts/tests/factory-checkpoint.test.cjs`; retain RED.
 - [x] Pin official runtime SDK `0.3.322` in its own trusted lock, using the inspected action lock as the initial integrity reference; verify its actual supported subscription route before use. Stream sanitized usage to the trusted parent, distinguish cumulative/delta scopes, include all models/cache and retain incomplete allocations. Save scanned exact-base patch/test/structured artifacts without prompts. Restore only matching trusted artifacts on a clean runner; otherwise replay the last durable stage on the same balance. Keep model tools/credential isolation at least as restrictive as the existing action.
 - [ ] Pass fixture tests, full factory tests and a separately authorized included-only capability probe. Record event coverage, max in-flight usage bound, stop latency, artifact recovery and reset signals. If attribution or a finite reserved in-flight bound cannot be proven, label enforcement approximate and **do not activate** the replacement. Never claim a strict token cap from a post-run check.
-- [ ] Commit `feat(factory): meter included runtime and trusted resumable checkpoints`. Retain the previous action behind old mode until capability parity passes; never use a general Messages API client as fallback.
+- [x] Commit `feat(factory): meter included runtime and trusted resumable checkpoints`. Retain the previous action behind old mode until capability parity passes; never use a general Messages API client as fallback.
 
 ### Task 5: P04 - Build measured lifecycle envelopes and remove ambiguity
 

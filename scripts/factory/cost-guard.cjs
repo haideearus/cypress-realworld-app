@@ -10,11 +10,15 @@ const EXECUTION = Object.freeze({
   runtime: "anthropics/claude-code-action@4fa93a88de49bbef68b10eb15aabedf28ca0e1ed",
 });
 const RUNTIMES = Object.freeze([EXECUTION.runtime, "factory-supervisor-sdk@0.3.322"]);
-function executionDigestFor(runtime) {
+function executionDigestFor(runtime, controllerVersion) {
   if (!RUNTIMES.includes(runtime)) hold();
-  return createHash("sha256")
-    .update(JSON.stringify({ ...EXECUTION, runtime }))
-    .digest("hex");
+  const configuration = { ...EXECUTION, runtime };
+  if (runtime === "factory-supervisor-sdk@0.3.322") {
+    controllerVersion ??= require("./runtime-authority.cjs").controllerVersion();
+    if (typeof controllerVersion !== "string" || !/^[a-f0-9]{64}$/.test(controllerVersion)) hold();
+    configuration.controllerVersion = controllerVersion;
+  }
+  return createHash("sha256").update(JSON.stringify(configuration)).digest("hex");
 }
 const EXECUTION_POLICY_DIGEST = executionDigestFor(EXECUTION.runtime);
 const FORBIDDEN = Object.freeze([

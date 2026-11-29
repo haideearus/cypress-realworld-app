@@ -9,7 +9,22 @@ const identity = {
   jobId: "200",
   head: "a".repeat(40),
 };
-function grant(role = "code") {
+const sessionId = "11111111-1111-4111-8111-111111111111";
+function toolPolicy(role = "code") {
+  if (["code", "review"].includes(role))
+    return require("../../factory/worker.cjs").runtimeRoleFor({ phase: role, head: identity.head })
+      .toolPolicy;
+  if (role === "discover") return { tools: [], discoveryMcp: true };
+  return require("../../factory/feature-planner.cjs").runtimeRoleFor({
+    product: { paths: [], excerpts: [] },
+    issues: [],
+    previous: [],
+    week: "2026-11-30",
+  }).toolPolicy;
+}
+function grant(role = "code", policy = toolPolicy(role)) {
+  const authority = require("../../factory/runtime-authority.cjs"),
+    c = require("../../factory/lifecycle-contract.cjs");
   return {
     id: "grant-1",
     lifecycleId: lifecycle().id,
@@ -18,12 +33,15 @@ function grant(role = "code") {
     policyId: hash("selected fixture"),
     reserved: resources(1000),
     identity: { ...identity },
+    controllerVersion: authority.controllerVersion(),
+    acceptanceDigest: hash("immutable accepted criteria"),
+    toolPolicyDigest: c.hash(policy),
   };
 }
 function scope(overrides = {}) {
   return {
     ...grant(),
-    sessionId: "private-session-id",
+    sessionId,
     usageEpoch: hash("fresh session"),
     helperCoverage: "complete",
     ...overrides,
@@ -45,7 +63,7 @@ function assistant(id, n, model = "claude-sonnet-5", uuid = "event-" + id + "-" 
   return {
     type: "assistant",
     uuid,
-    session_id: "private-session-id",
+    session_id: sessionId,
     message: {
       id,
       model,
@@ -59,7 +77,7 @@ function result(n, extra = {}) {
     type: "result",
     subtype: "success",
     uuid: "final-" + n,
-    session_id: "private-session-id",
+    session_id: sessionId,
     is_error: false,
     modelUsage: { "claude-sonnet-5": modelUsage(n) },
     usage: usage(n),
@@ -113,6 +131,7 @@ function cost() {
   };
 }
 function capability(overrides = {}) {
+  const authority = require("../../factory/runtime-authority.cjs");
   return {
     version: 1,
     runtime,
@@ -123,6 +142,9 @@ function capability(overrides = {}) {
     checkpointVerified: true,
     resetSignalVerified: true,
     evidenceDigest: hash("synthetic capability proof, not live evidence"),
+    controllerVersion: authority.controllerVersion(),
+    sdkLockDigest: authority.sdkLockDigest(),
+    roles: ["code", "review", "plan", "discover"],
     ...overrides,
   };
 }
@@ -139,4 +161,6 @@ module.exports = {
   result,
   cost,
   capability,
+  sessionId,
+  toolPolicy,
 };

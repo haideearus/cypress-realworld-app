@@ -1,34 +1,64 @@
 const fs = require("node:fs"),
   path = require("node:path");
-const c = require("./lifecycle-contract.cjs");
-const { validateChanges, secretLike } = require("./artifacts.cjs");
-const { scanFiles } = require("./secret-scan.cjs");
-function validateGrant(grant) {
+const c = require("./lifecycle-contract.cjs"),
+  authority = require("./runtime-authority.cjs"),
+  roles = require("./role-policy.cjs"),
+  { identity } = require("./usage-receipts.cjs");
+const { validateChanges, secretLike } = require("./artifacts.cjs"),
+  { scanFiles } = require("./secret-scan.cjs");
+const MAX_BYTES = 1000000,
+  REF_FIELDS = [
+    "digest",
+    "grantId",
+    "lifecycleId",
+    "base",
+    "head",
+    "controllerVersion",
+    "stage",
+    "acceptanceDigest",
+    "toolPolicyDigest",
+  ];
+function validateGrant(grant, policy) {
   if (
-    !c.record(grant) ||
+    !c.exact(grant, [
+      "id",
+      "lifecycleId",
+      "role",
+      "head",
+      "policyId",
+      "reserved",
+      "identity",
+      "controllerVersion",
+      "acceptanceDigest",
+      "toolPolicyDigest",
+    ]) ||
     !c.stringMatch(c.MUTATION, grant.id) ||
     !c.stringMatch(c.ID, grant.lifecycleId) ||
     !c.stringMatch(c.SHA, grant.head) ||
-    !["code", "review", "plan", "discover"].includes(grant.role)
+    grant.role !== "code" ||
+    grant.controllerVersion !== authority.controllerVersion() ||
+    !c.stringMatch(c.DIGEST, grant.acceptanceDigest) ||
+    grant.toolPolicyDigest !== c.hash(policy)
   )
-    c.fail("Invalid checkpoint grant");
+    c.fail("Invalid checkpoint grant authority");
+  identity(grant.identity);
+  c.validateResources(grant.reserved);
+  if (grant.identity.head !== grant.head) c.fail("Invalid checkpoint grant base");
 }
-function payload(input) {
-  if (!c.exact(input, ["grant", "base", "head", "patch", "testEvidence", "results"]))
-    c.fail("Invalid checkpoint fields");
-  validateGrant(input.grant);
+function validatePatch(patch, policy) {
+  validateChanges(patch);
+  for (const file of patch)
+    if (
+      !c.exact(file, file.deleted === true ? ["path", "deleted"] : ["path", "mode", "content"]) ||
+      !roles.allowsRelative(policy, file.path)
+    )
+      c.fail("Invalid checkpoint file schema or originating role scope");
+}
+function evidence(value, results) {
   if (
-    input.grant.role !== "code" ||
-    !c.stringMatch(c.SHA, input.base) ||
-    !c.stringMatch(c.SHA, input.head) ||
-    input.base !== input.grant.head
-  )
-    c.fail("Invalid checkpoint base or role");
-  validateChanges(input.patch);
-  if (
-    !Array.isArray(input.testEvidence) ||
-    input.testEvidence.length > 100 ||
-    input.testEvidence.some(
+    !Array.isArray(value) ||
+    value.length > 100 ||
+    value.some(
       (e) =>
         !c.exact(e, ["kind", "red", "green", "sourceDigest"]) ||
         !["types", "lint", "unit", "production", "browser"].includes(e.kind) ||
@@ -38,88 +68,103 @@ function payload(input) {
     )
   )
     c.fail("Invalid checkpoint test evidence");
-  if (
-    !c.exact(input.results, ["status"]) ||
-    !["candidate", "incomplete"].includes(input.results.status)
-  )
+  if (!c.exact(results, ["status"]) || !["candidate", "incomplete"].includes(results.status))
     c.fail("Invalid checkpoint result");
-  return {
-    version: 1,
-    grantId: input.grant.id,
-    lifecycleId: input.grant.lifecycleId,
-    base: input.base,
-    head: input.head,
-    patch: input.patch,
-    testEvidence: input.testEvidence,
-    results: input.results,
-  };
 }
-function createCheckpointStore({ directory, scan = scanFiles }) {
+function createCheckpointStore({ directory, scan = scanFiles, toolPolicy }) {
   if (typeof directory !== "string" || !path.isAbsolute(directory) || typeof scan !== "function")
     c.fail("Invalid checkpoint storage");
-  const directoryStat = fs.lstatSync(directory);
-  if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink())
-    c.fail("Invalid checkpoint storage");
+  const stat = fs.lstatSync(directory);
+  if (!stat.isDirectory() || stat.isSymbolicLink()) c.fail("Invalid checkpoint storage");
+  const policy = structuredClone(roles.validateToolPolicy("code", toolPolicy));
   const pathFor = (digest) => {
     if (!c.stringMatch(c.DIGEST, digest)) c.fail("Invalid checkpoint digest");
     return path.join(directory, digest + ".json");
   };
   async function scanned(record) {
     const text = c.json(record);
+    if (Buffer.byteLength(text) > MAX_BYTES)
+      c.fail("Checkpoint serialized byte size exceeds limit");
     if (secretLike(text)) c.fail("Checkpoint contains secret-like data");
-    const result = await scan([{ path: "checkpoint.json", content: text }]);
-    if (result?.clean !== true) c.fail("Checkpoint scan failed");
+    if ((await scan([{ path: "checkpoint.json", content: text }]))?.clean !== true)
+      c.fail("Checkpoint scan failed");
     return text;
   }
   async function saveCheckpoint(input) {
-    const record = payload(input),
-      text = await scanned(record),
-      digest = c.hash(text),
+    if (!c.exact(input, ["grant", "base", "head", "patch", "testEvidence", "results"]))
+      c.fail("Invalid checkpoint fields");
+    validateGrant(input.grant, policy);
+    if (
+      !c.stringMatch(c.SHA, input.base) ||
+      !c.stringMatch(c.SHA, input.head) ||
+      input.base !== input.grant.head
+    )
+      c.fail("Invalid checkpoint base");
+    validatePatch(input.patch, policy);
+    evidence(input.testEvidence, input.results);
+    const record = {
+      version: 1,
+      grantId: input.grant.id,
+      lifecycleId: input.grant.lifecycleId,
+      base: input.base,
+      head: input.head,
+      controllerVersion: input.grant.controllerVersion,
+      stage: input.grant.role,
+      acceptanceDigest: input.grant.acceptanceDigest,
+      toolPolicyDigest: input.grant.toolPolicyDigest,
+      patch: structuredClone(input.patch),
+      testEvidence: structuredClone(input.testEvidence),
+      results: structuredClone(input.results),
+    };
+    const text = await scanned(record);
+    if (record.controllerVersion !== authority.controllerVersion())
+      c.fail("Checkpoint controller changed during scan");
+    const digest = c.hash(text),
       destination = pathFor(digest);
     try {
       fs.writeFileSync(destination, text, { encoding: "utf8", flag: "wx", mode: 0o600 });
     } catch (error) {
       if (error.code !== "EEXIST") throw error;
-      const stat = fs.lstatSync(destination);
+      const existing = fs.lstatSync(destination);
       if (
-        !stat.isFile() ||
-        stat.isSymbolicLink() ||
-        stat.size > 1000000 ||
+        !existing.isFile() ||
+        existing.isSymbolicLink() ||
+        existing.size > MAX_BYTES ||
         c.hash(fs.readFileSync(destination, "utf8")) !== digest
       )
         c.fail("Checkpoint existing payload mismatch");
     }
-    return {
-      digest,
-      grantId: record.grantId,
-      lifecycleId: record.lifecycleId,
-      base: record.base,
-      head: record.head,
-    };
+    return Object.fromEntries(
+      REF_FIELDS.map((key) => [key, key === "digest" ? digest : record[key]])
+    );
   }
   async function restoreCheckpoint({ ref, expected, cleanCheckout }) {
     try {
       if (
-        !c.exact(ref, ["digest", "grantId", "lifecycleId", "base", "head"]) ||
-        !c.exact(expected, Object.keys(ref)) ||
+        !c.exact(ref, REF_FIELDS) ||
+        !c.exact(expected, REF_FIELDS) ||
         c.json(ref) !== c.json(expected) ||
         !c.stringMatch(c.DIGEST, ref.digest) ||
         !c.stringMatch(c.MUTATION, ref.grantId) ||
         !c.stringMatch(c.ID, ref.lifecycleId) ||
         !c.stringMatch(c.SHA, ref.base) ||
-        !c.stringMatch(c.SHA, ref.head)
+        !c.stringMatch(c.SHA, ref.head) ||
+        ref.controllerVersion !== authority.controllerVersion() ||
+        ref.stage !== "code" ||
+        !c.stringMatch(c.DIGEST, ref.acceptanceDigest) ||
+        ref.toolPolicyDigest !== c.hash(policy)
       )
-        c.fail("Checkpoint reference mismatch");
-      if (
-        !cleanCheckout ||
-        cleanCheckout.clean !== true ||
-        cleanCheckout.base !== ref.base ||
-        typeof cleanCheckout.apply !== "function"
-      )
-        c.fail("Checkpoint needs clean exact-base checkout");
+        c.fail("Checkpoint restore authority mismatch");
+      const apply = cleanCheckout?.apply;
+      const clean = () =>
+        cleanCheckout?.clean === true &&
+        cleanCheckout.base === ref.base &&
+        cleanCheckout.apply === apply &&
+        typeof apply === "function";
+      if (!clean()) c.fail("Checkpoint needs clean exact-base checkout");
       const file = pathFor(ref.digest),
         stat = fs.lstatSync(file);
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1000000)
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_BYTES)
         c.fail("Invalid checkpoint payload file");
       const text = fs.readFileSync(file, "utf8");
       if (c.hash(text) !== ref.digest) c.fail("Checkpoint payload digest mismatch");
@@ -127,33 +172,21 @@ function createCheckpointStore({ directory, scan = scanFiles }) {
       if (
         !c.exact(record, [
           "version",
-          "grantId",
-          "lifecycleId",
-          "base",
-          "head",
+          ...REF_FIELDS.filter((k) => k !== "digest"),
           "patch",
           "testEvidence",
           "results",
         ]) ||
         record.version !== 1 ||
-        ["grantId", "lifecycleId", "base", "head"].some((k) => record[k] !== ref[k])
+        REF_FIELDS.filter((k) => k !== "digest").some((k) => record[k] !== ref[k])
       )
         c.fail("Checkpoint payload identity mismatch");
-      payload({
-        grant: {
-          id: record.grantId,
-          lifecycleId: record.lifecycleId,
-          head: record.base,
-          role: "code",
-        },
-        base: record.base,
-        head: record.head,
-        patch: record.patch,
-        testEvidence: record.testEvidence,
-        results: record.results,
-      });
+      validatePatch(record.patch, policy);
+      evidence(record.testEvidence, record.results);
       await scanned(record);
-      await cleanCheckout.apply(structuredClone(record.patch));
+      if (!clean() || record.controllerVersion !== authority.controllerVersion())
+        c.fail("Checkpoint restore authority changed");
+      await apply(structuredClone(record.patch));
       return { ok: true, digest: ref.digest };
     } catch {
       return { ok: false, reason: "CHECKPOINT_UNTRUSTED" };
