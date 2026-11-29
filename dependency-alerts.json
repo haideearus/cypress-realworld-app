@@ -405,7 +405,7 @@
       "name": "vite",
       "day": "2026-11-29",
       "trackingReason": "graph-held",
-      "phase": "ready",
+      "phase": "refresh",
       "issue": 293,
       "pr": 330,
       "candidate": "7.3.7",
@@ -422,8 +422,25 @@
           "fingerprint": "2345b3b7202d1b162eb31cd8733233ec1da859d97d75b3af9fcfeb490c359e1d",
           "result": "verified",
           "at": "2026-11-29T13:04:09.691Z"
+        },
+        {
+          "fingerprint": "6e6b8c339875c2b0e556d28975f3a65d8113d692260cbfb5b3b9b83401e63a9e",
+          "result": "verified",
+          "at": "2026-11-29T14:07:31.510Z"
         }
-      ]
+      ],
+      "refresh": {
+        "base": "b5141d5d90ba5a546f2da8de311cbb92104b4e69",
+        "head": "6c71533dc08decd7956c2c4ddb415675467eb568",
+        "resume": "ready",
+        "wider": {
+          "manifestChanged": false,
+          "manifestHash": "724fd0644fc9f014410998bcb11b92e3095b7716105a2f2e830c9e9a077f141e",
+          "lockHash": "50b4b0330d895ae0b17cc017fc0e8bc05108efc2fc8193a81dfdfa7b57eadac1",
+          "removed": false
+        },
+        "candidate": "7.3.7"
+      }
     },
     "7687d0803a53020fdf3da65cba6e747472b02c50e3c96880000122fe87335083": {
       "candidate": "8.21.0",
