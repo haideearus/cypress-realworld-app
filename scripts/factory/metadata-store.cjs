@@ -1,4 +1,4 @@
-const { ROOT } = require("./github.cjs");
+const { ROOT, parentTree } = require("./github.cjs");
 const SHA = /^[a-f0-9]{40}$/;
 // Dedicated metadata namespaces. Never aliases the usage, monitor or grant ledger.
 class MetadataStore {
@@ -53,12 +53,7 @@ class MetadataStore {
     const content = JSON.stringify(state, null, 2) + "\n";
     if (Buffer.byteLength(content) > 1000000)
       throw Error("Metadata registry full; owner maintenance required");
-    const baseTree =
-      retainedFiles && parent
-        ? (await this.api.request("GET", `${ROOT}/git/commits/${parent}`)).tree?.sha
-        : undefined;
-    if (retainedFiles && parent && !SHA.test(baseTree || ""))
-      throw Error("Invalid retained metadata tree");
+    const baseTree = parent ? await parentTree(this.api, parent) : undefined;
 
     const blob = await this.api.request("POST", `${ROOT}/git/blobs`, {
       content: Buffer.from(content).toString("base64"),

@@ -166,6 +166,54 @@ class GitHub {
 const LEDGER_LIMIT_BYTES = 1_000_000;
 const LEDGER_WARNING_BYTES = 800_000;
 
+async function parentTree(api, parent) {
+  if (!/^[a-f0-9]{40}$/.test(parent || "")) throw Error("Invalid parent commit");
+  const tree = (await api.request("GET", `${ROOT}/git/commits/${parent}`)).tree?.sha;
+  if (!/^[a-f0-9]{40}$/.test(tree || "")) throw Error("Invalid parent tree");
+  return tree;
+}
+async function writeGitFiles(api, { parent, files, message }) {
+  if (parent !== null && parent !== undefined && !/^[a-f0-9]{40}$/.test(parent))
+    throw Error("Invalid parent commit");
+  if (
+    !files ||
+    typeof files !== "object" ||
+    Array.isArray(files) ||
+    Object.keys(files).length === 0
+  )
+    throw Error("Missing Git files");
+  for (const [path, content] of Object.entries(files))
+    if (
+      !/^[a-zA-Z0-9/_-]+\.json$/.test(path) ||
+      path.includes("..") ||
+      typeof content !== "string" ||
+      Buffer.byteLength(content) > 1000000
+    )
+      throw Error("Invalid Git file or size");
+  const base_tree = parent ? await parentTree(api, parent) : undefined;
+  const entries = [];
+  for (const [path, content] of Object.entries(files)) {
+    const blob = await api.request("POST", `${ROOT}/git/blobs`, {
+      content: Buffer.from(content).toString("base64"),
+      encoding: "base64",
+    });
+    if (!/^[a-f0-9]{40}$/.test(blob.sha || "")) throw Error("Invalid Git blob response");
+    entries.push({ path, mode: "100644", type: "blob", sha: blob.sha });
+  }
+  const tree = await api.request("POST", `${ROOT}/git/trees`, {
+    ...(base_tree ? { base_tree } : {}),
+    tree: entries,
+  });
+  if (!/^[a-f0-9]{40}$/.test(tree.sha || "")) throw Error("Invalid Git tree response");
+  const commit = await api.request("POST", `${ROOT}/git/commits`, {
+    message,
+    tree: tree.sha,
+    parents: parent ? [parent] : [],
+  });
+  if (!/^[a-f0-9]{40}$/.test(commit.sha || "")) throw Error("Invalid Git commit response");
+  return commit.sha;
+}
+
 class Ledger {
   constructor(api) {
     this.api = api;
@@ -198,19 +246,11 @@ class Ledger {
       throw new Error("Ledger exceeds safe size; owner maintenance required");
     if (size >= LEDGER_WARNING_BYTES)
       console.warn(`Factory ledger nearing capacity (${size} of ${LEDGER_LIMIT_BYTES} bytes).`);
-    const blob = await this.api.request("POST", `${ROOT}/git/blobs`, {
-      content: Buffer.from(content).toString("base64"),
-      encoding: "base64",
-    });
-    const tree = await this.api.request("POST", `${ROOT}/git/trees`, {
-      tree: [{ path: "state.json", mode: "100644", type: "blob", sha: blob.sha }],
-    });
-    const commit = await this.api.request("POST", `${ROOT}/git/commits`, {
+    return writeGitFiles(this.api, {
+      parent,
+      files: { "state.json": content },
       message: "Record factory reservation and audit state",
-      tree: tree.sha,
-      parents: parent ? [parent] : [],
     });
-    return commit.sha;
   }
   async initialize() {
     try {
@@ -248,4 +288,4 @@ class Ledger {
     throw new Error("Ledger contention");
   }
 }
-module.exports = { GitHub, Ledger, ROOT };
+module.exports = { GitHub, Ledger, ROOT, parentTree, writeGitFiles };

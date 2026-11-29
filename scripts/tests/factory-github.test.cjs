@@ -119,3 +119,40 @@ test("corrupted JSON and unexpected file types fail closed", async () => {
     path.includes("/contents/") ? { type: "symlink" } : original(method, path, body);
   await assert.rejects(ledger.read(), /ledger/i);
 });
+
+test("legacy ledger updates retain unrelated parent-tree files", async () => {
+  const { MetadataFixture } = require("./helpers/metadata-fixture.cjs");
+  const api = new MetadataFixture();
+  const ledger = new adapter.Ledger(api);
+  await ledger.initialize();
+  const prior = api.refs.get("factory/state");
+  const tree = api.objects.get(api.objects.get(prior).tree);
+  const sha = api.object({ content: Buffer.from("proof").toString("base64") });
+  tree.tree.push({ path: "proofs/retained.json", mode: "100644", type: "blob", sha });
+  const updated = await ledger.update((state) => ({ state }));
+  const next = api.objects.get(api.objects.get(updated.commit).tree);
+  assert.equal(next.tree.find((x) => x.path === "proofs/retained.json")?.sha, sha);
+});
+test("metadata saves retain ancillary files even without an explicit retained-files argument", async () => {
+  const { MetadataFixture } = require("./helpers/metadata-fixture.cjs");
+  const { MetadataStore } = require("../factory/metadata-store.cjs");
+  const api = new MetadataFixture();
+  const store = new MetadataStore(
+    api,
+    "activity",
+    () => ({ n: 0 }),
+    (x) => x
+  );
+  await store.initialize();
+  const ref = api.refs.get("factory/activity"),
+    tree = api.objects.get(api.objects.get(ref).tree);
+  const sha = api.object({ content: Buffer.from("proof").toString("base64") });
+  tree.tree.push({ path: "proofs/retained.json", mode: "100644", type: "blob", sha });
+  const updated = await store.update((state) => ({ state: { n: state.n + 1 } }));
+  assert.equal(
+    api.objects
+      .get(api.objects.get(updated.commit).tree)
+      .tree.find((x) => x.path === "proofs/retained.json")?.sha,
+    sha
+  );
+});

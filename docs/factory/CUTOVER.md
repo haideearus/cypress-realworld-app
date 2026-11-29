@@ -11,7 +11,7 @@ Use the dated [baseline](BASELINE-2026-11-29.md), then refresh all refs and atte
    unknown with dated private evidence and sanitized status. Current result:
    `HOLD_COST_CONFIGURATION`.
 2. Complete independent review, native exact-head CI and protected PR integration
-   for the compatible reader/writer code. Current result: v3 not implemented.
+   for the compatible reader/writer code. Current result: disabled v3 modules implemented locally; native CI/integration pending.
 3. Prove runtime usage attribution, maximum reserved in-flight bound, interruption,
    portable checkpoint and trustworthy provider reset/capacity signal. Current result:
    unproven; no speculative model probe or allowance reset.
@@ -25,14 +25,14 @@ Use the dated [baseline](BASELINE-2026-11-29.md), then refresh all refs and atte
 
 ## Legacy operations that need individual reconciliation
 
-| Observed operation | Evidence and next required proof |
-| --- | --- |
-| [46265466437](https://github.com/haideearus/cypress-realworld-app/actions/runs/46265466437), waiting obsolete deploy for `e0660a3...` | Named human gate visible. If still unstarted and obsolete, use supported cancellation only after current-main/side-effect checks; require API terminal confirmation. Never approve it to clear the queue. |
-| [46281738774](https://github.com/haideearus/cypress-realworld-app/actions/runs/46281738774), pending deploy for `a53f68c36750e77add579e62426e7bf87d55a4d7` | Recheck candidate at execution; queue status/empty approval list is not terminal evidence. Do not cancel a started or ambiguous hook; reconcile exact Render/live receipt. |
-| [43467058965](https://github.com/haideearus/cypress-realworld-app/actions/runs/43467058965), retained queued automatic run | Apply the full existing quarantine identity, containment and empty job/check/artifact/deployment proofs fresh; do not treat zero jobs alone as a permanent exemption. Preserve its history and reader refusal. |
-| [43527828320](https://github.com/haideearus/cypress-realworld-app/actions/runs/43527828320), queued historical status workflow | Reconcile separately; no active repair reservation was observed. |
-| #333 / PR #336 | Preserve accepted root, prior review/CI and consumed grants. Current PR head differed from reviewed head; do not count stale proof as complete. |
-| November weekly planner | Preserve failed grant and week identity. Import trustworthy partial resource usage, retain unknown allocations; reconcile or hold rather than issue a fresh envelope. |
+| Observed operation                                                                                                                                         | Evidence and next required proof                                                                                                                                                                               |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [46265466437](https://github.com/haideearus/cypress-realworld-app/actions/runs/46265466437), waiting obsolete deploy for `e0660a3...`                      | Named human gate visible. If still unstarted and obsolete, use supported cancellation only after current-main/side-effect checks; require API terminal confirmation. Never approve it to clear the queue.      |
+| [46281738774](https://github.com/haideearus/cypress-realworld-app/actions/runs/46281738774), pending deploy for `a53f68c36750e77add579e62426e7bf87d55a4d7` | Recheck candidate at execution; queue status/empty approval list is not terminal evidence. Do not cancel a started or ambiguous hook; reconcile exact Render/live receipt.                                     |
+| [43467058965](https://github.com/haideearus/cypress-realworld-app/actions/runs/43467058965), retained queued automatic run                                 | Apply the full existing quarantine identity, containment and empty job/check/artifact/deployment proofs fresh; do not treat zero jobs alone as a permanent exemption. Preserve its history and reader refusal. |
+| [43527828320](https://github.com/haideearus/cypress-realworld-app/actions/runs/43527828320), queued historical status workflow                             | Reconcile separately; no active repair reservation was observed.                                                                                                                                               |
+| #333 / PR #336                                                                                                                                             | Preserve accepted root, prior review/CI and consumed grants. Current PR head differed from reviewed head; do not count stale proof as complete.                                                                |
+| November weekly planner                                                                                                                                    | Preserve failed grant and week identity. Import trustworthy partial resource usage, retain unknown allocations; reconcile or hold rather than issue a fresh envelope.                                          |
 
 The current deployer does not read the usage ledger and stores hook evidence as
 runner/artifact receipts, not a central v3 intent. An old waiting approval can
@@ -78,3 +78,54 @@ audit; M2 adds cost cap and the one-minute active-agent stop. M1 is due
 A4 PDF; confirm the campus timezone. The full v3 rollout is not promised before M1.
 Keep the existing evidence index and human-action history; setup/approval actions
 are recorded honestly and fixtures are never represented as live production fixes.
+
+## P02 disabled implementation and fixture rehearsal
+
+The new `LifecycleStore` dual-reads validated v1/v2 and v3. Its writers default to
+`LIFECYCLE_WRITES_DISABLED`; no workflow imports it yet. Legacy `Ledger`, policy
+and active-ticket readers intentionally reject v3. Never activate a legacy writer
+against migrated state. Compatible workflow routing is a later cutover gate.
+
+Each admitted root uses a deterministic source hash. The original accepted
+criteria hash stays immutable; title/body changes append an amendment receipt.
+An explicitly linked report with the same accepted criteria binds to the existing
+root. Conflicting scope requires reconciliation, not a replacement allowance.
+Consumption never decreases and ordinary mutation cannot increase the policy
+or approved envelope. Resource policy selection/adjustments belong to P04.
+
+`mutateLifecycle({expectedRef,id,mutationId}, fn)` receives cloned `{state,lifecycle}`.
+The callback must be a pure local transformation; it returns `{lifecycle}` plus
+optional `activeTickets` or `stopped`. It cannot edit indices or another worker's
+ownership. CAS conflict reloads and reports `REF_CONFLICT`; the controller must
+re-evaluate at the new ref. No external side effect belongs inside a callback.
+Replaying an already committed mutation returns its hash-verified original
+receipt without invoking the callback, even if the acknowledgement was lost.
+That old receipt is evidence, not the current spendable balance; controllers must
+read the current root before allocating another stage. Admission replays bind to
+identical source/criteria/envelope/link intent. Stage-specific mutation IDs must
+encode the exact accepted operation; P04/P06 will bind grant and stage identity.
+
+`migrateV3({store,expectedRef,inventory,legacyUsage,dryRun})` defaults to preview.
+Its inventory and usage must come from a pinned trusted control-plane collector,
+never from issue/model/candidate content. The complete inventory attests the exact
+source ref, main SHA, stopped admissions, every worker and deployment, terminal
+attempts and reconciled/no-start hook outcomes with evidence digests. The new
+function validates these receipts and cross-checks every active/reserved legacy
+parent, but does not itself collect or authenticate external provider evidence.
+Live collection, freshness, historical hook reconciliation and deployment races
+remain P14/P17 activation gates. An unresolved merge intent also blocks migration.
+
+The migration writes root index, lifecycle records and report in one commit on
+the parent tree, then advances `factory/state` without force. The old commit stays
+reachable and pins the original ledger/digest; raw legacy payloads are not copied
+into new public receipts. All imported tickets and weekly planning actions retain
+historical known usage and unknown allocations. Missing token data is explicitly
+`LEGACY_USAGE_UNKNOWN`, including when recorded numeric fields are zero; it is
+never a zero-cost/unused allowance. No imported root receives fresh headroom.
+The durable stop stays set and no processing slot is imported. A successful
+migration replay must match its original inventory and usage hashes.
+
+Local fixture evidence covers retained files, atomic roots/receipts, competing
+workers, replay after lost acknowledgement, edits/linked reports, old-reader
+refusal, terminal-deployment gates, preserved usage, preview without writes and
+interruption before the ref update. It does not certify a live migration.
