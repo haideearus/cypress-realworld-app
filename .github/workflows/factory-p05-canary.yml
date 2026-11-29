@@ -1,0 +1,102 @@
+---
+name: P05 gate and timeout canary
+on:
+  push:
+    branches: [factory-canary/p05-gate]
+
+permissions: {}
+
+jobs:
+  admission:
+    if: ${{ github.repository == 'haideearus/cypress-realworld-app' && github.ref == 'refs/heads/factory-canary/p05-gate' && github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      run_id: ${{ steps.authorize.outputs.run_id }}
+      attempt: ${{ steps.authorize.outputs.attempt }}
+      head: ${{ steps.authorize.outputs.head }}
+      allow: ${{ steps.authorize.outputs.allow }}
+      deny: ${{ steps.authorize.outputs.deny }}
+      stale_attempt: ${{ steps.authorize.outputs.stale_attempt }}
+    steps:
+      - name: Return synthetic allow, deny and stale decisions
+        id: authorize
+        shell: bash
+        run: |
+          [[ "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          printf 'run_id=%s\nattempt=%s\nhead=%s\nallow=true\ndeny=false\nstale_attempt=%s\n' \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$((GITHUB_RUN_ATTEMPT - 1))" >> "$GITHUB_OUTPUT"
+
+  allowed:
+    needs: admission
+    if: >-
+      ${{ !cancelled() && needs.admission.result == 'success' &&
+          needs.admission.outputs.run_id == github.run_id &&
+          needs.admission.outputs.attempt == github.run_attempt &&
+          needs.admission.outputs.head == github.sha && needs.admission.outputs.allow == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      started: ${{ steps.stub.outputs.started }}
+    steps:
+      - name: Stand in for admitted heavy work
+        id: stub
+        run: printf 'started=true\n' >> "$GITHUB_OUTPUT"
+
+  denied:
+    needs: admission
+    if: >-
+      ${{ !cancelled() && needs.admission.result == 'success' &&
+          needs.admission.outputs.run_id == github.run_id &&
+          needs.admission.outputs.attempt == github.run_attempt &&
+          needs.admission.outputs.head == github.sha && needs.admission.outputs.deny == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Fail if denied work starts
+        run: exit 1
+
+  stale:
+    needs: admission
+    if: >-
+      ${{ !cancelled() && needs.admission.result == 'success' &&
+          needs.admission.outputs.run_id == github.run_id &&
+          needs.admission.outputs.stale_attempt == github.run_attempt &&
+          needs.admission.outputs.head == github.sha && needs.admission.outputs.allow == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Fail if stale approval starts work
+        run: exit 1
+
+  gate_result:
+    needs: [admission, allowed, denied, stale]
+    if: ${{ !cancelled() && github.repository == 'haideearus/cypress-realworld-app' && github.ref == 'refs/heads/factory-canary/p05-gate' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Verify which stub jobs started
+        shell: bash
+        env:
+          GATE_RESULT: ${{ needs.admission.result }}
+          ALLOW_RESULT: ${{ needs.allowed.result }}
+          ALLOW_STARTED: ${{ needs.allowed.outputs.started }}
+          DENY_RESULT: ${{ needs.denied.result }}
+          STALE_RESULT: ${{ needs.stale.result }}
+        run: |
+          printf 'Admission %s, allowed %s, denied %s, stale %s\n' "$GATE_RESULT" "$ALLOW_RESULT" "$DENY_RESULT" "$STALE_RESULT"
+          [[ "$GATE_RESULT" == success && "$ALLOW_RESULT" == success && "$ALLOW_STARTED" == true ]]
+          [[ "$DENY_RESULT" == skipped && "$STALE_RESULT" == skipped ]]
+
+  runner_timeout:
+    if: ${{ github.repository == 'haideearus/cypress-realworld-app' && github.ref == 'refs/heads/factory-canary/p05-gate' && github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - name: Wait longer than the job deadline
+        shell: bash
+        run: |
+          printf 'P05 timeout sample started at %s\n' "$(date -u +%FT%TZ)"
+          sleep 180
+          printf 'P05 timeout sample missed its cutoff\n' >&2
+          exit 1
