@@ -475,5 +475,13 @@
       "pr": null
     }
   },
-  "heldAfter": "vite"
+  "heldAfter": "vite",
+  "deferred": {
+    "base": "a53f68c36750e77add579e62426e7bf87d55a4d7",
+    "fingerprint": "59913e2690c3b4411c6ab10539ce40834dc4e2d2db5d4f1f61bdc6ea02682249",
+    "runs": [
+      "46280886769"
+    ],
+    "at": "2026-11-29T16:03:08.931Z"
+  }
 }
