@@ -184,9 +184,9 @@ test("CI dispatch correlation is exposed without holding the cancellation queue 
 });
 test("required CI waits for both isolated test jobs and fails closed", () => {
   const { jobs } = load("factory-ci.yml");
-  assert.deepEqual(jobs.verify.needs, ["app", "discovery_image"]);
-  assert.equal(jobs.app.needs, undefined);
-  assert.equal(jobs.discovery_image.needs, undefined);
+  assert.deepEqual(jobs.verify.needs, ["admission", "app", "discovery_image"]);
+  assert.equal(jobs.app.needs, "admission");
+  assert.equal(jobs.discovery_image.needs, "admission");
   assert.equal(jobs.verify.if, "${{ always() }}");
   assert.deepEqual(jobs.verify.permissions, {});
   assert.equal(jobs.verify["continue-on-error"], undefined);
@@ -194,14 +194,16 @@ test("required CI waits for both isolated test jobs and fails closed", () => {
   const [gate] = jobs.verify.steps;
   assert.equal(gate.if, undefined);
   assert.equal(gate["continue-on-error"], undefined);
-  assert.deepEqual(gate.env, {
-    APP_RESULT: "${{ needs.app.result }}",
-    DISCOVERY_IMAGE_RESULT: "${{ needs.discovery_image.result }}",
-  });
+  assert.equal(gate.env.APP_RESULT, "${{ needs.app.result }}");
+  assert.equal(gate.env.DISCOVERY_IMAGE_RESULT, "${{ needs.discovery_image.result }}");
+  assert.equal(gate.env.ADMISSION_ATTEMPT, "${{ needs.admission.outputs.attempt }}");
   assert.match(
     gate.run,
-    /\[\[ "\$APP_RESULT" == success && "\$DISCOVERY_IMAGE_RESULT" == success \]\]\s*$/
+    /\[\[ "\$APP_RESULT" == success && "\$DISCOVERY_IMAGE_RESULT" == success \]\]/
   );
+  assert.match(gate.run, /"\$ADMISSION_ATTEMPT" == "\$GITHUB_RUN_ATTEMPT"/);
+  assert.match(gate.run, /"\$APP_ATTEMPT" == "\$GITHUB_RUN_ATTEMPT"/);
+  assert.match(gate.run, /"\$IMAGE_ATTEMPT" == "\$GITHUB_RUN_ATTEMPT"/);
 
   const smoke = jobs.discovery_image.steps;
   const scanner = smoke.findIndex(

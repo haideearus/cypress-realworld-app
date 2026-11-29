@@ -210,3 +210,24 @@ test("a later PR head cannot invalidate or substitute for an attempt's immutable
   assert.deepEqual(await setup(moved).read(), original);
   assert.equal((await setup({ ...moved, head_sha: "f".repeat(40) }).read()).ok, false);
 });
+
+test("observed GitHub skipped receipts may carry the same timestamp without a runner", async () => {
+  const { jobs } = setup();
+  const skipped = {
+    ...jobs[2],
+    conclusion: "skipped",
+    completed_at: jobs[2].started_at,
+    runner_id: null,
+    steps: [],
+  };
+  const safe = await setup(nativeRun, { jobs: [...jobs.slice(0, 2), skipped] }).read();
+  assert.equal(safe.ok, true);
+  assert.equal(safe.evidence.jobs.find(({ key }) => key === "verify").startedAt, null);
+  for (const bad of [
+    { ...skipped, completed_at: "2026-11-29T20:00:00.000Z" },
+    { ...skipped, started_at: "bad", completed_at: "bad" },
+    { ...skipped, runner_id: 123 },
+    { ...skipped, steps: [{ started_at: jobs[2].started_at }] },
+  ])
+    assert.equal((await setup(nativeRun, { jobs: [...jobs.slice(0, 2), bad] }).read()).ok, false);
+});

@@ -1,0 +1,45 @@
+name: Factory native CI admissions
+on:
+  workflow_run:
+    workflows: [Factory CI]
+    types: [requested, in_progress, completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Factory CI run ID
+        required: true
+        type: string
+      run_attempt:
+        description: Exact Factory CI attempt
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  reconcile:
+    if: >-
+      ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+          github.event.repository.private == false && github.ref == 'refs/heads/main' &&
+          vars.FACTORY_LIFECYCLE_MODE == 'runner-time' &&
+          (github.event_name == 'workflow_run' || github.actor == 'haideearus') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Check out only the protected controller revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/factory
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.20.0
+      - name: Bind exact native reservations or reconcile terminal usage
+        run: node scripts/factory/ci-admission-cli.cjs controller
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

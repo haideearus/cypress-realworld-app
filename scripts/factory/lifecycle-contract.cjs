@@ -247,6 +247,7 @@ function validateLedgerV3(state) {
       "sources",
       "mutations",
       "migration",
+      ...(record(state) && Object.hasOwn(state, "nativeCI") ? ["nativeCI"] : []),
     ]) ||
     state.version !== 3 ||
     state.repository !== REPOSITORY ||
@@ -308,6 +309,8 @@ function validateLedgerV3(state) {
       state.migration.reportPath !== `migrations/${state.migration.sourceRef}.json`)
   )
     fail("Invalid lifecycle migration receipt");
+  if (Object.hasOwn(state, "nativeCI"))
+    require("./native-ci-index.cjs").validateIndex(state.nativeCI, state.lifecycleIndex);
   return state;
 }
 module.exports = {

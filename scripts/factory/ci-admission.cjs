@@ -1,9 +1,11 @@
 const c = require("./lifecycle-contract.cjs");
 const { ROOT } = require("./github.cjs");
 const { REPOSITORY } = require("./policy.cjs");
-const { measureTerminalJob } = require("./resource-policy.cjs");
+const resource = require("./resource-policy.cjs");
+const { measureTerminalJob } = resource;
+const index = require("./native-ci-index.cjs");
 
-const WORKFLOW = ".github/workflows/factory-ci.yml";
+const WORKFLOW = index.CI_WORKFLOW;
 const idPattern = /^[1-9]\d*$/;
 const hold = (reason) => ({ ok: false, reason });
 
@@ -46,7 +48,7 @@ function approvedProvenance(provenance, run) {
   );
 }
 
-function matchesNativeRun(raw, run, proof) {
+function matchesNativeRun(raw, run, proof, statuses = ["completed"]) {
   if (
     !matchesId(raw?.id, run.runId) ||
     raw.run_attempt !== run.runAttempt ||
@@ -58,7 +60,7 @@ function matchesNativeRun(raw, run, proof) {
     !sameRepository(raw.head_repository, proof.repositoryId) ||
     !matchesId(raw.actor?.id, proof.actorId) ||
     !matchesId(raw.triggering_actor?.id, proof.triggeringActorId) ||
-    raw.status !== "completed" ||
+    !statuses.includes(raw.status) ||
     !Array.isArray(raw.pull_requests)
   )
     return false;
@@ -96,6 +98,15 @@ function readJob(raw, run, keys) {
     startedAt: raw.started_at,
     completedAt: raw.completed_at,
   };
+  if (
+    job.conclusion === "skipped" &&
+    job.startedAt === job.completedAt &&
+    measureTerminalJob({ ...job, conclusion: "neutral" }) !== null
+  ) {
+    // GitHub timestamps the gate decision even when no runner or step starts.
+    job.startedAt = null;
+    job.completedAt = null;
+  }
   return measureTerminalJob(job) === null ? null : job;
 }
 
@@ -139,4 +150,342 @@ async function readTerminalCI({ api, lifecycle, grantId, provenance }) {
   };
 }
 
-module.exports = { readTerminalCI };
+const read = (api, suffix) => api.request("GET", ROOT + suffix);
+const isPending = ["requested", "queued", "pending", "waiting", "in_progress"];
+const launchStates = new Set(["queued", "running", "waiting-ci"]);
+const runnerIdentity = (target, grantId) => ({
+  workflowPath: WORKFLOW,
+  workflowSha: target.workflowSha,
+  head: target.head,
+  requestKey: grantId,
+});
+
+async function workflowAt(api, ref) {
+  const file = await read(api, "/contents/" + WORKFLOW + "?ref=" + ref);
+  return file?.type === "file" && file.path === WORKFLOW && c.stringMatch(c.SHA, file.sha)
+    ? file.sha
+    : null;
+}
+
+function hasCIJobBounds(root) {
+  const jobs = root.runnerBudget?.profile.jobs.ci;
+  return (
+    jobs?.length === Object.keys(index.CI_TIMEOUTS).length &&
+    jobs.every(
+      ({ key, timeoutMinutes, cleanupMs, recordsTokens }) =>
+        Object.hasOwn(index.CI_TIMEOUTS, key) &&
+        timeoutMinutes >= index.CI_TIMEOUTS[key] &&
+        cleanupMs >= index.CI_CLEANUP_MS &&
+        !recordsTokens
+    )
+  );
+}
+
+async function reserveExpectedCI({ store, api, lifecycleId, target }) {
+  if (!index.validTarget(target) || target.workflowBlob !== index.CI_WORKFLOW_BLOB)
+    return hold("HOLD_CI_PROVENANCE");
+  const key = index.routeKey(target);
+  const grantId = index.runnerGrantId(key, 1);
+  try {
+    const main = await read(api, "/git/ref/heads/main");
+    if (
+      main?.object?.sha !== target.workflowSha ||
+      (await workflowAt(api, target.workflowSha)) !== target.workflowBlob
+    )
+      return hold("HOLD_CI_PROVENANCE");
+    const snapshot = await store.read();
+    if (snapshot.legacy || snapshot.state.stopped) return hold("HOLD_CI_LEDGER");
+    const existing = snapshot.state.nativeCI?.[key];
+    if (
+      existing &&
+      (existing.lifecycleId !== lifecycleId || c.json(existing.target) !== c.json(target))
+    )
+      return hold("HOLD_CI_ROUTE_CONFLICT");
+    const { lifecycle } = await store.load(lifecycleId, snapshot);
+    if (
+      Object.values(lifecycle.runnerBudget?.grants || {}).some(({ status }) => status === "overrun")
+    )
+      return hold("HOLD_RUNNER_OVERRUN");
+    if (!hasCIJobBounds(lifecycle)) return hold("HOLD_CI_JOB_BOUNDS");
+    if (
+      !launchStates.has(lifecycle.status) ||
+      lifecycle.head !== target.head ||
+      (target.event === "push"
+        ? lifecycle.sourceKey !== "release:" + target.head
+        : lifecycle.kind !== "ticket")
+    )
+      return hold("HOLD_CI_PROVENANCE");
+    if (existing) {
+      const prior = lifecycle.runnerBudget.grants[grantId];
+      const fresh = await store.read();
+      return prior?.status === "reserved" &&
+        prior.run === null &&
+        !existing.attempts[1] &&
+        c.json(prior.identity) === c.json(runnerIdentity(target, grantId)) &&
+        !fresh.legacy &&
+        fresh.ref === snapshot.ref &&
+        !fresh.state.stopped
+        ? { ok: true, grantId }
+        : hold("HOLD_CI_ATTEMPT");
+    }
+    const reserved = resource.reserveStage({
+      lifecycle,
+      phase: "ci",
+      grantId,
+      identity: runnerIdentity(target, grantId),
+    });
+    if (!reserved.decision.ok) return reserved.decision;
+    await store.mutateLifecycle(
+      { expectedRef: snapshot.ref, id: lifecycleId, mutationId: "reserve-" + grantId },
+      ({ state }) => ({
+        lifecycle: reserved.lifecycle,
+        nativeCI: { ...state.nativeCI, [key]: { lifecycleId, target, attempts: {} } },
+      })
+    );
+    const fresh = await store.read();
+    return !fresh.state.stopped && fresh.state.nativeCI?.[key]?.lifecycleId === lifecycleId
+      ? { ok: true, grantId }
+      : hold("HOLD_CI_LEDGER");
+  } catch (error) {
+    if (error?.code === "REF_CONFLICT") return hold("HOLD_CI_LEDGER_CHANGED");
+    return hold("HOLD_CI_EVIDENCE_UNAVAILABLE");
+  }
+}
+
+function nativeInputs(runId, runAttempt) {
+  return index.numericId(runId) && index.positive(runAttempt) && runAttempt <= 51;
+}
+async function exactAttempt(api, runId, runAttempt) {
+  return read(api, "/actions/runs/" + runId + "/attempts/" + runAttempt);
+}
+function runBinding(raw) {
+  return {
+    runId: String(raw.id),
+    workflowId: String(raw.workflow_id),
+    triggeringActorId: String(raw.triggering_actor?.id),
+    pullRequest: raw.event === "push" ? null : raw.pull_requests?.[0]?.number,
+  };
+}
+function terminalProvenance(target, binding, runPath) {
+  return {
+    workflowId: binding.workflowId,
+    workflowSha: target.workflowSha,
+    runPath,
+    repositoryId: target.repositoryId,
+    actorId: target.actorId,
+    triggeringActorId: binding.triggeringActorId,
+    event: target.event,
+    pullRequest: binding.pullRequest,
+  };
+}
+async function matchesCurrentSource(api, target, pullRequest) {
+  if (target.event === "push")
+    return (await read(api, "/git/ref/heads/main"))?.object?.sha === target.head;
+  if (
+    !index.positive(pullRequest) ||
+    (target.pullRequest !== null && target.pullRequest !== pullRequest)
+  )
+    return false;
+  const pr = await read(api, "/pulls/" + pullRequest);
+  return (
+    pr?.number === pullRequest &&
+    pr.state === "open" &&
+    pr.head?.sha === target.head &&
+    pr.head.ref === target.headBranch &&
+    pr.base?.ref === "main" &&
+    sameRepository(pr.head.repo, target.repositoryId) &&
+    sameRepository(pr.base.repo, target.repositoryId)
+  );
+}
+async function currentRequest({ store, api, runId, runAttempt, statuses, allowStopped = false }) {
+  const raw = await exactAttempt(api, runId, runAttempt);
+  if (!["push", "pull_request"].includes(raw?.event) || !statuses.includes(raw.status)) return null;
+  const key = index.routeKey({ event: raw.event, head: raw.head_sha, headBranch: raw.head_branch });
+  const snapshot = await store.read();
+  if (snapshot.legacy || (snapshot.state.stopped && !allowStopped)) return null;
+  const route = snapshot.state.nativeCI?.[key];
+  if (!route) return null;
+  const { target } = route;
+  if (!allowStopped && target.workflowBlob !== index.CI_WORKFLOW_BLOB) return null;
+  const binding = runBinding(raw);
+  if (!index.numericId(binding.triggeringActorId)) return null;
+  const active = await read(api, "/actions/workflows/factory-ci.yml");
+  if (
+    !matchesId(active?.id, binding.workflowId) ||
+    active.path !== WORKFLOW ||
+    (!allowStopped && active.state !== "active")
+  )
+    return null;
+  const grantId = index.runnerGrantId(key, runAttempt);
+  const identity = runnerIdentity(target, grantId);
+  const boundRun = { ...identity, runId, runAttempt };
+  const proof = terminalProvenance(target, binding, raw.path);
+  if (!approvedProvenance(proof, boundRun) || !matchesNativeRun(raw, boundRun, proof, statuses))
+    return null;
+  // For the initial attempt only the publisher’s actual actor may trigger it.
+  // Full reruns may be initiated by the publishing actor or this repo's owner.
+  if (
+    binding.triggeringActorId !== target.actorId &&
+    (runAttempt === 1 || raw.triggering_actor?.login !== "haideearus")
+  )
+    return null;
+  const { lifecycle } = await store.load(route.lifecycleId, snapshot);
+  return { snapshot, route, key, binding, proof, lifecycle, grantId, identity, boundRun };
+}
+
+async function bindNativeCI({ store, api, runId, runAttempt }) {
+  if (!nativeInputs(runId, runAttempt)) return hold("HOLD_CI_PROVENANCE");
+  try {
+    const found = await currentRequest({ store, api, runId, runAttempt, statuses: isPending });
+    if (!found) return hold("HOLD_CI_RESERVATION");
+    const { snapshot, route, key, binding, lifecycle, grantId, identity, boundRun } = found;
+    if (
+      !launchStates.has(lifecycle.status) ||
+      lifecycle.head !== route.target.head ||
+      !hasCIJobBounds(lifecycle) ||
+      !(await matchesCurrentSource(api, route.target, binding.pullRequest))
+    )
+      return hold("HOLD_CI_PROVENANCE");
+    if (route.attempts[runAttempt]) {
+      const existingGrant = lifecycle.runnerBudget.grants[grantId];
+      return c.json(route.attempts[runAttempt]) === c.json(binding) &&
+        existingGrant?.status === "reserved"
+        ? { ok: true }
+        : hold("HOLD_CI_ATTEMPT");
+    }
+    if (
+      Object.entries(snapshot.state.nativeCI).some(
+        ([other, record]) => other !== key && record.attempts[1]?.runId === runId
+      )
+    )
+      return hold("HOLD_CI_ROUTE_CONFLICT");
+    let reserved = lifecycle;
+    if (runAttempt > 1) {
+      const previous = route.attempts[runAttempt - 1];
+      const priorGrant = lifecycle.runnerBudget.grants[index.runnerGrantId(key, runAttempt - 1)];
+      if (previous?.runId !== runId || priorGrant?.status !== "settled")
+        return hold("HOLD_CI_PREVIOUS_ATTEMPT");
+      const roster = await read(
+        api,
+        "/actions/runs/" + runId + "/attempts/" + runAttempt + "/jobs?per_page=100"
+      );
+      if (
+        !roster?.jobs?.some(
+          (job) =>
+            job.name === "admission" &&
+            job.run_attempt === runAttempt &&
+            matchesId(job.run_id, runId) &&
+            job.head_sha === route.target.head &&
+            isPending.includes(job.status)
+        )
+      )
+        return hold("HOLD_CI_REQUIRES_FULL_RERUN");
+      if (!lifecycle.runnerBudget.grants[grantId]) {
+        const next = resource.reserveStage({ lifecycle, phase: "ci", grantId, identity });
+        if (!next.decision.ok) return next.decision;
+        reserved = next.lifecycle;
+      }
+    }
+    const bound = resource.bindRunnerGrant(reserved, grantId, boundRun);
+    const nextRoute = { ...route, attempts: { ...route.attempts, [runAttempt]: binding } };
+
+    // The journal requires a persist-before-bind transition for every runner grant.
+    if (runAttempt > 1 && !lifecycle.runnerBudget.grants[grantId]) {
+      await store.mutateLifecycle(
+        { expectedRef: snapshot.ref, id: lifecycle.id, mutationId: "reserve-" + grantId },
+        () => ({ lifecycle: reserved })
+      );
+      return hold("HOLD_CI_RESERVING");
+    }
+    await store.mutateLifecycle(
+      { expectedRef: snapshot.ref, id: lifecycle.id, mutationId: "bind-" + grantId },
+      ({ state }) => ({ lifecycle: bound, nativeCI: { ...state.nativeCI, [key]: nextRoute } })
+    );
+    const fresh = await store.read();
+    const persisted = fresh.state.nativeCI?.[key]?.attempts[runAttempt];
+    return !fresh.legacy && !fresh.state.stopped && c.json(persisted) === c.json(binding)
+      ? { ok: true }
+      : hold("HOLD_CI_ATTEMPT");
+  } catch (error) {
+    if (error?.code === "REF_CONFLICT") return hold("HOLD_CI_LEDGER_CHANGED");
+    return hold("HOLD_CI_EVIDENCE_UNAVAILABLE");
+  }
+}
+
+async function authorizeNativeCI({ store, api, context }) {
+  const { runId, runAttempt, workflowSha } = context;
+  if (!nativeInputs(runId, runAttempt) || !c.stringMatch(c.SHA, workflowSha))
+    return hold("HOLD_CI_PROVENANCE");
+  try {
+    const found = await currentRequest({
+      store,
+      api,
+      runId,
+      runAttempt,
+      statuses: ["in_progress"],
+    });
+    if (!found) return hold("HOLD_CI_RESERVATION");
+    const { snapshot, route, binding, lifecycle, grantId, boundRun } = found;
+    const grant = lifecycle.runnerBudget?.grants[grantId];
+    if (
+      c.json(route.attempts[runAttempt]) !== c.json(binding) ||
+      grant?.status !== "reserved" ||
+      c.json(grant.run) !== c.json(boundRun) ||
+      !launchStates.has(lifecycle.status) ||
+      lifecycle.head !== route.target.head ||
+      Object.values(lifecycle.runnerBudget.grants).some(({ status }) => status === "overrun") ||
+      !hasCIJobBounds(lifecycle) ||
+      !(await matchesCurrentSource(api, route.target, binding.pullRequest)) ||
+      (await workflowAt(api, workflowSha)) !== route.target.workflowBlob
+    )
+      return hold("HOLD_CI_AUTHORIZATION");
+    const fresh = await store.read();
+    return !fresh.legacy && fresh.ref === snapshot.ref && !fresh.state.stopped
+      ? { ok: true, attempt: String(runAttempt), runId }
+      : hold("HOLD_CI_LEDGER_CHANGED");
+  } catch {
+    return hold("HOLD_CI_EVIDENCE_UNAVAILABLE");
+  }
+}
+
+async function settleNativeCI({ store, api, runId, runAttempt }) {
+  if (!nativeInputs(runId, runAttempt)) return hold("HOLD_CI_PROVENANCE");
+  try {
+    const found = await currentRequest({
+      store,
+      api,
+      runId,
+      runAttempt,
+      statuses: ["completed"],
+      allowStopped: true,
+    });
+    if (!found) return hold("HOLD_CI_RESERVATION");
+    const { snapshot, route, binding, lifecycle, proof, grantId } = found;
+    if (c.json(route.attempts[runAttempt]) !== c.json(binding)) return hold("HOLD_CI_ATTEMPT");
+    const readResult = await readTerminalCI({ api, lifecycle, grantId, provenance: proof });
+    if (!readResult.ok) return readResult;
+    const result = resource.settleGrant({
+      lifecycle,
+      grantId,
+      terminalEvidence: readResult.evidence,
+    });
+    if (!result.replayed && result.lifecycle !== lifecycle) {
+      await store.mutateLifecycle(
+        { expectedRef: snapshot.ref, id: lifecycle.id, mutationId: "settle-" + grantId },
+        () => ({ lifecycle: result.lifecycle })
+      );
+    }
+    return result.settled ? { ok: true } : hold(result.reason || "HOLD_CI_SETTLEMENT");
+  } catch (error) {
+    if (error?.code === "REF_CONFLICT") return hold("HOLD_CI_LEDGER_CHANGED");
+    return hold("HOLD_CI_EVIDENCE_UNAVAILABLE");
+  }
+}
+
+module.exports = {
+  readTerminalCI,
+  reserveExpectedCI,
+  bindNativeCI,
+  authorizeNativeCI,
+  settleNativeCI,
+};

@@ -32,15 +32,33 @@ timeouts and the measured platform cancellation tail also need to fit the
 protected bounds. A local SDK abort cannot measure when an already submitted
 provider request actually stops.
 
-## Native CI evidence
+## Native CI admission and evidence
 
-The read-only reader requests a specific GitHub run attempt and that attempt's
-jobs. It checks the native event, fixed workflow, same repository, actors, head
-and target PR or main branch against protected provenance. GitHub can return a
-newer PR head in an association on a historical run. Use the run and job
-execution SHAs for accounting. The protected binder must attest the original PR
-association and workflow source and reserve against a single lifecycle before
-admission. The evidence reader only produces accounting evidence.
+Runner-time mode uses a lightweight read-only job to check the current ledger.
+Only a matching allow decision for the exact run and attempt reaches the two
+heavy jobs. The required verify job uses current-attempt markers from admission
+and both heavy jobs. Workflow bytes, standard runner labels and declared job
+timeouts are checked against a pinned blob. Legacy mode retains its existing
+checks. Runner-time CI keeps failure output in job logs.
+
+The protected controller binds a reserved route to the exact GitHub event, run
+and attempt, then settles verified terminal intervals. It supports the event
+listener and an owner-triggered exact-attempt repair. Full reruns need a separate
+grant on the same lifecycle. A partial rerun cannot reuse earlier approval.
+The reader treats skipped jobs as zero only when there is no runner, no step and
+either absent timestamps or matching valid timestamps. GitHub can return a newer
+PR head in a historical association. Settlement relies on the pinned run and
+job execution SHAs.
+
+A public isolated canary ran approved work, skipped denied or stale stubs
+without runners, and reproduced the denial on a real partial rerun. Its
+one-minute platform timeout reached terminal cancellation after 74 seconds.
+The workload quota reserves the declared job timeout plus GitHub's documented
+cancellation window and timestamp precision. Production runtime containment
+still requires a watchdog and cleanup measurement with the actual execution
+path.
+[GitHub gate and timeout canary](https://github.com/haideearus/cypress-realworld-app/actions/runs/46311481345)
+[GitHub cancellation behavior](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-cancellation)
 
 ## Selecting a live profile
 
@@ -51,3 +69,9 @@ public GitHub runners and current zero-spend controls. The calibration report
 describes sample coverage and its digest. Production selection requires an
 independently verified protected registry change. The registry currently contains
 no profiles.
+
+The mode stays inactive until the version 3 cutover. Ticket publication must
+reserve before changing refs. Main push CI needs an allowance that survives the
+GitHub squash operation before binding the actual returned main SHA. The stop
+path, supervision allocation and default-branch event delivery still need
+integration evidence.
