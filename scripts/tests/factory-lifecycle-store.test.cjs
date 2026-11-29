@@ -299,3 +299,114 @@ test("a mutation cannot release another running lifecycle while claiming its slo
     /another lifecycle/
   );
 });
+
+test("review: same-root worker ownership cannot change run, attempt or grant before release", async () => {
+  const { store } = await f.setup();
+  const a = await f.admit(store);
+  const owner = { lifecycleId: a.lifecycle.id, grantId: "ga", runId: "10", runAttempt: 1 };
+  const claimed = await store.mutateLifecycle(
+    { expectedRef: a.ref, id: a.lifecycle.id, mutationId: "owner-a" },
+    ({ lifecycle }) => {
+      lifecycle.status = "running";
+      return { lifecycle, stopped: false, activeTickets: { [lifecycle.id]: owner } };
+    }
+  );
+  for (const changed of [{ runId: "11" }, { runAttempt: 2 }, { grantId: "gb" }]) {
+    await assert.rejects(
+      store.mutateLifecycle(
+        {
+          expectedRef: claimed.ref,
+          id: a.lifecycle.id,
+          mutationId: `replace-${Object.keys(changed)[0]}`,
+        },
+        ({ lifecycle }) => ({
+          lifecycle,
+          activeTickets: { [lifecycle.id]: { ...owner, ...changed } },
+        })
+      ),
+      /owner|release/
+    );
+    assert.equal((await store.read()).ref, claimed.ref);
+  }
+});
+test("review: durable stop retains the running owner, then refuses new acquisition while stopped", async () => {
+  const { store } = await f.setup();
+  const a = await f.admit(store);
+  const owner = { lifecycleId: a.lifecycle.id, grantId: "ga", runId: "10", runAttempt: 1 };
+  const claimed = await store.mutateLifecycle(
+    { expectedRef: a.ref, id: a.lifecycle.id, mutationId: "claim-before-stop" },
+    ({ lifecycle }) => {
+      lifecycle.status = "running";
+      return { lifecycle, stopped: false, activeTickets: { [lifecycle.id]: owner } };
+    }
+  );
+  const stopped = await store.mutateLifecycle(
+    { expectedRef: claimed.ref, id: a.lifecycle.id, mutationId: "durable-stop" },
+    ({ lifecycle }) => ({ lifecycle, stopped: true })
+  );
+  assert.equal((await store.read()).state.stopped, true);
+  assert.deepEqual((await store.read()).state.activeTickets[a.lifecycle.id], owner);
+  const released = await store.mutateLifecycle(
+    { expectedRef: stopped.ref, id: a.lifecycle.id, mutationId: "terminal-release" },
+    ({ lifecycle }) => {
+      lifecycle.status = "stopped";
+      return { lifecycle, activeTickets: {} };
+    }
+  );
+  await assert.rejects(
+    store.mutateLifecycle(
+      { expectedRef: released.ref, id: a.lifecycle.id, mutationId: "acquire-after-stop" },
+      ({ lifecycle }) => {
+        lifecycle.status = "running";
+        return { lifecycle, activeTickets: { [lifecycle.id]: owner } };
+      }
+    ),
+    /Stopped/
+  );
+  assert.equal((await store.read()).ref, released.ref);
+});
+test("review: public writer refuses array identifiers and malformed receipts before committing", async () => {
+  const { store } = await f.setup();
+  const a = await f.admit(store);
+  for (const [key, value] of [
+    ["head", ["b".repeat(40)]],
+    ["criteriaHash", [f.hash("criteria")]],
+    ["policyId", [f.hash("policy")]],
+  ]) {
+    await assert.rejects(
+      f.admit(store, { ...f.lifecycle("issue:30"), [key]: value }, `malformed-${key}`),
+      /Invalid/
+    );
+  }
+  for (const changed of [{ runId: ["12"] }, { grantId: ["gc"] }])
+    await assert.rejects(
+      store.mutateLifecycle(
+        { expectedRef: a.ref, id: a.lifecycle.id, mutationId: `array-${Object.keys(changed)[0]}` },
+        ({ lifecycle }) => {
+          lifecycle.status = "running";
+          return {
+            lifecycle,
+            stopped: false,
+            activeTickets: {
+              [lifecycle.id]: {
+                lifecycleId: lifecycle.id,
+                grantId: "g",
+                runId: "12",
+                runAttempt: 1,
+                ...changed,
+              },
+            },
+          };
+        }
+      ),
+      /identity/
+    );
+  await assert.rejects(
+    store.mutateLifecycle(
+      { expectedRef: a.ref, id: a.lifecycle.id, mutationId: ["array-mutation"] },
+      ({ lifecycle }) => ({ lifecycle })
+    ),
+    /identity/
+  );
+  assert.equal((await store.read()).ref, a.ref);
+});

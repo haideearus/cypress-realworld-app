@@ -12,7 +12,11 @@ class LifecycleStore {
     if (!this.writeEnabled) c.fail("LIFECYCLE_WRITES_DISABLED", "LIFECYCLE_WRITES_DISABLED");
   }
   async readJson(path, ref, digest) {
-    if (!c.SHA.test(ref || "") || !/^[a-zA-Z0-9/_-]+\.json$/.test(path) || path.includes(".."))
+    if (
+      !c.stringMatch(c.SHA, ref || "") ||
+      !/^[a-zA-Z0-9/_-]+\.json$/.test(path) ||
+      path.includes("..")
+    )
       c.fail("Invalid state reference");
     const file = await this.api.request("GET", `${ROOT}/contents/${path}?ref=${ref}`);
     if (
@@ -33,14 +37,14 @@ class LifecycleStore {
   }
   async read() {
     const ref = (await this.api.request("GET", `${ROOT}/git/ref/heads/factory/state`)).object?.sha;
-    if (!c.SHA.test(ref || "")) c.fail("Invalid ledger reference");
+    if (!c.stringMatch(c.SHA, ref || "")) c.fail("Invalid ledger reference");
     const state = await this.readJson("state.json", ref);
     if ([1, 2].includes(state?.version))
       return { state: legacy.validateState(state), ref, legacy: true };
     return { state: c.validateLedgerV3(state), ref, legacy: false };
   }
   async load(id, snapshot) {
-    if (!c.ID.test(id || "")) c.fail("Invalid lifecycle id");
+    if (!c.stringMatch(c.ID, id || "")) c.fail("Invalid lifecycle id");
     const current = snapshot || (await this.read());
     if (current.legacy) c.fail("Lifecycle schema migration is required");
     const pointer = current.state.lifecycleIndex[id];
@@ -55,7 +59,7 @@ class LifecycleStore {
   async save(state, records, parent) {
     this.assertWritable();
     c.validateLedgerV3(state);
-    if (!c.SHA.test(parent || "")) c.fail("Expected state reference is required");
+    if (!c.stringMatch(c.SHA, parent || "")) c.fail("Expected state reference is required");
     const files = { ...records, "state.json": c.json(state) };
     const next = await writeGitFiles(this.api, {
       parent,
@@ -91,7 +95,7 @@ class LifecycleStore {
     };
   }
   checkRef(snapshot, expectedRef) {
-    if (!c.SHA.test(expectedRef || "") || expectedRef !== snapshot.ref)
+    if (!c.stringMatch(c.SHA, expectedRef || "") || expectedRef !== snapshot.ref)
       c.fail("REF_CONFLICT: reload and re-evaluate the stage", "REF_CONFLICT");
   }
   async persist(snapshot, lifecycle, mutationId, operation, extras = {}) {
@@ -105,16 +109,22 @@ class LifecycleStore {
     if (extras.sourceKey) state.sources[extras.sourceKey] = lifecycle.id;
     if (extras.stopped !== undefined) state.stopped = extras.stopped;
     if (extras.activeTickets !== undefined) {
-      for (const previousId of Object.keys(state.activeTickets)) {
-        if (
-          previousId !== lifecycle.id &&
-          JSON.stringify(extras.activeTickets[previousId]) !==
-            JSON.stringify(state.activeTickets[previousId])
-        )
+      for (const [previousId, owner] of Object.entries(state.activeTickets)) {
+        const nextOwner = extras.activeTickets[previousId];
+        if (previousId !== lifecycle.id && c.json(nextOwner) !== c.json(owner))
           c.fail("Cannot release or replace another lifecycle worker slot");
+        if (nextOwner !== undefined && c.json(nextOwner) !== c.json(owner))
+          c.fail("Worker owner must release before changing run, attempt or grant");
       }
       state.activeTickets = structuredClone(extras.activeTickets);
     }
+    if (
+      state.stopped &&
+      Object.entries(state.activeTickets).some(
+        ([id, owner]) => c.json(owner) !== c.json(snapshot.state.activeTickets[id])
+      )
+    )
+      c.fail("Stopped ledger cannot acquire worker slot");
     const receipt = {
       mutationId,
       operation,
@@ -158,9 +168,9 @@ class LifecycleStore {
     this.assertWritable();
     c.validateLifecycle(lifecycle);
     if (
-      !c.MUTATION.test(mutationId || "") ||
+      !c.stringMatch(c.MUTATION, mutationId || "") ||
       !Array.isArray(relatedRoots) ||
-      relatedRoots.some((id) => !c.ID.test(id))
+      relatedRoots.some((id) => !c.stringMatch(c.ID, id))
     )
       c.fail("Invalid admission identity");
     const snapshot = await this.read();
@@ -192,7 +202,11 @@ class LifecycleStore {
   }
   async mutateLifecycle({ expectedRef, id, mutationId }, fn) {
     this.assertWritable();
-    if (!c.ID.test(id || "") || !c.MUTATION.test(mutationId || "") || typeof fn !== "function")
+    if (
+      !c.stringMatch(c.ID, id || "") ||
+      !c.stringMatch(c.MUTATION, mutationId || "") ||
+      typeof fn !== "function"
+    )
       c.fail("Invalid mutation identity");
     const snapshot = await this.read();
     if (snapshot.legacy) c.fail("Lifecycle schema migration is required");
@@ -224,6 +238,11 @@ class LifecycleStore {
     ])
       if (c.json(before[key]) !== c.json(after[key]))
         c.fail("Lifecycle identity and policy are immutable");
+    if (
+      before.legacy?.usageComplete === false &&
+      c.KEYS.some((k) => after.reserved[k] < before.reserved[k])
+    )
+      c.fail("Unknown legacy allocation requires evidence-bearing reconciliation");
     if (c.KEYS.some((k) => after.consumed[k] < before.consumed[k]))
       c.fail("Consumed resources cannot decrease");
     if (c.json(after.amendments) !== c.json(before.amendments))

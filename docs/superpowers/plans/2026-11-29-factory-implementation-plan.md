@@ -212,7 +212,7 @@ assert.equal(providerFactoryCallsAfterRejectedConfig, 0);
 
 **Interfaces:** `validateLifecycle(value):Lifecycle`; `mutateLifecycle({expectedRef,id,mutationId}, fn):Promise<{ref,lifecycle}>`; `resolveRoot({sourceKey,criteriaHash,relatedRoots}):{id,amendmentRequired}`; `migrateV3({expectedRef,inventory,legacyUsage,dryRun}):MigrationReport`. All functions validate safe IDs and integer resources. CAS conflict reloads/re-evaluates; it does not repeat an external effect.
 
-- [ ] Add cases `parent_tree_files_survive`, `concurrent_grants_have_one_winner`, `same_mutation_is_idempotent`, `issue_edit_does_not_refill`, `unsettled_worker_or_deploy_blocks_migration`, `old_reader_rejects_v3`. Assertions:
+- [x] Add cases `parent_tree_files_survive`, `concurrent_grants_have_one_winner`, `same_mutation_is_idempotent`, `issue_edit_does_not_refill`, `unsettled_worker_or_deploy_blocks_migration`, `old_reader_rejects_v3`. Assertions:
 
 ```javascript
 assert.equal(treeAfterSecondWrite['lifecycles/root-a.json'], firstLifecycleBlob);
@@ -223,10 +223,10 @@ assert.equal(migrationWithWaitingLegacyDeploy.reason, 'LEGACY_DEPLOY_UNSETTLED')
 assert.throws(() => legacyV2Reader(schema3Fixture), /schema|version/i);
 ```
 
-- [ ] Run `node --test scripts/tests/factory-lifecycle-store.test.cjs scripts/tests/factory-lifecycle-migrate.test.cjs scripts/tests/factory-github.test.cjs`; retain RED.
-- [ ] Preserve `base_tree` and write root/records/receipts in one commit. Add dual readers, v3-only new writers behind disabled mode, one-slot validation and immutable source roots. Criteria edits create audited amendments; same-scope recreated issues link roots. Migration imports historical usage/unknown allocations and never grants a free replacement allowance. Require stopped admissions, terminal active legacy parents and terminal/reconciled legacy deployments at the expected ref.
-- [ ] Rerun focused tests and `yarn test:factory`. Rehearse migration and interrupted/repeated migration on a fixture branch; verify hashes, all retained files, no active orphan and no changed consumed totals. Do not migrate live state yet.
-- [ ] Commit `feat(factory): add atomic lifecycle ledger v3 and migration rehearsal`. Before live migration, roll back disabled code; after migration, stop and forward-fix with v3-compatible code.
+- [x] Run `node --test scripts/tests/factory-lifecycle-store.test.cjs scripts/tests/factory-lifecycle-migrate.test.cjs scripts/tests/factory-github.test.cjs`; retain RED.
+- [x] Preserve `base_tree` and write root/records/receipts in one commit. Add dual readers, v3-only new writers behind disabled mode, one-slot validation and immutable source roots. Criteria edits create audited amendments; same-scope recreated issues link roots. Migration imports historical usage/unknown allocations and never grants a free replacement allowance. Require stopped admissions, terminal active legacy parents and terminal/reconciled legacy deployments at the expected ref.
+- [x] Rerun focused tests and `yarn test:factory`. Rehearse migration and interrupted/repeated migration on a fixture branch; verify hashes, all retained files, no active orphan and no changed consumed totals. Do not migrate live state yet.
+- [x] Commit `feat(factory): add atomic lifecycle ledger v3 and migration rehearsal`. Before live migration, roll back disabled code; after migration, stop and forward-fix with v3-compatible code.
 
 ### Task 4: P03 - Meter the actual subscription runtime and preserve checkpoints
 

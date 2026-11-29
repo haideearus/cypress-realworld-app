@@ -224,3 +224,116 @@ test("interrupted migration before ref update is retryable without dropping unre
   const final = api.objects.get(api.objects.get(done.ref).tree);
   assert.equal(final.tree.find((x) => x.path === "evidence/proof.json").sha, sha);
 });
+
+test("review: migrated discovery sweep reuses canonical action root and cannot obtain fresh allowance", async () => {
+  const { LifecycleStore, migrateV3 } = modules();
+  const discovery = require("../factory/discovery-policy.cjs");
+  const head = "a".repeat(40),
+    day = "2026-11-17",
+    charter = "functional-feed";
+  const request = {
+    ...context,
+    ticket: 100,
+    runId: "100",
+    phase: "discover",
+    slot: "discovery",
+    origin: "discovery-sweep",
+    workflowRef: discovery.WORKFLOW_REF,
+    workflowSha: head,
+    discovery: {
+      version: 1,
+      head,
+      charter,
+      day,
+      ciRunId: "99",
+      key: discovery.sweepKey(head, charter, day),
+      runId: "100",
+      runAttempt: 1,
+      workflowSha: head,
+      workflowRef: discovery.WORKFLOW_REF,
+    },
+  };
+  const reservation = policy.reserve(
+    policy.emptyState(policy.REPOSITORY),
+    request,
+    policy.readConfig({ ...vars, FACTORY_DISCOVERY_ENABLED: "true" }),
+    new Date(day + "T14:00:00Z")
+  );
+  const original = policy.finish(
+    reservation.state,
+    reservation.grant.id,
+    { status: "blocked" },
+    new Date(day + "T14:01:00Z")
+  );
+  original.stop = f.stop;
+  const { api, ref } = await f.seed(original),
+    store = new LifecycleStore(api, { writeEnabled: true });
+  const sourceKey = `discover:${head}:${charter}:${day}`;
+  await migrateV3({
+    store,
+    expectedRef: ref,
+    inventory: f.inventory(ref),
+    legacyUsage: {
+      [sourceKey]: {
+        consumed: f.resources(7),
+        unknownAllocation: f.resources(3),
+        complete: false,
+        evidenceDigest: f.hash("sweep usage"),
+      },
+    },
+    dryRun: false,
+  });
+  const migrated = await store.read();
+  assert.ok(migrated.state.sources[sourceKey]);
+  assert.equal(migrated.state.sources["issue:100"], undefined);
+  const record = {
+    ...f.lifecycle("issue:100"),
+    sourceKey,
+    kind: "discovery",
+    issue: null,
+    id: require("../factory/lifecycle-contract.cjs").resolveRoot({
+      sourceKey,
+      criteriaHash: f.hash("accepted criteria"),
+    }).id,
+    phase: "discover",
+  };
+  const readmitted = await f.admit(store, record, "repeat-historical-sweep");
+  assert.equal(readmitted.lifecycle.id, migrated.state.sources[sourceKey]);
+  assert.deepEqual(readmitted.lifecycle.consumed, f.resources(7));
+  assert.deepEqual(readmitted.lifecycle.reserved, f.resources(3));
+  assert.deepEqual(readmitted.lifecycle.approved, f.resources(10));
+  assert.equal(Object.keys((await store.read()).state.lifecycleIndex).length, 1);
+});
+test("review: unknown imported allocation cannot decrease without an evidence-bearing reconciliation", async () => {
+  const { LifecycleStore, migrateV3 } = modules();
+  const { api, ref } = await legacyFixture();
+  const store = new LifecycleStore(api, { writeEnabled: true });
+  await migrateV3({
+    store,
+    expectedRef: ref,
+    inventory: terminal(ref),
+    legacyUsage: {
+      "issue:10": {
+        consumed: f.resources(7),
+        unknownAllocation: f.resources(3),
+        complete: false,
+        evidenceDigest: f.hash("unknown usage"),
+      },
+    },
+    dryRun: false,
+  });
+  const before = await store.read(),
+    id = before.state.sources["issue:10"];
+  await assert.rejects(
+    store.mutateLifecycle(
+      { expectedRef: before.ref, id, mutationId: "erase-unknown" },
+      ({ lifecycle }) => {
+        lifecycle.reserved = f.resources(0);
+        return { lifecycle };
+      }
+    ),
+    /reconciliation/
+  );
+  assert.equal((await store.read()).ref, before.ref);
+  assert.deepEqual((await store.load(id)).lifecycle.reserved, f.resources(3));
+});

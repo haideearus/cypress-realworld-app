@@ -10,6 +10,7 @@ const KEYS = Object.freeze([
 const SHA = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const ID = /^lc-[a-f0-9]{64}$/;
+const stringMatch = (pattern, value) => typeof value === "string" && pattern.test(value);
 const MUTATION = /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,159}$/;
 const PHASES = [
   "triage",
@@ -99,11 +100,11 @@ function validateSource(source) {
     return source;
   if (parts.length === 2 && ["plan", "supervision"].includes(parts[0]) && monday(parts[1]))
     return source;
-  if (parts.length === 2 && parts[0] === "release" && SHA.test(parts[1])) return source;
+  if (parts.length === 2 && parts[0] === "release" && stringMatch(SHA, parts[1])) return source;
   if (
     parts.length === 4 &&
     parts[0] === "discover" &&
-    SHA.test(parts[1]) &&
+    stringMatch(SHA, parts[1]) &&
     /^[a-z0-9][a-z0-9-]{0,63}$/.test(parts[2]) &&
     /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(parts[3])
   )
@@ -112,7 +113,7 @@ function validateSource(source) {
 }
 function resolveRoot({ sourceKey, criteriaHash, relatedRoots = [] }) {
   validateSource(sourceKey);
-  if (!DIGEST.test(criteriaHash || "") || !Array.isArray(relatedRoots))
+  if (!stringMatch(DIGEST, criteriaHash || "") || !Array.isArray(relatedRoots))
     fail("Invalid criteria hash or related roots");
   relatedRoots.forEach(validateLifecycle);
   const ids = new Set(relatedRoots.map((v) => v.id));
@@ -147,16 +148,17 @@ function validateLifecycle(value) {
   ];
   if (
     !exact(value, fields) ||
-    !ID.test(value.id) ||
+    !stringMatch(ID, value.id) ||
     !["ticket", "plan", "discovery", "release", "supervision"].includes(value.kind)
   )
     fail("Invalid lifecycle identity");
   validateSource(value.sourceKey);
   if (
     value.id !== "lc-" + hash(value.sourceKey) ||
-    !DIGEST.test(value.criteriaHash) ||
-    !SHA.test(value.head) ||
-    (!["unselected", "legacy-unselected"].includes(value.policyId) && !DIGEST.test(value.policyId))
+    !stringMatch(DIGEST, value.criteriaHash) ||
+    !stringMatch(SHA, value.head) ||
+    (!["unselected", "legacy-unselected"].includes(value.policyId) &&
+      !stringMatch(DIGEST, value.policyId))
   )
     fail("Invalid lifecycle source/criteria/policy");
   if (
@@ -187,8 +189,8 @@ function validateLifecycle(value) {
     value.amendments.some(
       (a) =>
         !exact(a, ["criteriaHash", "mutationId"]) ||
-        !DIGEST.test(a.criteriaHash) ||
-        !MUTATION.test(a.mutationId)
+        !stringMatch(DIGEST, a.criteriaHash) ||
+        !stringMatch(MUTATION, a.mutationId)
     ) ||
     new Set(value.amendments.map((a) => a.mutationId)).size !== value.amendments.length
   )
@@ -202,10 +204,10 @@ function validateLifecycle(value) {
       "evidenceDigest",
       "status",
     ]) ||
-      !SHA.test(value.legacy.sourceRef) ||
-      !DIGEST.test(value.legacy.stateDigest) ||
+      !stringMatch(SHA, value.legacy.sourceRef) ||
+      !stringMatch(DIGEST, value.legacy.stateDigest) ||
       typeof value.legacy.usageComplete !== "boolean" ||
-      (value.legacy.evidenceDigest !== null && !DIGEST.test(value.legacy.evidenceDigest)) ||
+      (value.legacy.evidenceDigest !== null && !stringMatch(DIGEST, value.legacy.evidenceDigest)) ||
       typeof value.legacy.status !== "string" ||
       !/^[a-z_]{1,60}$/.test(value.legacy.status))
   )
@@ -249,14 +251,12 @@ function validateLedgerV3(state) {
     fail("Invalid lifecycle ledger schema 3");
   if (Object.keys(state.activeTickets).length > 1)
     fail("Only one lifecycle worker slot is allowed");
-  if (state.stopped && Object.keys(state.activeTickets).length)
-    fail("Stopped ledger cannot acquire worker slot");
   for (const [id, ref] of Object.entries(state.lifecycleIndex))
     if (
-      !ID.test(id) ||
+      !stringMatch(ID, id) ||
       !exact(ref, ["path", "digest"]) ||
       ref.path !== `lifecycles/${id}.json` ||
-      !DIGEST.test(ref.digest)
+      !stringMatch(DIGEST, ref.digest)
     )
       fail("Invalid lifecycle index");
   for (const [source, id] of Object.entries(state.sources)) {
@@ -268,7 +268,8 @@ function validateLedgerV3(state) {
       !exact(entry, ["lifecycleId", "grantId", "runId", "runAttempt"]) ||
       id !== entry.lifecycleId ||
       !Object.hasOwn(state.lifecycleIndex, id) ||
-      !MUTATION.test(entry.grantId) ||
+      !stringMatch(MUTATION, entry.grantId) ||
+      typeof entry.runId !== "string" ||
       !/^[1-9]\d*$/.test(entry.runId) ||
       !Number.isSafeInteger(entry.runAttempt) ||
       entry.runAttempt < 1
@@ -276,11 +277,12 @@ function validateLedgerV3(state) {
       fail("Invalid lifecycle worker slot identity");
   for (const [id, m] of Object.entries(state.mutations))
     if (
-      !MUTATION.test(id) ||
+      !stringMatch(MUTATION, id) ||
       !exact(m, ["lifecycleId", "path", "digest", "operation"]) ||
+      !stringMatch(ID, m.lifecycleId) ||
       !Object.hasOwn(state.lifecycleIndex, m.lifecycleId) ||
       m.path !== `mutations/${hash(id)}.json` ||
-      !DIGEST.test(m.digest) ||
+      !stringMatch(DIGEST, m.digest) ||
       !["admit", "update"].includes(m.operation)
     )
       fail("Invalid lifecycle mutation index");
@@ -294,9 +296,9 @@ function validateLedgerV3(state) {
       "reportDigest",
       "reportPath",
     ]) ||
-      !SHA.test(state.migration.sourceRef) ||
+      !stringMatch(SHA, state.migration.sourceRef) ||
       ["stateDigest", "inventoryDigest", "usageDigest", "reportDigest"].some(
-        (k) => !DIGEST.test(state.migration[k])
+        (k) => !stringMatch(DIGEST, state.migration[k])
       ) ||
       state.migration.reportPath !== `migrations/${state.migration.sourceRef}.json`)
   )
@@ -309,6 +311,7 @@ module.exports = {
   DIGEST,
   ID,
   MUTATION,
+  stringMatch,
   record,
   exact,
   json,

@@ -16,22 +16,23 @@ function inventoryGate(state, expectedRef, inventory) {
       "evidenceDigest",
     ]) ||
     inventory.sourceRef !== expectedRef ||
-    !c.SHA.test(inventory.mainRef) ||
+    !c.stringMatch(c.SHA, inventory.mainRef) ||
     inventory.admissionsStopped !== true ||
     inventory.workersComplete !== true ||
     inventory.deploymentsComplete !== true ||
     !Array.isArray(inventory.workers) ||
     !Array.isArray(inventory.deployments) ||
-    !c.DIGEST.test(inventory.evidenceDigest)
+    !c.stringMatch(c.DIGEST, inventory.evidenceDigest)
   )
     return "LEGACY_INVENTORY_INCOMPLETE";
   const workerOK = (w) =>
     c.exact(w, ["runId", "runAttempt", "status", "evidenceDigest"]) &&
+    typeof w.runId === "string" &&
     /^[1-9]\d*$/.test(w.runId) &&
     Number.isSafeInteger(w.runAttempt) &&
     w.runAttempt >= 1 &&
     w.status === "completed" &&
-    c.DIGEST.test(w.evidenceDigest);
+    c.stringMatch(c.DIGEST, w.evidenceDigest);
   if (inventory.workers.some((w) => !workerOK(w))) return "LEGACY_WORKER_UNSETTLED";
   const required = [
     ...active.activeEntries(state),
@@ -51,12 +52,13 @@ function inventoryGate(state, expectedRef, inventory) {
     inventory.deployments.some(
       (d) =>
         !c.exact(d, ["runId", "runAttempt", "status", "sideEffect", "evidenceDigest"]) ||
+        typeof d.runId !== "string" ||
         !/^[1-9]\d*$/.test(d.runId) ||
         !Number.isSafeInteger(d.runAttempt) ||
         d.runAttempt < 1 ||
         d.status !== "completed" ||
         !["not-started", "reconciled"].includes(d.sideEffect) ||
-        !c.DIGEST.test(d.evidenceDigest)
+        !c.stringMatch(c.DIGEST, d.evidenceDigest)
     )
   )
     return "LEGACY_DEPLOY_UNSETTLED";
@@ -67,7 +69,7 @@ function inventoryGate(state, expectedRef, inventory) {
 // Inventory and usage must be supplied by a pinned trusted control-plane collector,
 // never issue text, candidate artifacts or a model. This module is not wired live.
 async function migrateV3({ store, expectedRef, inventory, legacyUsage, dryRun = true }) {
-  if (typeof dryRun !== "boolean" || !c.SHA.test(expectedRef || ""))
+  if (typeof dryRun !== "boolean" || !c.stringMatch(c.SHA, expectedRef || ""))
     c.fail("Invalid migration request");
   const snapshot = await store.read();
   if (!snapshot.legacy) {
@@ -93,11 +95,14 @@ async function migrateV3({ store, expectedRef, inventory, legacyUsage, dryRun = 
   if (!c.record(legacyUsage)) c.fail("Invalid legacy usage receipts");
   const imported = [
     ...Object.entries(legacy.tickets).map(([id, t]) => ({
-      sourceKey: `issue:${id}`,
-      kind: "ticket",
-      issue: Number(id),
+      sourceKey:
+        t.origin === "discovery-sweep"
+          ? `discover:${t.discovery.head}:${t.discovery.charter}:${t.discovery.day}`
+          : `issue:${id}`,
+      kind: t.origin === "discovery-sweep" ? "discovery" : "ticket",
+      issue: t.origin === "discovery-sweep" ? null : Number(id),
       head: t.head,
-      criteriaHash: c.DIGEST.test(t.criteriaHash || "")
+      criteriaHash: c.stringMatch(c.DIGEST, t.criteriaHash || "")
         ? t.criteriaHash
         : c.hash({ sourceRef: expectedRef, ticket: id }),
       status: t.status || "unknown",
@@ -118,12 +123,14 @@ async function migrateV3({ store, expectedRef, inventory, legacyUsage, dryRun = 
     files = {},
     records = [];
   for (const source of imported) {
+    if (Object.hasOwn(state.sources, source.sourceKey))
+      c.fail("MIGRATION_SOURCE_COLLISION: reconcile duplicate historical scope");
     const usage = legacyUsage[source.sourceKey];
     if (
       usage !== undefined &&
       (!c.exact(usage, ["consumed", "unknownAllocation", "complete", "evidenceDigest"]) ||
         typeof usage.complete !== "boolean" ||
-        !c.DIGEST.test(usage.evidenceDigest))
+        !c.stringMatch(c.DIGEST, usage.evidenceDigest))
     )
       c.fail("Invalid legacy usage receipt");
     const consumed = usage ? c.validateResources(usage.consumed) : c.zero(),
@@ -133,7 +140,7 @@ async function migrateV3({ store, expectedRef, inventory, legacyUsage, dryRun = 
     const record = {
       ...source,
       id: c.resolveRoot({ sourceKey: source.sourceKey, criteriaHash: source.criteriaHash }).id,
-      phase: source.kind === "plan" ? "plan" : "triage",
+      phase: source.kind === "plan" ? "plan" : source.kind === "discovery" ? "discover" : "triage",
       policyId: "legacy-unselected",
       approved: c.sum(consumed, reserved),
       consumed,

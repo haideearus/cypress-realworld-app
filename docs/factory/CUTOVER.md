@@ -122,10 +122,20 @@ into new public receipts. All imported tickets and weekly planning actions retai
 historical known usage and unknown allocations. Missing token data is explicitly
 `LEGACY_USAGE_UNKNOWN`, including when recorded numeric fields are zero; it is
 never a zero-cost/unused allowance. No imported root receives fresh headroom.
-The durable stop stays set and no processing slot is imported. A successful
+The durable stop stays set and no processing slot is imported. Historical discovery
+sweeps use their validated head, charter and day as the canonical `discover:`
+source; synthetic legacy ticket numbers never become an alternative action root.
+Unknown imported allocation cannot decrease through an ordinary mutation; its
+settlement requires a later evidence-bearing reconciliation contract. A successful
 migration replay must match its original inventory and usage hashes.
 
 Local fixture evidence covers retained files, atomic roots/receipts, competing
 workers, replay after lost acknowledgement, edits/linked reports, old-reader
 refusal, terminal-deployment gates, preserved usage, preview without writes and
 interruption before the ref update. It does not certify a live migration.
+
+The durable stop can coexist with the current running owner. Record it before
+requesting cancellation and retain that ownership until terminal evidence permits
+release. A stopped ledger refuses acquisition or replacement. A running owner
+cannot change its run, attempt or grant in place, including on the same root.
+P06 must establish terminality before committing the explicit release.
