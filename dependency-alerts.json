@@ -405,7 +405,7 @@
       "name": "vite",
       "day": "2026-11-29",
       "trackingReason": "graph-held",
-      "phase": "issue",
+      "phase": "pr-intent",
       "issue": 293,
       "pr": null,
       "candidate": "7.3.7",
