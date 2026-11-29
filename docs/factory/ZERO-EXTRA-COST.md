@@ -103,7 +103,7 @@ Private receipt schema (all actual account observations stay private):
 - exactly the `claude`, `github`, `render`, `neon`, `cloudflare` controls;
 - required services have `status: verified` and an opaque SHA-256
   `evidenceDigest` referencing genuine private proof;
-- Claude requires `route: subscription-oauth`, `extraUsage: false`,
+- Claude requires `route: subscription-oauth`, `extraUsage: false`, `usageCredits: false`, `creditPurchases: false`,
   `autoReload: false`; GitHub requires `runner: github-standard-public` and
   `paidUsageBlocked: true`;
 - Render requires `plan: free`, `paidUsageBlocked: true`, `paidPreviews: false`,
@@ -123,3 +123,30 @@ For the initial inspected runtime the execution-policy digest is
 This is a public code-configuration digest, not private account evidence or approval.
 The late guard also checks the actually prepared model arguments. Provider/endpoint
 overrides, duplicate/unapproved models and `--bare` are refused.
+
+### Review corrections and held credential binding
+
+Private Claude evidence additionally requires `usageCredits: false`,
+`creditPurchases: false` and `credentialFingerprint`: SHA-256 of the exact installed
+OAuth credential whose account controls were verified privately. Missing/unknown
+credit controls hold; enabled credit use/purchase is refused. Never place the
+credential or its private fingerprint proof in public documentation or prompts.
+
+The actual model-launching runtime must compare its own credential to that proof
+before contacting the provider. The existing action receives OAuth only inside its
+reserved model step, so its earlier credential-free boundary cannot establish this
+binding. **That action route deliberately remains held.** Do not remove this hold
+or move OAuth into a preparer to get a green run. P03's trusted runtime must perform
+the same-credential comparison inside the reserved invocation and pass capability
+checks before activation. Function-level fixture coverage is not live proof.
+
+All nonempty model override variables and exporter/telemetry configurations outside
+the included policy are refused. Argument validation tokenizes a strict subset of
+the pinned action's quoting rules, rejects unknown/duplicate/fallback model forms
+and requires `--restricted`. Actual code, review, drill, discovery and planner
+argument builders are covered. No shell or variable expansion is performed.
+
+Trusted factory CI dispatch and dependency-artifact jobs now call
+`validate_zero_cost` before those side effects. The private policy is passed to
+that trusted metadata step, with no OAuth or App credential. Native PR/push CI
+resource reservation remains P05; this does not claim that P05 has shipped.

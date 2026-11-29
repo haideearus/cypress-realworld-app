@@ -69,6 +69,17 @@ function assertSubscriptionEnv(env, requireToken = false) {
   )
     paid();
   for (const key of Object.keys(env)) {
+    const value = env[key];
+    if (value !== undefined && value !== null && String(value).trim() !== "") {
+      if (
+        /^(?:ANTHROPIC_(?:MODEL|DEFAULT_.*_MODEL|SMALL_FAST_MODEL)|CLAUDE_MODEL|CLAUDE_CODE_(?:MODEL|SMALL_FAST_MODEL))$/.test(
+          key
+        )
+      )
+        paid();
+      if (/^OTEL_/.test(key)) paid();
+      if (key === "CLAUDE_CODE_ENABLE_TELEMETRY" && !["0", "false"].includes(value)) paid();
+    }
     if (/^CLAUDE_CODE_USE_/.test(key) && env[key] && !["0", "false"].includes(env[key])) paid();
   }
   if (
@@ -130,6 +141,15 @@ function assertZeroCostConfig({ env, services, requiresModel, now = Date.now() }
   for (const name of ["claude", "github", "render", "neon"]) verified(controls[name]);
   if (controls.claude.route !== "subscription-oauth") paid();
   booleanControl(controls.claude.extraUsage, false);
+  booleanControl(controls.claude.usageCredits, false);
+  booleanControl(controls.claude.creditPurchases, false);
+  if (!digest(controls.claude.credentialFingerprint)) hold();
+  if (
+    requiresModel &&
+    createHash("sha256").update(env.CLAUDE_CODE_OAUTH_TOKEN).digest("hex") !==
+      controls.claude.credentialFingerprint
+  )
+    hold();
   booleanControl(controls.claude.autoReload, false);
   if (controls.github.runner !== EXECUTION.runner) paid();
   booleanControl(controls.github.paidUsageBlocked, true);
@@ -158,17 +178,111 @@ function assertZeroCostConfig({ env, services, requiresModel, now = Date.now() }
       .digest("hex"),
   };
 }
-function assertModelArgs(args) {
-  if (typeof args !== "string" || args.length > 24000) hold();
-  if (
-    /(?:^|\s)--(?:base-url|api[-_]key|auth-token|provider|profile|bare|settings)(?:[=\s]|$)/.test(
-      args
-    )
-  )
-    paid();
-  const models = [...args.matchAll(/(?:^|\s)--model\s+([a-zA-Z0-9._-]+)(?=\s|$)/g)];
-  if (models.length !== 1 || models[0][1] !== EXECUTION.model) hold();
+// A strict subset of the pinned action's shell-quote token semantics. Never execute
+// a shell, expand variables, accept comments, or silently ignore an unknown option.
+function argumentTokens(input) {
+  if (typeof input !== "string" || input.length > 24000 || /[\r\n\0]/.test(input)) hold();
+  const tokens = [];
+  let token = "",
+    quote = null,
+    escape = false,
+    started = false;
+  for (const char of input) {
+    if (quote === "'") {
+      if (char === "'") quote = null;
+      else token += char;
+      started = true;
+      continue;
+    }
+    if (escape) {
+      if (quote === '"' && !["\\", '"', "$", "`"].includes(char)) token += "\\";
+      token += char;
+      escape = false;
+      started = true;
+      continue;
+    }
+    if (char === "\\") {
+      escape = true;
+      started = true;
+      continue;
+    }
+    if (quote === '"') {
+      if (char === '"') quote = null;
+      else {
+        if (char === "$" || char === "`") hold();
+        token += char;
+      }
+      started = true;
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      started = true;
+      continue;
+    }
+    if (/\s/.test(char)) {
+      if (started) {
+        tokens.push(token);
+        token = "";
+        started = false;
+      }
+      continue;
+    }
+    if (char === "$" || char === "`" || char === "#") hold();
+    token += char;
+    started = true;
+  }
+  if (quote || escape) hold();
+  if (started) tokens.push(token);
+  return tokens;
 }
+function assertModelArgs(args) {
+  const tokens = argumentTokens(args);
+  const booleanFlags = new Set([
+    "--restricted",
+    "--safe-mode",
+    "--disable-slash-commands",
+    "--strict-mcp-config",
+  ]);
+  const valuedFlags = new Set([
+    "--max-turns",
+    "--setting-sources",
+    "--mcp-config",
+    "--permission-mode",
+    "--tools",
+    "--allowedTools",
+    "--disallowedTools",
+    "--json-schema",
+  ]);
+  let models = 0,
+    restricted = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (
+      /^--(?:base-url|api[-_]?key|auth-token|provider|profile|bare|settings|fallback[-_]?model)(?:=|$)/i.test(
+        token
+      )
+    )
+      paid();
+    if (token === "--tools=") continue;
+    if (token === "--model") {
+      models++;
+      if (tokens[++i] !== EXECUTION.model) hold();
+      continue;
+    }
+    if (booleanFlags.has(token)) {
+      if (token === "--restricted") restricted++;
+      continue;
+    }
+    if (valuedFlags.has(token)) {
+      if (++i >= tokens.length || tokens[i].startsWith("--")) hold();
+      continue;
+    }
+    hold();
+  }
+  if (models !== 1 || restricted !== 1) hold();
+}
+
 function main(env = process.env) {
   let services;
   try {
@@ -183,7 +297,12 @@ function main(env = process.env) {
   }
   // A credential-free workflow preflight: the existing model step alone receives OAuth.
   const result = assertZeroCostConfig({ env, services, requiresModel: false });
-  if (env.FACTORY_COST_CHECK_ARGS === "true") assertModelArgs(env.FACTORY_MODEL_ARGS);
+  if (env.FACTORY_COST_CHECK_ARGS === "true") {
+    assertModelArgs(env.FACTORY_MODEL_ARGS);
+    // The old action exposes OAuth only in its later model step. It therefore
+    // remains held here; P03 must verify the same actual credential before launch.
+    assertZeroCostConfig({ env, services, requiresModel: true });
+  }
   if (env.GITHUB_OUTPUT)
     fs.appendFileSync(env.GITHUB_OUTPUT, `policyDigest=${result.policyDigest}\n`);
   console.log(JSON.stringify(result));

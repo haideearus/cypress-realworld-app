@@ -1687,8 +1687,23 @@ test("workflow preserves preview, trusted source, readonly model and isolated cr
     "reserve",
     "assess",
     "finalize",
-  ])
-    assert.doesNotMatch(JSON.stringify(w.jobs[name]), /secrets\./);
+  ]) {
+    const job = w.jobs[name];
+    for (const step of job.steps || []) {
+      if (
+        step.uses === "./.github/actions/factory-control" &&
+        step.with?.operation === "validate_zero_cost"
+      ) {
+        assert.equal(step.with.zero_cost_policy, "${{ secrets.FACTORY_ZERO_COST_POLICY }}");
+        assert.doesNotMatch(
+          JSON.stringify(step),
+          /CLAUDE_CODE_OAUTH_TOKEN|FACTORY_GITHUB_APP|DEPLOY/
+        );
+      } else assert.doesNotMatch(JSON.stringify(step), /secrets\./);
+    }
+    const { steps, ...jobConfiguration } = job;
+    assert.doesNotMatch(JSON.stringify(jobConfiguration), /secrets\./);
+  }
   assert.equal(w.jobs.review.with.phase, "review");
   assert.equal(w.jobs.review.with.slot, "dependency");
   assert.deepEqual(w.jobs.assess.permissions, {

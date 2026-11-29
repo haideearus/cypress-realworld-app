@@ -34,6 +34,12 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
+      - name: Admit zero-cost factory work before CI or artifact side effects
+        uses: ./.github/actions/factory-control
+        with:
+          operation: validate_zero_cost
+          variables_json: ${{ toJSON(vars) }}
+          zero_cost_policy: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
       - id: control
         uses: ./.github/actions/factory-control
         with:

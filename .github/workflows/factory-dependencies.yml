@@ -259,6 +259,12 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
+      - name: Admit zero-cost factory work before CI or artifact side effects
+        uses: ./.github/actions/factory-control
+        with:
+          operation: validate_zero_cost
+          variables_json: ${{ toJSON(vars) }}
+          zero_cost_policy: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22.20.0
@@ -303,6 +309,12 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
+      - name: Admit zero-cost factory work before CI or artifact side effects
+        uses: ./.github/actions/factory-control
+        with:
+          operation: validate_zero_cost
+          variables_json: ${{ toJSON(vars) }}
+          zero_cost_policy: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: dependency-analysis-${{ github.run_id }}-${{ github.run_attempt }}-${{ needs.select.outputs.ticket }}-${{ needs.analysis.outputs.head }}
@@ -338,6 +350,12 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
+      - name: Admit zero-cost factory work before CI or artifact side effects
+        uses: ./.github/actions/factory-control
+        with:
+          operation: validate_zero_cost
+          variables_json: ${{ toJSON(vars) }}
+          zero_cost_policy: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22.20.0
@@ -468,6 +486,12 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
+      - name: Admit zero-cost factory work before CI or artifact side effects
+        uses: ./.github/actions/factory-control
+        with:
+          operation: validate_zero_cost
+          variables_json: ${{ toJSON(vars) }}
+          zero_cost_policy: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22.20.0

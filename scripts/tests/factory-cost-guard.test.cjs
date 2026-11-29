@@ -33,7 +33,17 @@ function services() {
     validUntil: "2026-11-29T13:00:00.000Z",
     executionPolicyDigest: executionDigest,
     controls: {
-      claude: { ...base, route: "subscription-oauth", extraUsage: false, autoReload: false },
+      claude: {
+        ...base,
+        route: "subscription-oauth",
+        extraUsage: false,
+        usageCredits: false,
+        creditPurchases: false,
+        credentialFingerprint: createHash("sha256")
+          .update(env.CLAUDE_CODE_OAUTH_TOKEN)
+          .digest("hex"),
+        autoReload: false,
+      },
       github: { ...base, runner: "github-standard-public", paidUsageBlocked: true },
       render: {
         ...base,
@@ -231,7 +241,10 @@ test("CLI rejects missing private evidence without running the next model stage 
 
 test("prepared model args cannot switch model or hide an unapproved endpoint after preflight", () => {
   assert.ok(guard, "missing zero-additional-cost guard");
-  assert.equal(guard.assertModelArgs("--model claude-sonnet-5 --max-turns 200"), undefined);
+  assert.equal(
+    guard.assertModelArgs("--model claude-sonnet-5 --max-turns 200 --restricted"),
+    undefined
+  );
   for (const args of [
     "--model unapproved-model",
     "--model claude-sonnet-5 --model other",
@@ -255,7 +268,7 @@ test("valid policy passes the real process environment boundary without revealin
       ...env,
       FACTORY_ZERO_COST_POLICY: JSON.stringify(policy),
       FACTORY_COST_CHECK_ARGS: "true",
-      FACTORY_MODEL_ARGS: "--model claude-sonnet-5 --max-turns 200",
+      FACTORY_MODEL_ARGS: "--model claude-sonnet-5 --max-turns 200 --restricted",
     },
   });
   assert.equal(child.status, 0, child.stderr);
@@ -280,4 +293,95 @@ test("enabling the external timer without verified free timer evidence holds ins
     check({ env: { ...env, FACTORY_EXTERNAL_PICKUP_ENABLED: "true" }, services: policy }).verified,
     true
   );
+});
+
+test("paid credit use and purchases need explicit disabled proof, including missing and unknown states", () => {
+  for (const name of ["usageCredits", "creditPurchases"]) {
+    for (const value of [undefined, null, "unknown", true]) {
+      const policy = services();
+      policy.controls.claude[name] = value;
+      assert.throws(
+        () => check({ services: policy }),
+        value === true ? /PAID_PATH_FORBIDDEN/ : /HOLD_COST_CONFIGURATION/
+      );
+    }
+  }
+});
+
+test("model overrides and unverified telemetry cannot change the effective included execution", () => {
+  for (const [name, value] of [
+    ["ANTHROPIC_MODEL", "unapproved"],
+    ["ANTHROPIC_DEFAULT_SONNET_MODEL", "unapproved"],
+    ["ANTHROPIC_DEFAULT_HAIKU_MODEL", "unapproved"],
+    ["CLAUDE_MODEL", "unapproved"],
+    ["CLAUDE_CODE_ENABLE_TELEMETRY", "1"],
+    ["OTEL_EXPORTER_OTLP_ENDPOINT", "https://example.invalid"],
+    ["OTEL_LOGS_EXPORTER", "otlp"],
+  ])
+    assert.throws(
+      () => check({ env: { ...env, [name]: value } }),
+      /PAID_PATH_FORBIDDEN|HOLD_COST_CONFIGURATION/,
+      name
+    );
+});
+
+test("the actual builders remain admissible but quoted, equals, fallback and unrestricted drift is rejected", () => {
+  const { buildArgs } = require("../factory/worker.cjs");
+  const { argsFor } = require("../factory/discovery-worker.cjs");
+  const { modelArgs } = require("../factory/feature-planner.cjs");
+  for (const args of [
+    buildArgs({ turns: 20 }, "code"),
+    buildArgs({ turns: 20 }, "review"),
+    buildArgs({ turns: 20 }, "code", true),
+    argsFor({ turns: 20 }, "/tmp/discovery/mcp.json"),
+    modelArgs({ turns: 20 }),
+  ])
+    assert.doesNotThrow(() => guard.assertModelArgs(args));
+  for (const args of [
+    '--restricted --model claude-sonnet-5 "--model" "unapproved"',
+    "--restricted --model claude-sonnet-5 --model=unapproved",
+    '--restricted --model claude-sonnet-5 "--model=unapproved"',
+    "--restricted --model claude-sonnet-5 --fallback-model unapproved",
+    '--restricted --model claude-sonnet-5 "--provider=other"',
+    "--restricted=false --model claude-sonnet-5",
+    "--model claude-sonnet-5",
+    '--restricted --model claude-sonnet-5 --settings "{}"',
+  ])
+    assert.throws(
+      () => guard.assertModelArgs(args),
+      /PAID_PATH_FORBIDDEN|HOLD_COST_CONFIGURATION/,
+      args
+    );
+});
+
+test("rotating OAuth cannot reuse another credential's private account evidence", () => {
+  assert.throws(
+    () => check({ env: { ...env, CLAUDE_CODE_OAUTH_TOKEN: "a-different-fixture-token" } }),
+    /HOLD_COST_CONFIGURATION/
+  );
+  const policy = services();
+  delete policy.controls.claude.credentialFingerprint;
+  assert.throws(() => check({ services: policy }), /HOLD_COST_CONFIGURATION/);
+});
+
+test("the existing action boundary remains held when it cannot bind its model-only OAuth credential", () => {
+  const policy = services();
+  const current = Date.now();
+  policy.verifiedAt = new Date(current - 60000).toISOString();
+  policy.validUntil = new Date(current + 3600000).toISOString();
+  const candidate = { ...env };
+  delete candidate.CLAUDE_CODE_OAUTH_TOKEN;
+  const child = spawnSync(process.execPath, [guardPath], {
+    encoding: "utf8",
+    env: {
+      PATH: process.env.PATH,
+      SystemRoot: process.env.SystemRoot,
+      ...candidate,
+      FACTORY_ZERO_COST_POLICY: JSON.stringify(policy),
+      FACTORY_COST_CHECK_ARGS: "true",
+      FACTORY_MODEL_ARGS: "--restricted --model claude-sonnet-5",
+    },
+  });
+  assert.notEqual(child.status, 0);
+  assert.match(child.stderr, /HOLD_COST_CONFIGURATION/);
 });

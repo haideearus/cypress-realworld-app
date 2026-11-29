@@ -134,3 +134,62 @@ test("a missing or paid private policy halts the final workflow command before m
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
+
+test("factory-originated CI and dependency artifact work is gated before any heavy side effect", () => {
+  let ciPaths = 0;
+  for (const { name, flow } of flows())
+    for (const [jobName, job] of Object.entries(flow.jobs || {})) {
+      const steps = job.steps || [];
+      const heavy = steps.findIndex(
+        (step) =>
+          step.uses === "./.github/actions/factory-control" &&
+          ["ci", "dep_ci"].includes(step.with?.operation)
+      );
+      const dependencyUpload =
+        name === "factory-dependencies.yml"
+          ? steps.findIndex((step) =>
+              String(step.uses || "").startsWith("actions/upload-artifact@")
+            )
+          : -1;
+      if (heavy < 0 && dependencyUpload < 0) continue;
+      const gate = steps.findIndex(
+        (step) =>
+          step.uses === "./.github/actions/factory-control" &&
+          step.with?.operation === "validate_zero_cost"
+      );
+      assert.ok(gate >= 0, name + "/" + jobName + ": financial admission missing");
+      assert.ok(heavy < 0 || gate < heavy, name + "/" + jobName + ": CI before cost admission");
+      assert.ok(
+        dependencyUpload < 0 || gate < dependencyUpload,
+        name + "/" + jobName + ": upload before cost admission"
+      );
+      assert.equal(steps[gate].with.zero_cost_policy, "${{ secrets.FACTORY_ZERO_COST_POLICY }}");
+      assert.equal(JSON.stringify(steps[gate]).includes("CLAUDE_CODE_OAUTH_TOKEN"), false);
+      ciPaths++;
+    }
+  assert.ok(ciPaths > 0);
+});
+
+test("trusted metadata admission executes the cost guard instead of falling through to a controller side effect", () => {
+  const action = yaml.load(
+    fs.readFileSync(
+      process.env.FACTORY_COST_ACTION_FIXTURE || ".github/actions/factory-control/action.yml",
+      "utf8"
+    )
+  );
+  const command = action.runs.steps.find((step) => step.id === "run").run;
+  const bash = process.platform === "win32" ? "C:/Program Files/Git/bin/bash.exe" : "bash";
+  const child = spawnSync(bash, ["-e", "-c", command], {
+    encoding: "utf8",
+    cwd: process.cwd(),
+    env: {
+      PATH: process.env.PATH,
+      SystemRoot: process.env.SystemRoot,
+      FACTORY_OPERATION: "validate_zero_cost",
+      FACTORY_ZERO_COST_POLICY: "private-fixture-malformed",
+    },
+  });
+  assert.notEqual(child.status, 0);
+  assert.match(child.stderr, /HOLD_COST_CONFIGURATION/);
+  assert.equal((child.stdout + child.stderr).includes("private-fixture-malformed"), false);
+});

@@ -15,6 +15,10 @@ inputs:
     required: false
     default: ""
     description: Downloaded JSON artifact, validated before use
+  zero_cost_policy:
+    required: false
+    default: ""
+    description: Private cost-control evidence for explicit financial admission only
   github_token:
     required: false
     default: ${{ github.token }}
@@ -71,7 +75,9 @@ runs:
     - id: run
       shell: bash
       run: |
-        if [[ "$FACTORY_OPERATION" == dep_* ]]; then
+        if [[ "$FACTORY_OPERATION" == validate_zero_cost ]]; then
+          node scripts/factory/cost-guard.cjs
+        elif [[ "$FACTORY_OPERATION" == dep_* ]]; then
           node scripts/factory/dependency-run.cjs
         elif [[ "$FACTORY_OPERATION" == auto_* ]]; then
           node scripts/factory/automation.cjs
@@ -81,6 +87,11 @@ runs:
       env:
         GH_TOKEN: ${{ inputs.github_token }}
         FACTORY_VARIABLES: ${{ inputs.variables_json }}
+        FACTORY_ZERO_COST_POLICY: ${{ inputs.zero_cost_policy }}
+        FACTORY_REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+        FACTORY_RUNNER_CLASS: github-standard-public
+        FACTORY_CLAUDE_RUNTIME: anthropics/claude-code-action@4fa93a88de49bbef68b10eb15aabedf28ca0e1ed
+        FACTORY_EXTERNAL_PICKUP_ENABLED: ${{ fromJSON(inputs.variables_json).FACTORY_EXTERNAL_PICKUP_ENABLED }}
         FACTORY_OPERATION: ${{ inputs.operation }}
         FACTORY_INPUTS: ${{ inputs.parameters }}
         FACTORY_BUNDLE_PATH: ${{ inputs.bundle_path }}

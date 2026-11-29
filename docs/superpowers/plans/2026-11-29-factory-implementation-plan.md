@@ -188,7 +188,7 @@ Synthetic token/runner numbers in tests are **test inputs**, not proposed produc
 
 **Interfaces:** `assertZeroCostConfig({env,services,requiresModel}): {policyDigest:string,verified:boolean}`. It reuses and extends `assertSubscriptionEnv`; it rejects existing forbidden API credentials/routes and unverified paid-capable options before constructing a provider or dispatching heavy work. `services` is a validated sanitized configuration receipt, never arbitrary candidate input.
 
-- [ ] Add named cases `oauth_only_is_allowed`, `every_forbidden_provider_variable_fails`, `credits_or_paid_runner_fails`, `unknown_service_control_holds`, `positive_estimated_cost_is_not_actual_bill`. Assertions include:
+- [x] Add named cases `oauth_only_is_allowed`, `every_forbidden_provider_variable_fails`, `credits_or_paid_runner_fails`, `unknown_service_control_holds`, `positive_estimated_cost_is_not_actual_bill`. Assertions include:
 
 ```javascript
 assert.throws(() => assertZeroCostConfig(apiKeyFixture), /PAID_PATH_FORBIDDEN/);
@@ -197,10 +197,10 @@ assert.equal(assertZeroCostConfig(verifiedOAuthFixture).verified, true);
 assert.equal(providerFactoryCallsAfterRejectedConfig, 0);
 ```
 
-- [ ] Run `node --test scripts/tests/factory-cost-guard.test.cjs`; retain RED caused by the missing/rejected behavior.
-- [ ] Implement the guard and call it in every model entry point. Preserve the existing forbidden-env list including alternate hosts, key helpers, Bedrock/Vertex/Foundry/federation paths. Allow no fallback provider. Link immutable account-control evidence by digest and observed date; configuration drift invalidates unattended eligibility.
-- [ ] Rerun that command and `yarn test:factory`; expect PASS and no network/model calls in fixtures. Review the effective workflow environment, not just default variables.
-- [ ] Commit `feat(factory): enforce zero additional cost across execution lanes`. Rollback is to hold model work, never to allow an API-key fallback.
+- [x] Run `node --test scripts/tests/factory-cost-guard.test.cjs`; retain RED caused by the missing/rejected behavior.
+- [x] Implement the guard and call it in every model entry point. Preserve the existing forbidden-env list including alternate hosts, key helpers, Bedrock/Vertex/Foundry/federation paths. Allow no fallback provider. Link immutable account-control evidence by digest and observed date; configuration drift invalidates unattended eligibility.
+- [x] Rerun that command and `yarn test:factory`; expect PASS and no network/model calls in fixtures. Review the effective workflow environment, not just default variables.
+- [x] Commit `feat(factory): enforce zero additional cost across execution lanes`. Rollback is to hold model work, never to allow an API-key fallback.
 
 ## Stage 2 — Account for a whole lifecycle
 

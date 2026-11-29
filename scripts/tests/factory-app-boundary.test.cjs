@@ -134,6 +134,13 @@ test("controller action routes automatic operations without changing the manual 
     FACTORY_OPERATION: "${{ inputs.operation }}",
     FACTORY_INPUTS: "${{ inputs.parameters }}",
     FACTORY_BUNDLE_PATH: "${{ inputs.bundle_path }}",
+    FACTORY_ZERO_COST_POLICY: "${{ inputs.zero_cost_policy }}",
+    FACTORY_REPOSITORY_PRIVATE: "${{ github.event.repository.private }}",
+    FACTORY_RUNNER_CLASS: "github-standard-public",
+    FACTORY_CLAUDE_RUNTIME:
+      "anthropics/claude-code-action@4fa93a88de49bbef68b10eb15aabedf28ca0e1ed",
+    FACTORY_EXTERNAL_PICKUP_ENABLED:
+      "${{ fromJSON(inputs.variables_json).FACTORY_EXTERNAL_PICKUP_ENABLED }}",
   });
   const directory = temporary(t);
   fs.mkdirSync(path.join(directory, "scripts/factory"), { recursive: true });

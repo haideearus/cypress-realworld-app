@@ -148,6 +148,12 @@ test("third-party actions are immutable and model workflows contain no paid or p
           else if (["cost_preflight", "cost_boundary"].includes(step.id)) {
             assert.equal(secret[1], "FACTORY_ZERO_COST_POLICY");
             assert.equal(step.env.CLAUDE_CODE_OAUTH_TOKEN, undefined);
+          } else if (
+            step.uses === "./.github/actions/factory-control" &&
+            step.with?.operation === "validate_zero_cost"
+          ) {
+            assert.equal(secret[1], "FACTORY_ZERO_COST_POLICY");
+            assert.equal(JSON.stringify(step).includes("CLAUDE_CODE_OAUTH_TOKEN"), false);
           } else assert.equal(secret[1], "CLAUDE_CODE_OAUTH_TOKEN");
         }
       }
@@ -400,7 +406,11 @@ test("dependency review needs a successfully scanned and uploaded public evidenc
   const evidence = jobs.evidence;
   assert.deepEqual(evidence.needs, ["select", "analysis", "ci"]);
   assert.match(evidence.if, /needs.ci.outputs.passed == 'true'/);
-  assert.doesNotMatch(JSON.stringify(evidence), /secrets\.|CLAUDE|ANTHROPIC|factory-ledger/);
+  const financial = evidence.steps.find((step) => step.with?.operation === "validate_zero_cost");
+  assert.equal(financial.with.zero_cost_policy, "${{ secrets.FACTORY_ZERO_COST_POLICY }}");
+  assert.doesNotMatch(JSON.stringify(financial), /CLAUDE|ANTHROPIC|factory-ledger/);
+  const nonfinancial = { ...evidence, steps: evidence.steps.filter((step) => step !== financial) };
+  assert.doesNotMatch(JSON.stringify(nonfinancial), /secrets\.|CLAUDE|ANTHROPIC|factory-ledger/);
   const operation = evidence.steps.findIndex((step) => step.with?.operation === "dep_evidence");
   const scan = evidence.steps.findIndex((step) =>
     step.run?.includes('secret-scan.cjs file "$RUNNER_TEMP/factory-dependencies/evidence.json"')
