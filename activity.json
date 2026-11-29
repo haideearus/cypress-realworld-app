@@ -11179,6 +11179,29 @@
       },
       "status": "intent",
       "commentId": null
+    },
+    "d9fcb76bcaa3ae0a7f406792148bb31d4aad9c6f84e3df2b1e289b56c843b45a": {
+      "event": {
+        "id": "d9fcb76bcaa3ae0a7f406792148bb31d4aad9c6f84e3df2b1e289b56c843b45a",
+        "producer": {
+          "runId": "46276329076",
+          "runAttempt": 1,
+          "workflow": "factory-ci.yml",
+          "workflowSha": "92c77a92785b80e1f0da750496e64df1d3b70f55",
+          "phase": "run",
+          "actor": "haideearus-software-factory[bot]"
+        },
+        "kind": "ci",
+        "state": "failure",
+        "subject": 46276329076,
+        "head": "92c77a92785b80e1f0da750496e64df1d3b70f55",
+        "summary": "Workflow factory-ci.yml is failure. Check the linked run for authoritative evidence.",
+        "links": [
+          "https://github.com/haideearus/cypress-realworld-app/actions/runs/46276329076"
+        ]
+      },
+      "status": "intent",
+      "commentId": null
     }
   },
   "lastMonitor": {
