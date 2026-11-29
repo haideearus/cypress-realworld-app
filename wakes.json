@@ -8839,6 +8839,36 @@
       "status": "observed",
       "receiver": null,
       "at": "2026-11-29T13:53:26.115Z"
+    },
+    "8672bb7ccacf653a0510263f4801199d5acb73cbf4f2b28b790d8aa172bb3795": {
+      "id": "8672bb7ccacf653a0510263f4801199d5acb73cbf4f2b28b790d8aa172bb3795",
+      "signal": {
+        "kind": "dependency-compatibility-refresh",
+        "lane": "dependency",
+        "number": 234,
+        "head": "8e494aa5c76d2dc8fc18b0f0bebe34ae07bb7990",
+        "revision": "b5141d5d90ba5a546f2da8de311cbb92104b4e69",
+        "criteriaHash": "7f3264046f512983269de3b291a30b3d163d85b6735734e68f5f15fd68caef76",
+        "sourceRun": "46270229228",
+        "sourceAttempt": 1,
+        "actor": {
+          "login": "haideearus",
+          "id": 101267861
+        }
+      },
+      "producer": {
+        "runId": "46271067840",
+        "runAttempt": 1,
+        "workflowSha": "b5141d5d90ba5a546f2da8de311cbb92104b4e69",
+        "actor": {
+          "login": "haideearus",
+          "id": 101267861
+        },
+        "event": "workflow_run"
+      },
+      "status": "intent",
+      "receiver": null,
+      "at": "2026-11-29T14:07:31.811Z"
     }
   }
 }
