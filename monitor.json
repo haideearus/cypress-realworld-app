@@ -1,7 +1,7 @@
 {
   "version": 1,
   "repository": "haideearus/cypress-realworld-app",
-  "active": null,
+  "active": "735e52db-d2b2-498e-920a-c5c9eaea06c2",
   "incidents": {
     "a407d5c8-024f-40aa-accb-130dabcbd204": {
       "id": "a407d5c8-024f-40aa-accb-130dabcbd204",
@@ -19,6 +19,23 @@
       "probeMode": "functional-browser",
       "functionalCheck": "bank-account-onboarding",
       "functionalAssertion": "onboarding-save-rejected"
+    },
+    "735e52db-d2b2-498e-920a-c5c9eaea06c2": {
+      "id": "735e52db-d2b2-498e-920a-c5c9eaea06c2",
+      "at": "2026-11-29T14:27:19.101Z",
+      "day": "2026-11-29",
+      "phase": "pending",
+      "recovered": false,
+      "source": {
+        "runId": "46272570337",
+        "runAttempt": 1,
+        "workflowSha": "b5141d5d90ba5a546f2da8de311cbb92104b4e69"
+      },
+      "criteriaHash": "8a8925420c0f2802a285e097954876902e439efb9527425baf07a4de5acaffd7",
+      "issue": null,
+      "probeMode": "functional-browser",
+      "functionalCheck": "request-decline",
+      "functionalAssertion": "request-decline-balances"
     }
   }
 }
