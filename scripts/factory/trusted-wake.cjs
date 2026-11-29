@@ -37,7 +37,16 @@ const failedTarget = (signal) => ({
   head: signal.head,
   base: signal.revision,
   compatibility: true,
+  ...(c.isDependencyContinuation(signal) && { continuation: true }),
+  ...(signal.kind === "dependency-ci-retry" && { retryCi: true }),
+  ...(signal.kind === "dependency-ci-continuation" && { ciFailure: true }),
 });
+function matchingFailureReason(target, reason) {
+  if (target.retryCi) return false;
+  if (target.continuation)
+    return reason === (target.ciFailure ? "native_ci_failure" : "review_blocked");
+  return ["native_ci_failure", "review_blocked"].includes(reason);
+}
 function confirmedFailurePublication(ticket, receiver, target) {
   const attempt = ticket?.dependency?.attempts?.at(-1);
   if (
@@ -52,9 +61,25 @@ function confirmedFailurePublication(ticket, receiver, target) {
     ownedDependencyAttempt(source, receiver) &&
       source.head === target.head &&
       source.base === target.base &&
-      ["native_ci_failure", "review_blocked"].includes(source.compatibility?.reason) &&
+      matchingFailureReason(target, source.compatibility?.reason) &&
       source.compatibility.publish?.confirmedAt &&
       source.compatibility.publish.head === ticket.head
+  );
+}
+function verifiedCIRetry(ticket, attempt, target) {
+  const previousCI = ticket.dependency.attempts.at(-2)?.ci;
+  return Boolean(
+    dependency.branch(ticket.branch) &&
+      attempt.compatibilityContinuation === true &&
+      attempt.base === target.base &&
+      ticket.head === target.head &&
+      attempt.evidence?.at(-1)?.status === "ready" &&
+      dependency.validArchivedCI(previousCI, target.head) &&
+      previousCI.passed === false &&
+      dependency.validArchivedCI(ticket.ci, target.head) &&
+      ticket.ci.passed === true &&
+      ticket.ci.requestId !== previousCI.requestId &&
+      ticket.ci.runId !== previousCI.runId
   );
 }
 function allowedModelBots(context, ticket) {
@@ -73,12 +98,13 @@ function allowedModelBots(context, ticket) {
       return "";
     const reviewing = context.phase === "review" && context.slot === "dependency";
     if (!target.compatibility) return reviewing && ticket.head === target.head ? c.BOT : "";
+    if (target.retryCi) return reviewing && verifiedCIRetry(ticket, attempt, target) ? c.BOT : "";
     const coding = context.phase === "code" && context.slot === dependency.COMPATIBILITY_SLOT;
     const original =
       ticket.head === target.head &&
       dependency.branch(ticket.branch) &&
       attempt.base === target.base &&
-      ["native_ci_failure", "review_blocked"].includes(attempt.compatibility?.reason) &&
+      matchingFailureReason(target, attempt.compatibility?.reason) &&
       !attempt.compatibility.publish;
     return (coding && original) ||
       (reviewing && confirmedFailurePublication(ticket, context, target))
@@ -136,7 +162,7 @@ async function verifyPreparationOrigin(api, run, ticket, attempt, store) {
     !ownedDependencyAttempt(attempt, context) ||
     !(
       (receipt.signal.head === attempt.head && receipt.signal.revision === attempt.base) ||
-      (c.isFailedDependencyCI(receipt.signal) &&
+      ((c.isFailedDependencyCI(receipt.signal) || c.isDependencyContinuation(receipt.signal)) &&
         confirmedFailurePublication(ticket, context, failedTarget(receipt.signal)))
     )
   )
@@ -235,6 +261,13 @@ async function verifyFailedDependencySource(api, signal, receiver) {
     throw Error("Wake source failed CI proof changed");
 }
 async function verifySource(api, signal, bound, vars = {}, receiver) {
+  if (c.isDependencyContinuation(signal))
+    return require("./dependency-continuation.cjs").verifyContinuation(
+      api,
+      signal,
+      vars,
+      bound ? receiver : null
+    );
   if (c.isFailedDependencyCI(signal))
     return verifyFailedDependencySource(api, signal, bound ? receiver : null);
   const { criteriaHash } = require("./controller.cjs");
@@ -551,7 +584,9 @@ async function verifyWake({
   const { kind: signalKind, number, head } = receipt.signal;
   const dependencyTarget = c.isDependencyCI(receipt.signal)
     ? Object.freeze(
-        c.isFailedDependencyCI(receipt.signal) ? failedTarget(receipt.signal) : { number, head }
+        c.isFailedDependencyCI(receipt.signal) || c.isDependencyContinuation(receipt.signal)
+          ? failedTarget(receipt.signal)
+          : { number, head }
       )
     : null;
   const interruptedTicket = c.isInterruptedApp(receipt.signal) ? number : null;

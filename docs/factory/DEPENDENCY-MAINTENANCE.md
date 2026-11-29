@@ -148,6 +148,25 @@ Busy capacity defers the repair until a worker is available. The same
 one-ticket slot, AI budget, repair branch, fresh CI and independent review
 apply after the handoff.
 
+When **Dependency maintenance** finishes a native repair attempt, **Factory
+event wake** can queue a continuation for the same PR and current base. A
+retained independent `changes_requested` verdict with a blocking finding
+supplies feedback for the next correction. A failed application check in the
+saved repair CI run can also queue a correction. Each correction uses the
+original ticket's remaining AI budget and needs fresh CI and independent
+review for its new commit.
+
+A saved CI run that timed out or failed to start can get one fresh CI attempt
+on the same head without spending a coding session. A repeated infrastructure
+failure or a cancellation stays held. If the PR or its base has changed, the
+existing refresh and scan path reassesses it. The queue keeps the previous
+CI and review evidence, holds at most one active ticket, and hands merges
+through the existing checks. Render approval stays manual.
+
+The scheduled dependency scan verifies the same CI evidence if a completion
+event is missed or another worker claims the slot before pickup. A pending CI
+dispatch keeps its original request ID so the worker can locate its run.
+
 The wake producer and pickup jobs retry temporary GitHub metadata reads
 twice. Dispatches and branch writes keep their existing receipt and
 confirmation rules.

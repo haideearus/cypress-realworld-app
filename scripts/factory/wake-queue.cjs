@@ -129,6 +129,39 @@ function inputsToCheck(rows, runId) {
   return [...rows.slice(offset), ...rows.slice(0, offset)].slice(0, MAX_SOURCE_CHECKS);
 }
 
+function prioritizeContinuations(rows) {
+  return rows.sort(
+    (left, right) =>
+      Number(c.isDependencyContinuation(right.signal)) -
+      Number(c.isDependencyContinuation(left.signal))
+  );
+}
+
+function continuationDeferred(state, signal, vars) {
+  if (!c.isDependencyContinuation(signal)) return false;
+  return (
+    Boolean(slots.pendingIntent(state)) ||
+    require("./dependency-policy.cjs").pending(state, signal.number, new Date()) ||
+    (state.featureTurn?.status === "waiting" &&
+      Boolean(
+        require("./feature-turn.cjs").priority(state, require("./policy.cjs").readConfig(vars))
+      ))
+  );
+}
+
+function pendingToCheck(rows, runId) {
+  return [
+    ...inputsToCheck(
+      rows.filter((row) => c.isDependencyContinuation(row.signal)),
+      runId
+    ),
+    ...inputsToCheck(
+      rows.filter((row) => !c.isDependencyContinuation(row.signal)),
+      runId
+    ),
+  ].slice(0, MAX_SOURCE_CHECKS);
+}
+
 async function currentCIBase(api, signal) {
   if (signal.kind !== "dependency-ci" && !c.isFailedDependencyCI(signal)) return true;
   const base = await api.request(
@@ -139,6 +172,9 @@ async function currentCIBase(api, signal) {
 }
 
 function dependencyWakeAttempted(state, signal, vars) {
+  // The verified predecessor's own recorded attempt is required for continuation.
+  // verifySource rechecks that no successor has consumed the exact stage.
+  if (c.isDependencyContinuation(signal)) return false;
   const ticket = state.tickets[String(signal.number)];
   if (!ticket?.dependency?.attempts.some((attempt) => attempt.head === signal.head)) return false;
   if (!c.isFailedDependencyCI(signal)) return true;
@@ -196,7 +232,8 @@ async function nextDependency({ api, source, context, vars, ledger, store, state
     const pending = Object.values(wakes.receipts).filter(
       (r) => r.status === "pending" && c.isDependencyCI(r.signal) && unused(r.signal)
     );
-    for (const { signal } of inputsToCheck(pending, run.id)) {
+    for (const { signal } of pendingToCheck(pending, run.id)) {
+      if (continuationDeferred(state, signal, vars)) continue;
       try {
         await require("./trusted-wake.cjs").verifySource(api, signal, false, vars);
         if (await currentCIBase(api, signal))
@@ -360,8 +397,9 @@ async function recoverScheduledWake({ api, context, vars, store, ledger, produce
   const stale = [];
   let target;
   const { verifySource, verifyRetainedProducer } = require("./trusted-wake.cjs");
-  for (const r of inputsToCheck(pending, producer.runId)) {
+  for (const r of pendingToCheck(pending, producer.runId)) {
     const { signal } = r;
+    if (continuationDeferred(controls, signal, vars)) continue;
     try {
       const ticket = controls.tickets[String(signal.number)];
       if (
@@ -403,6 +441,8 @@ async function recoverScheduledWake({ api, context, vars, store, ledger, produce
 
 module.exports = {
   nextDependency,
+  prioritizeContinuations,
+  continuationDeferred,
   verifyQueueCheck,
   dependencyWakeAttempted,
   terminalDependency,

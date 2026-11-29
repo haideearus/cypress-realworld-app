@@ -691,12 +691,22 @@ async function classifySignal({
     const owners = appMergeOwners(state, r.id, r.run_attempt);
     if (owners.length) return appMergeSignal(api, state, r, owners);
   }
-  if (r.path === `.github/workflows/${c.LANES.dependency}` && !grants.length) {
-    const owners = dependencyReleaseOwners(state, r);
-    if (owners.length)
-      return slots.pendingIntent(state)
-        ? null
-        : dependencyReleaseSignal(api, state, r, store, owners);
+  if (r.path === `.github/workflows/${c.LANES.dependency}`) {
+    const continuation = await require("./dependency-continuation.cjs").findContinuation(
+      api,
+      state,
+      r,
+      vars,
+      store
+    );
+    if (continuation) return continuation;
+    if (!grants.length) {
+      const owners = dependencyReleaseOwners(state, r);
+      if (owners.length)
+        return slots.pendingIntent(state)
+          ? null
+          : dependencyReleaseSignal(api, state, r, store, owners);
+    }
   }
   if (!grants.length)
     return r.path === `.github/workflows/${c.LANES.dependency}`
@@ -782,10 +792,10 @@ async function handleWake({
   if (controls.stop) return { outcome: "stopped" };
   if (vars.FACTORY_ENABLED !== "true" || vars.FACTORY_AUTOMATION_ENABLED !== "true")
     return { outcome: "disabled" };
-  if (c.isFailedDependencyCI(signal)) {
+  if (c.isFailedDependencyCI(signal) || c.isDependencyContinuation(signal)) {
     if (queue.dependencyWakeAttempted(controls, signal, vars)) return { outcome: "ignored" };
     // A parent running an older controller cannot read this receipt kind. The
-    // bounded idle scan rediscovers the original CI once that parent releases.
+    // existing dependency scan can reconsider eligible work after release.
     if (
       slots.usedCapacity(controls) &&
       !(await store.read()).state.receipts[c.sourceKey(signal)] &&
@@ -802,15 +812,17 @@ async function handleWake({
       runId: signal.sourceRun,
       runAttempt: signal.sourceAttempt,
     });
+  const continuationDeferred = (candidate) => queue.continuationDeferred(controls, candidate, vars);
   const busy =
-    !interruptedOwner &&
-    !slots.capacity(controls, concurrent) &&
-    (!idleHandoff?.terminal ||
-      (await require("./wake-queue.cjs").terminalDependency(
-        api,
-        controls,
-        vars.FACTORY_AUTOMERGE_ENABLED === "true"
-      )) !== idleHandoff.terminal);
+    continuationDeferred(signal) ||
+    (!interruptedOwner &&
+      !slots.capacity(controls, concurrent) &&
+      (!idleHandoff?.terminal ||
+        (await queue.terminalDependency(
+          api,
+          controls,
+          vars.FACTORY_AUTOMERGE_ENABLED === "true"
+        )) !== idleHandoff.terminal));
   const drain =
     signal.kind === "drain" &&
     !c.isQueueCheckDrain(signal) &&
@@ -839,14 +851,17 @@ async function handleWake({
   if (drain && !busy) {
     const { state } = await store.read();
     if (alreadyDrained(state)) return { outcome: "duplicate" };
-    const pending = Object.values(state.receipts)
-      .filter(
-        (r) =>
-          r.status === "pending" &&
-          (r.signal.kind !== "drain" || c.isAppQueueCheck(r.signal)) &&
-          (preparation
-            ? r.signal.lane === "dependency" && c.isDependencyCI(r.signal)
-            : drain.lane === "app" || r.signal.kind !== "finding")
+    const pending = queue
+      .prioritizeContinuations(
+        Object.values(state.receipts).filter(
+          (r) =>
+            r.status === "pending" &&
+            !continuationDeferred(r.signal) &&
+            (r.signal.kind !== "drain" || c.isAppQueueCheck(r.signal)) &&
+            (preparation
+              ? r.signal.lane === "dependency" && c.isDependencyCI(r.signal)
+              : drain.lane === "app" || r.signal.kind !== "finding")
+        )
       )
       .slice(0, MAX_DRAIN_SOURCE_CHECKS);
     const deadline = Date.now() + DRAIN_SOURCE_CHECK_WINDOW_MS;

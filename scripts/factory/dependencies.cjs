@@ -540,11 +540,25 @@ class DependencyCoordinator {
     }
     const target = require("./trusted-wake.cjs").dependencyWakeTarget(this.context);
     const compatibilityWake = target?.compatibility === true;
+    const retryCi = (proof) => target?.retryCi === true || proof?.kind === "dependency-ci-retry";
+    const reclaim = (previous, pr, grants, proof) =>
+      (!this.context.wake || compatibilityWake) &&
+      !retryCi(proof) &&
+      lifecycle.canClaimCompatibility(previous, pr, this.config, grants, {
+        verifiedAppFailure:
+          target?.ciFailure === true || proof?.kind === "dependency-ci-continuation",
+      });
+    const resume = (previous, pr, grants, proof) =>
+      (!this.context.wake || retryCi(proof)) &&
+      lifecycle.canResumeCompatibility(previous, pr, this.config, grants, {
+        retryCi: retryCi(proof),
+      });
     const turns = require("./feature-turn.cjs");
     if (turns.priority(state, this.config)) return { ready: false, reason: turns.WAITING };
     if (this.context.wake && !target)
       return { ready: false, reason: "No exact dependency CI wake for a new review" };
     let candidate,
+      verifiedCI,
       generated,
       compatibilityRefresh,
       nativeTracking,
@@ -583,6 +597,7 @@ class DependencyCoordinator {
           continue;
         try {
           if (generated && d.alertKey(row.head.ref)) continue;
+          let proof;
           const verified = await this.pr(row.number, { history: previous });
           if (
             target &&
@@ -590,22 +605,29 @@ class DependencyCoordinator {
               (compatibilityWake && verified.base.sha !== target.base))
           )
             continue;
-          if (
-            previous?.dependency.attempts.some((a) => a.head === verified.head.sha) &&
-            !lifecycle.canClaimCompatibility(
-              previous,
-              verified,
-              this.config,
-              Object.values(state.grants)
-            ) &&
-            !lifecycle.canResumeCompatibility(
-              previous,
-              verified,
-              this.config,
-              Object.values(state.grants)
+          if (previous?.dependency.attempts.some((a) => a.head === verified.head.sha)) {
+            const grants = Object.values(state.grants);
+            if (
+              !target &&
+              previous.ci?.passed === false &&
+              d.compatibilityForHead(previous) &&
+              (lifecycle.canClaimCompatibility(previous, verified, this.config, grants, {
+                verifiedAppFailure: true,
+              }) ||
+                lifecycle.canResumeCompatibility(previous, verified, this.config, grants, {
+                  retryCi: true,
+                }))
             )
-          )
-            continue;
+              proof = await require("./dependency-continuation.cjs").verifyRepairCI(
+                this.api,
+                previous
+              );
+            if (
+              !reclaim(previous, verified, grants, proof) &&
+              !resume(previous, verified, grants, proof)
+            )
+              continue;
+          }
           if (d.alertKey(row.head.ref)) {
             if (
               !(await heldMergeAllowed(
@@ -618,6 +640,7 @@ class DependencyCoordinator {
             generated = verified;
           } else {
             candidate = verified;
+            verifiedCI = proof;
             break;
           }
         } catch (error) {
@@ -744,12 +767,9 @@ class DependencyCoordinator {
         throw Error("App work takes priority over dependency alert repair");
       return {
         state: lifecycle.claimDependency(s, pr, this.context, this.config, new Date(), receipt, {
-          compatibility:
-            (!this.context.wake || compatibilityWake) &&
-            lifecycle.canClaimCompatibility(previous, pr, this.config, Object.values(s.grants)),
-          continuation:
-            !this.context.wake &&
-            lifecycle.canResumeCompatibility(previous, pr, this.config, Object.values(s.grants)),
+          compatibility: reclaim(previous, pr, Object.values(s.grants), verifiedCI),
+          continuation: resume(previous, pr, Object.values(s.grants), verifiedCI),
+          verifiedCI,
           refreshReceipt: pr.compatibilityRefresh,
         }),
       };
