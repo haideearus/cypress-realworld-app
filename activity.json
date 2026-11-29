@@ -12467,6 +12467,29 @@
       },
       "status": "intent",
       "commentId": null
+    },
+    "ec079423372ca21a0f3a6bcf90bbbf6b6f33f7feb795a90ae74dd7b344ba5aad": {
+      "event": {
+        "id": "ec079423372ca21a0f3a6bcf90bbbf6b6f33f7feb795a90ae74dd7b344ba5aad",
+        "producer": {
+          "runId": "46319266385",
+          "runAttempt": 1,
+          "workflow": "factory-activity.yml",
+          "workflowSha": "a53f68c36750e77add579e62426e7bf87d55a4d7",
+          "phase": "issue-opened",
+          "actor": "haideearus"
+        },
+        "kind": "issue",
+        "state": "queued",
+        "subject": 342,
+        "head": "a53f68c36750e77add579e62426e7bf87d55a4d7",
+        "summary": "Issue 342 lifecycle action opened; not marked ready.",
+        "links": [
+          "https://github.com/haideearus/cypress-realworld-app/issues/342"
+        ]
+      },
+      "status": "intent",
+      "commentId": null
     }
   },
   "lastMonitor": {
