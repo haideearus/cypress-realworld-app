@@ -8998,8 +8998,12 @@
         },
         "event": "workflow_run"
       },
-      "status": "sent",
-      "receiver": null,
+      "status": "bound",
+      "receiver": {
+        "runId": "46274663687",
+        "runAttempt": 1,
+        "workflowSha": "1e86a8cf06929aa7a3f5787ac67516a3fd2bb4af"
+      },
       "at": "2026-11-29T14:46:18.317Z"
     }
   }
