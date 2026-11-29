@@ -453,7 +453,7 @@ const getTransactionsWithLikes = (transactions: Transaction[], seedLikes: Like[]
   );
 
 const getLikeByTransactionId = (transactionId: Transaction["id"], seedLikes: Like[]) =>
-  find({ transactionId }, seedLikes) as Like;
+  find({ transactionId }, seedLikes);
 
 const getTransactionsWithComments = (transactions: Transaction[], seedComments: Comment[]) =>
   intersectionWith(
@@ -464,7 +464,7 @@ const getTransactionsWithComments = (transactions: Transaction[], seedComments: 
   );
 
 const getCommentByTransactionId = (transactionId: Transaction["id"], seedComments: Comment[]) =>
-  find({ transactionId }, seedComments) as Comment;
+  find({ transactionId }, seedComments);
 
 export const createSeedNotifications = (
   seedUsers: User[],
@@ -480,20 +480,21 @@ export const createSeedNotifications = (
 
       const transactionsWithComments = getTransactionsWithComments(transactions, seedComments);
 
-      const likeTransaction = sample(compact(getRandomTransactions(5, transactionsWithLikes)));
-      const like = getLikeByTransactionId(likeTransaction!.id, seedLikes);
-      const likeNotification = createFakeLikeNotification(user.id, likeTransaction!.id, like!.id);
+      const notifications: NotificationType[] = [];
+      const likeTransaction = sample(getRandomTransactions(5, transactionsWithLikes));
+      const like = likeTransaction && getLikeByTransactionId(likeTransaction.id, seedLikes);
+      if (likeTransaction && like) {
+        notifications.push(createFakeLikeNotification(user.id, likeTransaction.id, like.id));
+      }
 
-      const commentTransaction = sample(
-        compact(getRandomTransactions(5, transactionsWithComments))
-      );
-      const comment = getCommentByTransactionId(commentTransaction!.id, seedComments);
-      // comment notification
-      const commentNotification = createFakeCommentNotification(
-        user.id,
-        commentTransaction!.id,
-        comment!.id
-      );
+      const commentTransaction = sample(getRandomTransactions(5, transactionsWithComments));
+      const comment =
+        commentTransaction && getCommentByTransactionId(commentTransaction.id, seedComments);
+      if (commentTransaction && comment) {
+        notifications.push(
+          createFakeCommentNotification(user.id, commentTransaction.id, comment.id)
+        );
+      }
 
       // choose random transactions
       const randomTransactions = getRandomTransactions(notificationsPerUser - 2, transactions);
@@ -506,12 +507,7 @@ export const createSeedNotifications = (
         createFakePaymentNotification(user.id, transaction!, PaymentNotificationStatus.received)
       );
 
-      let allNotifications = [likeNotification, commentNotification];
-
-      return flattenDeep(
-        // @ts-ignore
-        concat(allNotifications, [paymentRequestNotifications, paymentReceivedNotifications])
-      ) as NotificationType[];
+      return [...notifications, ...paymentRequestNotifications, ...paymentReceivedNotifications];
     })(seedUsers)
   );
 
