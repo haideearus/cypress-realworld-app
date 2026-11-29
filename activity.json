@@ -12122,6 +12122,29 @@
       },
       "status": "intent",
       "commentId": null
+    },
+    "5d9c6f30d1ad3e44dc81ca4316bb7d4ae57ec551f9d67b2e43201f93ce9663b1": {
+      "event": {
+        "id": "5d9c6f30d1ad3e44dc81ca4316bb7d4ae57ec551f9d67b2e43201f93ce9663b1",
+        "producer": {
+          "runId": "46294720466",
+          "runAttempt": 1,
+          "workflow": "factory-discovery-intake.yml",
+          "workflowSha": "a53f68c36750e77add579e62426e7bf87d55a4d7",
+          "phase": "finding-finalize",
+          "actor": "haideearus"
+        },
+        "kind": "discovery",
+        "state": "skipped",
+        "subject": 46294720466,
+        "head": "a53f68c36750e77add579e62426e7bf87d55a4d7",
+        "summary": "Finding intake assessment recorded. Observed resolution is not a factory-authored repair or production verification.",
+        "links": [
+          "https://github.com/haideearus/cypress-realworld-app/actions/runs/46294720466"
+        ]
+      },
+      "status": "intent",
+      "commentId": null
     }
   },
   "lastMonitor": {
