@@ -586,7 +586,7 @@
       "sweepClosure": {
         "artifactId": 15302918128,
         "artifactDigest": "sha256:d79e3b538d8fae5620b09d1f85e7573b3122b60480b93caf79f3149a755f365d",
-        "status": "pending"
+        "status": "completed"
       }
     }
   }
