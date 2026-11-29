@@ -20,7 +20,7 @@ const config = policy.readConfig({
   FACTORY_GITHUB_APP_SLUG: "factory-example",
 });
 
-function receiver() {
+function receiver(kind = "dependency-failed-ci") {
   const s = fixture();
   const repo = { full_name: c.REPOSITORY };
   const bot = { login: c.BOT, id: c.BOT_ID, type: "Bot" };
@@ -60,7 +60,7 @@ function receiver() {
   ];
   const receipt = c.createWake({
     signal: {
-      kind: "dependency-failed-ci",
+      kind,
       lane: "dependency",
       number,
       head,
@@ -68,7 +68,10 @@ function receiver() {
       criteriaHash: d.criteria(number),
       sourceRun: "700",
       sourceAttempt: 1,
-      actor: { login: native.login, id: native.id },
+      actor:
+        kind === "dependency-failed-ci"
+          ? { login: native.login, id: native.id }
+          : { login: c.OWNER, id: c.OWNER_ID },
     },
     producer: {
       runId: s.context.runId,
@@ -132,6 +135,124 @@ function receiver() {
     });
   return s;
 }
+
+function successor(s) {
+  const original = { head, base, runId: "700", runAttempt: 1, workflowSha: base };
+  const attempt = { head, base, runId: s.caller.runId, runAttempt: 1, workflowSha: base };
+  const ticket = {
+    origin: "dependency-pr",
+    pr: number,
+    criteriaHash: d.criteria(number),
+    head,
+    branch: s.pr.head.ref,
+    dependency: { pr: number, attempts: [original, attempt] },
+  };
+  return { original, attempt, ticket };
+}
+
+for (const [kind, reason, wrongReason] of [
+  ["dependency-review-continuation", "review_blocked", "native_ci_failure"],
+  ["dependency-ci-continuation", "native_ci_failure", "review_blocked"],
+]) {
+  test(`${kind} authorizes only its correction and same-parent published review`, async (t) => {
+    const s = receiver(kind);
+    const checks = [];
+    t.mock.method(
+      require("../factory/dependency-continuation.cjs"),
+      "verifyContinuation",
+      async (...args) => {
+        checks.push(args);
+      }
+    );
+    const { ticket, attempt } = successor(s);
+    const context = { ...s.caller, ticket: number, head, wake: await s.bind() };
+    assert.deepEqual(trusted.dependencyWakeTarget(context), {
+      number,
+      head,
+      base,
+      compatibility: true,
+      continuation: true,
+      ...(kind === "dependency-ci-continuation" && { ciFailure: true }),
+    });
+    assert.equal(checks[0][1].kind, kind);
+    assert.equal(checks[0][3], null);
+    await s.bind();
+    assert.deepEqual(checks[1][3], { runId: "900", runAttempt: 1, workflowSha: base });
+    const code = { ...context, phase: "code", slot: d.COMPATIBILITY_SLOT };
+    const review = { ...context, phase: "review", slot: "dependency" };
+    attempt.compatibility = { reason: wrongReason };
+    assert.equal(trusted.allowedModelBots(code, ticket), "");
+    attempt.compatibility.reason = reason;
+    assert.equal(trusted.allowedModelBots(code, ticket), c.BOT);
+    assert.equal(trusted.allowedModelBots(review, ticket), "");
+    attempt.compatibility.publish = { head: published };
+    const candidate = { ...attempt, head: published };
+    delete candidate.compatibility;
+    ticket.head = published;
+    ticket.dependency.attempts.push(candidate);
+    const publishedReview = { ...review, head: published };
+    assert.equal(trusted.allowedModelBots(publishedReview, ticket), "");
+    attempt.compatibility.publish.confirmedAt = "2026-11-29T12:00:00.000Z";
+    assert.equal(trusted.allowedModelBots(publishedReview, ticket), c.BOT);
+    assert.equal(
+      await trusted.verifyPreparationOrigin(s.api, s.receiver, ticket, candidate, s.store),
+      true
+    );
+    attempt.compatibility.reason = wrongReason;
+    assert.equal(trusted.allowedModelBots(publishedReview, ticket), "");
+    assert.equal(
+      await trusted.verifyPreparationOrigin(s.api, s.receiver, ticket, candidate, s.store),
+      false
+    );
+    attempt.compatibility.reason = reason;
+    candidate.runId = "901";
+    assert.equal(trusted.allowedModelBots(publishedReview, ticket), "");
+  });
+}
+
+test("a transient CI continuation never authorizes coding and requires fresh same-head CI for review", async (t) => {
+  const s = receiver("dependency-ci-retry");
+  t.mock.method(
+    require("../factory/dependency-continuation.cjs"),
+    "verifyContinuation",
+    async () => {}
+  );
+  const { ticket, attempt, original } = successor(s);
+  const context = { ...s.caller, ticket: number, head, wake: await s.bind() };
+  assert.deepEqual(trusted.dependencyWakeTarget(context), {
+    number,
+    head,
+    base,
+    compatibility: true,
+    continuation: true,
+    retryCi: true,
+  });
+  attempt.compatibility = { reason: "native_ci_failure" };
+  assert.equal(
+    trusted.allowedModelBots({ ...context, phase: "code", slot: d.COMPATIBILITY_SLOT }, ticket),
+    ""
+  );
+  delete attempt.compatibility;
+  const review = { ...context, phase: "review", slot: "dependency" };
+  assert.equal(trusted.allowedModelBots(review, ticket), "");
+  attempt.compatibilityContinuation = true;
+  original.ci = {
+    head,
+    requestId: "583698ac-cc17-4165-8f88-79820e02891f",
+    runId: 701,
+    passed: false,
+  };
+  ticket.ci = { ...original.ci, passed: true };
+  attempt.evidence = [{ status: "ready" }];
+  assert.equal(trusted.allowedModelBots(review, ticket), "");
+  ticket.ci = { ...ticket.ci, requestId: "cd68867d-5624-45e1-9e47-baf20016f473", runId: 702 };
+  attempt.evidence[0].status = "started";
+  assert.equal(trusted.allowedModelBots(review, ticket), "");
+  attempt.evidence[0].status = "ready";
+  assert.equal(trusted.allowedModelBots(review, ticket), c.BOT);
+  attempt.runId = "901";
+  assert.equal(trusted.allowedModelBots(review, ticket), "");
+});
 
 test("a failed native CI binds only its exact source head and verified app failure", async () => {
   const s = receiver();

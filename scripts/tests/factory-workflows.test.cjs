@@ -445,3 +445,38 @@ test("dependency compatibility writes the original PR only after publishing a sc
   assert.match(jobs.premerge.if, /needs.assess.outputs.reviewed == 'true'/);
   assert.match(jobs.merge.if, /needs.premerge.result == 'success'/);
 });
+
+test("a confirmed dependency refresh reaches fresh CI and the existing review in the same run", () => {
+  const jobs = load("factory-dependencies.yml").jobs;
+  const refresh = jobs.compatibility_refresh;
+  assert.equal(refresh.needs, "select");
+  assert.match(refresh.if, /needs.select.outputs.mode == 'compatibility-refresh'/);
+  assert.deepEqual(refresh.outputs, {
+    ready: "${{ steps.control.outputs.ready }}",
+    ticket: "${{ steps.control.outputs.ticket }}",
+    head: "${{ steps.control.outputs.head }}",
+  });
+  assert.equal(refresh.steps.at(-1).id, "control");
+  assert.equal(refresh.steps.at(-1).with.operation, "dep_compat_refresh");
+  assert.doesNotMatch(JSON.stringify(refresh), /CLAUDE_CODE_OAUTH_TOKEN/);
+  assert.match(jobs.compatibility_plan.if, /needs.select.outputs.mode == 'review'/);
+  for (const job of [jobs.analysis, jobs.finalize]) {
+    assert.ok(job.needs.includes("compatibility_refresh"));
+    assert.match(job.if, /needs.select.outputs.mode == 'compatibility-refresh'/);
+    assert.match(job.if, /needs.compatibility_refresh.result == 'success'/);
+    assert.match(job.if, /needs.compatibility_refresh.outputs.ready == 'true'/);
+    assert.match(
+      job.if,
+      /needs.compatibility_refresh.outputs.ticket == needs.select.outputs.ticket/
+    );
+    assert.match(job.if, /needs.compatibility_refresh.outputs.head != needs.select.outputs.head/);
+  }
+  assert.match(jobs.ci.if, /needs.analysis.result == 'success'/);
+  assert.match(jobs.evidence.if, /needs.ci.outputs.passed == 'true'/);
+  assert.equal(jobs.review.with.phase, "review");
+  assert.match(jobs.premerge.if, /needs.assess.outputs.reviewed == 'true'/);
+  assert.match(
+    jobs.finalize.steps.at(-1).with.parameters,
+    /needs.compatibility_refresh.outputs.head \|\| needs.select.outputs.head/
+  );
+});

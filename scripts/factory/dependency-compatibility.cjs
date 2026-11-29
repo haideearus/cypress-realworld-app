@@ -553,6 +553,12 @@ async function requestCompatibilityRefresh({ api, pr, expectedHead, expectedBase
   } catch (error) {
     if ([409, 422].includes(error.status))
       return { requested: false, reason: "compatibility_refresh_rejected" };
+    if (
+      [500, 502, 503, 504].includes(error.status) ||
+      error instanceof TypeError ||
+      error.name === "TimeoutError"
+    )
+      return { requested: false, reason: "compatibility_refresh_delivery_unconfirmed" };
     throw error;
   }
   return { requested: true };

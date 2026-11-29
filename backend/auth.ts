@@ -49,11 +49,17 @@ router.post("/login", passport.authenticate("local"), (req: Request, res: Respon
 
 router.post("/logout", (req: Request, res: Response): void => {
   res.clearCookie("connect.sid");
-  // Passport 0.5 logs out synchronously; its newer type definitions require a callback.
-  req.logout(() => {});
-  req.session!.destroy((err) => {
-    if (err) res.sendStatus(500);
-    else res.redirect("/");
+  // Passport 0.6 logs out asynchronously, regenerating the session before the callback
+  // fires. Destroying the session must wait for that callback instead of racing it.
+  req.logout((err) => {
+    if (err) {
+      res.sendStatus(500);
+      return;
+    }
+    req.session!.destroy((err) => {
+      if (err) res.sendStatus(500);
+      else res.redirect("/");
+    });
   });
 });
 

@@ -44,6 +44,7 @@ describe("User Sign-up and Login", function () {
     }
     cy.getBySel("sidenav-signout").click();
     cy.location("pathname").should("eq", "/signin");
+    cy.getCookie("connect.sid").should("not.exist");
     cy.visualSnapshot("Redirect to SignIn");
   });
 
