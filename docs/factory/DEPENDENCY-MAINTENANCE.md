@@ -156,6 +156,14 @@ saved repair CI run can also queue a correction. Each correction uses the
 original ticket's remaining AI budget and needs fresh CI and independent
 review for its new commit.
 
+An application unit test can fail inside the discovery image even when the
+`app` job passes. For saved factory-dispatched repair CI, the factory checks
+the workflow identity, passing `app` job, failed smoke-test job and required
+`verify` result. It then reads the bounded job log for a completed Vitest
+test failure inside the image build.
+Docker, setup and network failures, and missing or ambiguous evidence, leave
+the repair held. The log stays out of model input.
+
 A saved CI run that timed out or failed to start can get one fresh CI attempt
 on the same head without spending a coding session. A repeated infrastructure
 failure or a cancellation stays held. If the PR or its base has changed, the
