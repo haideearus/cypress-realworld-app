@@ -10834,6 +10834,29 @@
       },
       "status": "intent",
       "commentId": null
+    },
+    "79802c0e2777883d8c93259ad1f7b3e46dea0cd4e2ed16e2111f5c6e91fec927": {
+      "event": {
+        "id": "79802c0e2777883d8c93259ad1f7b3e46dea0cd4e2ed16e2111f5c6e91fec927",
+        "producer": {
+          "runId": "46274554996",
+          "runAttempt": 1,
+          "workflow": "factory-deploy.yml",
+          "workflowSha": "1e86a8cf06929aa7a3f5787ac67516a3fd2bb4af",
+          "phase": "approval-required",
+          "actor": "haideearus-software-factory[bot]"
+        },
+        "kind": "deployment",
+        "state": "pending",
+        "subject": 46274554996,
+        "head": "1e86a8cf06929aa7a3f5787ac67516a3fd2bb4af",
+        "summary": "Production deployment requires named human approval after preparation succeeds. See the linked run for its current status.",
+        "links": [
+          "https://github.com/haideearus/cypress-realworld-app/actions/runs/46274554996"
+        ]
+      },
+      "status": "intent",
+      "commentId": null
     }
   },
   "lastMonitor": {
