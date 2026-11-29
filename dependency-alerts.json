@@ -354,7 +354,14 @@
       "trackingReason": "major-held",
       "phase": "tracking",
       "issue": 218,
-      "pr": null
+      "pr": null,
+      "widerChecks": [
+        {
+          "fingerprint": "614971cf0ac4f4cedfc91d9fd76237548ae4723da2a4c27fdf2612099a00352b",
+          "result": "wider-held",
+          "at": "2026-11-29T12:01:17.888Z"
+        }
+      ]
     },
     "2eb4bcd365ceff36691073a0880f83f4cbb7286fc7b70d89afa8350dbe0fd574": {
       "candidate": "1.2.2",
