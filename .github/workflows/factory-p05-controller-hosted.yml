@@ -23,8 +23,15 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22.20.0
+      - name: Install only the test parser pinned by this repository
+        run: >-
+          npm install --prefix "$RUNNER_TEMP/p05-fixture" --ignore-scripts --no-audit --no-fund
+          js-yaml@4.3.2 argparse@2.0.1
       - name: Run exact controller and v3 side-effect tests with local fixtures only
+        env:
+          NODE_PATH: ${{ runner.temp }}/p05-fixture/node_modules
         run: >-
           node --test scripts/tests/factory-ci-controller-e2e.test.cjs
           scripts/tests/factory-native-ci-effects.test.cjs
           scripts/tests/factory-stop-v3.test.cjs
+
