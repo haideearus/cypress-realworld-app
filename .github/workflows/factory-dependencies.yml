@@ -102,6 +102,10 @@ jobs:
       group: factory-ledger
       cancel-in-progress: false
       queue: max
+    outputs:
+      ready: ${{ steps.control.outputs.ready }}
+      ticket: ${{ steps.control.outputs.ticket }}
+      head: ${{ steps.control.outputs.head }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -113,7 +117,8 @@ jobs:
           client-id: ${{ vars.FACTORY_GITHUB_APP_CLIENT_ID }}
           expected-slug: ${{ vars.FACTORY_GITHUB_APP_SLUG }}
           private-key: ${{ secrets.FACTORY_GITHUB_APP_PRIVATE_KEY }}
-      - uses: ./.github/actions/factory-control
+      - id: control
+        uses: ./.github/actions/factory-control
         with:
           operation: dep_compat_refresh
           github_token: ${{ steps.app.outputs.token }}
@@ -231,10 +236,13 @@ jobs:
           bundle_path: ${{ runner.temp }}/dependency-compatibility/bundle.json
 
   analysis:
-    needs: [select, compatibility_plan, compatibility_publish]
+    needs: [select, compatibility_refresh, compatibility_plan, compatibility_publish]
     if: >-
-      ${{ always() && !cancelled() && needs.compatibility_plan.result == 'success' &&
-          (needs.compatibility_plan.outputs.grantId == '' || needs.compatibility_publish.result == 'success') &&
+      ${{ always() && !cancelled() &&
+          ((needs.compatibility_plan.result == 'success' && (needs.compatibility_plan.outputs.grantId == '' || needs.compatibility_publish.result == 'success')) ||
+           (needs.select.outputs.mode == 'compatibility-refresh' && needs.compatibility_refresh.result == 'success' &&
+            needs.compatibility_refresh.outputs.ready == 'true' && needs.compatibility_refresh.outputs.ticket == needs.select.outputs.ticket &&
+            needs.compatibility_refresh.outputs.head != '' && needs.compatibility_refresh.outputs.head != needs.select.outputs.head)) &&
           vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
@@ -522,6 +530,7 @@ jobs:
     needs:
       [
         select,
+        compatibility_refresh,
         compatibility_plan,
         compatibility_code,
         compatibility_publish,
@@ -534,7 +543,12 @@ jobs:
         premerge,
         merge,
       ]
-    if: ${{ always() && !cancelled() && needs.select.outputs.ready == 'true' && (needs.select.outputs.mode == 'review' || needs.select.outputs.mode == 'merge') }}
+    if: >-
+      ${{ always() && !cancelled() && needs.select.outputs.ready == 'true' &&
+          (needs.select.outputs.mode == 'review' || needs.select.outputs.mode == 'merge' ||
+           (needs.select.outputs.mode == 'compatibility-refresh' && needs.compatibility_refresh.result == 'success' &&
+            needs.compatibility_refresh.outputs.ready == 'true' && needs.compatibility_refresh.outputs.ticket == needs.select.outputs.ticket &&
+            needs.compatibility_refresh.outputs.head != '' && needs.compatibility_refresh.outputs.head != needs.select.outputs.head)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -558,7 +572,7 @@ jobs:
           variables_json: ${{ toJSON(vars) }}
           parameters: >-
             {"ticket":${{ toJSON(needs.select.outputs.ticket) }},
-            "head":${{ toJSON(needs.assess.outputs.head || needs.compatibility_publish.outputs.head || needs.select.outputs.head) }},
+            "head":${{ toJSON(needs.assess.outputs.head || needs.compatibility_publish.outputs.head || needs.compatibility_refresh.outputs.head || needs.select.outputs.head) }},
             "premergeFailed":${{ toJSON(needs.premerge.result == 'failure') }},
             "premergeEvidence":${{ toJSON(needs.premerge.outputs.failure_evidence) }}}
 

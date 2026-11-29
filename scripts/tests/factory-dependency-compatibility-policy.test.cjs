@@ -238,10 +238,27 @@ test("only saved failed CI on a repaired exact head can admit another bounded co
   };
   const successor = { ...run, runId: "101" };
   assert.equal(dep.canResumeCompatibility(held.tickets[52], updated, cfg), false);
-  assert.equal(dep.canClaimCompatibility(held.tickets[52], updated, cfg), true);
-  assert.equal(dep.canClaimCompatibility(held.tickets[52], updated, { ...cfg, retries: 0 }), false);
+  assert.equal(dep.canClaimCompatibility(held.tickets[52], updated, cfg), false);
+  assert.equal(
+    dep.canClaimCompatibility(held.tickets[52], updated, cfg, [], { verifiedAppFailure: true }),
+    true
+  );
+  assert.equal(
+    dep.canClaimCompatibility(held.tickets[52], updated, { ...cfg, retries: 0 }, [], {
+      verifiedAppFailure: true,
+    }),
+    false
+  );
+  assert.throws(
+    () =>
+      dep.claimDependency(held, updated, successor, cfg, new Date(), undefined, {
+        compatibility: true,
+      }),
+    /already attempted/i
+  );
   const claimed = dep.claimDependency(held, updated, successor, cfg, new Date(), undefined, {
     compatibility: true,
+    verifiedCI: { kind: "dependency-ci-continuation", ci: held.tickets[52].ci },
   });
   const next = dep.reserveDependencyCompatibility(claimed, 52, successor, cfg, request).state;
   assert.equal(next.tickets[52].coding, 2);
@@ -371,6 +388,12 @@ test("a model-free continuation does not consume the later exact-head coding rec
   const confirmed = dep.recordDependencyCompatibility(intent, 52, run, cfg, evidence);
   const held = dep.finishPreparation(confirmed, 52, run);
   const updated = { ...pr, head: { ...pr.head, sha: evidence.head } };
+  const pendingCI = {
+    head: updated.head.sha,
+    requestId: "17abfed5-4eae-4b95-af34-b07573754bb0",
+    runId: null,
+  };
+  held.tickets[52].ci = pendingCI;
   const resumed = dep.claimDependency(
     held,
     updated,
@@ -381,6 +404,29 @@ test("a model-free continuation does not consume the later exact-head coding rec
     {
       continuation: true,
     }
+  );
+  assert.deepEqual(resumed.tickets[52].ci, pendingCI);
+  const completed = dep.finishPreparation(resumed, 52, { ...run, runId: "101" });
+  completed.tickets[52].ci = { ...pendingCI, runId: 123, passed: false };
+  const retry = dep.claimDependency(
+    completed,
+    updated,
+    { ...run, runId: "103" },
+    cfg,
+    new Date(),
+    undefined,
+    {
+      continuation: true,
+      verifiedCI: { kind: "dependency-ci-retry", ci: completed.tickets[52].ci },
+    }
+  );
+  assert.equal(retry.tickets[52].ci, null);
+  assert.equal(retry.tickets[52].coding, 1);
+  const retryFailed = dep.finishPreparation(retry, 52, { ...run, runId: "103" });
+  retryFailed.tickets[52].ci = { ...completed.tickets[52].ci, runId: 456 };
+  assert.equal(
+    dep.canResumeCompatibility(retryFailed.tickets[52], updated, cfg, [], { retryCi: true }),
+    false
   );
   const { blocked, feedback } = finishBlockingReview(resumed);
   const resumedAgain = dep.claimDependency(
@@ -397,4 +443,78 @@ test("a model-free continuation does not consume the later exact-head coding rec
   assert.equal(resumedAgain.tickets[52].coding, 1);
   assert.equal(resumedAgain.tickets[52].reviews, 1);
   assert.deepEqual(contract.archivedCompatibilityReview(resumedAgain.tickets[52]).result, feedback);
+});
+
+test("an authorized CI retry sets aside failed CI without consuming the ticket budget", (t) => {
+  const { state, grant } = reserve(claim());
+  const evidence = proof(grant.id);
+  const intent = dep.beginDependencyCompatibilityPublish(state, 52, run, cfg, evidence);
+  const published = dep.recordDependencyCompatibility(intent, 52, run, cfg, evidence);
+  const held = dep.finishPreparation(published, 52, run);
+  const updated = { ...pr, head: { ...pr.head, sha: evidence.head } };
+  const ci = {
+    head: evidence.head,
+    requestId: "17abfed5-4eae-4b95-af34-b07573754bb0",
+    runId: 123,
+    passed: false,
+  };
+  held.tickets[52].ci = ci;
+  assert.equal(dep.canResumeCompatibility(held.tickets[52], updated, cfg), false);
+  assert.equal(
+    dep.canResumeCompatibility(held.tickets[52], updated, cfg, [], { retryCi: true }),
+    true
+  );
+  const trusted = require("../factory/trusted-wake.cjs");
+  const options = { continuation: true };
+  const successor = { ...run, runId: "101", event: "workflow_dispatch", wake: {} };
+  const target = { number: 52, head: evidence.head, base, compatibility: true, continuation: true };
+  t.mock.method(trusted, "isTrustedWakeContext", () => true);
+  t.mock.method(trusted, "dependencyWakeTarget", () => ({ ...target, retryCi: true }));
+  const config = { ...cfg, eventPickup: true };
+  const resumed = dep.claimDependency(
+    held,
+    updated,
+    successor,
+    config,
+    new Date(),
+    undefined,
+    options
+  );
+  const ticket = resumed.tickets[52];
+  assert.equal(ticket.ci, null);
+  assert.deepEqual(ticket.dependency.attempts.at(-2).ci, ci);
+  assert.equal(ticket.dependency.attempts.at(-1).compatibilityContinuation, true);
+  assert.deepEqual(
+    [ticket.coding, ticket.reviews, ticket.retries, ticket.aiSessionLimit],
+    [1, 0, 0, cfg.aiSessions]
+  );
+  assert.equal(contract.compatibilityWakeMatches(ticket, successor), false);
+  assert.throws(
+    () => dep.claimDependency(resumed, updated, successor, config, new Date(), undefined, options),
+    /lock/
+  );
+
+  const secondFailure = dep.finishPreparation(resumed, 52, successor);
+  secondFailure.tickets[52].ci = { ...ci, runId: 456 };
+  assert.equal(
+    dep.canResumeCompatibility(secondFailure.tickets[52], updated, cfg, [], { retryCi: true }),
+    false
+  );
+  assert.equal(dep.canClaimCompatibility(secondFailure.tickets[52], updated, cfg), false);
+  trusted.dependencyWakeTarget.mock.mockImplementation(() => ({ ...target, ciFailure: true }));
+  const corrected = dep.claimDependency(
+    secondFailure,
+    updated,
+    { ...successor, runId: "102" },
+    config,
+    new Date(),
+    undefined,
+    { compatibility: true }
+  );
+  assert.equal(corrected.tickets[52].dependency.attempts.at(-1).compatibilityReclaim, true);
+  assert.deepEqual(
+    corrected.tickets[52].dependency.attempts.at(-2).ci,
+    secondFailure.tickets[52].ci
+  );
+  assert.doesNotThrow(() => policy.validateState(corrected));
 });

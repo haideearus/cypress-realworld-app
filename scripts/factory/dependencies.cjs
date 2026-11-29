@@ -21,6 +21,20 @@ const {
   heldMergeAllowed,
 } = require("./dependency-alert-repair.cjs");
 
+const REFRESH_OBSERVATIONS = 5;
+const REFRESH_POLL_MS = 5000;
+function refreshAvailable(state, config, number, now = new Date()) {
+  return (
+    config.enabled &&
+    config.automatic &&
+    !state.stop &&
+    slots.usedCapacity(state) === 0 &&
+    !slots.pendingIntent(state) &&
+    !lifecycle.pending(state, number, now) &&
+    !require("./feature-turn.cjs").priority(state, config, now)
+  );
+}
+
 class StaleDependencyBase extends Error {
   constructor(currentMain, verifiedRefresh) {
     super("Dependency PR requires a current-main rebase");
@@ -401,6 +415,26 @@ class DependencyCoordinator {
     let { state } = await this.ledger.read();
     if (state.stop)
       return { ready: false, reason: "Factory stopped; explicit owner resume required" };
+    const target = require("./trusted-wake.cjs").dependencyWakeTarget(this.context);
+    if (target?.refresh) {
+      const before = state.tickets[target.number];
+      if (
+        preview ||
+        !this.config.eventPickup ||
+        before?.head !== target.head ||
+        before.merge ||
+        !d.compatibilityForHead(before) ||
+        !refreshAvailable(state, this.config, target.number, now)
+      )
+        return { ready: false, reason: "Dependency refresh is unavailable for this wake" };
+      return {
+        ready: true,
+        mode: "compatibility-refresh",
+        ticket: target.number,
+        head: target.head,
+        base: target.base,
+      };
+    }
     const intentOwner = slots.pendingIntent(state);
     if (intentOwner) {
       if (!intentOwner.record.dependency)
@@ -538,13 +572,26 @@ class DependencyCoordinator {
       )
         return { ready: false, reason: "Factory availability changed while checking a held merge" };
     }
-    const target = require("./trusted-wake.cjs").dependencyWakeTarget(this.context);
     const compatibilityWake = target?.compatibility === true;
+    const retryCi = (proof) => target?.retryCi === true || proof?.kind === "dependency-ci-retry";
+    const reclaim = (previous, pr, grants, proof) =>
+      (!this.context.wake || compatibilityWake) &&
+      !retryCi(proof) &&
+      lifecycle.canClaimCompatibility(previous, pr, this.config, grants, {
+        verifiedAppFailure:
+          target?.ciFailure === true || proof?.kind === "dependency-ci-continuation",
+      });
+    const resume = (previous, pr, grants, proof) =>
+      (!this.context.wake || retryCi(proof)) &&
+      lifecycle.canResumeCompatibility(previous, pr, this.config, grants, {
+        retryCi: retryCi(proof),
+      });
     const turns = require("./feature-turn.cjs");
     if (turns.priority(state, this.config)) return { ready: false, reason: turns.WAITING };
     if (this.context.wake && !target)
       return { ready: false, reason: "No exact dependency CI wake for a new review" };
     let candidate,
+      verifiedCI,
       generated,
       compatibilityRefresh,
       nativeTracking,
@@ -583,6 +630,7 @@ class DependencyCoordinator {
           continue;
         try {
           if (generated && d.alertKey(row.head.ref)) continue;
+          let proof;
           const verified = await this.pr(row.number, { history: previous });
           if (
             target &&
@@ -590,22 +638,29 @@ class DependencyCoordinator {
               (compatibilityWake && verified.base.sha !== target.base))
           )
             continue;
-          if (
-            previous?.dependency.attempts.some((a) => a.head === verified.head.sha) &&
-            !lifecycle.canClaimCompatibility(
-              previous,
-              verified,
-              this.config,
-              Object.values(state.grants)
-            ) &&
-            !lifecycle.canResumeCompatibility(
-              previous,
-              verified,
-              this.config,
-              Object.values(state.grants)
+          if (previous?.dependency.attempts.some((a) => a.head === verified.head.sha)) {
+            const grants = Object.values(state.grants);
+            if (
+              !target &&
+              previous.ci?.passed === false &&
+              d.compatibilityForHead(previous) &&
+              (lifecycle.canClaimCompatibility(previous, verified, this.config, grants, {
+                verifiedAppFailure: true,
+              }) ||
+                lifecycle.canResumeCompatibility(previous, verified, this.config, grants, {
+                  retryCi: true,
+                }))
             )
-          )
-            continue;
+              proof = await require("./dependency-continuation.cjs").verifyRepairCI(
+                this.api,
+                previous
+              );
+            if (
+              !reclaim(previous, verified, grants, proof) &&
+              !resume(previous, verified, grants, proof)
+            )
+              continue;
+          }
           if (d.alertKey(row.head.ref)) {
             if (
               !(await heldMergeAllowed(
@@ -618,6 +673,7 @@ class DependencyCoordinator {
             generated = verified;
           } else {
             candidate = verified;
+            verifiedCI = proof;
             break;
           }
         } catch (error) {
@@ -744,12 +800,9 @@ class DependencyCoordinator {
         throw Error("App work takes priority over dependency alert repair");
       return {
         state: lifecycle.claimDependency(s, pr, this.context, this.config, new Date(), receipt, {
-          compatibility:
-            (!this.context.wake || compatibilityWake) &&
-            lifecycle.canClaimCompatibility(previous, pr, this.config, Object.values(s.grants)),
-          continuation:
-            !this.context.wake &&
-            lifecycle.canResumeCompatibility(previous, pr, this.config, Object.values(s.grants)),
+          compatibility: reclaim(previous, pr, Object.values(s.grants), verifiedCI),
+          continuation: resume(previous, pr, Object.values(s.grants), verifiedCI),
+          verifiedCI,
           refreshReceipt: pr.compatibilityRefresh,
         }),
       };
@@ -758,60 +811,120 @@ class DependencyCoordinator {
   }
   async refreshCompatibility(number, head, base) {
     this.authorize();
-    if (this.context.wake)
-      throw new Error("Compatibility refresh requires a scheduled or owner scan");
+    if (this.context.wake) {
+      const target = require("./trusted-wake.cjs").dependencyWakeTarget(this.context);
+      if (
+        !target?.refresh ||
+        target.number !== number ||
+        target.head !== head ||
+        target.base !== base
+      )
+        throw new Error("Dependency refresh does not match the verified main CI wake");
+    }
     const { state } = await this.ledger.read();
     const t = state.tickets[number];
     const pr = d.prOK(await readMergePR(this.api, number), false, this.config);
-    if (!d.branch(pr.head.ref) || pr.number !== number || pr.head.sha !== head)
+    const repaired = t?.head === head && d.compatibilityForHead(t);
+    const requested = repaired && lifecycle.compatibilityRefreshRequested(t, head, base);
+    if (
+      !d.branch(pr.head.ref) ||
+      pr.number !== number ||
+      (pr.head.sha !== head && !requested) ||
+      (this.context.wake && !repaired)
+    )
       throw new Error("Dependency compatibility refresh head changed");
     const stillAvailable = async () => {
       const { state: current } = await this.ledger.read();
       policy.assertNotStopped(current);
-      if (
-        !this.config.enabled ||
-        !this.config.automatic ||
-        slots.usedCapacity(current) !== 0 ||
-        slots.pendingIntent(current)
-      )
+      if (!refreshAvailable(current, this.config, number))
         throw new Error("Dependency branch refresh must wait for the active ticket");
     };
-    const repaired = t?.head === head && d.compatibilityForHead(t);
     if (repaired && pr.head.ref !== t.branch)
       throw new Error("Dependency compatibility refresh branch changed");
     if (!repaired)
       d.filesOK(await this.api.request("GET", `${ROOT}/pulls/${number}/files?per_page=3`));
-    return requestCompatibilityRefresh({
-      api: this.api,
-      pr,
-      expectedHead: head,
-      expectedBase: base,
-      claim: async (evidence) => {
-        await stillAvailable();
-        if (!repaired)
-          return require("./dependency-tracking.cjs").claimNativeBranchUpdate(
-            this.api,
-            pr,
-            base,
-            stillAvailable
-          );
-        const result = await this.ledger.update((s) => {
-          if (lifecycle.compatibilityRefreshRequested(s.tickets[number], head, base))
-            return { state: s, claimed: false };
-          return {
-            state: lifecycle.beginDependencyCompatibilityRefresh(
-              s,
-              number,
-              this.context,
-              this.config,
-              evidence
-            ),
-            claimed: true,
-          };
+    await stillAvailable();
+    const result = requested
+      ? { requested: false, reason: "compatibility_refresh_already_requested" }
+      : await requestCompatibilityRefresh({
+          api: this.api,
+          pr,
+          expectedHead: head,
+          expectedBase: base,
+          claim: async (evidence) => {
+            await stillAvailable();
+            if (!repaired)
+              return require("./dependency-tracking.cjs").claimNativeBranchUpdate(
+                this.api,
+                pr,
+                base,
+                stillAvailable
+              );
+            const intent = await this.ledger.update((s) => {
+              if (lifecycle.compatibilityRefreshRequested(s.tickets[number], head, base))
+                return { state: s, claimed: false };
+              return {
+                state: lifecycle.beginDependencyCompatibilityRefresh(
+                  s,
+                  number,
+                  this.context,
+                  this.config,
+                  evidence
+                ),
+                claimed: true,
+              };
+            });
+            return intent.claimed;
+          },
         });
-        return result.claimed;
-      },
-    });
+    if (!repaired || result.reason === "compatibility_refresh_rejected") return result;
+
+    for (let attempt = 0; attempt < REFRESH_OBSERVATIONS; attempt++) {
+      if (attempt > 0) await this.api.sleep(REFRESH_POLL_MS);
+      const observed = await readMergePR(this.api, number);
+      if (observed.head.sha === head) continue;
+      const refreshReceipt = { originalHead: head, head: observed.head.sha, base };
+      const { state: current, commit } = await this.ledger.read();
+      const previous = current.tickets[number];
+      if (
+        !refreshAvailable(current, this.config, number) ||
+        previous?.head !== head ||
+        !lifecycle.compatibilityRefreshRequested(previous, head, base)
+      )
+        return { ready: false, reason: "Dependency refresh is no longer eligible for pickup" };
+      if (
+        !(await validCompatibilityRefresh({
+          api: this.api,
+          pr: observed,
+          ...refreshReceipt,
+          originalBase: d.validateTicket(previous).base,
+        }))
+      )
+        return { ready: false, reason: "Dependency refresh did not preserve the verified repair" };
+      const verified = { ...observed, base: { ...observed.base, sha: base } };
+      await this.ledger.update(
+        (s) => ({
+          state: lifecycle.claimDependency(
+            s,
+            verified,
+            this.context,
+            this.config,
+            new Date(),
+            undefined,
+            {
+              refreshReceipt,
+            }
+          ),
+        }),
+        { expectedCommit: commit }
+      );
+      return { requested: result.requested, ready: true, ticket: number, head: verified.head.sha };
+    }
+    return {
+      requested: result.requested,
+      ready: false,
+      reason: "Dependency refresh is awaiting GitHub confirmation",
+    };
   }
   async reconcileCompatibility(ticket, attempt) {
     const pr = d.prOK(await readMergePR(this.api, ticket.pr), true, this.config);

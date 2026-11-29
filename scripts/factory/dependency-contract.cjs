@@ -353,7 +353,15 @@ function validateTicket(t, grants) {
           lastSeen !== previous ||
           previous?.compatibilityReclaim === true ||
           (previous.compatibilityContinuation === true &&
-            !(a.compatibilityReclaim === true && previous.review)) ||
+            !(
+              a.compatibilityReclaim === true &&
+              (previous.review || previous.ci?.passed === false)
+            ) &&
+            !(
+              a.compatibilityContinuation === true &&
+              previous.ci?.passed === false &&
+              d.attempts[index - 2]?.ci?.passed !== false
+            )) ||
           previous?.compatibility !== undefined ||
           previous?.base !== a.base ||
           a.at < previous.at ||
@@ -435,6 +443,7 @@ function compatibilityWakeMatches(ticket, context) {
   const attempt = ticket?.dependency?.attempts?.at(-1);
   return Boolean(
     target?.compatibility &&
+      !target.retryCi &&
       target.number === ticket?.pr &&
       target.head === ticket.head &&
       target.base === attempt?.base

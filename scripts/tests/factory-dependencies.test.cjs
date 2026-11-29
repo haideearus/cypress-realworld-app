@@ -153,6 +153,233 @@ test("genuine dependency intake reserves metadata only and forged authors are ig
   assert.equal((await y.coordinator.select(true)).ready, false);
 });
 
+async function staleRepairFixture(t, outcome) {
+  const number = 232;
+  const oldHead = "a157cd416e489c7114534fed82ef2001dc85633b";
+  const oldBase = "208b46d876af98ca5a8ea2ebba5deaadfbb5508a";
+  const main = "c1e2c92b45d30a8751bf568365c129840ae609c9";
+  const newHead = "f".repeat(40);
+  const x = await fixture({ ...cfg, eventPickup: true });
+  const proposal = {
+    ...pr(),
+    number,
+    head: { ...pr().head, ref: "dependabot/npm_and_yarn/faker-js/faker-10.5.0" },
+    base: { ...pr().base, sha: oldBase },
+  };
+  const lifecycle = require("../factory/dependency-policy.cjs");
+  const first = { ...ctx, workflowSha: oldBase, runId: "46186595865" };
+  const start = lifecycle.claimDependency(
+    policy.emptyState(policy.REPOSITORY),
+    proposal,
+    first,
+    cfg
+  );
+  const { state, grant } = lifecycle.reserveDependencyCompatibility(start, number, first, cfg, {
+    package: { name: "@faker-js/faker", version: "10.5.0" },
+    reason: "native_ci_failure",
+  });
+  const proof = {
+    grantId: grant.id,
+    head: oldHead,
+    originalHead: proposal.head.sha,
+    base: oldBase,
+  };
+  const intent = lifecycle.beginDependencyCompatibilityPublish(state, number, first, cfg, proof);
+  const published = lifecycle.recordDependencyCompatibility(intent, number, first, cfg, proof);
+  const held = lifecycle.finishPreparation(published, number, first);
+  const oldCI = {
+    head: oldHead,
+    runId: 46187024805,
+    requestId: "91dd3953-da47-4e93-85ee-498b29740c3e",
+    passed: false,
+  };
+  held.tickets[number].ci = oldCI;
+  await x.ledger.update(() => ({ state: held }));
+  proposal.head.sha = oldHead;
+
+  const bot = "github-actions[bot]";
+  const wake = { receiptId: "e".repeat(64), sourceActor: "haideearus" };
+  const context = {
+    ...ctx,
+    workflowSha: main,
+    runId: "46260073594",
+    event: "workflow_dispatch",
+    actor: bot,
+    triggeringActor: bot,
+    wake,
+  };
+  const target = { number, head: oldHead, base: main, refresh: true };
+  const trusted = require("../factory/trusted-wake.cjs");
+  t.mock.method(trusted, "isTrustedWakeContext", (c) => c.wake === wake);
+  t.mock.method(trusted, "dependencyWakeTarget", (c) => (c.wake === wake ? target : null));
+  x.api.sleep = async () => {
+    if (["verified", "changed-tree", "accepted-lost", "accepted-timeout"].includes(outcome))
+      proposal.head.sha = newHead;
+  };
+  const visibleFiles = [
+    { filename: "yarn.lock", status: "modified" },
+    { filename: "scripts/seedDataUtils.ts", status: "modified" },
+  ];
+  const blob = "4".repeat(40),
+    priorTree = "5".repeat(40),
+    refreshedTree = "6".repeat(40);
+  let writes = 0;
+  const ciRequests = [];
+  const ciRun = () => ({
+    id: 46270000000,
+    head_sha: newHead,
+    event: "workflow_dispatch",
+    path: ".github/workflows/factory-ci.yml",
+    display_title: `Factory CI / ${ciRequests[0]?.inputs.factory_request_id}`,
+    status: "completed",
+    conclusion: "success",
+  });
+  x.f.route = (path, method, body) => {
+    if (path === `/pulls/${number}`) return proposal;
+    if (path === `/pulls/${number}/update-branch`) {
+      assert.equal(method, "PUT");
+      assert.deepEqual(body, { expected_head_sha: oldHead });
+      writes++;
+      if (outcome === "accepted-lost") throw Object.assign(Error("Lost response"), { status: 502 });
+      if (outcome === "accepted-timeout") throw new DOMException("Timed out", "TimeoutError");
+      return {};
+    }
+    if (path === `/pulls/${number}/files`) return visibleFiles;
+    if (path === "/git/ref/heads/main") return { object: { sha: main } };
+    if (path === `/git/ref/heads/${proposal.head.ref}`)
+      return { object: { sha: proposal.head.sha } };
+    if (path === `/git/commits/${oldHead}`) return { sha: oldHead, tree: { sha: priorTree } };
+    if (path === `/git/commits/${newHead}`)
+      return {
+        sha: newHead,
+        tree: { sha: refreshedTree },
+        parents: [{ sha: oldHead }, { sha: main }],
+      };
+    if ([`/git/trees/${priorTree}`, `/git/trees/${refreshedTree}`].includes(path)) {
+      const sha = path.split("/").at(-1);
+      return {
+        sha,
+        truncated: false,
+        tree: ["package.json", "yarn.lock", "scripts/seedDataUtils.ts"].map((path) => ({
+          path,
+          type: "blob",
+          mode: "100644",
+          sha: outcome === "changed-tree" && sha === refreshedTree ? "7".repeat(40) : blob,
+        })),
+      };
+    }
+    if (path === `/compare/${oldBase}...${oldHead}`)
+      return {
+        status: "ahead",
+        behind_by: 0,
+        merge_base_commit: { sha: oldBase },
+        files: visibleFiles,
+      };
+    if (path === `/compare/${main}...${newHead}`)
+      return {
+        status: "ahead",
+        behind_by: 0,
+        merge_base_commit: { sha: main },
+        files: visibleFiles,
+      };
+    if (path === "/actions/workflows/factory-ci.yml/dispatches") {
+      assert.equal(method, "POST");
+      ciRequests.push(body);
+      return {};
+    }
+    if (path === "/actions/workflows/factory-ci.yml/runs") return { workflow_runs: [ciRun()] };
+    if (path === "/actions/runs/46270000000") return ciRun();
+    if (path === "/actions/runs/46270000000/jobs")
+      return { jobs: [{ name: "verify", status: "completed", conclusion: "success" }] };
+    return undefined;
+  };
+  const coordinator = new DependencyCoordinator(x.api, { ...cfg, eventPickup: true }, context);
+  return {
+    ...x,
+    coordinator,
+    number,
+    oldHead,
+    newHead,
+    main,
+    oldCI,
+    target,
+    ciRequests,
+    counts: () => writes,
+  };
+}
+
+test("the #232 main-CI wake refreshes the repaired branch and claims fresh CI in the same run", async (t) => {
+  const x = await staleRepairFixture(t, "verified");
+  assert.deepEqual(await x.coordinator.select(false), {
+    ready: true,
+    mode: "compatibility-refresh",
+    ticket: x.number,
+    head: x.oldHead,
+    base: x.main,
+  });
+  const before = (await x.ledger.read()).state;
+  const result = await x.coordinator.refreshCompatibility(x.number, x.oldHead, x.main);
+  assert.deepEqual(
+    { ready: result.ready, ticket: result.ticket, head: result.head },
+    {
+      ready: true,
+      ticket: x.number,
+      head: x.newHead,
+    }
+  );
+  const { state } = await x.ledger.read();
+  const ticket = state.tickets[x.number];
+  assert.equal(x.counts(), 1);
+  assert.equal(ticket.ci, null);
+  assert.equal(ticket.approval, null);
+  assert.deepEqual(ticket.dependency.attempts.at(-2).ci, x.oldCI);
+  assert.equal(ticket.dependency.attempts.at(-1).compatibilityRefreshFrom, x.oldHead);
+  assert.deepEqual(state.days, before.days);
+  assert.deepEqual(state.grants, before.grants);
+  assert.equal(ticket.aiSessionLimit, before.tickets[x.number].aiSessionLimit);
+  assert.equal(state.active.ticket, x.number);
+  const ci = await x.coordinator.controller.ci(x.number);
+  assert.equal(ci.passed, true);
+  assert.equal(ci.head, x.newHead);
+  assert.equal(x.ciRequests.length, 1);
+  assert.equal(x.ciRequests[0].ref, ticket.branch);
+  assert.notEqual(x.ciRequests[0].inputs.factory_request_id, x.oldCI.requestId);
+  assert.deepEqual((await x.ledger.read()).state.grants, before.grants);
+  await assert.rejects(() => x.coordinator.refreshCompatibility(x.number, x.oldHead, x.main));
+  assert.equal(x.counts(), 1);
+});
+
+test("the #232 refresh leaves the slot free if the new branch is absent or fails tree verification", async (t) => {
+  for (const outcome of ["unconfirmed", "changed-tree"]) {
+    await t.test(outcome, async (subtest) => {
+      const x = await staleRepairFixture(subtest, outcome);
+      const result = await x.coordinator.refreshCompatibility(x.number, x.oldHead, x.main);
+      assert.equal(result.ready, false);
+      assert.match(result.reason, outcome === "unconfirmed" ? /awaiting GitHub/ : /preserve/);
+      const { state } = await x.ledger.read();
+      assert.equal(state.active, null);
+      assert.deepEqual(state.tickets[x.number].ci, x.oldCI);
+      assert.equal(state.tickets[x.number].head, x.oldHead);
+      assert.deepEqual(x.ciRequests, []);
+      assert.equal(x.counts(), 1);
+      await x.coordinator.refreshCompatibility(x.number, x.oldHead, x.main);
+      assert.equal(x.counts(), 1);
+    });
+  }
+});
+
+test("the #232 refresh adopts an observed update after losing GitHub's response", async (t) => {
+  for (const outcome of ["accepted-lost", "accepted-timeout"]) {
+    await t.test(outcome, async (subtest) => {
+      const x = await staleRepairFixture(subtest, outcome);
+      const result = await x.coordinator.refreshCompatibility(x.number, x.oldHead, x.main);
+      assert.equal(result.ready, true);
+      assert.equal(result.head, x.newHead);
+      assert.equal(x.counts(), 1);
+    });
+  }
+});
+
 test("a bound exact failed CI wake takes the single slot and reserves in-place coding", async (t) => {
   const config = { ...cfg, eventPickup: true };
   const x = await fixture(config);

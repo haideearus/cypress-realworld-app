@@ -599,7 +599,11 @@ async function classifySignal({
     if (r.event === "push") {
       if (r.head_sha !== context.workflowSha || r.conclusion !== "success") return null;
       const main = await api.request("GET", `${ROOT}/git/ref/heads/main`);
-      return main.object?.sha === r.head_sha ? mainQueueSignal(api, r) : null;
+      if (main.object?.sha !== r.head_sha) return null;
+      const app = await mainQueueSignal(api, r);
+      if (!app) return null;
+      const { findCompatibilityRefresh } = require("./dependency-refresh-wake.cjs");
+      return (await findCompatibilityRefresh(api, state, r, vars)) ?? app;
     }
     if (r.event !== "pull_request" || !["success", "failure"].includes(r.conclusion)) return null;
     const config = alertWakeConfig(vars);
@@ -691,12 +695,22 @@ async function classifySignal({
     const owners = appMergeOwners(state, r.id, r.run_attempt);
     if (owners.length) return appMergeSignal(api, state, r, owners);
   }
-  if (r.path === `.github/workflows/${c.LANES.dependency}` && !grants.length) {
-    const owners = dependencyReleaseOwners(state, r);
-    if (owners.length)
-      return slots.pendingIntent(state)
-        ? null
-        : dependencyReleaseSignal(api, state, r, store, owners);
+  if (r.path === `.github/workflows/${c.LANES.dependency}`) {
+    const continuation = await require("./dependency-continuation.cjs").findContinuation(
+      api,
+      state,
+      r,
+      vars,
+      store
+    );
+    if (continuation) return continuation;
+    if (!grants.length) {
+      const owners = dependencyReleaseOwners(state, r);
+      if (owners.length)
+        return slots.pendingIntent(state)
+          ? null
+          : dependencyReleaseSignal(api, state, r, store, owners);
+    }
   }
   if (!grants.length)
     return r.path === `.github/workflows/${c.LANES.dependency}`
@@ -782,10 +796,14 @@ async function handleWake({
   if (controls.stop) return { outcome: "stopped" };
   if (vars.FACTORY_ENABLED !== "true" || vars.FACTORY_AUTOMATION_ENABLED !== "true")
     return { outcome: "disabled" };
-  if (c.isFailedDependencyCI(signal)) {
+  if (
+    c.isFailedDependencyCI(signal) ||
+    c.isDependencyContinuation(signal) ||
+    c.isDependencyRefresh(signal)
+  ) {
     if (queue.dependencyWakeAttempted(controls, signal, vars)) return { outcome: "ignored" };
     // A parent running an older controller cannot read this receipt kind. The
-    // bounded idle scan rediscovers the original CI once that parent releases.
+    // existing dependency scan can reconsider eligible work after release.
     if (
       slots.usedCapacity(controls) &&
       !(await store.read()).state.receipts[c.sourceKey(signal)] &&
@@ -802,15 +820,17 @@ async function handleWake({
       runId: signal.sourceRun,
       runAttempt: signal.sourceAttempt,
     });
+  const continuationDeferred = (candidate) => queue.continuationDeferred(controls, candidate, vars);
   const busy =
-    !interruptedOwner &&
-    !slots.capacity(controls, concurrent) &&
-    (!idleHandoff?.terminal ||
-      (await require("./wake-queue.cjs").terminalDependency(
-        api,
-        controls,
-        vars.FACTORY_AUTOMERGE_ENABLED === "true"
-      )) !== idleHandoff.terminal);
+    continuationDeferred(signal) ||
+    (!interruptedOwner &&
+      !slots.capacity(controls, concurrent) &&
+      (!idleHandoff?.terminal ||
+        (await queue.terminalDependency(
+          api,
+          controls,
+          vars.FACTORY_AUTOMERGE_ENABLED === "true"
+        )) !== idleHandoff.terminal));
   const drain =
     signal.kind === "drain" &&
     !c.isQueueCheckDrain(signal) &&
@@ -839,14 +859,17 @@ async function handleWake({
   if (drain && !busy) {
     const { state } = await store.read();
     if (alreadyDrained(state)) return { outcome: "duplicate" };
-    const pending = Object.values(state.receipts)
-      .filter(
-        (r) =>
-          r.status === "pending" &&
-          (r.signal.kind !== "drain" || c.isAppQueueCheck(r.signal)) &&
-          (preparation
-            ? r.signal.lane === "dependency" && c.isDependencyCI(r.signal)
-            : drain.lane === "app" || r.signal.kind !== "finding")
+    const pending = queue
+      .prioritizeContinuations(
+        Object.values(state.receipts).filter(
+          (r) =>
+            r.status === "pending" &&
+            !continuationDeferred(r.signal) &&
+            (r.signal.kind !== "drain" || c.isAppQueueCheck(r.signal)) &&
+            (preparation
+              ? r.signal.lane === "dependency" && c.isDependencyCI(r.signal)
+              : drain.lane === "app" || r.signal.kind !== "finding")
+        )
       )
       .slice(0, MAX_DRAIN_SOURCE_CHECKS);
     const deadline = Date.now() + DRAIN_SOURCE_CHECK_WINDOW_MS;
@@ -890,6 +913,15 @@ async function handleWake({
     c.validateWakes(state);
     const old = state.receipts[receipt.id];
     const oldDrain = completedDrain && state.receipts[completedDrain.id];
+    const previousMainWake =
+      (c.isDependencyRefresh(signal) || c.isMainQueueCheck(signal)) &&
+      Object.values(state.receipts).find(
+        (r) =>
+          r.id !== receipt.id &&
+          (c.isDependencyRefresh(r.signal) || c.isMainQueueCheck(r.signal)) &&
+          r.signal.sourceRun === signal.sourceRun
+      );
+    if (previousMainWake) return { state, duplicate: true, receiptId: previousMainWake.id };
     if ((old && old.status !== "pending") || alreadyDrained(state))
       return { state, duplicate: true };
     const newReceipts = Number(!old) + Number(Boolean(completedDrain && !oldDrain));
@@ -915,7 +947,7 @@ async function handleWake({
     }
     return { state, duplicate: false };
   });
-  if (claim.duplicate) return { outcome: "duplicate", receiptId: receipt.id };
+  if (claim.duplicate) return { outcome: "duplicate", receiptId: claim.receiptId ?? receipt.id };
   if (busy) return { outcome: "busy", receiptId: receipt.id };
   if (!dispatch) return { outcome: "observed", receiptId: receipt.id, ...diagnostics };
   return dispatchWake(api, store, receipt, diagnostics);

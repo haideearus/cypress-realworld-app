@@ -148,6 +148,25 @@ Busy capacity defers the repair until a worker is available. The same
 one-ticket slot, AI budget, repair branch, fresh CI and independent review
 apply after the handoff.
 
+When **Dependency maintenance** finishes a native repair attempt, **Factory
+event wake** can queue a continuation for the same PR and current base. A
+retained independent `changes_requested` verdict with a blocking finding
+supplies feedback for the next correction. A failed application check in the
+saved repair CI run can also queue a correction. Each correction uses the
+original ticket's remaining AI budget and needs fresh CI and independent
+review for its new commit.
+
+A saved CI run that timed out or failed to start can get one fresh CI attempt
+on the same head without spending a coding session. A repeated infrastructure
+failure or a cancellation stays held. If the PR or its base has changed, the
+existing refresh and scan path reassesses it. The queue keeps the previous
+CI and review evidence, holds at most one active ticket, and hands merges
+through the existing checks. Render approval stays manual.
+
+The scheduled dependency scan verifies the same CI evidence if a completion
+event is missed or another worker claims the slot before pickup. A pending CI
+dispatch keeps its original request ID so the worker can locate its run.
+
 The wake producer and pickup jobs retry temporary GitHub metadata reads
 twice. Dispatches and branch writes keep their existing receipt and
 confirmation rules.
@@ -425,13 +444,24 @@ If the proposal stays stale after its tracked refresh request, the scheduled
 scan can request one clean branch update through the repository App for that
 head and current base.
 
-After a factory compatibility commit, the scheduled scan requests a clean
-GitHub branch update on that original PR once per head and base. It verifies the
-merge parents and that the application patch survived before using the new
-head. Merge conflicts remain visible without consuming another model session.
+When CI passes on current `main`, **Factory event wake** can queue one stale
+native Dependabot PR that already has a factory compatibility commit. If the
+worker is busy, the receipt waits for capacity. **Dependency maintenance**
+records one clean branch update request for the original head and current
+base, then checks that GitHub used both expected merge parents and preserved
+the application patch. A confirmed refresh uses the same ticket and run to
+start fresh CI. Passing CI still needs fresh independent review within the
+ticket's remaining AI budget before a protected merge.
 
-Automatic refresh needs the optional `FACTORY_DEPENDABOT_REBASE_TOKEN` Actions
-secret. Create a fine-grained personal access token as the repository owner,
+If GitHub hasn't confirmed the update within the run's short observation
+window, the scheduled scan can adopt it once the exact update is visible.
+If the request response is lost, the factory looks for the recorded update
+without sending a second request. A rejected or unverified update leaves
+the slot free and consumes no AI session. Render approval stays manual.
+
+Automatic `@dependabot rebase` comments need the optional
+`FACTORY_DEPENDABOT_REBASE_TOKEN` Actions secret. Create a fine-grained personal
+access token as the repository owner,
 select only `cypress-realworld-app`, and grant only **Pull requests: Read and write**
 plus GitHub's required metadata permission. Save the token directly as an
 [Actions secret](https://github.com/haideearus/cypress-realworld-app/settings/secrets/actions).
