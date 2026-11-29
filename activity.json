@@ -8258,6 +8258,29 @@
       },
       "status": "intent",
       "commentId": null
+    },
+    "222affbcde9575454cb6f17ce77829337881008fb60f8c8a74a576e0c01a2419": {
+      "event": {
+        "id": "222affbcde9575454cb6f17ce77829337881008fb60f8c8a74a576e0c01a2419",
+        "producer": {
+          "runId": "46192692244",
+          "runAttempt": 1,
+          "workflow": "factory-monitor.yml",
+          "workflowSha": "4c3cabc82e92b3b4a12e7a5ab2181b0f50302aa0",
+          "phase": "freshness",
+          "actor": "haideearus"
+        },
+        "kind": "monitor-stale",
+        "state": "stale",
+        "subject": 46192692244,
+        "head": "4c3cabc82e92b3b4a12e7a5ab2181b0f50302aa0",
+        "summary": "No verified production monitor completion for at least 90 minutes. Old health is not current health.",
+        "links": [
+          "https://github.com/haideearus/cypress-realworld-app/actions/runs/46192692244"
+        ]
+      },
+      "status": "intent",
+      "commentId": null
     }
   },
   "lastMonitor": {
