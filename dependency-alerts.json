@@ -403,11 +403,27 @@
     },
     "46f5cdbd15281c7c4dab86fae64c3cf2253ad1c6aeede08bf9818ed02224b8b1": {
       "name": "vite",
-      "day": "2026-11-25",
+      "day": "2026-11-29",
       "trackingReason": "graph-held",
-      "phase": "tracking",
+      "phase": "issue",
       "issue": 293,
-      "pr": null
+      "pr": null,
+      "candidate": "7.3.7",
+      "base": "e0660a39b05316eea211523f4e8157100ce25bb0",
+      "head": "dce588a064936d1a81abbc3f8503725157f42ceb",
+      "wider": {
+        "manifestChanged": false,
+        "manifestHash": "724fd0644fc9f014410998bcb11b92e3095b7716105a2f2e830c9e9a077f141e",
+        "lockHash": "50b4b0330d895ae0b17cc017fc0e8bc05108efc2fc8193a81dfdfa7b57eadac1",
+        "removed": false
+      },
+      "widerChecks": [
+        {
+          "fingerprint": "2345b3b7202d1b162eb31cd8733233ec1da859d97d75b3af9fcfeb490c359e1d",
+          "result": "verified",
+          "at": "2026-11-29T13:04:09.691Z"
+        }
+      ]
     },
     "7687d0803a53020fdf3da65cba6e747472b02c50e3c96880000122fe87335083": {
       "candidate": "8.21.0",
