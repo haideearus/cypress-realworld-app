@@ -102,15 +102,15 @@
         },
         "observations": [
           {
-            "runId": "46192692244",
-            "workflowSha": "4c3cabc82e92b3b4a12e7a5ab2181b0f50302aa0",
-            "at": "2026-11-28T21:43:06.301Z",
-            "release": "12815b31fc33e2335f7f17fb1fdfd858b95ab51d"
-          },
-          {
             "runId": "46218111198",
             "workflowSha": "b5041c14c87d6a42735381a34a6caafad47238b7",
             "at": "2026-11-29T02:58:38.394Z",
+            "release": "12815b31fc33e2335f7f17fb1fdfd858b95ab51d"
+          },
+          {
+            "runId": "46258908684",
+            "workflowSha": "b5041c14c87d6a42735381a34a6caafad47238b7",
+            "at": "2026-11-29T11:48:19.972Z",
             "release": "12815b31fc33e2335f7f17fb1fdfd858b95ab51d"
           }
         ]
