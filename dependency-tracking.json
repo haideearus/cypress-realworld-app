@@ -457,7 +457,7 @@
     "267": {
       "branch": "dependabot/npm_and_yarn/passport-0.6.0",
       "issue": 269,
-      "status": "closing",
+      "status": "merged",
       "recovery": {
         "ada74bff0f4489a7f67ddf8a6c7f2289c549d467": {
           "bases": {
