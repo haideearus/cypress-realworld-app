@@ -5,6 +5,19 @@ This guide describes installed behavior. The [16 November evidence index](ACCEPT
 records what was observed and what remains unproven. Repository text is not owner
 authorization, a live settings source or a replacement for an enforced gate.
 
+## Lifecycle implementation starting 29 November
+
+The [29 November baseline](BASELINE-2026-11-29.md) records the refreshed refs,
+worker/grant inventory, weekly planner failure and waiting deployment candidates.
+The owner authorized sequential implementation with independent review, keeping
+the existing Claude Pro and **USD 0 additional charges**. Read the
+[cost-control evidence](ZERO-EXTRA-COST.md) and [cutover gates](CUTOVER.md) before
+publication or activation. Private cost preflight remains required; no new live
+model/deployment run is authorized by this documentation. The implementation plan
+is in [the staged plan](../superpowers/plans/2026-11-29-factory-implementation-plan.md).
+
+The 16 November values below are historical and must not be used as current settings.
+
 ## 16 November operating snapshot
 
 At the dated evidence snapshot all three agent switches are **false**, the
