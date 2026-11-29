@@ -448,8 +448,8 @@
       "name": "basic-ftp",
       "day": "2026-11-29",
       "trackingReason": "major-held",
-      "phase": "tracking-intent",
-      "issue": null,
+      "phase": "tracking",
+      "issue": 327,
       "pr": null
     }
   },
