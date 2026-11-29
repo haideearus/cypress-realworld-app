@@ -46,7 +46,9 @@ function fail(message, code = "INVALID_LIFECYCLE") {
   throw Object.assign(Error(message), { code });
 }
 function exact(v, keys) {
-  return record(v) && Object.keys(v).sort().join(",") === [...keys].sort().join(",");
+  return (
+    record(v) && Object.keys(v).length === keys.length && keys.every((key) => Object.hasOwn(v, key))
+  );
 }
 function canonical(v) {
   if (Array.isArray(v)) return v.map(canonical);
@@ -145,6 +147,7 @@ function validateLifecycle(value) {
     "reason",
     "amendments",
     "legacy",
+    ...(record(value) && Object.hasOwn(value, "runnerBudget") ? ["runnerBudget"] : []),
   ];
   if (
     !exact(value, fields) ||
@@ -182,7 +185,8 @@ function validateLifecycle(value) {
   for (const k of ["approved", "consumed", "reserved", "reviewReserve"])
     validateResources(value[k]);
   const allocated = sum(value.consumed, value.reserved, value.reviewReserve);
-  if (KEYS.some((k) => allocated[k] > value.approved[k]))
+  const quotaKeys = Object.hasOwn(value, "runnerBudget") ? ["runnerMs"] : KEYS;
+  if (quotaKeys.some((k) => allocated[k] > value.approved[k]))
     fail("Invalid lifecycle resource balance");
   if (
     !Array.isArray(value.amendments) ||
@@ -217,6 +221,7 @@ function validateLifecycle(value) {
     (value.status !== "held-evidence" || value.reason !== "LEGACY_USAGE_UNKNOWN")
   )
     fail("Unknown legacy usage must remain held");
+  if (Object.hasOwn(value, "runnerBudget")) require("./resource-policy.cjs").validateBudget(value);
   return value;
 }
 function emptyV3(migration = null) {

@@ -4,9 +4,9 @@ const c = require("./lifecycle-contract.cjs");
 // Only trusted controllers may instantiate with writes enabled. No workflow uses
 // this new store until compatible readers, accounting and cutover gates exist.
 class LifecycleStore {
-  constructor(api, { writeEnabled = false } = {}) {
+  constructor(api, { writeEnabled = false, selectRunnerProfile } = {}) {
     if (typeof writeEnabled !== "boolean") c.fail("Invalid lifecycle write mode");
-    Object.assign(this, { api, writeEnabled });
+    Object.assign(this, { api, writeEnabled, selectRunnerProfile });
   }
   assertWritable() {
     if (!this.writeEnabled) c.fail("LIFECYCLE_WRITES_DISABLED", "LIFECYCLE_WRITES_DISABLED");
@@ -190,6 +190,17 @@ class LifecycleStore {
     if (replay) return replay;
     this.checkRef(snapshot, expectedRef);
     let accepted = roots[0] || lifecycle;
+    if (!roots.length && accepted.runnerBudget) {
+      const lookup = this.selectRunnerProfile || require("./resource-policy.cjs").selectProfile;
+      const profile = lookup(accepted.kind);
+      if (profile?.ok !== true || profile.digest !== accepted.policyId)
+        c.fail("Runner profile is not installed", "HOLD_POLICY_NOT_SELECTED");
+      if (
+        Object.keys(accepted.runnerBudget.grants).length ||
+        c.KEYS.some((k) => accepted.consumed[k] || accepted.reserved[k])
+      )
+        c.fail("A new runner lifecycle cannot admit existing grants");
+    }
     if (resolved.amendmentRequired) {
       accepted = structuredClone(accepted);
       accepted.amendments.push({ criteriaHash: lifecycle.criteriaHash, mutationId });
@@ -226,6 +237,8 @@ class LifecycleStore {
     )
       c.fail("Invalid lifecycle mutation result");
     const after = c.validateLifecycle(change.lifecycle);
+    if (before.runnerBudget || after.runnerBudget)
+      require("./resource-policy.cjs").assertBudgetTransition(before, after);
     for (const key of [
       "id",
       "kind",

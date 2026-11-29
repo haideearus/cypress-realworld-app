@@ -44,11 +44,11 @@ function inventory(ref, overrides = {}) {
     ...overrides,
   };
 }
-async function setup() {
+async function setup(storeOptions = {}) {
   const { LifecycleStore } = require("../../factory/lifecycle-store.cjs");
   const { migrateV3 } = require("../../factory/lifecycle-migrate.cjs");
   const value = await seed();
-  const store = new LifecycleStore(value.api, { writeEnabled: true });
+  const store = new LifecycleStore(value.api, { writeEnabled: true, ...storeOptions });
   await migrateV3({
     store,
     expectedRef: value.ref,

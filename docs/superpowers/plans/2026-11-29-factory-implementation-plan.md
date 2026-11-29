@@ -15,8 +15,8 @@
 - Incremental monetary allowance is exactly **USD 0**. The existing Claude Pro subscription is allowed; paid APIs, extra usage, credits, reload, paid fallback, larger runners and upgrades are forbidden.
 - One processing slot. An awaiting-deployment ticket can release that slot while its lifecycle remains open.
 - One run is the entire accepted lifecycle of a ticket or genuine action. Workflow attempts, retries, review, provider reset, reopen and midnight do not refill it.
-- Resources are nonnegative safe-integer fresh input tokens, output tokens, cache-read tokens, cache-write tokens and summed job runner milliseconds. API-equivalent dollars are informational, never the billing authority.
-- No universal numerical token allowance is invented. P04 must produce and select a concrete measured profile before activation; missing policy holds work.
+- The hard lifecycle quota is the sum of runner milliseconds across jobs. Track fresh input, output, cache-read and cache-write tokens as observations with explicit coverage. API-equivalent dollars are informational.
+- P04 needs a measured runner-time profile before activation. A missing profile holds work.
 - Remove daily ticket and coding/review/retry/session counts as admission quotas only after resource enforcement and all-lane parity pass. Keep technical bounds, source checks, watchdogs and product-scope limits.
 - Keep protected `main`, exact-head checks, failing-before/passing-after proof, a fresh independent reviewer, named `haideearus` production approval, secret scanning and disposable test data.
 - No raw prompts, stack traces, sessions, personal data, secrets or billing details in public receipts or telemetry. Never reseed production or run destructive tests on its database.
@@ -37,27 +37,26 @@
 
 The order is based on dependencies, not a promised delivery date. Finish one reviewable task before merging its dependent change. The app reporting work can be developed after its stated dependencies while the scheduler work is reviewed; cutover still has one coordinated gate.
 
-| Stage | Tasks | Working result | Exit gate |
-| --- | --- | --- | --- |
-| 0. Establish the baseline | P00 | Current evidence, accounts and rollback inventory | Known settings/gaps; nothing silently assumed |
-| 1. Enforce zero additional cost | P01 | All lanes reject paid paths | Negative tests and account-control evidence |
-| 2. Account for a whole lifecycle | P02–P04 | Durable identity, measured usage, selected envelopes | Migration rehearsal, runtime capability, concrete profile |
-| 3. Run durable stages | P05–P07 | CI admission, queued execution, safe continuation | Native CI provenance, crash/quota/race tests |
-| 4. Keep supervision alive | P08 | Events plus observed free timer and health | Lost event and missed-tick evidence |
-| 5. Make every lane consistent | P09–P10 | Recoverable weekly planning, dependency/discovery parity | No old count gate in any live lane |
-| 6. Report and detect app bugs | P11–P12 | Owner reporting, sanitized observations, verified intake | Busy queue demonstration; no untrusted AI trigger |
-| 7. Explain what is happening | P13 | Live workboard and explicit hold reasons | Accurate sanitized snapshot, stale-data behavior |
-| 8. Complete releases and incidents | P14 | Safe supersession and proof-based closure | Approval races, coverage and monitoring tests |
-| 9. Retain history within free storage | P15 | Verified archives and bounded live indices | Replays cannot recreate old allowance |
-| 10. Prove the complete system | P16 | Recorded fault matrix and recovery evidence | All critical acceptance cases pass |
-| 11. Activate and hand over | P17 | Controlled cutover, PC-off observation, course evidence | No unresolved critical gate; honest remaining gaps |
+| Stage                                 | Tasks   | Working result                                           | Exit gate                                                 |
+| ------------------------------------- | ------- | -------------------------------------------------------- | --------------------------------------------------------- |
+| 0. Establish the baseline             | P00     | Current evidence, accounts and rollback inventory        | Known settings/gaps; nothing silently assumed             |
+| 1. Enforce zero additional cost       | P01     | All lanes reject paid paths                              | Negative tests and account-control evidence               |
+| 2. Account for a whole lifecycle      | P02–P04 | Durable identity, measured usage, selected envelopes     | Migration rehearsal, runtime capability, concrete profile |
+| 3. Run durable stages                 | P05–P07 | CI admission, queued execution, safe continuation        | Native CI provenance, crash/quota/race tests              |
+| 4. Keep supervision alive             | P08     | Events plus observed free timer and health               | Lost event and missed-tick evidence                       |
+| 5. Make every lane consistent         | P09–P10 | Recoverable weekly planning, dependency/discovery parity | No old count gate in any live lane                        |
+| 6. Report and detect app bugs         | P11–P12 | Owner reporting, sanitized observations, verified intake | Busy queue demonstration; no untrusted AI trigger         |
+| 7. Explain what is happening          | P13     | Live workboard and explicit hold reasons                 | Accurate sanitized snapshot, stale-data behavior          |
+| 8. Complete releases and incidents    | P14     | Safe supersession and proof-based closure                | Approval races, coverage and monitoring tests             |
+| 9. Retain history within free storage | P15     | Verified archives and bounded live indices               | Replays cannot recreate old allowance                     |
+| 10. Prove the complete system         | P16     | Recorded fault matrix and recovery evidence              | All critical acceptance cases pass                        |
+| 11. Activate and hand over            | P17     | Controlled cutover, PC-off observation, course evidence  | No unresolved critical gate; honest remaining gaps        |
 
 **Critical path:** P00 → P01 → P02 → P03/P04 → P05/P06/P07 → P08/P09/P10 → P14/P15 → P16 → P17. P11/P12/P13 join before P16. Dependency lists inside tasks are authoritative.
 
 **Do first:** establish account controls and settle existing operations. Do not first remove `20/day`, `--max-turns 1` or session counters: that would create an unmetered interval.
 
 **Rollback policy:** before ledger migration, disable new behavior and keep the existing gates. After schema 3 is written, use compatible code and the durable stop; never downgrade state, drop usage or revive legacy deployments. After an ambiguous external side effect, reconcile its receipt before retrying. App telemetry can be disabled independently; its database table is retained until the data migration is reviewed.
-
 
 ### Three flows to preserve
 
@@ -114,20 +113,20 @@ The supplied **The-Software-Factory.pdf** and **M1-One-Ticket-To-Production (1).
 
 All paths below are repository-relative. **Create** means a proposed file, not an existing feature. Existing files named in task lists were inspected or appear in the repository tree. Keep modules small and use the existing API/CAS patterns.
 
-| Area | New files and responsibility | Existing integration |
-| --- | --- | --- |
-| Cost | `scripts/factory/cost-guard.cjs`: validate effective credential/service policy | `scripts/factory/policy.cjs`, `scripts/factory/worker.cjs`, `scripts/factory/discovery-worker.cjs`, `scripts/factory/feature-planner.cjs` |
-| State | `scripts/factory/lifecycle-contract.cjs`, `scripts/factory/lifecycle-store.cjs`, `scripts/factory/lifecycle-migrate.cjs`: schema, atomic records and migration | `scripts/factory/github.cjs`, `scripts/factory/active-tickets.cjs`, `scripts/factory/metadata-store.cjs` |
-| Metering | `scripts/factory/model-runtime.cjs`, `scripts/factory/usage-receipts.cjs`, `scripts/factory/checkpoint.cjs`; separate `scripts/factory/runtime-tools/package.json` and lock | Worker and planner invocations |
-| Resources | `scripts/factory/resource-policy.cjs`, `scripts/factory/resource-calibrate.cjs`, `scripts/factory/resource-profiles.json` | `scripts/factory/policy.cjs`, `scripts/factory/ticket-ai-budget.cjs` |
-| CI | `ci-admission.cjs`; `.github/workflows/factory-ci-admission.yml` | Native `factory-ci.yml`, `scripts/factory/merge.cjs`, `scripts/factory/app-checks-budget.cjs` |
-| Stages | `scripts/factory/lifecycle-engine.cjs`, `scripts/factory/lifecycle-recovery.cjs` | `scripts/factory/controller.cjs`, `scripts/factory/wake-controller.cjs`, `scripts/factory/worker.cjs`, automatic workflow |
-| Pickup | `supervision-health.cjs` | Wake/timer modules and existing Cloudflare worker |
-| App intake | `backend/factory-observations.ts`, `backend/factory-observation-routes.ts`, `src/components/ReportProblem.tsx`, `src/components/FactoryWorkboard.tsx`, `src/utils/factoryObservations.ts` | `backend/app.ts`, authenticated app shell |
-| Trusted intake | `observation-intake.cjs`; `.github/workflows/factory-observation-intake.yml` | Functional discovery and trusted-origin publication |
-| Visibility | `scripts/factory/status-snapshot.cjs`, `status-contract.cjs` | `factory/activity` publication, app workboard |
-| Delivery | `release-coverage.cjs`, `scripts/factory/deploy-reconcile.cjs` | Deploy workflow, ticket closure and monitor state |
-| Retention/proof | `lifecycle-archive.cjs`, `acceptance-matrix.cjs` | Metadata writer, operations/runbooks |
+| Area            | New files and responsibility                                                                                                                                                              | Existing integration                                                                                                                      |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Cost            | `scripts/factory/cost-guard.cjs`: validate effective credential/service policy                                                                                                            | `scripts/factory/policy.cjs`, `scripts/factory/worker.cjs`, `scripts/factory/discovery-worker.cjs`, `scripts/factory/feature-planner.cjs` |
+| State           | `scripts/factory/lifecycle-contract.cjs`, `scripts/factory/lifecycle-store.cjs`, `scripts/factory/lifecycle-migrate.cjs`: schema, atomic records and migration                            | `scripts/factory/github.cjs`, `scripts/factory/active-tickets.cjs`, `scripts/factory/metadata-store.cjs`                                  |
+| Metering        | `scripts/factory/model-runtime.cjs`, `scripts/factory/usage-receipts.cjs`, `scripts/factory/checkpoint.cjs`; separate `scripts/factory/runtime-tools/package.json` and lock               | Worker and planner invocations                                                                                                            |
+| Resources       | `scripts/factory/resource-policy.cjs`, `scripts/factory/resource-calibrate.cjs`, `scripts/factory/resource-profiles.json`                                                                 | `scripts/factory/policy.cjs`, `scripts/factory/ticket-ai-budget.cjs`                                                                      |
+| CI              | `ci-admission.cjs`; `.github/workflows/factory-ci-admission.yml`                                                                                                                          | Native `factory-ci.yml`, `scripts/factory/merge.cjs`, `scripts/factory/app-checks-budget.cjs`                                             |
+| Stages          | `scripts/factory/lifecycle-engine.cjs`, `scripts/factory/lifecycle-recovery.cjs`                                                                                                          | `scripts/factory/controller.cjs`, `scripts/factory/wake-controller.cjs`, `scripts/factory/worker.cjs`, automatic workflow                 |
+| Pickup          | `supervision-health.cjs`                                                                                                                                                                  | Wake/timer modules and existing Cloudflare worker                                                                                         |
+| App intake      | `backend/factory-observations.ts`, `backend/factory-observation-routes.ts`, `src/components/ReportProblem.tsx`, `src/components/FactoryWorkboard.tsx`, `src/utils/factoryObservations.ts` | `backend/app.ts`, authenticated app shell                                                                                                 |
+| Trusted intake  | `observation-intake.cjs`; `.github/workflows/factory-observation-intake.yml`                                                                                                              | Functional discovery and trusted-origin publication                                                                                       |
+| Visibility      | `scripts/factory/status-snapshot.cjs`, `status-contract.cjs`                                                                                                                              | `factory/activity` publication, app workboard                                                                                             |
+| Delivery        | `release-coverage.cjs`, `scripts/factory/deploy-reconcile.cjs`                                                                                                                            | Deploy workflow, ticket closure and monitor state                                                                                         |
+| Retention/proof | `lifecycle-archive.cjs`, `acceptance-matrix.cjs`                                                                                                                                          | Metadata writer, operations/runbooks                                                                                                      |
 
 Contracts `Lifecycle`, `UsageReceipt`, `Resources`, `Identity`, `Phase` and `Status` are defined in the companion spec. `Decision` throughout this plan means `{ok:boolean, reason:string|null, nextEligibleAt:string|null, lifecycleId:string|null}`. An API call failure returns a typed held outcome or throws a classified internal error; it never silently means zero usage/success.
 
@@ -215,11 +214,11 @@ assert.equal(providerFactoryCallsAfterRejectedConfig, 0);
 - [x] Add cases `parent_tree_files_survive`, `concurrent_grants_have_one_winner`, `same_mutation_is_idempotent`, `issue_edit_does_not_refill`, `unsettled_worker_or_deploy_blocks_migration`, `old_reader_rejects_v3`. Assertions:
 
 ```javascript
-assert.equal(treeAfterSecondWrite['lifecycles/root-a.json'], firstLifecycleBlob);
+assert.equal(treeAfterSecondWrite["lifecycles/root-a.json"], firstLifecycleBlob);
 assert.equal(successfulConflictingReservations.length, 1);
 assert.equal(afterBodyEdit.id, beforeBodyEdit.id);
 assert.deepEqual(afterBodyEdit.consumed, beforeBodyEdit.consumed);
-assert.equal(migrationWithWaitingLegacyDeploy.reason, 'LEGACY_DEPLOY_UNSETTLED');
+assert.equal(migrationWithWaitingLegacyDeploy.reason, "LEGACY_DEPLOY_UNSETTLED");
 assert.throws(() => legacyV2Reader(schema3Fixture), /schema|version/i);
 ```
 
@@ -230,7 +229,7 @@ assert.throws(() => legacyV2Reader(schema3Fixture), /schema|version/i);
 
 ### Task 4: P03 - Meter the actual subscription runtime and preserve checkpoints
 
-**Execution status:** Disabled source implemented, independently reviewed and corrected locally. Actual included-only capability proof remains pending. No new runtime is activated.
+**Execution status:** Runner-time watchdog and token observation policy implemented and independently reviewed locally. The protected workflow still needs included-only capability evidence before activation.
 
 **Depends on:** P01, P02. **Implements:** F03, F05, F06, F09.
 
@@ -251,32 +250,24 @@ assert.equal(reviewInvocation.resumeSessionId, undefined);
 
 - [x] Run `node --test scripts/tests/factory-model-runtime.test.cjs scripts/tests/factory-usage-receipts.test.cjs scripts/tests/factory-checkpoint.test.cjs`; retain RED.
 - [x] Pin official runtime SDK `0.3.322` in its own trusted lock, using the inspected action lock as the initial integrity reference; verify its actual supported subscription route before use. Stream sanitized usage to the trusted parent, distinguish cumulative/delta scopes, include all models/cache and retain incomplete allocations. Save scanned exact-base patch/test/structured artifacts without prompts. Restore only matching trusted artifacts on a clean runner; otherwise replay the last durable stage on the same balance. Keep model tools/credential isolation at least as restrictive as the existing action.
-- [ ] Pass fixture tests, full factory tests and a separately authorized included-only capability probe. Record event coverage, max in-flight usage bound, stop latency, artifact recovery and reset signals. If attribution or a finite reserved in-flight bound cannot be proven, label enforcement approximate and **do not activate** the replacement. Never claim a strict token cap from a post-run check.
+- [ ] Pass fixture tests, full factory tests and a separately authorized included-only capability probe. Record token observation coverage, actual runner deadline and cleanup, stop latency, artifact recovery and reset signals. Keep the replacement held until runner containment and the included authentication route are verified. Report unknown tokens as unknown.
 - [x] Commit `feat(factory): meter included runtime and trusted resumable checkpoints`. Retain the previous action behind old mode until capability parity passes; never use a general Messages API client as fallback.
 
 ### Task 5: P04 - Build measured lifecycle envelopes and remove ambiguity
 
 **Depends on:** P02, P03. **Implements:** F03, F04, F05, F12.
 
+**Execution status:** The reservation, settlement and token journal are implemented and independently reviewed locally. Complete calibration evidence and an installed production profile are pending.
+
 **Create:** `scripts/factory/resource-policy.cjs`, `scripts/factory/resource-calibrate.cjs`, `scripts/factory/resource-profiles.json`; `scripts/tests/factory-resource-policy.test.cjs`, `scripts/tests/factory-resource-calibrate.test.cjs`; `docs/factory/RESOURCE-POLICY.md`. **Modify:** `scripts/factory/policy.cjs`, `scripts/factory/ticket-ai-budget.cjs` and their existing tests. Old-mode compatibility remains until P17.
 
-**Interfaces:** `available(lifecycle,phase):Resources`; `reserveStage({lifecycle,phase,requested,identity}):{decision:Decision,grant}`; `settleGrant({grant,receipts,terminalEvidence}):Settlement`; `calibrate({completeLifecycles,runtimeCapability,serviceAllowances}):CandidateReport`; `validateProfile(profile):SelectedProfile`.
+**Interfaces:** `available(lifecycle, phase):number`; `reserveStage({lifecycle, phase, grantId, identity}):{decision, lifecycle, grant}`; `bindRunnerGrant(lifecycle, grantId, run):Lifecycle`; `settleGrant({lifecycle, grantId, terminalEvidence}):Settlement; recordTokenReceipts({lifecycle, grantId, receipts}):Lifecycle`; `calibrate({lifecycles, runtimeCapability, serviceAllowances}):CandidateReport`.
 
-- [ ] Add `component_exhaustion_blocks_even_when_other_fields_remain`, `review_reserve_survives_code`, `retry_and_reset_preserve_total`, `missing_receipt_is_not_zero`, `missing_profile_holds`, `old_counts_do_not_block_v3`. Use explicit synthetic vector fixtures:
-
-```javascript
-assert.equal(inputExhausted.decision.reason, 'RUN_RESOURCES_EXHAUSTED');
-assert.deepEqual(afterProviderReset.consumed, beforeProviderReset.consumed);
-assert.equal(missingReceipt.settled, false);
-assert.equal(noSelectedProfile.reason, 'HOLD_POLICY_NOT_SELECTED');
-assert.equal(twentyFirstSyntheticTicketWithinItsResources.ok, true);
-assert.equal(seventhSyntheticSessionWithinRootResources.ok, true);
-```
-
-- [ ] Run `node --test scripts/tests/factory-resource-policy.test.cjs scripts/tests/factory-resource-calibrate.test.cjs`; retain RED.
-- [ ] Compute component-wise availability, durable reservations and review/completion reserves. Calibrate from complete root lifecycles, not isolated cheap calls. Report sample counts, failures, missing fields and Pareto frontier of observed resource vectors; add measured maximum in-flight/CI watchdog allocations and publish which historical lifecycles each candidate covers. Do not fabricate missing tokens from dollar estimates. If history is incomplete, collect shadow receipts under existing limits. Select a concrete candidate/digest for each task class and supervision/release action; store exact values, units, model/runtime and evidence. Owner selection is a one-time included-resource policy choice, never permission for additional charges.
-- [ ] Pass focused/full tests. Validate `approved - consumed - reserved` never becomes silently negative and review cannot be starved by coding. Reject a profile missing any resource field or service-control prerequisite. Explain unknown Pro capacity as unknown, without invented percentages.
-- [ ] Commit `feat(factory): add measured whole-lifecycle resource envelopes`. Activation requires a complete selected numerical profile; until then old mode or explicit hold remains. No unlimited default exists.
+- [x] Add fixture coverage for summed parallel job bounds, protected review, retries on the same balance, unknown runner time, receipt replay, resource overruns and empty profiles.
+- [x] Run the focused fixture tests with the failures preserved before the implementation changes.
+- [x] Implement runner-time reservations and terminal settlement, with reported token counters tracked separately. Add the coverage report for verified historical runner data.
+- [ ] Collect complete action histories and prove the actual workflow bounds, standard public runner eligibility and P03 cleanup support. Install measured profiles and preserve the immutable profile digest on each root. An incomplete sample does not supply a number.
+- [ ] Verify the full suite, independent review, and protected integration before any active quota replacement.
 
 ## Stage 3 — Run durable stages
 
@@ -284,9 +275,11 @@ assert.equal(seventhSyntheticSessionWithinRootResources.ok, true);
 
 **Depends on:** P02, P04. **Implements:** F03, F09, F12.
 
+**Execution status:** The read-only terminal attempt reader and fixture checks are implemented. Protected native binding, fresh pre-job approval, and trigger tests remain pending.
+
 **Create:** `scripts/factory/ci-admission.cjs`, `.github/workflows/factory-ci-admission.yml`, `scripts/tests/factory-ci-admission.test.cjs`. **Modify:** `.github/workflows/factory-ci.yml`, `scripts/factory/merge.cjs`, `scripts/factory/worker.cjs`, `scripts/factory/app-checks-budget.cjs`; existing `scripts/tests/factory-ci-quota.test.cjs`.
 
-**Interfaces:** `reserveExpectedCI({rootId,event,head,workflowSha,jobBounds}):ExpectedCI`; `bindNativeCI({expected,run,attempt}):Decision`; `settleCI({expected,jobs}):Settlement`. Identity includes native event, PR/head, trusted workflow, run, attempt and job IDs. PR CI charges its ticket; main CI charges `release:<sha>`; human PR checks charge their admitted check action.
+**Interfaces:** `reserveExpectedCI({rootId,event,head,workflowSha,jobBounds}):ExpectedCI`; `bindNativeCI({expected,run,attempt}):Decision`; `readTerminalCI({api,lifecycle,grantId,provenance}):Decision`. Identity includes native event, PR/head, trusted workflow, run, attempt and job IDs. PR CI charges its ticket; main CI charges `release:<sha>`; human PR checks charge their admitted check action.
 
 - [ ] Add `publication_reserved_before_event`, `native_and_dispatch_race_does_not_duplicate`, `parallel_jobs_are_summed`, `cancelled_attempt_is_charged`, `missing_duration_retains_reservation`, `human_push_without_allocation_never_starts_heavy_jobs`, `dispatched_check_cannot_replace_native_pr_proof`:
 
@@ -315,7 +308,7 @@ assert.equal(fakeNativeFromDispatch.ok, false);
 
 ```javascript
 assert.equal(activeProcessingOwners.length, 1);
-assert.equal(reportWhileBusy.status, 'queued');
+assert.equal(reportWhileBusy.status, "queued");
 assert.equal(nextAfterVerifiedRelease.lifecycleId, oldestEligibleRoot);
 assert.equal(liveWorkerAfterLeaseExpiry.slotReleased, false);
 assert.equal(changedHead.reviewEvidenceValid, false);
@@ -339,10 +332,10 @@ assert.equal(sixthSyntheticProgressingStage.allowed, true);
 
 ```javascript
 assert.equal(unknownReset.nextEligibleAt, null);
-assert.equal(unknownReset.reason, 'QUOTA_RESET_UNKNOWN');
+assert.equal(unknownReset.reason, "QUOTA_RESET_UNKNOWN");
 assert.equal(speculativeModelProbes, 0);
 assert.deepEqual(resumed.approved, original.approved);
-assert.equal(repeatedUnchangedFailure.reason, 'NO_PROGRESS');
+assert.equal(repeatedUnchangedFailure.reason, "NO_PROGRESS");
 assert.equal(unreconciledEffect.dispatchAgain, false);
 ```
 
@@ -366,7 +359,7 @@ assert.equal(unreconciledEffect.dispatchAgain, false);
 ```javascript
 assert.equal(admissionsForOneWindow, 1);
 assert.equal(lostEventThenTimer.selectedRoot, queuedRoot);
-assert.equal(healthAfterTwoMissingWindows.status, 'degraded');
+assert.equal(healthAfterTwoMissingWindows.status, "degraded");
 assert.equal(forgedTimer.ok, false);
 assert.equal(paidFallbackDispatches, 0);
 ```
@@ -389,9 +382,9 @@ assert.equal(paidFallbackDispatches, 0);
 - [ ] Add `valid_two_turn_plan_is_not_rejected_by_business_cap`, `failed_output_can_continue_same_week_with_balance`, `empty_plan_has_explicit_reason`, `legacy_unknown_usage_does_not_receive_fresh_envelope`, `duplicate_completion_publishes_once`, `major_stage_requires_prior_approved_live_proof`:
 
 ```javascript
-assert.equal(validTwoTurnWithinResources.status, 'validated');
+assert.equal(validTwoTurnWithinResources.status, "validated");
 assert.equal(retry.rootId, firstAttempt.rootId);
-assert.equal(unreconciledNovemberPlan.reason, 'USAGE_UNAVAILABLE');
+assert.equal(unreconciledNovemberPlan.reason, "USAGE_UNAVAILABLE");
 assert.equal(publishedParentsForSamePlan, 1);
 assert.equal(stageTwoWithoutStageOneLiveProof.ok, false);
 ```
@@ -437,7 +430,7 @@ assert.equal(forgedFinding.ready, false);
 - [ ] Add `report_prefills_but_does_not_authorize`, `observer_strips_private_fields`, `duplicate_sightings_aggregate`, `transaction_failure_does_not_break_user_request`, `collector_is_read_only_and_secret_scoped`:
 
 ```javascript
-assert.equal(new URL(reportURL).origin, 'https://github.com');
+assert.equal(new URL(reportURL).origin, "https://github.com");
 assert.equal(browserContainsGitHubToken, false);
 assert.equal(storedObservation.requestBody, undefined);
 assert.equal(storedObservation.session, undefined);
@@ -463,7 +456,7 @@ assert.equal(unauthorizedCollectorResponse.status, 401);
 ```javascript
 assert.equal(cursorAfterFailedPersistence, originalCursor);
 assert.equal(uniqueFindingsAfterReplay, 1);
-assert.equal(unmappedHint.status, 'awaiting_reproduction');
+assert.equal(unmappedHint.status, "awaiting_reproduction");
 assert.equal(modelCallsFromUnmappedHint, 0);
 assert.equal(unverifiedHint.factoryReady, false);
 assert.equal(busyVerifiedFinding.processingStarted, false);
@@ -517,7 +510,7 @@ assert.equal(unknownHookDecision.retryHook, false);
 assert.equal(revertedAInB.completedRoots.includes(rootA), false);
 assert.equal(validBCompletesA.completionCountForRootA, 1);
 assert.equal(sharedDeployReceiptsChargedToReleaseB, 1);
-assert.equal(healthyWithoutPatch.status, 'observed-recovered');
+assert.equal(healthyWithoutPatch.status, "observed-recovered");
 ```
 
 - [ ] Run `node --test scripts/tests/factory-release-coverage.test.cjs scripts/tests/factory-deploy-reconcile.test.cjs scripts/tests/factory-ticket-closure.test.cjs`; retain RED.
@@ -569,28 +562,29 @@ assert.equal(report.duplicateExternalEffects, 0);
 assert.equal(report.balanceReplenishmentsFromRetries, 0);
 assert.equal(report.unverifiedTicketClosures, 0);
 ```
+
 - [ ] Run `node --test scripts/tests/factory-lifecycle-e2e.test.cjs`; require all fixture rows PASS. Run the repository's complete required CI once after the final combined changes, including existing source-scanner, action-boundary, credential-free Docker/drill and browser suites.
 - [ ] Execute the controlled included-only live cases after all relevant account gates pass: one native PR lifecycle, event/timer pickup, actual stop, weekly structured output, one owner-approved deployment and exact release verification. Reuse existing valid course evidence where applicable; do not manufacture a provider exhaustion event or a production incident for a screenshot.
 - [ ] Publish the measured capability/profile and acceptance report. Classify unsupported reset metering, unknown account hard stops, stale live proof or failed kill latency as an unmet gate, never a footnote under “complete.”
 - [ ] Commit `test(factory): prove lifecycle quota recovery and delivery controls`. Fresh whole-branch review checks the new trust boundaries and all retained protections before any cutover.
 
-| Scenario | Required evidence |
-| --- | --- |
-| Bug appears during active repair | Durable finding/owner issue waits; same slot starts it after verified release |
-| Duplicate events and lost event | One root/grant; free fallback eventually selects it |
-| Local resource exhaustion | Root parks with unchanged approved/consumed values; unrelated eligible work can proceed |
-| Provider quota/reset | Affected work waits; supported signal resumes the same balance; unknown signal stays held |
-| Coder stops mid-patch | Scanned exact-base checkpoint restores or last stage replays; usage is not reset |
-| Missing/duplicate/auxiliary usage | No undercount, no double count; unknown reservation stays held |
-| Native CI races/cancellation | Heavy jobs admitted; every attempt/job charged once; no duplicate explicit run |
-| No progress or changed main | Deterministic loop holds; changed evidence invalidates review/CI appropriately |
-| Weekly two-turn output/failure/empty | Valid output accepted within resources; continuation same root; empty explicitly explained |
-| Malicious browser or issue input | No trusted ready status, command, URL, secret, model call or billing path from a hint |
-| Old/new deployment and revert | Stale hooks refused; approved exact release closes only behaviorally covered roots |
-| Observed monitor recovery | Distinct from shipped repair; incident rearms only with trusted completion evidence |
-| Owner stop | No next stage; actual active-agent interruption measured against the one-minute course target |
-| Schema/archive replay | Files/proofs/totals survive; legacy readers fail closed; no new allowance from old identities |
-| PC off/service failure/free quota | Supervisor receipts and holds remain observable; no purchase, paid fallback or local-PC dependency |
+| Scenario                             | Required evidence                                                                                  |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------- |
+| Bug appears during active repair     | Durable finding/owner issue waits; same slot starts it after verified release                      |
+| Duplicate events and lost event      | One root/grant; free fallback eventually selects it                                                |
+| Local resource exhaustion            | Root parks with unchanged approved/consumed values; unrelated eligible work can proceed            |
+| Provider quota/reset                 | Affected work waits; supported signal resumes the same balance; unknown signal stays held          |
+| Coder stops mid-patch                | Scanned exact-base checkpoint restores or last stage replays; usage is not reset                   |
+| Missing/duplicate/auxiliary usage    | No undercount, no double count; unknown reservation stays held                                     |
+| Native CI races/cancellation         | Heavy jobs admitted; every attempt/job charged once; no duplicate explicit run                     |
+| No progress or changed main          | Deterministic loop holds; changed evidence invalidates review/CI appropriately                     |
+| Weekly two-turn output/failure/empty | Valid output accepted within resources; continuation same root; empty explicitly explained         |
+| Malicious browser or issue input     | No trusted ready status, command, URL, secret, model call or billing path from a hint              |
+| Old/new deployment and revert        | Stale hooks refused; approved exact release closes only behaviorally covered roots                 |
+| Observed monitor recovery            | Distinct from shipped repair; incident rearms only with trusted completion evidence                |
+| Owner stop                           | No next stage; actual active-agent interruption measured against the one-minute course target      |
+| Schema/archive replay                | Files/proofs/totals survive; legacy readers fail closed; no new allowance from old identities      |
+| PC off/service failure/free quota    | Supervisor receipts and holds remain observable; no purchase, paid fallback or local-PC dependency |
 
 ## Stage 11 — Activate and hand over
 
@@ -640,4 +634,4 @@ Repository anchors, runtime documentation and service policy sources are linked 
 - [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions) and [budgets](https://docs.github.com/en/billing/how-tos/set-up-budgets): standard public runners and storage have different rules; alerts are not universal hard stops.
 - [Render Free](https://render.com/docs/free), [Neon Free plans](https://neon.com/docs/introduction/plans), [Cloudflare Workers limits](https://developers.cloudflare.com/workers/platform/limits/): verify current plan/overage/suspension behavior; never add a paid tier to keep work running.
 
-There is no defensible universal “Claude Pro tokens per ticket” number. This plan chooses a repeatable measurement/selection procedure instead of replacing your arbitrary counts with another guessed count. Runtime/account capability gaps are explicit stage gates. The plan itself makes no claim that any code, account setting or production behavior has already changed.
+There is no universal runner-time allowance per ticket. This plan selects runner-time profiles from measured complete lifecycles and configured job bounds. Runtime/account capability gaps are explicit stage gates. The plan itself makes no claim that any code, account setting or production behavior has already changed.

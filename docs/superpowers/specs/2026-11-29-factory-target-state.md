@@ -12,23 +12,23 @@ Build a continuously supervised software factory that detects covered faults, ac
 
 The existing Claude Pro subscription is allowed. **Every additional monetary charge is forbidden: incremental monetary allowance is exactly USD 0.** Resource limits govern fairness and runaway work inside included capacity; they never authorize buying capacity.
 
-| ID | Target requirement | Completion evidence |
-| --- | --- | --- |
-| F01 | Events and an independently observed free timer keep queue supervision alive. | Recorded event, timer, missed-tick alarm and fallback receipts while the PC is off. |
-| F02 | One processing slot; work submitted while busy waits durably and starts after verified slot release. | A busy-to-next-ticket trace, including a lost-event case. |
-| F03 | One run means the complete accepted lifecycle of a ticket or action. | Code, review, CI, retries and recovery debit the same immutable lifecycle ID. |
-| F04 | Daily ticket, code/review/retry/session count caps cease to be admission quotas. | A fixture exceeds former counts but remains within its approved resource envelope. |
-| F05 | Provider quota exhaustion checkpoints work and resumes the same balance after eligibility returns. | Sanitized rejection/reset fixture and an included-usage live observation when available. |
-| F06 | No metered AI API, credit purchase, extra usage, recharge, paid fallback, paid runner or upgrade. | Source guards, negative fixtures and dated owner account-control evidence. |
-| F07 | Weekly feature planning produces validated proposals or a specific empty/held result and can recover within its weekly action budget. | Compatible structured-output execution, registry publication and stage progression. |
-| F08 | An owner can report a bug from the app; covered runtime faults enter verified discovery without manual repair dispatch. | Manual report and automatic observation-to-reproduction traces. |
-| F09 | Failing-before/passing-after evidence, exact-head CI and fresh-context independent review remain mandatory. | Rejected missing/stale/placeholder evidence and one valid complete repair. |
-| F10 | Production requires named human approval for the exact candidate; stale undeployed candidates do not obstruct newer eligible ones. | Supersession race tests, approval record and exact live release. |
-| F11 | Monitoring distinguishes observed recovery from a shipped fix and rearms only with trusted evidence. | Recovered-without-patch and approved-deployed-patch receipts. |
-| F12 | Audit, grants and historical consumption survive retries, migration and archive rotation. | Hash-verified history and replay/refusal tests. |
-| F13 | The owner stop remains effective across all new agents and schema versions. | A measured active-agent stop within the course's one-minute target; failures are reported honestly. |
-| F14 | Status explains active work, waiting work, resource balance, quota scope/reset, blocked reason and deployment state. | Public-snapshot schema and UI tests; no credential or private payload exposure. |
-| F15 | M1/M2 demonstrations and the human log can be assembled from real evidence. | One traceable course evidence index with explicit remaining gaps. |
+| ID  | Target requirement                                                                                                                    | Completion evidence                                                                                 |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| F01 | Events and an independently observed free timer keep queue supervision alive.                                                         | Recorded event, timer, missed-tick alarm and fallback receipts while the PC is off.                 |
+| F02 | One processing slot; work submitted while busy waits durably and starts after verified slot release.                                  | A busy-to-next-ticket trace, including a lost-event case.                                           |
+| F03 | One run means the complete accepted lifecycle of a ticket or action.                                                                  | Code, review, CI, retries and recovery debit the same immutable lifecycle ID.                       |
+| F04 | Daily ticket, code/review/retry/session count caps cease to be admission quotas.                                                      | A fixture exceeds former counts but remains within its approved resource envelope.                  |
+| F05 | Provider quota exhaustion checkpoints work and resumes the same balance after eligibility returns.                                    | Sanitized rejection/reset fixture and an included-usage live observation when available.            |
+| F06 | No metered AI API, credit purchase, extra usage, recharge, paid fallback, paid runner or upgrade.                                     | Source guards, negative fixtures and dated owner account-control evidence.                          |
+| F07 | Weekly feature planning produces validated proposals or a specific empty/held result and can recover within its weekly action budget. | Compatible structured-output execution, registry publication and stage progression.                 |
+| F08 | An owner can report a bug from the app; covered runtime faults enter verified discovery without manual repair dispatch.               | Manual report and automatic observation-to-reproduction traces.                                     |
+| F09 | Failing-before/passing-after evidence, exact-head CI and fresh-context independent review remain mandatory.                           | Rejected missing/stale/placeholder evidence and one valid complete repair.                          |
+| F10 | Production requires named human approval for the exact candidate; stale undeployed candidates do not obstruct newer eligible ones.    | Supersession race tests, approval record and exact live release.                                    |
+| F11 | Monitoring distinguishes observed recovery from a shipped fix and rearms only with trusted evidence.                                  | Recovered-without-patch and approved-deployed-patch receipts.                                       |
+| F12 | Audit, grants and historical consumption survive retries, migration and archive rotation.                                             | Hash-verified history and replay/refusal tests.                                                     |
+| F13 | The owner stop remains effective across all new agents and schema versions.                                                           | A measured active-agent stop within the course's one-minute target; failures are reported honestly. |
+| F14 | Status explains active work, waiting work, resource balance, quota scope/reset, blocked reason and deployment state.                  | Public-snapshot schema and UI tests; no credential or private payload exposure.                     |
+| F15 | M1/M2 demonstrations and the human log can be assembled from real evidence.                                                           | One traceable course evidence index with explicit remaining gaps.                                   |
 
 Always working means the supervisor remains available and preserves work. Empty queues are idle. Busy slots serialize work. External quota, outages, owner stop, unresolved side effects and mandatory human decisions are explicit states; none may be mislabeled success. No provider can guarantee uninterrupted free hosting or immediate scheduler delivery.
 
@@ -50,35 +50,72 @@ All interfaces below are new proposed contracts. They are not claims about expor
 
 ```typescript
 type Resources = {
-  inputTokens: number;       // fresh input; cache tokens excluded
+  inputTokens: number; // fresh input; cache tokens excluded
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
   runnerMs: number;
 };
-type Phase = 'triage' | 'code' | 'ci' | 'review' | 'merge'
-  | 'deployment' | 'verify-live' | 'plan' | 'discover';
-type Status = 'queued' | 'running' | 'waiting-provider'
-  | 'waiting-ci' | 'awaiting-production-approval'
-  | 'held-resources' | 'held-evidence' | 'held-side-effect'
-  | 'stopped' | 'completed' | 'observed-recovered' | 'failed';
+type Phase =
+  | "triage"
+  | "code"
+  | "ci"
+  | "review"
+  | "merge"
+  | "deployment"
+  | "verify-live"
+  | "plan"
+  | "discover";
+type Status =
+  | "queued"
+  | "running"
+  | "waiting-provider"
+  | "waiting-ci"
+  | "awaiting-production-approval"
+  | "held-resources"
+  | "held-evidence"
+  | "held-side-effect"
+  | "stopped"
+  | "completed"
+  | "observed-recovered"
+  | "failed";
 type Identity = {
-  workflowPath: string; workflowSha: string; runId: string;
-  runAttempt: number; jobId: string; head: string;
+  workflowPath: string;
+  workflowSha: string;
+  runId: string;
+  runAttempt: number;
+  jobId: string;
+  head: string;
 };
 type Lifecycle = {
-  id: string; kind: string; sourceKey: string; issue: number | null;
-  criteriaHash: string; phase: Phase; status: Status;
-  head: string; policyId: string; approved: Resources;
-  consumed: Resources; reserved: Resources; reviewReserve: Resources;
-  nextEligibleAt: string | null; reason: string | null;
+  id: string;
+  kind: string;
+  sourceKey: string;
+  issue: number | null;
+  criteriaHash: string;
+  phase: Phase;
+  status: Status;
+  head: string;
+  policyId: string;
+  approved: Resources;
+  consumed: Resources;
+  reserved: Resources;
+  reviewReserve: Resources;
+  nextEligibleAt: string | null;
+  reason: string | null;
 };
 type UsageReceipt = {
-  eventId: string; lifecycleId: string; grantId: string;
-  identity: Identity; sessionId: string; model: string;
-  kind: 'snapshot' | 'final' | 'interrupted';
-  complete: boolean; values: Partial<Resources>;
-  sourceDigest: string; observedAt: string;
+  eventId: string;
+  lifecycleId: string;
+  grantId: string;
+  identity: Identity;
+  sessionId: string;
+  model: string;
+  kind: "snapshot" | "final" | "interrupted";
+  complete: boolean;
+  values: Partial<Resources>;
+  sourceDigest: string;
+  observedAt: string;
 };
 ```
 
@@ -90,13 +127,25 @@ Shared main CI/deployment work belongs to the legitimate action `release:<candid
 
 ## 4 Resource policy and zero additional charges
 
-Each accepted lifecycle receives one component-wise resource envelope with a protected completion/review reserve. Before allocating another stage, check `approved - consumed - reserved - reviewReserve` in every relevant component. Review uses its protected share. Lease ownership, grant identity, exact head and the durable stop are checked independently of resource availability.
+Each accepted ticket or action gets one hard allowance for the sum of runner
+milliseconds across all jobs. Before dispatch, reserve each job's configured
+platform timeout and its cleanup allowance. Include parallel jobs, retries and
+reruns. Keep enough time for independent review. Settle against matched terminal
+jobs and retain allocations with unknown time. The worker leaves cleanup headroom
+inside its reserved stage. An overrun holds the lifecycle and preserves the observed
+duration for reconciliation.
 
-There is no new universal numeric token quota in this plan. Task P04 produces a measured candidate report from complete project lifecycles, records coverage and missing data, and requires a concrete selected profile with a digest before activation. No profile means `HOLD_POLICY_NOT_SELECTED`, not unlimited use. Selection is one setup decision about use of already-included capacity; it cannot raise the USD 0 incremental monetary cap. Models and token categories remain explicit because raw token counts do not translate into an exact percentage of Claude Pro capacity.
+Task P04 reports elapsed runner time from complete lifecycles with separate
+coverage for failures and missing observations. Activation needs an evidence-bound
+profile with a concrete runner-time allowance. A missing profile produces
+`HOLD_POLICY_NOT_SELECTED`.
 
-The admitted resource profile fixes units and scope. Adjustments append a receipt; they do not rewrite consumed usage. A locally exhausted lifecycle parks while other eligible work continues. A provider-wide exhaustion pauses all affected AI work, preserves its local balances and uses verified provider reset information where supported. If the runtime supplies a trusted reset timestamp, the next eligible real stage may run after it. With no supported reset/capacity signal, remain `waiting-provider` with `QUOTA_RESET_UNKNOWN`; an independently authenticated included-capacity receipt or explicit owner resume can permit one real stage on the same balance. Never guess the reset time or run a model merely to test capacity. Autonomous quota recovery remains unproven until that signal has been demonstrated; this is an activation gate, not a hidden manual dependency.
-
-Stream interruption cannot undo already-generated tokens. The capability gate must establish a finite maximum in-flight resource bound for the actual runtime, including auxiliary work, and reserve it. If it cannot, report approximate token enforcement and keep the new mode disabled. The account rule preventing charges is independently required. `--max-budget-usd 0` is not a substitute: API-equivalent estimates can be positive during included subscription work.
+Track reported input, output, cache reads and cache writes on the same root.
+Unknown helper coverage, missing receipts and interruption remain explicit.
+Reported token counts and API-equivalent costs do not establish a strict
+remaining token balance or permission to incur charges. Provider quota exhaustion
+parks the affected stage. Resume uses a trusted provider reset or capacity signal
+and preserves the lifecycle allowance and prior usage.
 
 Zero-charge controls cover more than model credentials: usage credits off; no purchased-credit or auto-reload path; only verified included models/features; standard public GitHub runners; free hosting/database/storage/timer plans; applicable billing hard stops; storage retention; no paid telemetry. The owner records dated account evidence where repository tools cannot inspect it. Do not publish raw billing data or credentials. A missing required control produces `HOLD_COST_CONFIGURATION` before unattended activation.
 
