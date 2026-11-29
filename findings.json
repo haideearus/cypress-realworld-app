@@ -577,6 +577,17 @@
         "artifactDigest": "sha256:aad1ddef4d87ec96736d570ea3869338522920a08e4a144cb3faca4fd8c05a3c",
         "status": "completed"
       }
+    },
+    "9ffdb4f7-d7ce-47a6-8516-a4fe5a43abf5": {
+      "runId": "46243724693",
+      "evidenceHash": "616be500b8d098c8a9b5c093bc17a39367ec5ec603246af917f9aa3401d4ed47",
+      "findings": [],
+      "status": "complete",
+      "sweepClosure": {
+        "artifactId": 15302918128,
+        "artifactDigest": "sha256:d79e3b538d8fae5620b09d1f85e7573b3122b60480b93caf79f3149a755f365d",
+        "status": "pending"
+      }
     }
   }
 }
