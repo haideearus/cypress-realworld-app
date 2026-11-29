@@ -230,13 +230,15 @@ assert.throws(() => legacyV2Reader(schema3Fixture), /schema|version/i);
 
 ### Task 4: P03 - Meter the actual subscription runtime and preserve checkpoints
 
+**Execution status:** Disabled source implemented and locally tested; independent review and actual included-only capability proof remain pending. No new runtime is activated.
+
 **Depends on:** P01, P02. **Implements:** F03, F05, F06, F09.
 
 **Create:** `scripts/factory/model-runtime.cjs`, `scripts/factory/usage-receipts.cjs`, `scripts/factory/checkpoint.cjs`, `scripts/factory/runtime-tools/package.json`, `scripts/factory/runtime-tools/package-lock.json`; tests `scripts/tests/factory-model-runtime.test.cjs`, `scripts/tests/factory-usage-receipts.test.cjs`, `scripts/tests/factory-checkpoint.test.cjs`. **Modify:** `scripts/factory/worker.cjs`, `scripts/factory/discovery-worker.cjs`, `scripts/factory/feature-planner.cjs`, `scripts/factory/diagnostics.cjs`; model steps in `.github/workflows/factory-model.yml`, `.github/workflows/factory-discovery.yml`, `.github/workflows/factory-features.yml`, and their orchestration in `.github/workflows/factory-automatic.yml`.
 
 **Interfaces:** `runIncludedStage({grant,role,prompt,toolPolicy,checkpoint,onReceipt,signal}):Promise<StageOutcome>`; `normalizeUsage({event,scope,seen}):{delta:Partial<Resources>,complete:boolean,eventId:string}`; `saveCheckpoint({grant,base,head,patch,testEvidence,results}):CheckpointRef`; `restoreCheckpoint({ref,expected,cleanCheckout}):RestoreResult`.
 
-- [ ] Add `cumulative_and_duplicate_events_settle_once`, `cache_and_auxiliary_usage_are_included`, `interruption_retains_unknown_usage`, `checkpoint_wrong_base_or_digest_rejected`, `review_never_receives_coder_session`:
+- [x] Add `cumulative_and_duplicate_events_settle_once`, `cache_and_auxiliary_usage_are_included`, `interruption_retains_unknown_usage`, `checkpoint_wrong_base_or_digest_rejected`, `review_never_receives_coder_session`:
 
 ```javascript
 assert.equal(totalAfterDuplicateFinal.inputTokens, totalBeforeDuplicateFinal.inputTokens);
@@ -247,8 +249,8 @@ assert.equal(reviewInvocation.checkpoint, null);
 assert.equal(reviewInvocation.resumeSessionId, undefined);
 ```
 
-- [ ] Run `node --test scripts/tests/factory-model-runtime.test.cjs scripts/tests/factory-usage-receipts.test.cjs scripts/tests/factory-checkpoint.test.cjs`; retain RED.
-- [ ] Pin official runtime SDK `0.3.322` in its own trusted lock, using the inspected action lock as the initial integrity reference; verify its actual supported subscription route before use. Stream sanitized usage to the trusted parent, distinguish cumulative/delta scopes, include all models/cache and retain incomplete allocations. Save scanned exact-base patch/test/structured artifacts without prompts. Restore only matching trusted artifacts on a clean runner; otherwise replay the last durable stage on the same balance. Keep model tools/credential isolation at least as restrictive as the existing action.
+- [x] Run `node --test scripts/tests/factory-model-runtime.test.cjs scripts/tests/factory-usage-receipts.test.cjs scripts/tests/factory-checkpoint.test.cjs`; retain RED.
+- [x] Pin official runtime SDK `0.3.322` in its own trusted lock, using the inspected action lock as the initial integrity reference; verify its actual supported subscription route before use. Stream sanitized usage to the trusted parent, distinguish cumulative/delta scopes, include all models/cache and retain incomplete allocations. Save scanned exact-base patch/test/structured artifacts without prompts. Restore only matching trusted artifacts on a clean runner; otherwise replay the last durable stage on the same balance. Keep model tools/credential isolation at least as restrictive as the existing action.
 - [ ] Pass fixture tests, full factory tests and a separately authorized included-only capability probe. Record event coverage, max in-flight usage bound, stop latency, artifact recovery and reset signals. If attribution or a finite reserved in-flight bound cannot be proven, label enforcement approximate and **do not activate** the replacement. Never claim a strict token cap from a post-run check.
 - [ ] Commit `feat(factory): meter included runtime and trusted resumable checkpoints`. Retain the previous action behind old mode until capability parity passes; never use a general Messages API client as fallback.
 

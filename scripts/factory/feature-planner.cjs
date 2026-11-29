@@ -162,7 +162,16 @@ function prompt({ product, issues, previous, week }) {
   ].join("\n\n");
 }
 
+function runtimeRoleFor(evidence) {
+  return {
+    role: "plan",
+    prompt: prompt(evidence),
+    toolPolicy: { tools: [], outputSchema: structuredClone(SCHEMA) },
+  };
+}
+
 module.exports = {
+  runtimeRoleFor,
   PILOT,
   validateEvidence,
   filterPlan,

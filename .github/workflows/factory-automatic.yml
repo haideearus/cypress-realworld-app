@@ -99,6 +99,9 @@ jobs:
           github_token: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && github.token || steps.app.outputs.token }}
           variables_json: ${{ toJSON(vars) }}
           parameters: ${{ toJSON(inputs) }}
+      - name: Record disabled replacement runtime readiness without a model call
+        id: runtime_capability
+        run: node scripts/factory/model-runtime.cjs capability
       - name: Record selected work for this timer check
         if: ${{ steps.timer.outputs.allowed == 'true' && steps.control.outputs.ticket != '' }}
         run: echo 'Pickup selected work for dispatch or merge recovery.' >> "$GITHUB_STEP_SUMMARY"

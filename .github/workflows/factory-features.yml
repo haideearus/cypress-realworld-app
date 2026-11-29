@@ -144,6 +144,9 @@ jobs:
           FACTORY_VARIABLES: ${{ toJSON(vars) }}
           FACTORY_INPUTS: ${{ toJSON(needs.select.outputs) }}
           FACTORY_OPERATION: prepare
+      - name: Record disabled replacement runtime readiness without a model call
+        id: runtime_capability
+        run: node scripts/factory/model-runtime.cjs capability
       - name: Recheck zero-cost controls at the model boundary
         id: cost_boundary
         if: ${{ steps.prepare.outputs.ready == 'true' }}

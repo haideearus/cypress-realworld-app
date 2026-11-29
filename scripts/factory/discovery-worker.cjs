@@ -422,4 +422,22 @@ if (require.main === module)
     console.error(JSON.stringify(diagnostic("discovery", error)));
     process.exitCode = 1;
   });
-module.exports = { manifestFor, argsFor, promptFor, buildImage, prepare, collect, replay, main };
+function runtimeRoleFor(identity, charter, browserLed = false) {
+  return {
+    role: "discover",
+    prompt: promptFor(identity, charter, browserLed),
+    toolPolicy: { tools: [], discoveryMcp: true },
+  };
+}
+
+module.exports = {
+  runtimeRoleFor,
+  manifestFor,
+  argsFor,
+  promptFor,
+  buildImage,
+  prepare,
+  collect,
+  replay,
+  main,
+};

@@ -156,6 +156,9 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
+      - name: Record disabled replacement runtime readiness without a model call
+        id: runtime_capability
+        run: node "$RUNNER_TEMP/factory-control/model-runtime.cjs" capability
       - name: Recheck zero-cost controls at the model boundary
         id: cost_boundary
         run: node "$RUNNER_TEMP/factory-control/cost-guard.cjs"

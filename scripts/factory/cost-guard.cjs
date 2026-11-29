@@ -9,9 +9,14 @@ const EXECUTION = Object.freeze({
   runner: "github-standard-public",
   runtime: "anthropics/claude-code-action@4fa93a88de49bbef68b10eb15aabedf28ca0e1ed",
 });
-const EXECUTION_POLICY_DIGEST = createHash("sha256")
-  .update(JSON.stringify(EXECUTION))
-  .digest("hex");
+const RUNTIMES = Object.freeze([EXECUTION.runtime, "factory-supervisor-sdk@0.3.322"]);
+function executionDigestFor(runtime) {
+  if (!RUNTIMES.includes(runtime)) hold();
+  return createHash("sha256")
+    .update(JSON.stringify({ ...EXECUTION, runtime }))
+    .digest("hex");
+}
+const EXECUTION_POLICY_DIGEST = executionDigestFor(EXECUTION.runtime);
 const FORBIDDEN = Object.freeze([
   "ANTHROPIC_API_KEY",
   "OPENAI_API_KEY",
@@ -111,12 +116,12 @@ function assertZeroCostConfig({ env, services, requiresModel, now = Date.now() }
   if (env.FACTORY_RUNNER_CLASS && env.FACTORY_RUNNER_CLASS !== EXECUTION.runner) paid();
   if (
     env.FACTORY_RUNNER_CLASS !== EXECUTION.runner ||
-    env.FACTORY_CLAUDE_RUNTIME !== EXECUTION.runtime
+    !RUNTIMES.includes(env.FACTORY_CLAUDE_RUNTIME)
   )
     hold();
   if (!record(services) || services.version !== 1) hold();
   if (services.additionalSpendUsd !== 0) paid();
-  if (services.executionPolicyDigest !== EXECUTION_POLICY_DIGEST) hold();
+  if (services.executionPolicyDigest !== executionDigestFor(env.FACTORY_CLAUDE_RUNTIME)) hold();
   for (const key of ["verifiedAt", "validUntil"]) {
     if (
       typeof services[key] !== "string" ||
@@ -326,4 +331,6 @@ module.exports = {
   assertModelArgs,
   main,
   EXECUTION_POLICY_DIGEST,
+  executionDigestFor,
+  RUNTIMES,
 };
