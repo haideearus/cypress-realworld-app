@@ -10857,6 +10857,29 @@
       },
       "status": "intent",
       "commentId": null
+    },
+    "420b7c95cbd0db14f4b64cb8fa2bf07b723bad92f66680abf50bee121fadff2b": {
+      "event": {
+        "id": "420b7c95cbd0db14f4b64cb8fa2bf07b723bad92f66680abf50bee121fadff2b",
+        "producer": {
+          "runId": "46271067904",
+          "runAttempt": 1,
+          "workflow": "factory-deploy.yml",
+          "workflowSha": "b5141d5d90ba5a546f2da8de311cbb92104b4e69",
+          "phase": "run",
+          "actor": "haideearus"
+        },
+        "kind": "deployment",
+        "state": "cancelled",
+        "subject": 46271067904,
+        "head": "b5141d5d90ba5a546f2da8de311cbb92104b4e69",
+        "summary": "Workflow factory-deploy.yml is cancelled. Check the linked run for authoritative evidence.",
+        "links": [
+          "https://github.com/haideearus/cypress-realworld-app/actions/runs/46271067904"
+        ]
+      },
+      "status": "intent",
+      "commentId": null
     }
   },
   "lastMonitor": {
