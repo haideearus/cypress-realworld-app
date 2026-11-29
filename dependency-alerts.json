@@ -405,7 +405,7 @@
       "name": "vite",
       "day": "2026-11-29",
       "trackingReason": "graph-held",
-      "phase": "ready",
+      "phase": "resolved",
       "issue": 293,
       "pr": 330,
       "candidate": "7.3.7",
@@ -428,7 +428,8 @@
           "result": "verified",
           "at": "2026-11-29T14:07:31.510Z"
         }
-      ]
+      ],
+      "resolvedAt": "2026-11-29T14:45:37.725Z"
     },
     "7687d0803a53020fdf3da65cba6e747472b02c50e3c96880000122fe87335083": {
       "candidate": "8.21.0",
