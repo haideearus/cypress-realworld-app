@@ -8934,7 +8934,7 @@
         },
         "event": "workflow_run"
       },
-      "status": "pending",
+      "status": "observed",
       "receiver": null,
       "at": "2026-11-29T14:27:46.008Z"
     },
@@ -9005,6 +9005,36 @@
         "workflowSha": "1e86a8cf06929aa7a3f5787ac67516a3fd2bb4af"
       },
       "at": "2026-11-29T14:46:18.317Z"
+    },
+    "be9dfcba5d9ba94869484308285329db42865c2ba329a8e843689bba8507c86c": {
+      "id": "be9dfcba5d9ba94869484308285329db42865c2ba329a8e843689bba8507c86c",
+      "signal": {
+        "kind": "drain",
+        "lane": "app",
+        "number": 335,
+        "head": "92c77a92785b80e1f0da750496e64df1d3b70f55",
+        "criteriaHash": "574f7cfbe9f0530ed92773d6be610fd88b2b6e4fd4270aaf965d05249564a966",
+        "revision": "1",
+        "sourceRun": "46279724490",
+        "sourceAttempt": 1,
+        "actor": {
+          "login": "haideearus",
+          "id": 101267861
+        }
+      },
+      "producer": {
+        "runId": "46280858921",
+        "runAttempt": 1,
+        "workflowSha": "92c77a92785b80e1f0da750496e64df1d3b70f55",
+        "actor": {
+          "login": "haideearus",
+          "id": 101267861
+        },
+        "event": "workflow_run"
+      },
+      "status": "intent",
+      "receiver": null,
+      "at": "2026-11-29T15:53:00.286Z"
     }
   }
 }
