@@ -5,6 +5,7 @@ const d = require("./dependency-contract.cjs");
 const lifecycle = require("./dependency-policy.cjs");
 const { inspectUpdate, toolsAt } = require("./dependency-analysis.cjs");
 const compatibility = require("./dependency-compatibility.cjs");
+const { BOT, BOT_ID } = require("./wake-contract.cjs");
 
 const APP_CI_STEPS = new Set([
   "Run yarn types && yarn lint && yarn test:unit:ci",
@@ -14,6 +15,72 @@ const APP_CI_STEPS = new Set([
   "Run yarn build:ci",
   "API and browser regression tests without cloud recording",
 ]);
+const DISCOVERY_IMAGE_STEP = "Smoke-test actual discovery image and browser login without AI";
+const SOURCE_SCAN_STEP = "Reject secrets in the complete tracked source snapshot";
+const VERIFY_STEP = "Require both test jobs to pass";
+
+function exactCIJob(jobs, run, name, conclusion) {
+  const [job, duplicate] = jobs.filter((row) => row.name === name);
+  if (
+    !duplicate &&
+    Number.isSafeInteger(job?.id) &&
+    job.id > 0 &&
+    job.run_id === run.id &&
+    job.run_attempt === run.run_attempt &&
+    job.head_sha === run.head_sha &&
+    job.status === "completed" &&
+    job.conclusion === conclusion &&
+    Array.isArray(job.steps)
+  )
+    return job;
+}
+
+function completedStep(job, name, conclusion) {
+  const [step, duplicate] = job?.steps.filter((row) => row.name === name) ?? [];
+  return !duplicate && step?.status === "completed" && step.conclusion === conclusion;
+}
+
+async function discoveryImageAppFailed(api, run, jobs) {
+  // This additional proof applies to saved, factory-dispatched repair CI.
+  // Ordinary native PR failures keep their existing app-job checks.
+  if (
+    run.event !== "workflow_dispatch" ||
+    run.run_attempt !== 1 ||
+    !d.SHA.test(run.head_sha || "") ||
+    !d.branch(run.head_branch) ||
+    !/^Factory CI \/ [a-f0-9-]{36}$/.test(run.display_title || "") ||
+    ![run.actor, run.triggering_actor].every(
+      (actor) => actor?.login === BOT && actor.id === BOT_ID && actor.type === "Bot"
+    )
+  )
+    return false;
+  const app = exactCIJob(jobs, run, "app", "success");
+  const verify = exactCIJob(jobs, run, "verify", "failure");
+  const image = exactCIJob(jobs, run, "discovery_image", "failure");
+  if (
+    !app ||
+    !completedStep(verify, VERIFY_STEP, "failure") ||
+    !completedStep(image, SOURCE_SCAN_STEP, "success") ||
+    !completedStep(image, DISCOVERY_IMAGE_STEP, "failure")
+  )
+    return false;
+  const workflow = await api.request("GET", `${ROOT}/actions/workflows/factory-ci.yml`);
+  if (
+    !Number.isSafeInteger(workflow?.id) ||
+    workflow.id !== run.workflow_id ||
+    workflow.path !== run.path
+  )
+    return false;
+  const { readCIJobLog } = require("./ci-job-log.cjs");
+  const { isDiscoveryImageUnitFailure } = require("./discovery-image-failure.cjs");
+  let log;
+  try {
+    log = await readCIJobLog(api, image.id);
+  } catch {
+    return false;
+  }
+  return isDiscoveryImageUnitFailure(log);
+}
 
 async function sources(api, ticket) {
   const { readDependencySource: content } = compatibility;
@@ -88,13 +155,15 @@ async function appFailed(api, run) {
       (job) => job.name === name && job.status === "completed" && job.conclusion === "failure"
     );
   const app = failed("app");
-  return (
-    failed("verify").length === 1 &&
+  if (failed("verify").length !== 1) return false;
+  if (
     app.length === 1 &&
     app[0].steps?.some(
       ({ name, conclusion }) => APP_CI_STEPS.has(name) && conclusion === "failure"
     ) === true
-  );
+  )
+    return true;
+  return discoveryImageAppFailed(api, run, jobs);
 }
 
 async function verifyNativeFailure(api, pr) {

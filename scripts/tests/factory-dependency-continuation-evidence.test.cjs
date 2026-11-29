@@ -11,14 +11,20 @@ const policy = require("../factory/policy.cjs");
 const c = require("../factory/wake-contract.cjs");
 const { ROOT } = require("../factory/github.cjs");
 const { context, vars } = require("./helpers/factory-fixtures.cjs");
+const { stamp, transcript } = require("./helpers/discovery-image-failure-fixture.cjs");
 
 const number = 232;
 const base = "208b46d876af98ca5a8ea2ebba5deaadfbb5508a";
 const nativeHead = "b982755266a5a71567e81fa8199230a805afd5d2";
 const reviewedHead = "8077bf2c47bbcbf83d5db8108edaaabbcd87b62b";
 const correctedHead = "a157cd416e489c7114534fed82ef2001dc85633b";
+const refreshedBase = "e0660a39b05316eea211523f4e8157100ce25bb0";
+const refreshedHead = "421d7787d21a133223c46d1d72677f0ab48f87fd";
 const reviewParent = 46148977824;
 const correctedParent = 46186595865;
+const refreshedParent = 46265493273;
+const refreshedCI = 46265855255;
+const discoveryImageJob = 141355539463;
 const request = {
   package: { name: "@faker-js/faker", version: "10.5.0" },
   reason: "native_ci_failure",
@@ -41,10 +47,10 @@ const settings = {
 };
 const config = policy.readConfig(settings);
 
-const scheduled = (id) => ({
+const scheduled = (id, workflowSha = base) => ({
   ...context,
   runId: String(id),
-  workflowSha: base,
+  workflowSha,
   workflowRef: d.WORKFLOW,
   event: "schedule",
 });
@@ -70,8 +76,8 @@ function fixture() {
       assert.equal(method, "GET");
       if (path === `${ROOT}/pulls/${number}`) return structuredClone(f.pr);
       if (path === `${ROOT}/git/ref/heads/main`) return { object: { sha: f.main } };
-      if (path === `${ROOT}/compare/${base}...${f.pr.head.sha}?per_page=1`)
-        return { behind_by: 0, merge_base_commit: { sha: base } };
+      if (path === `${ROOT}/compare/${f.pr.base.sha}...${f.pr.head.sha}?per_page=1`)
+        return { behind_by: 0, merge_base_commit: { sha: f.pr.base.sha } };
       if (path === `${ROOT}/git/ref/heads/factory/state`) return { object: { sha: base } };
       if (path === `${ROOT}/git/ref/heads/factory/wakes`) return { object: { sha: base } };
       if (
@@ -98,7 +104,7 @@ function fixture() {
       throw Error(`Unexpected fixture request ${path}`);
     },
   };
-  f.parent = (id) => {
+  f.parent = (id, workflowSha = base) => {
     const row = {
       id,
       run_attempt: 1,
@@ -108,7 +114,7 @@ function fixture() {
       conclusion: "success",
       event: "schedule",
       head_branch: "main",
-      head_sha: base,
+      head_sha: workflowSha,
       actor: owner,
       triggering_actor: owner,
       repository: repo,
@@ -133,11 +139,14 @@ function fixture() {
     f.pr.head.sha = head;
     return dep.recordDependencyCompatibility(intent, number, run, config, proof);
   };
-  f.saveCI = (state, passed) => {
-    const runId = passed ? 46149515838 : 46187024805;
-    const requestId = passed
+  f.saveCI = (
+    state,
+    passed,
+    runId = passed ? 46149515838 : 46187024805,
+    requestId = passed
       ? "41044d12-e67d-49a0-bde5-48cdaa7b9f5e"
-      : "91dd3953-da47-4e93-85ee-498b29740c3e";
+      : "91dd3953-da47-4e93-85ee-498b29740c3e"
+  ) => {
     const head = f.pr.head.sha;
     const conclusion = passed ? "success" : "failure";
     state.tickets[number].ci = { head, requestId, runId, passed };
@@ -219,6 +228,168 @@ function fixture() {
   };
   return f;
 }
+
+function failedDiscoveryImage() {
+  const f = fixture();
+  f.correct();
+  const run = scheduled(refreshedParent, refreshedBase);
+  const recorded = dep.beginDependencyCompatibilityRefresh(f.state, number, run, config, {
+    head: correctedHead,
+    base: refreshedBase,
+  });
+  f.pr.head.sha = refreshedHead;
+  f.pr.base.sha = f.main = refreshedBase;
+  const adopted = dep.claimDependency(recorded, f.pr, run, config, new Date(), undefined, {
+    refreshReceipt: { originalHead: correctedHead, head: refreshedHead, base: refreshedBase },
+  });
+  const ci = f.saveCI(adopted, false, refreshedCI, "808c0ce7-64d1-4f06-af9f-890f7543f16c");
+  f.state = dep.finishPreparation(adopted, number, run);
+  const producer = {
+    ...f.parent(46265466567, refreshedBase),
+    workflow_id: 93,
+    path: c.WORKFLOW,
+    event: "workflow_run",
+  };
+  f.runs.set(producer.id, producer);
+  const receipt = c.createWake({
+    signal: {
+      kind: "dependency-compatibility-refresh",
+      lane: "dependency",
+      number,
+      head: correctedHead,
+      revision: refreshedBase,
+      criteriaHash: d.criteria(number),
+      sourceRun: "46264674867",
+      sourceAttempt: 1,
+      actor: { login: owner.login, id: owner.id },
+    },
+    producer: {
+      runId: String(producer.id),
+      runAttempt: 1,
+      workflowSha: refreshedBase,
+      actor: { login: owner.login, id: owner.id },
+      event: producer.event,
+    },
+  });
+  f.wakes.receipts[receipt.id] = {
+    ...receipt,
+    status: "bound",
+    receiver: { runId: String(refreshedParent), runAttempt: 1, workflowSha: refreshedBase },
+  };
+  const parent = Object.assign(f.parent(refreshedParent, refreshedBase), {
+    actor: actionBot,
+    triggering_actor: actionBot,
+    event: "workflow_dispatch",
+    display_title: `Dependency maintenance / wake ${receipt.id}`,
+  });
+  const job = { run_id: ci.id, run_attempt: 1, head_sha: refreshedHead, status: "completed" };
+  const step = (name, conclusion, number) => ({ name, conclusion, number, status: "completed" });
+  f.jobs.set(ci.id, [
+    {
+      ...job,
+      id: 141355539717,
+      name: "app",
+      conclusion: "success",
+      steps: [step("Run yarn types && yarn lint && yarn test:unit:ci", "success", 9)],
+    },
+    {
+      ...job,
+      id: discoveryImageJob,
+      name: "discovery_image",
+      conclusion: "failure",
+      steps: [
+        step("Install the checksum-pinned secret scanner", "success", 4),
+        step("Reject secrets in the complete tracked source snapshot", "success", 5),
+        step("Smoke-test actual discovery image and browser login without AI", "failure", 6),
+      ],
+    },
+    {
+      ...job,
+      id: 141357503163,
+      name: "verify",
+      conclusion: "failure",
+      steps: [step("Require both test jobs to pass", "failure", 2)],
+    },
+  ]);
+  f.logCalls = 0;
+  f.log = stamp(transcript);
+  f.api.token = "ci-log-fixture-token";
+  f.api.fetch = async (target, options) => {
+    const url = new URL(target);
+    const location = "https://factorylogs.blob.core.windows.net/logs/ci-fixture";
+    if (url.href === location) {
+      assert.equal(new Headers(options.headers).has("authorization"), false);
+      return new Response(f.log, { headers: { "content-type": "text/plain" } });
+    }
+    assert.equal(url.href, `https://api.github.com${ROOT}/actions/jobs/${discoveryImageJob}/logs`);
+    assert.equal(new Headers(options.headers).get("authorization"), "Bearer ci-log-fixture-token");
+    f.logCalls++;
+    return f.log === null ? new Response(null, { status: 404 }) : Response.redirect(location);
+  };
+  return { f, parent };
+}
+
+test("#232 can continue after a verified app unit failure in the refreshed discovery image", async () => {
+  const { f, parent } = failedDiscoveryImage();
+  const before = structuredClone(f.state);
+  const signal = await findContinuation(f.api, f.state, parent, settings);
+  assert.deepEqual(signal, {
+    kind: "dependency-ci-continuation",
+    lane: "dependency",
+    number,
+    head: refreshedHead,
+    revision: refreshedBase,
+    criteriaHash: d.criteria(number),
+    sourceRun: String(refreshedParent),
+    sourceAttempt: 1,
+    actor: { login: actionBot.login, id: actionBot.id },
+  });
+  await verifyContinuation(f.api, signal, settings);
+  const savedCI = before.tickets[number].ci;
+  const verifiedCI = await verifyRepairCI(f.api, f.state.tickets[number]);
+  assert.deepEqual(verifiedCI, { kind: signal.kind, ci: savedCI });
+  assert.deepEqual(f.state, before);
+  assert.equal(f.logCalls, 3);
+
+  const resumed = dep.claimDependency(
+    f.state,
+    f.pr,
+    scheduled(46270000000, refreshedBase),
+    config,
+    new Date(),
+    undefined,
+    { compatibility: true, verifiedCI }
+  );
+  const ticket = resumed.tickets[number];
+  assert.equal(ticket.head, refreshedHead);
+  assert.equal(ticket.dependency.attempts.at(-2).ci.runId, refreshedCI);
+  assert.equal(ticket.ci, null);
+  assert.equal(resumed.active.ticket, number);
+  for (const key of ["coding", "reviews", "retries", "aiSessionLimit"])
+    assert.equal(ticket[key], before.tickets[number][key]);
+  assert.deepEqual(resumed.grants, before.grants);
+});
+
+test("#232 stays held if discovery-image failure evidence is unrelated or unavailable", async () => {
+  const { f, parent } = failedDiscoveryImage();
+  const image = f.jobs.get(refreshedCI)[1];
+  const smoke = image.steps.at(-1);
+  const original = smoke.name;
+  smoke.name = "Set up job";
+  assert.equal(await findContinuation(f.api, f.state, parent, settings), null);
+  smoke.name = original;
+  image.run_id = refreshedCI + 1;
+  assert.equal(await findContinuation(f.api, f.state, parent, settings), null);
+  image.run_id = refreshedCI;
+  assert.equal(f.logCalls, 0);
+
+  f.log = stamp(["Discovery baseline build failed; no model may start. Docker daemon unavailable"]);
+  assert.equal(await findContinuation(f.api, f.state, parent, settings), null);
+  f.log = null;
+  assert.equal(await findContinuation(f.api, f.state, parent, settings), null);
+  assert.equal(await verifyRepairCI(f.api, f.state.tickets[number]), undefined);
+  assert.equal(f.state.active, null);
+});
 
 test("#232 review verdict wakes the exact original PR and still verifies after owned correction", async () => {
   const f = fixture();
