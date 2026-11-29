@@ -41,6 +41,12 @@ const failedTarget = (signal) => ({
   ...(signal.kind === "dependency-ci-retry" && { retryCi: true }),
   ...(signal.kind === "dependency-ci-continuation" && { ciFailure: true }),
 });
+const refreshTarget = (signal) => ({
+  number: signal.number,
+  head: signal.head,
+  base: signal.revision,
+  refresh: true,
+});
 function matchingFailureReason(target, reason) {
   if (target.retryCi) return false;
   if (target.continuation)
@@ -97,6 +103,14 @@ function allowedModelBots(context, ticket) {
     )
       return "";
     const reviewing = context.phase === "review" && context.slot === "dependency";
+    if (target.refresh)
+      return reviewing &&
+        require("./dependency-refresh-wake.cjs").confirmedRefresh(ticket, target, context) &&
+        attempt.evidence?.at(-1)?.status === "ready" &&
+        dependency.validArchivedCI(ticket.ci, ticket.head) &&
+        ticket.ci.passed === true
+        ? c.BOT
+        : "";
     if (!target.compatibility) return reviewing && ticket.head === target.head ? c.BOT : "";
     if (target.retryCi) return reviewing && verifiedCIRetry(ticket, attempt, target) ? c.BOT : "";
     const coding = context.phase === "code" && context.slot === dependency.COMPATIBILITY_SLOT;
@@ -160,11 +174,15 @@ async function verifyPreparationOrigin(api, run, ticket, attempt, store) {
     receipt.signal.number !== ticket.pr ||
     receipt.signal.criteriaHash !== ticket.criteriaHash ||
     !ownedDependencyAttempt(attempt, context) ||
-    !(
-      (receipt.signal.head === attempt.head && receipt.signal.revision === attempt.base) ||
-      ((c.isFailedDependencyCI(receipt.signal) || c.isDependencyContinuation(receipt.signal)) &&
-        confirmedFailurePublication(ticket, context, failedTarget(receipt.signal)))
-    )
+    !(c.isDependencyRefresh(receipt.signal)
+      ? require("./dependency-refresh-wake.cjs").confirmedRefresh(
+          ticket,
+          refreshTarget(receipt.signal),
+          context
+        )
+      : (receipt.signal.head === attempt.head && receipt.signal.revision === attempt.base) ||
+        ((c.isFailedDependencyCI(receipt.signal) || c.isDependencyContinuation(receipt.signal)) &&
+          confirmedFailurePublication(ticket, context, failedTarget(receipt.signal))))
   )
     return false;
   // Binding already proved this CI source. The PR can change after release.
@@ -261,6 +279,13 @@ async function verifyFailedDependencySource(api, signal, receiver) {
     throw Error("Wake source failed CI proof changed");
 }
 async function verifySource(api, signal, bound, vars = {}, receiver) {
+  if (c.isDependencyRefresh(signal))
+    return require("./dependency-refresh-wake.cjs").verifyCompatibilityRefresh(
+      api,
+      signal,
+      vars,
+      bound ? receiver : null
+    );
   if (c.isDependencyContinuation(signal))
     return require("./dependency-continuation.cjs").verifyContinuation(
       api,
@@ -558,6 +583,8 @@ async function verifyWake({
     throw Error("Wake dispatch intent missing");
   if (c.isMainQueueCheck(receipt.signal) && receipt.signal.head !== context.workflowSha)
     throw new c.StaleWakeSource("Main changed before the queue check ran");
+  if (c.isDependencyRefresh(receipt.signal) && receipt.signal.revision !== context.workflowSha)
+    throw new c.StaleWakeSource("Main changed before the repair refresh ran");
   const expected = { runId: context.runId, runAttempt: 1, workflowSha: context.workflowSha };
   if (receipt.receiver && JSON.stringify(receipt.receiver) !== JSON.stringify(expected))
     throw Error("Wake already bound to another receiver");
@@ -584,9 +611,11 @@ async function verifyWake({
   const { kind: signalKind, number, head } = receipt.signal;
   const dependencyTarget = c.isDependencyCI(receipt.signal)
     ? Object.freeze(
-        c.isFailedDependencyCI(receipt.signal) || c.isDependencyContinuation(receipt.signal)
-          ? failedTarget(receipt.signal)
-          : { number, head }
+        c.isDependencyRefresh(receipt.signal)
+          ? refreshTarget(receipt.signal)
+          : c.isFailedDependencyCI(receipt.signal) || c.isDependencyContinuation(receipt.signal)
+            ? failedTarget(receipt.signal)
+            : { number, head }
       )
     : null;
   const interruptedTicket = c.isInterruptedApp(receipt.signal) ? number : null;

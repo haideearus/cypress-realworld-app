@@ -36,6 +36,7 @@ const actor = (a) =>
   Number.isSafeInteger(a.id) &&
   a.id > 0;
 const isFailedDependencyCI = (signal) => signal.kind === "dependency-failed-ci";
+const isDependencyRefresh = (signal) => signal.kind === "dependency-compatibility-refresh";
 const isDependencyContinuation = (signal) =>
   ["dependency-review-continuation", "dependency-ci-continuation", "dependency-ci-retry"].includes(
     signal.kind
@@ -44,6 +45,7 @@ const isDependencyCI = (signal) =>
   signal.kind === "dependency-ci" ||
   signal.kind === "dependency-alert-ci" ||
   isFailedDependencyCI(signal) ||
+  isDependencyRefresh(signal) ||
   isDependencyContinuation(signal);
 // Older workflow revisions also read this registry and accept the existing drain kind.
 const preparationRevision = (attempt) => `preparation:${attempt}`;
@@ -67,6 +69,8 @@ function validateSignal(s) {
     !LANES[s.lane] ||
     (isDependencyCI(s) && s.lane !== "dependency") ||
     (isDependencyContinuation(s) && !SHA.test(s.revision)) ||
+    (isDependencyRefresh(s) &&
+      (s.sourceAttempt !== 1 || !SHA.test(s.revision) || s.revision === s.head)) ||
     ((isPreparationDrain(s) || isQueueCheckDrain(s) || isDependencyRelease(s)) &&
       s.lane !== "dependency") ||
     (isMainQueueCheck(s) &&
@@ -198,6 +202,7 @@ module.exports = {
   actor,
   isDependencyCI,
   isDependencyContinuation,
+  isDependencyRefresh,
   isFailedDependencyCI,
   preparationRevision,
   isPreparationDrain,
