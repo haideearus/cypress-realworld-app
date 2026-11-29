@@ -123,6 +123,112 @@ function assertIndexUpdate(previous, next, lifecycle) {
     }
   }
 }
+function validateMergeIndex(state) {
+  const merges = state.nativeMerges;
+  if (!c.record(merges)) c.fail("Invalid merge CI reservation index");
+  const releases = new Set();
+  let pending = 0;
+  for (const [pr, item] of Object.entries(merges)) {
+    if (
+      !numericId(pr) ||
+      !c.exact(item, [
+        "ticketId",
+        "head",
+        "base",
+        "actorId",
+        "repositoryId",
+        "profileId",
+        "runnerMs",
+        "releaseSha",
+        "resolution",
+      ]) ||
+      !Object.hasOwn(state.lifecycleIndex, item.ticketId) ||
+      !c.stringMatch(c.SHA, item.head) ||
+      !c.stringMatch(c.SHA, item.base) ||
+      item.head === item.base ||
+      !numericId(item.actorId) ||
+      !numericId(item.repositoryId) ||
+      !c.stringMatch(c.DIGEST, item.profileId) ||
+      !positive(item.runnerMs)
+    )
+      c.fail("Invalid merge CI reservation");
+    if (item.resolution !== null) {
+      if (
+        item.releaseSha !== null ||
+        !c.exact(item.resolution, ["kind", "sha", "evidenceDigest"]) ||
+        !["unsent", "rejected", "superseded"].includes(item.resolution.kind) ||
+        (item.resolution.kind === "superseded"
+          ? !c.stringMatch(c.SHA, item.resolution.sha)
+          : item.resolution.sha !== null) ||
+        !c.stringMatch(c.DIGEST, item.resolution.evidenceDigest)
+      )
+        c.fail("Invalid closed merge CI reservation");
+      continue;
+    }
+    if (item.releaseSha === null) {
+      pending++;
+      continue;
+    }
+    const source = "release:" + item.releaseSha;
+    const registered =
+      state.nativeCI?.[routeKey({ event: "push", headBranch: "main", head: item.releaseSha })];
+    if (
+      !c.stringMatch(c.SHA, item.releaseSha) ||
+      releases.has(item.releaseSha) ||
+      !registered ||
+      state.sources[source] !== registered.lifecycleId ||
+      registered.target.actorId !== item.actorId ||
+      registered.target.repositoryId !== item.repositoryId
+    )
+      c.fail("Invalid merge CI release binding");
+    releases.add(item.releaseSha);
+  }
+  if (pending > 1) c.fail("A previous squash merge requires reconciliation");
+}
+
+function assertMergeUpdate(previous, next, lifecycle) {
+  if (!c.record(next)) c.fail("Invalid merge CI update");
+  const changed = Object.keys(next).filter((key) => !same(next[key], previous[key]));
+  if (changed.length !== 1 || Object.keys(previous).some((key) => !Object.hasOwn(next, key)))
+    c.fail("Only one merge CI reservation can change");
+  const key = changed[0];
+  const old = previous[key];
+  const current = next[key];
+  if (old && current?.resolution !== null) {
+    if (
+      old.releaseSha !== null ||
+      old.resolution !== null ||
+      !same({ ...current, resolution: null }, old) ||
+      lifecycle.id !== old.ticketId
+    )
+      c.fail("Merge CI reconciliation cannot replace an existing record");
+    return;
+  }
+  if (old) {
+    if (
+      old.resolution !== null ||
+      old.releaseSha !== null ||
+      current?.releaseSha === null ||
+      !same({ ...current, releaseSha: null }, old) ||
+      lifecycle.sourceKey !== "release:" + current.releaseSha ||
+      lifecycle.policyId !== old.profileId
+    )
+      c.fail("Merge CI reservation ownership is immutable");
+    const route = routeKey({ event: "push", headBranch: "main", head: current.releaseSha });
+    const grant = lifecycle.runnerBudget?.grants[runnerGrantId(route, 1)];
+    if (grant?.runnerMs !== old.runnerMs) c.fail("Merge CI release grant differs from its reserve");
+  } else if (
+    current?.ticketId !== lifecycle.id ||
+    lifecycle.kind !== "ticket" ||
+    lifecycle.status !== "running" ||
+    lifecycle.phase !== "merge" ||
+    current.head !== lifecycle.head ||
+    current.releaseSha !== null ||
+    current.resolution !== null
+  ) {
+    c.fail("Merge CI reserve requires the running ticket at its reviewed head");
+  }
+}
 module.exports = {
   CI_WORKFLOW,
   CI_WORKFLOW_BLOB,
@@ -135,4 +241,6 @@ module.exports = {
   runnerGrantId,
   validateIndex,
   assertIndexUpdate,
+  validateMergeIndex,
+  assertMergeUpdate,
 };

@@ -707,6 +707,120 @@ class AutomaticMerger {
       return { state };
     });
   }
+  async mergeLifecycle({ store, lifecycleId, pullRequest, repositoryId, actorId }) {
+    this.authorize();
+    if (!this.enabled()) return { ok: false, reason: "HOLD_CI_MERGE_OWNER" };
+    const c = require("./lifecycle-contract.cjs");
+    const sideEffects = require("./native-ci-effects.cjs");
+    const snapshot = await store.read();
+    if (snapshot.legacy || snapshot.state.stopped) return { ok: false, reason: "HOLD_CI_LEDGER" };
+    const { lifecycle } = await store.load(lifecycleId, snapshot);
+    const owner = snapshot.state.activeTickets[lifecycleId];
+    if (
+      lifecycle.kind !== "ticket" ||
+      lifecycle.phase !== "merge" ||
+      lifecycle.status !== "running" ||
+      owner?.runId !== this.context.runId ||
+      owner.runAttempt !== this.context.runAttempt
+    )
+      return { ok: false, reason: "HOLD_CI_MERGE_OWNER" };
+    if (!(await this.controller.matchesAcceptedOwnerTicket(lifecycle)))
+      return { ok: false, reason: "HOLD_CI_ISSUE_CHANGED" };
+    const ci = await this.controller.ciLifecycle({ store, lifecycleId, pullRequest });
+    if (!ci.ok) return ci;
+    const ticket = lifecycle.issue;
+    const t = {
+      number: ticket,
+      pr: pullRequest,
+      head: lifecycle.head,
+      ci: { ...ci, runId: Number(ci.runId) },
+    };
+    const pr = await this.pr(ticket, t);
+    if (
+      pr.state !== "open" ||
+      pr.mergeable !== true ||
+      pr.mergeable_state !== "clean" ||
+      !(await this.checks(ticket, t)).passed
+    )
+      return { ok: false, reason: "HOLD_CI_REQUIRED_CHECKS" };
+    const allocation = await sideEffects.claimSquashCI({
+      store,
+      api: this.api,
+      lifecycleId,
+      pullRequest,
+      head: lifecycle.head,
+      repositoryId,
+      actorId,
+      owner,
+    });
+    if (!allocation.ok) return allocation;
+    let submitted = false;
+    try {
+      const currentMain = await sideEffects.mainHead(this.api);
+      if (
+        currentMain !== allocation.base ||
+        !(await this.controller.matchesAcceptedOwnerTicket(lifecycle)) ||
+        !(await sideEffects.freshEffect({
+          store,
+          lifecycleId,
+          owner,
+          head: lifecycle.head,
+          pullRequest,
+        }))
+      ) {
+        await sideEffects.resolveSquash({
+          store,
+          lifecycleId,
+          pullRequest,
+          kind: "unsent",
+          evidence: { currentMain },
+        });
+        return { ok: false, reason: "HOLD_CI_MERGE_UNSENT" };
+      }
+      submitted = true;
+      const merged = await this.api.request("PUT", ROOT + "/pulls/" + pullRequest + "/merge", {
+        sha: lifecycle.head,
+        merge_method: "squash",
+      });
+      if (merged?.merged === false) {
+        await sideEffects.resolveSquash({
+          store,
+          lifecycleId,
+          pullRequest,
+          kind: "rejected",
+          evidence: { merged: false },
+        });
+        return { ok: false, reason: "HOLD_CI_MERGE_REJECTED" };
+      }
+      if (merged?.merged !== true || !c.stringMatch(c.SHA, merged.sha))
+        return { ok: false, reason: "HOLD_CI_MERGE_PENDING" };
+      return await sideEffects.materializeSquashCI({
+        store,
+        api: this.api,
+        head: merged.sha,
+        actorId,
+      });
+    } catch (error) {
+      if (!submitted) {
+        try {
+          if (
+            await sideEffects.resolveSquash({
+              store,
+              lifecycleId,
+              pullRequest,
+              kind: "unsent",
+              evidence: { readFailed: true },
+            })
+          )
+            return { ok: false, reason: "HOLD_CI_MERGE_UNSENT" };
+        } catch {
+          // The existing escrow stays intact if its terminal write cannot be proved.
+        }
+      }
+      // The protected controller reconciles an ambiguous PUT against the actual push.
+      return { ok: false, reason: "HOLD_CI_MERGE_PENDING" };
+    }
+  }
   async merge(ticket, { dryRun = false } = {}) {
     this.authorize();
     if (!Number.isSafeInteger(ticket) || ticket < 1 || typeof dryRun !== "boolean")

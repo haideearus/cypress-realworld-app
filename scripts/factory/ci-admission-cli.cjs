@@ -6,9 +6,13 @@ const { REPOSITORY, OWNER } = require("./policy.cjs");
 const { numericId } = require("./native-ci-index.cjs");
 const { authorizeNativeCI, bindNativeCI, settleNativeCI } = require("./ci-admission.cjs");
 
-async function main(operation, env = process.env) {
+async function main(
+  operation,
+  env = process.env,
+  { api, writeStatus = (line) => process.stdout.write(line), sleep = delay } = {}
+) {
   if (env.GITHUB_REPOSITORY !== REPOSITORY) throw Error("Untrusted CI repository");
-  const api = new GitHub({ token: env.GITHUB_TOKEN });
+  api ??= new GitHub({ token: env.GITHUB_TOKEN });
   const store = new LifecycleStore(api, { writeEnabled: operation === "controller" });
   if (operation === "gate" && ["pull_request", "push"].includes(env.GITHUB_EVENT_NAME)) {
     const context = {
@@ -33,7 +37,7 @@ async function main(operation, env = process.env) {
         )
       )
         break;
-      await delay(2500);
+      await sleep(2500);
     } while (performance.now() < deadline);
     throw Error(decision.reason);
   }
@@ -70,9 +74,9 @@ async function main(operation, env = process.env) {
         )
       )
         break;
-      await delay(2500);
+      await sleep(2500);
     }
-    process.stdout.write((result.ok ? "CI_EVIDENCE_RECORDED" : result.reason) + "\n");
+    writeStatus((result.ok ? "CI_EVIDENCE_RECORDED" : result.reason) + "\n");
     return;
   }
   throw Error("Untrusted CI operation");

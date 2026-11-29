@@ -351,6 +351,34 @@ async function resumeFactory({ api, actor, execute = false, ledger = new Ledger(
     quarantinedRuns: inventory.quarantined,
   };
 }
+async function ownerControl({
+  api,
+  actor,
+  execute = false,
+  resume = false,
+  clock = monotonic,
+  sleep = pause,
+  started = clock(),
+  store = new (require("./lifecycle-store.cjs").LifecycleStore)(api, { writeEnabled: execute }),
+}) {
+  owner(actor);
+  if (typeof execute !== "boolean" || typeof resume !== "boolean")
+    throw new Error("Invalid stop operation");
+  const snapshot = await store.read();
+  if (snapshot.legacy)
+    return (resume ? resumeFactory : stopFactory)({ api, actor, execute, clock, sleep, started });
+  return require("./stop-v3.cjs").controlV3({
+    api,
+    store,
+    snapshot,
+    execute,
+    resume,
+    clock,
+    sleep,
+    started,
+    activeWorkflows: AGENT_WORKFLOWS,
+  });
+}
 async function main(env = process.env, args = process.argv.slice(2)) {
   const started = monotonic();
   if (
@@ -398,14 +426,16 @@ async function main(env = process.env, args = process.argv.slice(2)) {
       });
     },
   });
-  const result = await (args.includes("--resume") ? resumeFactory : stopFactory)({
+  const result = await ownerControl({
     api,
     actor,
     execute: args.includes("--execute"),
+    resume: args.includes("--resume"),
     started,
   });
   console.log(JSON.stringify(result, null, 2));
-  if (result.stopped === false && !result.preview) process.exitCode = 1;
+  if (!result.preview && (result.stopped === false || result.resumed === false))
+    process.exitCode = 1;
   return result;
 }
 if (require.main === module)
@@ -415,4 +445,12 @@ if (require.main === module)
     );
     process.exitCode = 1;
   });
-module.exports = { AGENT_WORKFLOWS, stopFactory, resumeFactory, runs, settings, main };
+module.exports = {
+  AGENT_WORKFLOWS,
+  stopFactory,
+  resumeFactory,
+  ownerControl,
+  runs,
+  settings,
+  main,
+};

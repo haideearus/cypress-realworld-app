@@ -70,8 +70,15 @@ describes sample coverage and its digest. Production selection requires an
 independently verified protected registry change. The registry currently contains
 no profiles.
 
-The mode stays inactive until the version 3 cutover. Ticket publication must
-reserve before changing refs. Main push CI needs an allowance that survives the
-GitHub squash operation before binding the actual returned main SHA. The stop
-path, supervision allocation and default-branch event delivery still need
-integration evidence.
+V3 publication claims the candidate head and CI envelope before changing any
+refs. Squash merge holds the checked release envelope before its protected API
+call. The exact merge receipt, squash parent and workflow blob establish the
+release root and bind its reservation in one write. Evidence of an unsubmitted
+or rejected merge closes that intent. Ambiguous outcomes remain held.
+
+Owner stop persists its flag ahead of cancellation, prioritizes the active
+worker, and retains reservations and slots. Known pending merge effects prevent
+resume. The controller exercised all three lifecycle event types in a local
+GitHub transport fixture. The live default branch has no V3 controller and the
+live ledger is still legacy. Supervision accounting, the V3 review reader and
+hosted delivery must be verified before cutover.

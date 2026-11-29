@@ -275,7 +275,7 @@ assert.equal(reviewInvocation.resumeSessionId, undefined);
 
 **Depends on:** P02, P04. **Implements:** F03, F09, F12.
 
-**Execution status:** The opt-in native gate, atomic route binding, exact-attempt verification and terminal reader are implemented and independently reviewed. A public canary demonstrated runner-free denials, a real partial rerun and cancellation timing. Publishing and merge reservations, v3 stop and supervision, and protected default-branch integration are pending. The live ledger is still version 1.
+**Execution status:** The opt-in native gate, publisher/merge reservation adapters, owner stop and local controller integration tests are implemented and independently reviewed. The isolated public canary proved pre-job denial, partial reruns and a cancellation sample. Live default-branch delivery, bootstrap supervision accounting and the V3 review gate remain cutover prerequisites. The live ledger is still version 1.
 
 **Create:** `scripts/factory/ci-admission.cjs`, `.github/workflows/factory-ci-admission.yml`, `scripts/tests/factory-ci-admission.test.cjs`. **Modify:** `.github/workflows/factory-ci.yml`, `scripts/factory/merge.cjs`, `scripts/factory/worker.cjs`, `scripts/factory/app-checks-budget.cjs`; existing `scripts/tests/factory-ci-quota.test.cjs`.
 

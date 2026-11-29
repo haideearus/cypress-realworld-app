@@ -115,6 +115,20 @@ class LifecycleStore {
       if (state.stopped) c.fail("Stopped ledger cannot reserve or bind native CI");
       state.nativeCI = structuredClone(extras.nativeCI);
     }
+    if (extras.nativeMerges !== undefined) {
+      const ci = require("./native-ci-index.cjs");
+      if (
+        state.stopped &&
+        Object.entries(extras.nativeMerges).some(
+          ([key, item]) =>
+            c.json(item) !== c.json(state.nativeMerges?.[key]) && item.resolution === null
+        )
+      )
+        c.fail("Stopped ledger cannot reserve main CI");
+      ci.assertMergeUpdate(state.nativeMerges || {}, extras.nativeMerges, lifecycle);
+      state.nativeMerges = structuredClone(extras.nativeMerges);
+      ci.validateMergeIndex(state);
+    }
     if (extras.activeTickets !== undefined) {
       for (const [previousId, owner] of Object.entries(state.activeTickets)) {
         const nextOwner = extras.activeTickets[previousId];
@@ -241,7 +255,7 @@ class LifecycleStore {
       !c.record(change) ||
       !c.record(change.lifecycle) ||
       Object.keys(change).some(
-        (k) => !["lifecycle", "activeTickets", "stopped", "nativeCI"].includes(k)
+        (k) => !["lifecycle", "activeTickets", "stopped", "nativeCI", "nativeMerges"].includes(k)
       )
     )
       c.fail("Invalid lifecycle mutation result");

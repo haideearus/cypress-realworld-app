@@ -1,0 +1,342 @@
+const { ROOT } = require("./github.cjs");
+const { REPOSITORY } = require("./policy.cjs");
+const { CI_WORKFLOW, numericId, runnerGrantId } = require("./native-ci-index.cjs");
+
+const ACTIVE = new Set(["queued", "in_progress", "waiting", "pending", "requested"]);
+const elapsed = (clock, started) => Math.ceil(clock() - started);
+const ascending = (ids) => [...ids].map(Number).sort((a, b) => a - b);
+const conflict = (error) => [409, 422].includes(error?.status) || error?.code === "REF_CONFLICT";
+
+function workflowPath(raw) {
+  return typeof raw?.path === "string" ? raw.path.split("@")[0] : null;
+}
+function repositoryMatches(repo, repositoryId) {
+  return (
+    typeof repo?.full_name === "string" &&
+    repo.full_name.toLowerCase() === REPOSITORY.toLowerCase() &&
+    (repositoryId === undefined || String(repo.id) === repositoryId)
+  );
+}
+function matchesRun(raw, owned, expectedWorkflowId) {
+  const { run, native } = owned;
+  if (
+    !Number.isSafeInteger(raw?.id) ||
+    String(raw.id) !== run.runId ||
+    raw.run_attempt !== run.runAttempt ||
+    raw.workflow_id !== expectedWorkflowId ||
+    workflowPath(raw) !== run.workflowPath ||
+    raw.head_sha !== run.head ||
+    !repositoryMatches(raw.repository, native?.target.repositoryId) ||
+    !repositoryMatches(raw.head_repository, native?.target.repositoryId) ||
+    !(ACTIVE.has(raw.status) || raw.status === "completed")
+  )
+    return false;
+  if (!native) return true;
+  const { target, binding } = native;
+  return (
+    raw.event === target.event &&
+    raw.head_branch === target.headBranch &&
+    String(raw.actor?.id) === target.actorId &&
+    String(raw.triggering_actor?.id) === binding.triggeringActorId &&
+    Array.isArray(raw.pull_requests) &&
+    (target.event === "push"
+      ? raw.pull_requests.length === 0
+      : raw.pull_requests.length === 1 &&
+        raw.pull_requests[0]?.number === binding.pullRequest &&
+        raw.pull_requests[0]?.base?.ref === "main" &&
+        String(raw.pull_requests[0]?.base?.repo?.id) === target.repositoryId &&
+        String(raw.pull_requests[0]?.head?.repo?.id) === target.repositoryId)
+  );
+}
+
+const READ_BATCH = 6;
+const attemptKey = (runId, attempt) => runId + ":" + attempt;
+const pendingSquashes = (state) =>
+  Object.values(state.nativeMerges || {}).filter(
+    ({ releaseSha, resolution }) => releaseSha === null && resolution == null
+  ).length;
+
+async function prioritizeNativeRuns(api, withinDeadline) {
+  if (!withinDeadline()) return new Set();
+  // List results are scheduling hints only. Every decision still needs an exact
+  // ledger binding and direct workflow-attempt proof or durable settlement.
+  const pages = await Promise.allSettled(
+    [...ACTIVE].map((status) =>
+      api.request(
+        "GET",
+        ROOT + "/actions/workflows/factory-ci.yml/runs?status=" + status + "&per_page=100"
+      )
+    )
+  );
+  const priorities = new Set();
+  for (const response of pages) {
+    if (response.status !== "fulfilled" || !Array.isArray(response.value?.workflow_runs)) continue;
+    for (const run of response.value.workflow_runs) {
+      if (Number.isSafeInteger(run?.id) && run.id > 0 && ACTIVE.has(run.status))
+        priorities.add(String(run.id));
+    }
+  }
+  return priorities;
+}
+
+async function inspectAttempts({
+  api,
+  store,
+  snapshot,
+  activeWorkflows,
+  withinDeadline,
+  cancel,
+  runCache,
+}) {
+  const pending = new Set();
+  const terminal = new Set();
+  let errorCount = 0;
+  const native = [];
+  for (const [key, route] of Object.entries(snapshot.state.nativeCI || {})) {
+    for (const [attempt, binding] of Object.entries(route.attempts)) {
+      native.push({
+        lifecycleId: route.lifecycleId,
+        grantId: runnerGrantId(key, attempt),
+        runId: binding.runId,
+        runAttempt: Number(attempt),
+        native: { target: route.target, binding },
+      });
+    }
+  }
+  const nativeByAttempt = new Map(
+    native.map((item) => [attemptKey(item.runId, item.runAttempt), item])
+  );
+  const load = async (lifecycleId) => {
+    const pointer = snapshot.state.lifecycleIndex[lifecycleId];
+    if (!pointer) return store.load(lifecycleId, snapshot);
+    const key = lifecycleId + ":" + pointer.digest;
+    if (!runCache.roots.has(key)) {
+      runCache.roots.set(
+        key,
+        store.load(lifecycleId, snapshot).catch((error) => {
+          runCache.roots.delete(key);
+          throw error;
+        })
+      );
+    }
+    return runCache.roots.get(key);
+  };
+  const inspect = async (item) => {
+    if (!withinDeadline()) {
+      pending.add(item.runId);
+      return;
+    }
+    try {
+      if (!numericId(item.runId)) throw Error("Unverified workflow run ID");
+      const { lifecycle } = await load(item.lifecycleId);
+      const grant = lifecycle.runnerBudget?.grants[item.grantId];
+      const run = grant?.run;
+      if (
+        run?.runId !== item.runId ||
+        run.runAttempt !== item.runAttempt ||
+        run.workflowPath !== grant.identity.workflowPath ||
+        (item.native
+          ? run.workflowPath !== CI_WORKFLOW ||
+            run.head !== item.native.target.head ||
+            run.workflowSha !== item.native.target.workflowSha
+          : !activeWorkflows.includes(run.workflowPath))
+      )
+        throw Error("Unverified workflow reservation");
+      const key = attemptKey(item.runId, item.runAttempt);
+      if (runCache.terminal.has(key) || (item.native && grant.status !== "reserved")) {
+        terminal.add(item.runId);
+        return;
+      }
+      if (!withinDeadline()) {
+        pending.add(item.runId);
+        return;
+      }
+      const path = ROOT + "/actions/runs/" + run.runId;
+      const metadata = item.native
+        ? null
+        : await api.request(
+            "GET",
+            ROOT + "/actions/workflows/" + run.workflowPath.split("/").at(-1)
+          );
+      const workflowId = item.native ? Number(item.native.binding.workflowId) : metadata?.id;
+      if (
+        !Number.isSafeInteger(workflowId) ||
+        workflowId < 1 ||
+        (!item.native && metadata?.path !== run.workflowPath)
+      )
+        throw Error("Unverified workflow");
+      const exact = await api.request("GET", path + "/attempts/" + run.runAttempt);
+      const owned = { ...item, run };
+      if (!matchesRun(exact, owned, workflowId)) throw Error("Unverified run attempt");
+      if (exact.status === "completed") {
+        terminal.add(run.runId);
+        runCache.terminal.add(key);
+        return;
+      }
+      pending.add(run.runId);
+      if (cancel && withinDeadline()) await cancel(path, owned, workflowId);
+    } catch {
+      pending.add(item.runId);
+      errorCount++;
+    }
+  };
+  const inspected = new Set();
+  for (const worker of Object.values(snapshot.state.activeTickets)) {
+    const key = attemptKey(worker.runId, worker.runAttempt);
+    const route = nativeByAttempt.get(key);
+    inspected.add(key);
+    if (route && (route.lifecycleId !== worker.lifecycleId || route.grantId !== worker.grantId)) {
+      pending.add(worker.runId);
+      errorCount++;
+      continue;
+    }
+    await inspect(route || worker);
+  }
+  if (native.length && !runCache.priorities)
+    runCache.priorities = await prioritizeNativeRuns(api, withinDeadline);
+  const likelyActive = [];
+  const historical = [];
+  for (const item of native) {
+    if (inspected.has(attemptKey(item.runId, item.runAttempt))) continue;
+    (runCache.priorities.has(item.runId) ? likelyActive : historical).push(item);
+  }
+  for (const entries of [likelyActive, historical]) {
+    for (let offset = 0; offset < entries.length; offset += READ_BATCH)
+      await Promise.all(entries.slice(offset, offset + READ_BATCH).map(inspect));
+  }
+  return { pending, terminal, errorCount };
+}
+
+async function persistStop(store, snapshot, withinDeadline, sleep) {
+  for (;;) {
+    if (!withinDeadline()) throw Error("Stop deadline reached before mutation");
+    if (snapshot.legacy) throw Error("Lifecycle schema changed before stop");
+    try {
+      // A repeated owner's stop gets a new CAS revision even with the flag already set.
+      return await store.save({ ...snapshot.state, stopped: true }, {}, snapshot.ref);
+    } catch (error) {
+      if (!conflict(error)) throw error;
+      await sleep(100);
+      snapshot = await store.read();
+    }
+  }
+}
+
+async function controlV3({
+  api,
+  store,
+  snapshot,
+  execute,
+  resume,
+  clock,
+  sleep,
+  started,
+  activeWorkflows,
+}) {
+  const deadline = started + 55000;
+  const withinDeadline = () => clock() < deadline;
+  const runCache = { roots: new Map(), terminal: new Set(), priorities: null };
+  const inspect = (state, cancel) =>
+    inspectAttempts({
+      api,
+      store,
+      snapshot: state,
+      activeWorkflows,
+      withinDeadline,
+      cancel,
+      runCache,
+    });
+  let unresolvedSquash = pendingSquashes(snapshot.state);
+  if (resume) {
+    if (!snapshot.state.stopped) throw Error("Lifecycle ledger is already running");
+    if (unresolvedSquash)
+      return {
+        preview: !execute,
+        mode: "v3",
+        resumable: false,
+        resumed: false,
+        unresolvedSquash,
+        reason: "V3_SQUASH_RECONCILIATION_REQUIRED",
+      };
+    if (Object.keys(snapshot.state.activeTickets).length)
+      throw Error("V3 worker slot still needs terminal reconciliation before resume");
+    const proof = await inspect(snapshot);
+    if (proof.pending.size || !withinDeadline())
+      throw Error("Active or unverified V3 workflow attempts still need reconciliation");
+    if (!execute) return { preview: true, mode: "v3", resumable: true, unresolvedSquash };
+    try {
+      await store.save({ ...snapshot.state, stopped: false }, {}, snapshot.ref);
+    } catch (error) {
+      if (conflict(error)) throw Error("Lifecycle ledger changed before resume; stop retained");
+      throw error;
+    }
+    return { preview: false, mode: "v3", resumed: true, unresolvedSquash };
+  }
+  if (!execute) {
+    const proof = await inspect(snapshot);
+    return {
+      preview: true,
+      mode: "v3",
+      runIds: ascending(proof.pending),
+      stopped: snapshot.state.stopped,
+      unresolvedSquash,
+    };
+  }
+  const stopRef = await persistStop(store, snapshot, withinDeadline, sleep);
+  let proof = { pending: new Set(), terminal: new Set(), errorCount: 0 };
+  let errorCount = 0;
+  let inventoryComplete = false;
+  let durableStop = true;
+  const attempts = new Map();
+  while (withinDeadline()) {
+    try {
+      const current = await store.read();
+      durableStop = !current.legacy && current.state.stopped;
+      if (!durableStop) break;
+      unresolvedSquash = pendingSquashes(current.state);
+      proof = await inspect(current, async (path, attempt, workflowId) => {
+        const { run } = attempt;
+        const key = run.runId + ":" + run.runAttempt;
+        const count = attempts.get(key) || 0;
+        if (count >= 2 || !withinDeadline()) return;
+        const ledger = await store.read();
+        if (ledger.legacy || !ledger.state.stopped)
+          throw Error("Durable stop changed before cancellation");
+        // GitHub cancels by run ID. Re-check the current attempt immediately
+        // before the write, so a known predecessor never targets a later retry.
+        const latest = await api.request("GET", path);
+        if (!matchesRun(latest, attempt, workflowId) || !ACTIVE.has(latest.status))
+          throw Error("Run attempt changed");
+        if (!withinDeadline()) return;
+        attempts.set(key, count + 1);
+        await api.request("POST", path + (count ? "/force-cancel" : "/cancel"));
+      });
+      errorCount += proof.errorCount;
+      inventoryComplete = withinDeadline();
+      if (!proof.pending.size) break;
+    } catch {
+      errorCount++;
+      inventoryComplete = false;
+    }
+    await sleep(Math.min(1000, Math.max(0, deadline - clock())));
+  }
+  const elapsedMs = elapsed(clock, started);
+  const stopped =
+    durableStop && inventoryComplete && proof.pending.size === 0 && unresolvedSquash === 0;
+  return {
+    preview: false,
+    mode: "v3",
+    stopped,
+    durableStop,
+    withinMinute: stopped && elapsedMs < 60000,
+    elapsedMs,
+    stopRef,
+    unresolvedSquash,
+    pendingRunIds: ascending(proof.pending),
+    terminalRunIds: ascending([...proof.terminal].filter((id) => !proof.pending.has(id))),
+    errorCount,
+    reason: stopped ? "V3_WORKFLOWS_TERMINAL" : "V3_STOP_RECONCILIATION_REQUIRED",
+  };
+}
+
+module.exports = { controlV3 };
