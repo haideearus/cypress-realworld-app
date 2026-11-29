@@ -123,6 +123,15 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22.20.0
+      - name: Validate private zero-cost controls before preparation
+        id: cost_preflight
+        run: node scripts/factory/cost-guard.cjs
+        env:
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+          FACTORY_RUNNER_CLASS: github-standard-public
+          FACTORY_EXTERNAL_PICKUP_ENABLED: ${{ vars.FACTORY_EXTERNAL_PICKUP_ENABLED }}
+          FACTORY_CLAUDE_RUNTIME: anthropics/claude-code-action@4fa93a88de49bbef68b10eb15aabedf28ca0e1ed
       - name: Install the checksum-pinned source scanner
         run: node scripts/factory/scanner-install.cjs
       - name: Scan source before preparing product excerpts
@@ -135,6 +144,18 @@ jobs:
           FACTORY_VARIABLES: ${{ toJSON(vars) }}
           FACTORY_INPUTS: ${{ toJSON(needs.select.outputs) }}
           FACTORY_OPERATION: prepare
+      - name: Recheck zero-cost controls at the model boundary
+        id: cost_boundary
+        if: ${{ steps.prepare.outputs.ready == 'true' }}
+        run: node scripts/factory/cost-guard.cjs
+        env:
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+          FACTORY_RUNNER_CLASS: github-standard-public
+          FACTORY_EXTERNAL_PICKUP_ENABLED: ${{ vars.FACTORY_EXTERNAL_PICKUP_ENABLED }}
+          FACTORY_CLAUDE_RUNTIME: anthropics/claude-code-action@4fa93a88de49bbef68b10eb15aabedf28ca0e1ed
+          FACTORY_COST_CHECK_ARGS: "true"
+          FACTORY_MODEL_ARGS: ${{ steps.prepare.outputs.claudeArgs }}
       - name: Run the single reserved Claude subscription planning session
         id: model
         if: ${{ steps.prepare.outputs.ready == 'true' }}

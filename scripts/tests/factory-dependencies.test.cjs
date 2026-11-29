@@ -1707,7 +1707,10 @@ test("workflow preserves preview, trusted source, readonly model and isolated cr
   assert.deepEqual(w.permissions, { contents: "read" });
   for (const [name, job] of Object.entries(w.jobs))
     if (name !== "assess") assert.notEqual(job.permissions?.checks, "write");
-  assert.deepEqual(Object.keys(w.jobs.review.secrets), ["CLAUDE_CODE_OAUTH_TOKEN"]);
+  assert.deepEqual(Object.keys(w.jobs.review.secrets), [
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "FACTORY_ZERO_COST_POLICY",
+  ]);
   assert.match(w.jobs.merge.if, /FACTORY_AUTOMERGE_ENABLED/);
   assert.ok(
     require("../factory/stop.cjs").AGENT_WORKFLOWS.includes(

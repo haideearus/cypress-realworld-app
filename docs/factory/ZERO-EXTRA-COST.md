@@ -13,13 +13,13 @@ payment details, control-setting observations or owner billing replies. Verifica
 records stay in the private operator evidence store; publish the required policy
 and gate definitions only. This document makes no current account-setting claims.
 
-| Service | Required private proof before activation | Public enforcement requirement |
-| --- | --- | --- |
-| Claude Pro | Included subscription route, disabled paid extra usage/credits/reload, selected included models, effective token/account binding and expiry | Subscription only; reject all paid credentials/routes, credits and reload |
-| GitHub Actions | Public standard-runner eligibility, actual paid-usage blocking controls, artifact/cache/storage capacity and settings scope | No paid runner/capacity; hold on unavailable included allocation |
-| Render | Actual service/workspace plan, preview/auto-deploy configuration, build/bandwidth allowances and overage stop behavior | No paid preview, build/deploy capacity or upgrade |
-| Neon | Actual project plan, storage/compute/transfer allowance and stop/overage behavior | No paid upgrade/capacity; tests use disposable local data |
-| Optional Cloudflare timer | Installation and current Workers Free plan/limits/reset behavior | Keep disabled until verified free and source-bound |
+| Service                   | Required private proof before activation                                                                                                    | Public enforcement requirement                                            |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| Claude Pro                | Included subscription route, disabled paid extra usage/credits/reload, selected included models, effective token/account binding and expiry | Subscription only; reject all paid credentials/routes, credits and reload |
+| GitHub Actions            | Public standard-runner eligibility, actual paid-usage blocking controls, artifact/cache/storage capacity and settings scope                 | No paid runner/capacity; hold on unavailable included allocation          |
+| Render                    | Actual service/workspace plan, preview/auto-deploy configuration, build/bandwidth allowances and overage stop behavior                      | No paid preview, build/deploy capacity or upgrade                         |
+| Neon                      | Actual project plan, storage/compute/transfer allowance and stop/overage behavior                                                           | No paid upgrade/capacity; tests use disposable local data                 |
+| Optional Cloudflare timer | Installation and current Workers Free plan/limits/reset behavior                                                                            | Keep disabled until verified free and source-bound                        |
 
 Missing required proof produces `HOLD_COST_CONFIGURATION`. A public policy document,
 budget alert or account label alone is not the private proof. Available provider
@@ -70,3 +70,56 @@ probe is allowed to check capacity.
   [Workers limits](https://developers.cloudflare.com/workers/platform/limits/): verify current free allowance and stop/suspension behavior before activation.
 
 References describe provider policy, not the owner's current account configuration.
+
+## Stage 1 guard contract
+
+Maintenance issue: [#337](https://github.com/haideearus/cypress-realworld-app/issues/337).
+`scripts/factory/cost-guard.cjs` validates private evidence before preparation and
+again immediately before each actual model action in app code/review, discovery
+and weekly planning. Missing evidence fails closed. Existing count and resource
+rules, scanner, independent review and named production gate remain separate.
+
+The private JSON is supplied only to those trusted guard steps as the Actions
+secret `FACTORY_ZERO_COST_POLICY`. Reusable callers pass it explicitly; no App key
+or write credential is added to model jobs. It is not a repository variable,
+candidate file, model input, workflow output or public artifact. The existing
+model step alone still receives `CLAUDE_CODE_OAUTH_TOKEN`; preflight receives none.
+The model action itself remains subscription-token-only. No real private receipt
+or new secret is created by this source change.
+
+The guard's `assertZeroCostConfig({env, services, requiresModel, now})` returns only
+`{verified, policyDigest}`. Its CLI is a credential-free preflight; actual provider
+authentication stays inside the existing action. `requiresModel: true` additionally
+requires a nonempty subscription token when used by an actual model launcher.
+`now` defaults to the real clock; deterministic fixtures inject a timestamp.
+
+Private receipt schema (all actual account observations stay private):
+
+- `version: 1`, numeric `additionalSpendUsd: 0`;
+- UTC millisecond ISO `verifiedAt` and `validUntil`, neither future verification
+  nor an expired validity window;
+- `executionPolicyDigest`, bound to repository, included subscription route,
+  approved model, standard public runner and pinned action runtime;
+- exactly the `claude`, `github`, `render`, `neon`, `cloudflare` controls;
+- required services have `status: verified` and an opaque SHA-256
+  `evidenceDigest` referencing genuine private proof;
+- Claude requires `route: subscription-oauth`, `extraUsage: false`,
+  `autoReload: false`; GitHub requires `runner: github-standard-public` and
+  `paidUsageBlocked: true`;
+- Render requires `plan: free`, `paidUsageBlocked: true`, `paidPreviews: false`,
+  `paidAutoDeploy: false`; Neon requires `plan: free`, `paidUsageBlocked: true`;
+- an unused Cloudflare timer is exactly `{status: not-used}`; otherwise require
+  verified private evidence, `plan: free` and `paidUsageBlocked: true`.
+
+These are preconditions, not claims that the actual accounts satisfy them. Never
+fabricate a proof/digest to make a missing control pass. Runtime/model/runner drift
+requires renewed private verification and a matching execution-policy digest.
+An optional API-equivalent estimate never authorizes any positive incremental
+spend. Rejected configuration reports only `HOLD_COST_CONFIGURATION` or
+`PAID_PATH_FORBIDDEN`, never raw private JSON, credentials or billing observations.
+
+For the initial inspected runtime the execution-policy digest is
+`821f0b981bfd2bca916ff5c4f49ee6c8b7d4a1fef017309263072f16fae81ce6`.
+This is a public code-configuration digest, not private account evidence or approval.
+The late guard also checks the actually prepared model arguments. Provider/endpoint
+overrides, duplicate/unapproved models and `--bare` are refused.

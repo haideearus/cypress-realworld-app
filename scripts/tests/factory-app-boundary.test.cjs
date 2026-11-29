@@ -203,8 +203,14 @@ test("cycle callers opt into App publication while existing manual callers need 
 
 test("App secrets and write tokens stay outside all model, review, and PR-code execution jobs", () => {
   const flow = cycle();
-  assert.deepEqual(Object.keys(flow.jobs.coding.secrets), ["CLAUDE_CODE_OAUTH_TOKEN"]);
-  assert.deepEqual(Object.keys(flow.jobs.review.secrets), ["CLAUDE_CODE_OAUTH_TOKEN"]);
+  assert.deepEqual(Object.keys(flow.jobs.coding.secrets), [
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "FACTORY_ZERO_COST_POLICY",
+  ]);
+  assert.deepEqual(Object.keys(flow.jobs.review.secrets), [
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "FACTORY_ZERO_COST_POLICY",
+  ]);
   for (const [name, job] of Object.entries(flow.jobs)) {
     if (name === "publish") continue;
     assert.doesNotMatch(

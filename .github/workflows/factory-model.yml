@@ -20,6 +20,8 @@ on:
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         required: true
+      FACTORY_ZERO_COST_POLICY:
+        required: false
 permissions:
   contents: read
 jobs:
@@ -65,6 +67,15 @@ jobs:
           node-version: 22.20.0
       - name: Preserve trusted helpers outside the agent checkout
         run: node -e "require('node:fs').cpSync('scripts/factory',process.env.RUNNER_TEMP+'/factory-control',{recursive:true})"
+      - name: Validate private zero-cost controls before preparation
+        id: cost_preflight
+        run: node "$RUNNER_TEMP/factory-control/cost-guard.cjs"
+        env:
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+          FACTORY_RUNNER_CLASS: github-standard-public
+          FACTORY_EXTERNAL_PICKUP_ENABLED: ${{ vars.FACTORY_EXTERNAL_PICKUP_ENABLED }}
+          FACTORY_CLAUDE_RUNTIME: anthropics/claude-code-action@4fa93a88de49bbef68b10eb15aabedf28ca0e1ed
       - name: Install trusted dependency parsers without model credentials
         if: ${{ inputs.slot == 'dependency_compat' }}
         working-directory: ${{ runner.temp }}/factory-control/dependency-tools
@@ -145,6 +156,17 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
+      - name: Recheck zero-cost controls at the model boundary
+        id: cost_boundary
+        run: node "$RUNNER_TEMP/factory-control/cost-guard.cjs"
+        env:
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+          FACTORY_RUNNER_CLASS: github-standard-public
+          FACTORY_EXTERNAL_PICKUP_ENABLED: ${{ vars.FACTORY_EXTERNAL_PICKUP_ENABLED }}
+          FACTORY_CLAUDE_RUNTIME: anthropics/claude-code-action@4fa93a88de49bbef68b10eb15aabedf28ca0e1ed
+          FACTORY_COST_CHECK_ARGS: "true"
+          FACTORY_MODEL_ARGS: ${{ steps.prepare.outputs.claudeArgs }}
       - name: Run the one reserved Claude subscription session
         id: model
         uses: anthropics/claude-code-action@4fa93a88de49bbef68b10eb15aabedf28ca0e1ed

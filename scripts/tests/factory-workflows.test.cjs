@@ -145,7 +145,10 @@ test("third-party actions are immutable and model workflows contain no paid or p
             step.uses === "./.github/actions/factory-app-token"
           )
             assert.equal(secret[1], "FACTORY_GITHUB_APP_PRIVATE_KEY");
-          else assert.equal(secret[1], "CLAUDE_CODE_OAUTH_TOKEN");
+          else if (["cost_preflight", "cost_boundary"].includes(step.id)) {
+            assert.equal(secret[1], "FACTORY_ZERO_COST_POLICY");
+            assert.equal(step.env.CLAUDE_CODE_OAUTH_TOKEN, undefined);
+          } else assert.equal(secret[1], "CLAUDE_CODE_OAUTH_TOKEN");
         }
       }
   }

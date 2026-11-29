@@ -1,0 +1,210 @@
+const { createHash } = require("node:crypto");
+const fs = require("node:fs");
+
+const EXECUTION = Object.freeze({
+  additionalSpendUsd: 0,
+  model: "claude-sonnet-5",
+  repository: "haideearus/cypress-realworld-app",
+  route: "claude-subscription",
+  runner: "github-standard-public",
+  runtime: "anthropics/claude-code-action@4fa93a88de49bbef68b10eb15aabedf28ca0e1ed",
+});
+const EXECUTION_POLICY_DIGEST = createHash("sha256")
+  .update(JSON.stringify(EXECUTION))
+  .digest("hex");
+const FORBIDDEN = Object.freeze([
+  "ANTHROPIC_API_KEY",
+  "OPENAI_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_BASE_URL",
+  "ANTHROPIC_CUSTOM_HEADERS",
+  "ANTHROPIC_PROFILE",
+  "ANTHROPIC_API_KEY_HELPER",
+  "CLAUDE_CODE_API_KEY_HELPER",
+  "ANTHROPIC_FEDERATION_RULE_ID",
+  "ANTHROPIC_FEDERATION_TOKEN_FILE",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "AZURE_OPENAI_API_KEY",
+  "AWS_BEARER_TOKEN_BEDROCK",
+]);
+function refuse(code) {
+  const error = new Error(
+    code === "PAID_PATH_FORBIDDEN"
+      ? "PAID_PATH_FORBIDDEN: Only Claude subscription authentication is permitted"
+      : "HOLD_COST_CONFIGURATION: private zero-cost policy evidence is required"
+  );
+  error.code = code;
+  throw error;
+}
+function hold() {
+  refuse("HOLD_COST_CONFIGURATION");
+}
+function paid() {
+  refuse("PAID_PATH_FORBIDDEN");
+}
+const record = (value) =>
+  value &&
+  typeof value === "object" &&
+  !Array.isArray(value) &&
+  [null, Object.prototype].includes(Object.getPrototypeOf(value));
+const digest = (value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (record(value))
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [key, canonical(value[key])])
+    );
+  return value;
+}
+function assertSubscriptionEnv(env, requireToken = false) {
+  if (!env || typeof env !== "object" || Array.isArray(env) || typeof requireToken !== "boolean")
+    hold();
+  if (
+    FORBIDDEN.some(
+      (key) => env[key] !== undefined && env[key] !== null && String(env[key]).trim() !== ""
+    )
+  )
+    paid();
+  for (const key of Object.keys(env)) {
+    if (/^CLAUDE_CODE_USE_/.test(key) && env[key] && !["0", "false"].includes(env[key])) paid();
+  }
+  if (
+    requireToken &&
+    (typeof env.CLAUDE_CODE_OAUTH_TOKEN !== "string" || !env.CLAUDE_CODE_OAUTH_TOKEN.trim())
+  ) {
+    const error = new Error("HOLD_COST_CONFIGURATION: Claude subscription token is required");
+    error.code = "HOLD_COST_CONFIGURATION";
+    throw error;
+  }
+}
+function booleanControl(value, expected) {
+  if (typeof value !== "boolean") hold();
+  if (value !== expected) paid();
+}
+function freePlan(value) {
+  if (typeof value !== "string" || value === "unknown") hold();
+  if (value !== "free") paid();
+}
+function verified(control) {
+  if (!record(control) || control.status !== "verified" || !digest(control.evidenceDigest)) hold();
+}
+function assertZeroCostConfig({ env, services, requiresModel, now = Date.now() }) {
+  assertSubscriptionEnv(env, requiresModel);
+  if (typeof requiresModel !== "boolean" || !Number.isFinite(now)) hold();
+  if (env.GITHUB_REPOSITORY !== EXECUTION.repository) hold();
+  if (env.FACTORY_REPOSITORY_PRIVATE === "true") paid();
+  if (env.FACTORY_REPOSITORY_PRIVATE !== "false") hold();
+  if (env.FACTORY_RUNNER_CLASS && env.FACTORY_RUNNER_CLASS !== EXECUTION.runner) paid();
+  if (
+    env.FACTORY_RUNNER_CLASS !== EXECUTION.runner ||
+    env.FACTORY_CLAUDE_RUNTIME !== EXECUTION.runtime
+  )
+    hold();
+  if (!record(services) || services.version !== 1) hold();
+  if (services.additionalSpendUsd !== 0) paid();
+  if (services.executionPolicyDigest !== EXECUTION_POLICY_DIGEST) hold();
+  for (const key of ["verifiedAt", "validUntil"]) {
+    if (
+      typeof services[key] !== "string" ||
+      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(services[key]) ||
+      !Number.isFinite(Date.parse(services[key])) ||
+      new Date(services[key]).toISOString() !== services[key]
+    )
+      hold();
+  }
+  if (
+    Date.parse(services.verifiedAt) > now ||
+    Date.parse(services.validUntil) <= now ||
+    Date.parse(services.validUntil) <= Date.parse(services.verifiedAt)
+  )
+    hold();
+  const controls = services.controls;
+  if (
+    !record(controls) ||
+    Object.keys(controls).sort().join(",") !== "claude,cloudflare,github,neon,render"
+  )
+    hold();
+  for (const name of ["claude", "github", "render", "neon"]) verified(controls[name]);
+  if (controls.claude.route !== "subscription-oauth") paid();
+  booleanControl(controls.claude.extraUsage, false);
+  booleanControl(controls.claude.autoReload, false);
+  if (controls.github.runner !== EXECUTION.runner) paid();
+  booleanControl(controls.github.paidUsageBlocked, true);
+  freePlan(controls.render.plan);
+  booleanControl(controls.render.paidUsageBlocked, true);
+  booleanControl(controls.render.paidPreviews, false);
+  booleanControl(controls.render.paidAutoDeploy, false);
+  freePlan(controls.neon.plan);
+  booleanControl(controls.neon.paidUsageBlocked, true);
+  const timer = controls.cloudflare;
+  if (!record(timer)) hold();
+  if (timer.status === "not-used") {
+    if (env.FACTORY_EXTERNAL_PICKUP_ENABLED === "true") hold();
+    if (Object.keys(timer).join(",") !== "status") hold();
+  } else {
+    if (timer.plan && timer.plan !== "free" && timer.plan !== "unknown") paid();
+    verified(timer);
+    freePlan(timer.plan);
+    booleanControl(timer.paidUsageBlocked, true);
+  }
+  const { estimatedApiEquivalentUsd: _estimate, ...policy } = services;
+  return {
+    verified: true,
+    policyDigest: createHash("sha256")
+      .update(JSON.stringify(canonical(policy)))
+      .digest("hex"),
+  };
+}
+function assertModelArgs(args) {
+  if (typeof args !== "string" || args.length > 24000) hold();
+  if (
+    /(?:^|\s)--(?:base-url|api[-_]key|auth-token|provider|profile|bare|settings)(?:[=\s]|$)/.test(
+      args
+    )
+  )
+    paid();
+  const models = [...args.matchAll(/(?:^|\s)--model\s+([a-zA-Z0-9._-]+)(?=\s|$)/g)];
+  if (models.length !== 1 || models[0][1] !== EXECUTION.model) hold();
+}
+function main(env = process.env) {
+  let services;
+  try {
+    if (
+      typeof env.FACTORY_ZERO_COST_POLICY !== "string" ||
+      env.FACTORY_ZERO_COST_POLICY.length > 24000
+    )
+      hold();
+    services = JSON.parse(env.FACTORY_ZERO_COST_POLICY);
+  } catch {
+    hold();
+  }
+  // A credential-free workflow preflight: the existing model step alone receives OAuth.
+  const result = assertZeroCostConfig({ env, services, requiresModel: false });
+  if (env.FACTORY_COST_CHECK_ARGS === "true") assertModelArgs(env.FACTORY_MODEL_ARGS);
+  if (env.GITHUB_OUTPUT)
+    fs.appendFileSync(env.GITHUB_OUTPUT, `policyDigest=${result.policyDigest}\n`);
+  console.log(JSON.stringify(result));
+  return result;
+}
+if (require.main === module) {
+  try {
+    main();
+  } catch (error) {
+    console.error(
+      ["PAID_PATH_FORBIDDEN", "HOLD_COST_CONFIGURATION"].includes(error.code)
+        ? error.code
+        : "HOLD_COST_CONFIGURATION"
+    );
+    process.exitCode = 1;
+  }
+}
+module.exports = {
+  assertSubscriptionEnv,
+  assertZeroCostConfig,
+  assertModelArgs,
+  main,
+  EXECUTION_POLICY_DIGEST,
+};

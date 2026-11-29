@@ -176,6 +176,7 @@ jobs:
       phase: code
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
 
   compatibility_publish:
     needs: [select, compatibility_plan, compatibility_code]
@@ -413,6 +414,7 @@ jobs:
       phase: review
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
   assess:
     needs: [select, reserve, review]
     if: ${{ always() && !cancelled() && needs.review.result == 'success' && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' }}
