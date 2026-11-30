@@ -13226,6 +13226,29 @@
       },
       "status": "intent",
       "commentId": null
+    },
+    "b775731ed25f97b40200144dc1fc894be18c160d471f986f7abb752a48680632": {
+      "event": {
+        "id": "b775731ed25f97b40200144dc1fc894be18c160d471f986f7abb752a48680632",
+        "producer": {
+          "runId": "46519461190",
+          "runAttempt": 1,
+          "workflow": "factory-automatic.yml",
+          "workflowSha": "a53f68c36750e77add579e62426e7bf87d55a4d7",
+          "phase": "run",
+          "actor": "haideearus"
+        },
+        "kind": "queue",
+        "state": "failure",
+        "subject": 46519461190,
+        "head": "a53f68c36750e77add579e62426e7bf87d55a4d7",
+        "summary": "Workflow factory-automatic.yml is failure. Check the linked run for authoritative evidence.",
+        "links": [
+          "https://github.com/haideearus/cypress-realworld-app/actions/runs/46519461190"
+        ]
+      },
+      "status": "intent",
+      "commentId": null
     }
   },
   "lastMonitor": {
