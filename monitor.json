@@ -84,7 +84,7 @@
       "at": "2026-11-19T17:18:18.149Z",
       "day": "2026-11-19",
       "phase": "open",
-      "recovered": false,
+      "recovered": true,
       "source": {
         "runId": "44575401514",
         "runAttempt": 1,
@@ -92,7 +92,23 @@
       },
       "criteriaHash": "10bcd061eca7ded0b585fccb61d8fe50c97773b38ebe3c854e9a614713e10f2a",
       "issue": 124,
-      "probeMode": "feed-contract"
+      "probeMode": "feed-contract",
+      "blockedRecovery": {
+        "repair": {
+          "grantId": "6f750f75-7521-4e49-9990-316149344b86",
+          "head": "4c600ec3ae87d3f155229618c8ab02a85de7c7eb",
+          "runId": "44627244008",
+          "runAttempt": 1
+        },
+        "observations": [
+          {
+            "runId": "46339082125",
+            "workflowSha": "a53f68c36750e77add579e62426e7bf87d55a4d7",
+            "at": "2026-11-30T02:10:47.070Z",
+            "release": "c1e2c92b45d30a8751bf568365c129840ae609c9"
+          }
+        ]
+      }
     }
   }
 }
