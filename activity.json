@@ -14583,6 +14583,29 @@
       },
       "status": "intent",
       "commentId": null
+    },
+    "d23035bbe5018e309ab926ea53ab4552bc884e3610a33500e5f69edf9d93f16e": {
+      "event": {
+        "id": "d23035bbe5018e309ab926ea53ab4552bc884e3610a33500e5f69edf9d93f16e",
+        "producer": {
+          "runId": "46741911027",
+          "runAttempt": 1,
+          "workflow": "factory-monitor.yml",
+          "workflowSha": "fcca996cafa06f5bc2876f348b7742877c98eb26",
+          "phase": "monitor-result",
+          "actor": "haideearus"
+        },
+        "kind": "monitor",
+        "state": "healthy",
+        "subject": 124,
+        "head": "fcca996cafa06f5bc2876f348b7742877c98eb26",
+        "summary": "{\"outcome\":\"blocked_repair_recovery_held\",\"observation\":{\"healthy\":true,\"checks\":{\"health\":\"ok\",\"readiness\":\"ok\",\"frontend\":\"ok\"},\"attempts\":1,\"release\":\"fcca996cafa06f5bc2876f348b7742877c98eb26\",\"appChecks\":{\"healthy\":true,\"checks\":{\"login\":\"ok\",\"session\":\"ok\",\"feed\":\"ok\",\"logout\":\"ok\"},\"attempts\":3,\"feedContract\":\"ok\",\"releases\":{\"before\":\"fcca996cafa06f5bc2876f348b7742877c98eb26\",\"after\":\"fcca996cafa06f5bc2876f348b7742877c98eb26\"}}}}",
+        "links": [
+          "https://github.com/haideearus/cypress-realworld-app/actions/runs/46741911027"
+        ]
+      },
+      "status": "queued",
+      "commentId": null
     }
   },
   "lastMonitor": {
