@@ -492,6 +492,11 @@
           "blocked": true
         }
       }
+    },
+    "345": {
+      "branch": "dependabot/npm_and_yarn/cross-spawn-7.1.2",
+      "issue": null,
+      "status": "intent"
     }
   }
 }
