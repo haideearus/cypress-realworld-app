@@ -14192,6 +14192,29 @@
       },
       "status": "intent",
       "commentId": null
+    },
+    "c3766c6ec9bc90e93953e539a1115b6d3ddadc85751d844cbfc5cba22ae537c8": {
+      "event": {
+        "id": "c3766c6ec9bc90e93953e539a1115b6d3ddadc85751d844cbfc5cba22ae537c8",
+        "producer": {
+          "runId": "46681439209",
+          "runAttempt": 1,
+          "workflow": "factory-agents.yml",
+          "workflowSha": "a53f68c36750e77add579e62426e7bf87d55a4d7",
+          "phase": "grant-42e64e6b-5043-4cb7-b16a-5e16639e52fb",
+          "actor": "haideearus"
+        },
+        "kind": "review",
+        "state": "passed",
+        "subject": 344,
+        "head": "5d55845c9b0139beb1fa6afc544b5309ee7fe102",
+        "summary": "Trusted assessment retained a genuine current-head Claude subscription approval.",
+        "links": [
+          "https://github.com/haideearus/cypress-realworld-app/actions/runs/46681439209"
+        ]
+      },
+      "status": "intent",
+      "commentId": null
     }
   },
   "lastMonitor": {
