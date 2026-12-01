@@ -1,0 +1,94 @@
+name: Factory controller manual canary
+on: workflow_dispatch
+
+permissions: {}
+
+concurrency:
+  group: factory-controller-manual-canary
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: Canary gate and isolated controller fixtures
+    if: >-
+      ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+          github.event.repository.private == false && github.actor == 'haideearus' &&
+          github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+          github.ref_protected == true &&
+          github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    outputs:
+      run_id: ${{ steps.fixture.outputs.run_id }}
+      head: ${{ steps.fixture.outputs.head }}
+      attempt: ${{ steps.fixture.outputs.attempt }}
+      granted: ${{ steps.fixture.outputs.granted }}
+      unreserved_allowed: ${{ steps.fixture.outputs.unreserved_allowed }}
+      stopped_allowed: ${{ steps.fixture.outputs.stopped_allowed }}
+    steps:
+      - name: Check out the previously hosted P05 fixture revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 46f757d02817d245658f011e5041b2c12092a38f
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            .github/workflows
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.20.0
+      - name: Run P05 controller, publication, merge and stop against disposable state
+        id: fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = 'github-hosted'
+          grep -Eq '^[0-9]+$' <<< "$GITHUB_RUN_ID"
+          grep -Eq '^[a-f0-9]{40}$' <<< "$GITHUB_SHA"
+          test "$GITHUB_RUN_ATTEMPT" = '1'
+          npm install --prefix "$RUNNER_TEMP/p05-fixture" --cache "$RUNNER_TEMP/p05-npm-cache" \
+            --ignore-scripts --no-audit --no-fund js-yaml@4.3.2 argparse@2.0.1
+          NODE_PATH="$RUNNER_TEMP/p05-fixture/node_modules" node --test \
+            scripts/tests/factory-ci-controller-e2e.test.cjs \
+            scripts/tests/factory-native-ci-effects.test.cjs \
+            scripts/tests/factory-stop-v3.test.cjs
+          printf 'run_id=%s\nhead=%s\nattempt=%s\ngranted=true\nunreserved_allowed=false\nstopped_allowed=false\n' \
+            "$GITHUB_RUN_ID" "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+  allowed:
+    name: Canary admitted work
+    needs: gate
+    if: >-
+      ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.granted == 'true' &&
+          needs.gate.outputs.run_id == github.run_id && needs.gate.outputs.head == github.sha &&
+          needs.gate.outputs.attempt == github.run_attempt }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: test "$GITHUB_RUN_ATTEMPT" = '1'
+
+  unreserved:
+    name: Canary unreserved work
+    needs: gate
+    if: >-
+      ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.unreserved_allowed == 'true' &&
+          needs.gate.outputs.run_id == github.run_id && needs.gate.outputs.head == github.sha &&
+          needs.gate.outputs.attempt == github.run_attempt }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: exit 1
+
+  stopped:
+    name: Canary stopped work
+    needs: gate
+    if: >-
+      ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.stopped_allowed == 'true' &&
+          needs.gate.outputs.run_id == github.run_id && needs.gate.outputs.head == github.sha &&
+          needs.gate.outputs.attempt == github.run_attempt }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: exit 1

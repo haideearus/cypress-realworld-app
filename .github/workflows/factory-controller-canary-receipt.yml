@@ -1,0 +1,39 @@
+name: Factory controller manual canary receipt
+on:
+  workflow_run:
+    workflows: [Factory controller manual canary]
+    branches: [main]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  receipt:
+    if: >-
+      ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+          github.event.repository.private == false && github.ref == 'refs/heads/main' &&
+          github.ref_protected == true &&
+          github.run_attempt == '1' && github.event.workflow_run.event == 'workflow_dispatch' &&
+          github.event.workflow_run.actor.login == 'haideearus' &&
+          github.event.workflow_run.run_attempt == 1 &&
+          github.event.workflow_run.head_repository.full_name == github.repository &&
+          github.event.workflow_run.head_sha == github.workflow_sha }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check out the protected listener revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/factory
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.20.0
+      - name: Verify the exact GitHub event and job roster
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/factory/controller-canary-receipt.cjs
