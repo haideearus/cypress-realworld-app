@@ -48,6 +48,7 @@ function successfulJob(jobs, name, sha, step) {
         (s) => s.name === step && s.status === "completed" && s.conclusion === "success"
       ).length === 1
     );
+  return j;
 }
 async function workflowRun(api, run, file, sha, { firstAttempt = false, event } = {}) {
   const w = await api.request("GET", `${ROOT}/actions/workflows/${file}`);
@@ -111,18 +112,28 @@ async function verifyApprovedDeploymentRun(api, run, merge, context) {
   await workflowRun(api, ci, "factory-ci.yml", merge, { event: ["push"] });
   await trustedSource(api, "factory-ci.yml", merge, context.workflowSha);
   successfulJob(await jobList(api, ci), "verify", merge);
-  const jobs = await jobList(api, run);
-  successfulJob(jobs, "prepare", merge, "Validate tested commit without deployment credentials");
-  successfulJob(
+  deploymentJobs(await jobList(api, run), merge);
+  await productionApproval(api, run);
+  return { deployRunId: String(run.id), ciRunId: String(ci.id) };
+}
+function deploymentJobs(jobs, merge) {
+  const prepare = successfulJob(
+    jobs, "prepare", merge, "Validate tested commit without deployment credentials"
+  );
+  const deploy = successfulJob(
     jobs,
     `Deploy tested commit ${merge}`,
     merge,
     "Revalidate human approval, deploy once, and verify the live release"
   );
+  return { prepare, deploy };
+}
+async function productionApproval(api, run, environmentId) {
   const decisions = await api.request("GET", `${ROOT}/actions/runs/${run.id}/approvals`);
   requireProof(Array.isArray(decisions) && decisions.length <= 100);
+  const isProduction = (e) => e?.name === "production" || (environmentId && e?.id === environmentId);
   const production = decisions.filter(
-    (r) => Array.isArray(r.environments) && r.environments.some((e) => e.name === "production")
+    (r) => Array.isArray(r.environments) && r.environments.some(isProduction)
   );
   requireProof(
     production.length === 1 &&
@@ -133,6 +144,69 @@ async function verifyApprovedDeploymentRun(api, run, merge, context) {
         (e) => e.name === "production" && Number.isSafeInteger(e.id) && e.id > 0
       )
   );
+  if (environmentId) {
+    const environments = production[0].environments.filter(isProduction);
+    requireProof(
+      bootstrapOwner(production[0].user) &&
+        environments.length === 1 &&
+        environments[0].name === "production" &&
+        environments[0].id === environmentId
+    );
+  }
+}
+
+const BOOTSTRAP_HEAD = "7025a247cf8bf8e7fecf58612a18f5e7a3446726";
+const BOOTSTRAP_BLOBS = {
+  ".github/workflows/factory-deploy.yml": "27e51a42fa1dc4f099ae8b51098b4b504bed7914",
+  ".github/workflows/factory-ci.yml": "132f3b640302b5b964e1628f5061e883917e7ad0",
+  "scripts/factory/deploy.cjs": "cdfabd6e3a36f37a59db1757c26ccf94ac1e5099",
+  "scripts/factory/deploy-render.cjs": "5a3197db3bfc773e89e12d3a946275a799cd10cd",
+};
+const bootstrapOwner = (actor) =>
+  actor?.id === 101267861 && actor.login === OWNER && actor.type === "User";
+const bootstrapRun = (run) =>
+  run?.repository?.id === 1453935262 &&
+  run.head_repository?.id === 1453935262 &&
+  bootstrapOwner(run.actor) && bootstrapOwner(run.triggering_actor);
+
+// Reconcile only the manually approved #347 bootstrap. Other releases use the
+// ordinary title and current workflow comparison in verifyApprovedDeploymentRun.
+async function verifyPr347BootstrapDeploymentRun(api, run, merge) {
+  const ciRunId = 46962800515;
+  requireProof(
+    merge === BOOTSTRAP_HEAD && bootstrapRun(run) &&
+      run.id === 46965333825 && run.workflow_id === 417660213 &&
+      run.display_title === `Factory V3 bootstrap deployment from fcca996 / CI ${ciRunId}`
+  );
+  await workflowRun(api, run, "factory-deploy.yml", merge, {
+    firstAttempt: true,
+    event: ["workflow_dispatch"],
+  });
+  await Promise.all(Object.entries(BOOTSTRAP_BLOBS).map(async ([path, blob]) => {
+    const source = await api.request("GET", `${ROOT}/contents/${path}?ref=${merge}`);
+    requireProof(source?.type === "file" && source.path === path && source.sha === blob);
+  }));
+
+  const ci = await api.request("GET", `${ROOT}/actions/runs/${ciRunId}`);
+  requireProof(
+    bootstrapRun(ci) && ci.id === ciRunId && ci.workflow_id === 414781558 &&
+      ci.display_title === "Factory CI / first-main V3 bootstrap from fcca996"
+  );
+  await workflowRun(api, ci, "factory-ci.yml", merge, { firstAttempt: true, event: ["push"] });
+  const ciJobs = await jobList(api, ci);
+  requireProof(
+    ciJobs.length === 4 && successfulJob(ciJobs, "verify", merge).id === 143763833136 &&
+      [[143755288069, "success"], [143755288549, "success"], [143755290213, "skipped"]]
+        .every(([id, conclusion]) => ciJobs.some((job) =>
+          job.id === id && job.head_sha === merge &&
+          job.status === "completed" && job.conclusion === conclusion
+        ))
+  );
+
+  const jobs = await jobList(api, run);
+  const { prepare, deploy } = deploymentJobs(jobs, merge);
+  requireProof(jobs.length === 2 && prepare.id === 143764556934 && deploy.id === 143764762156);
+  await productionApproval(api, run, 27231852704);
   return { deployRunId: String(run.id), ciRunId: String(ci.id) };
 }
 async function ledgerTicket(api, incident) {
@@ -354,4 +428,10 @@ async function retireIncident(options) {
   await store.save(state, commit);
   return { outcome: "incident_retired", issue: incident.issue, observation };
 }
-module.exports = { verifyRepair, retireIncident, verifyApprovedDeploymentRun, approvedDeployment };
+module.exports = {
+  verifyRepair,
+  retireIncident,
+  verifyApprovedDeploymentRun,
+  approvedDeployment,
+  verifyPr347BootstrapDeploymentRun,
+};
