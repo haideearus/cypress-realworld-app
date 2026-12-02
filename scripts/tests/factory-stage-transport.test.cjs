@@ -6207,6 +6207,12 @@ async function observationQueueFixture({
   listPublished = false,
 } = {}) {
   const s = await setup({ phase: "triage", witnessed: true });
+  const selectOrdinary = s.store.selectRunnerProfile;
+  s.store.selectRunnerProfile = (kind, scope) => {
+    if (scope !== "observation-trial") return selectOrdinary(kind);
+    const scoped = observationTrialProfile(false);
+    return { ok: true, profile: scoped, digest: c.hash(scoped) };
+  };
   const adapter = s.create();
   const firstOwner = await adapter.dispatch(s.inputs);
   assert.equal(firstOwner.ok, true, firstOwner.reason);
@@ -7017,6 +7023,376 @@ function observationTrialEnv(f, changes = {}) {
   };
 }
 
+function observationTrialProfile(withCompletion) {
+  const protectedJob = (key) => ({
+    ...job(key),
+    timeoutMinutes: 2,
+    recordsTokens: false,
+  });
+  return {
+    ...profile,
+    scope: "observation-trial",
+    reviewReserveMs: 0,
+    totalRunnerMs: (withCompletion ? 3 : 2) * 420999,
+    jobs: {
+      triage: [protectedJob("stage"), protectedJob("observe")],
+      ...(withCompletion ? { completion: [protectedJob("complete")] } : {}),
+    },
+  };
+}
+
+test("an installed observation trial quota cannot replace or widen an ordinary ticket quota", (t) => {
+  const registry = require("../factory/resource-profiles.json").profiles;
+  const scoped = observationTrialProfile(true);
+  registry.push(
+    ...[profile, scoped].map((installed) => ({
+      profile: installed,
+      digest: c.hash(installed),
+    }))
+  );
+  t.after(() => registry.splice(-2));
+  assert.equal(r.selectProfile("ticket").digest, c.hash(profile));
+  assert.equal(r.selectProfile("ticket", "observation-trial").digest, c.hash(scoped));
+  assert.throws(() => r.initializeRunnerBudget(f.lifecycle("issue:31"), scoped), /initialize/);
+  assert.throws(
+    () => r.validateProfile({ ...scoped, jobs: { ...scoped.jobs, code: [job("stage")] } }),
+    /model-free/
+  );
+  const unfundedPair = { ...scoped, totalRunnerMs: scoped.totalRunnerMs - 1 };
+  assert.throws(() => r.validateProfile(unfundedPair), /model-free/);
+});
+
+async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = false) {
+  const f = await observationQueueFixture();
+  const store = f.s.store;
+  const scoped = observationTrialProfile(true);
+  const supervision = require("../factory/supervision-funding.cjs");
+  const sponsor = { id: 920, login: "fixture-sponsor[bot]" };
+  const supervisionProfile = {
+    ...profile,
+    kind: "supervision",
+    reviewReserveMs: 0,
+    jobs: { triage: [{ ...job("pickup"), timeoutMinutes: 5 }] },
+  };
+  const sponsorAuthority = {
+    policyId: c.hash(supervisionProfile),
+    workflowId: "32",
+    workflowBlob: "d".repeat(40),
+    repositoryId: String(repo.id),
+    actorId: String(sponsor.id),
+    actorLogin: sponsor.login,
+    appId: "91",
+  };
+  const sponsorRegistry = require("../factory/supervision-authority.json").records;
+  sponsorRegistry.push(sponsorAuthority);
+  t.after(() => sponsorRegistry.pop());
+  const selectOrdinary = f.s.store.selectRunnerProfile;
+  f.s.store.selectRunnerProfile = (kind, scope) => {
+    const installed =
+      kind === "supervision" ? supervisionProfile : scope === "observation-trial" ? scoped : null;
+    return installed
+      ? { ok: true, profile: installed, digest: c.hash(installed) }
+      : selectOrdinary(kind, scope);
+  };
+  const {
+    WORKFLOW,
+    companionId,
+    receiverIdentity,
+  } = require("../factory/metered-completion-contract.cjs");
+  const completion = require("../factory/metered-completion.cjs");
+  const authority = {
+    policyId: c.hash(scoped),
+    workflowId: "31",
+    workflowBlob: "c".repeat(40),
+    repositoryId: String(repo.id),
+    actorId: String(actor.id),
+    rulesetId: "25",
+  };
+  const registry = require("../factory/metered-completion-authority.json").records;
+  registry.push(authority);
+  t.after(() => registry.pop());
+  const original = f.api.request.bind(f.api);
+  let receiverInputs,
+    receiverPosts = 0,
+    receiverComplete = false,
+    sponsorPosts = 0,
+    sponsorRun;
+  const receiverRun = 47;
+  f.api.request = async (method, path, body) => {
+    if (method === "GET" && path === ROOT + "/branches/main")
+      return { ...(await original(method, path, body)), name: "main" };
+    if (method === "GET" && path === ROOT + "/actions/workflows/32")
+      return { id: 32, state: "active", path: supervision.path };
+    if (method === "GET" && path === ROOT + "/contents/" + supervision.path + "?ref=" + hostHead)
+      return { type: "file", path: supervision.path, sha: sponsorAuthority.workflowBlob };
+    if (method === "POST" && path === ROOT + "/actions/workflows/32/dispatches") {
+      const { inputs } = body;
+      const receipt = await supervision.loadWindow(
+        store,
+        await store.read(),
+        Number(inputs.timer_tick)
+      );
+      assert.equal(receipt.grant.runnerMs, 600999);
+      assert.equal(receipt.stamp.nonce, inputs.supervision_nonce);
+      sponsorRun = {
+        id: 92 + sponsorPosts++,
+        run_attempt: 1,
+        workflow_id: 32,
+        path: supervision.path,
+        status: "in_progress",
+        event: "workflow_dispatch",
+        head_branch: "main",
+        head_sha: hostHead,
+        repository: repo,
+        head_repository: repo,
+        actor: sponsor,
+        triggering_actor: sponsor,
+        inputs,
+        display_title: supervision.fundedTimerTitle(inputs.timer_tick, inputs.supervision_nonce),
+        created_at: new Date(store.now()).toISOString(),
+      };
+      return { workflow_run_id: sponsorRun.id };
+    }
+    if (
+      sponsorRun &&
+      method === "GET" &&
+      ["", "/attempts/1"].some(
+        (ending) => path === ROOT + "/actions/runs/" + sponsorRun.id + ending
+      )
+    )
+      return sponsorRun;
+    if (method === "GET" && path === ROOT + "/actions/workflows/31")
+      return { id: 31, state: "active", path: WORKFLOW };
+    if (method === "GET" && path === ROOT + "/contents/" + WORKFLOW + "?ref=" + hostHead)
+      return { type: "file", path: WORKFLOW, sha: authority.workflowBlob };
+    if (method === "POST" && path === ROOT + "/actions/workflows/31/dispatches") {
+      receiverPosts++;
+      receiverInputs = body.inputs;
+      const snapshot = await f.s.store.read();
+      assert.equal(snapshot.state.meteredCompletion.dispatch.nonce, receiverInputs.nonce);
+      return { workflow_run_id: receiverRun };
+    }
+    if (method === "GET" && path === ROOT + "/actions/runs/47/attempts/1")
+      return {
+        id: receiverRun,
+        run_attempt: 1,
+        workflow_id: 31,
+        path: WORKFLOW,
+        status: receiverComplete ? "completed" : "in_progress",
+        event: "workflow_dispatch",
+        head_branch: tag,
+        head_sha: hostHead,
+        repository: repo,
+        head_repository: repo,
+        actor,
+        triggering_actor: actor,
+        display_title: "Factory completion " + receiverInputs.nonce,
+        created_at: new Date(f.s.clock.value).toISOString(),
+      };
+    if (method === "GET" && path === ROOT + "/actions/runs/47/attempts/1/jobs?per_page=100")
+      return {
+        total_count: 1,
+        jobs: [
+          {
+            id: 470,
+            run_id: receiverRun,
+            run_attempt: 1,
+            head_sha: hostHead,
+            name: "complete",
+            status: "completed",
+            conclusion: receiverVerdict,
+            runner_id: 3,
+            runner_name: "GitHub Actions 3",
+            started_at: new Date(now + 61000).toISOString(),
+            completed_at: new Date(now + 64000).toISOString(),
+            steps: [],
+          },
+        ],
+      };
+    return original(method, path, body);
+  };
+  const env = {
+    ...f.env,
+    ...observationTrialEnv(f),
+    FACTORY_METERED_COMPLETION: "reserved",
+    FACTORY_METERED_COMPLETION_ACTOR_ID: authority.actorId,
+    FACTORY_SUPERVISION_MODE: "reserved",
+    FACTORY_SUPERVISION_APP_ID: sponsorAuthority.appId,
+    FACTORY_MAX_CONCURRENT_TICKETS: "1",
+  };
+  const fundedPickup = async (settings) => {
+    const core = { api: f.api, store, services: f.s.inputs.services };
+    const tick = require("../factory/wake-contract.cjs").pickupWindowStart(store.now());
+    const requested = await supervision
+      .createSupervisionFunding()
+      .request({ ...core, env: settings, tick });
+    assert.equal(requested.ok, true, requested.reason);
+    return require("../factory/stage-pickup.cjs").pickupStage({
+      ...core,
+      transport: f.adapter,
+      observationFetch: f.observationFetch,
+      now: () => store.now(),
+      inputs: sponsorRun.inputs,
+      env: {
+        ...settings,
+        GITHUB_EVENT_NAME: "workflow_dispatch",
+        GITHUB_RUN_ID: String(sponsorRun.id),
+        GITHUB_WORKFLOW_REF: repo.full_name + "/" + supervision.path + "@refs/heads/main",
+      },
+    });
+  };
+  assert.equal((await fundedPickup(env)).reason, "WORKER_BUSY");
+  assert.equal((await f.s.store.read()).state.sources[f.sourceKey], undefined);
+  f.s.state.terminal = true;
+  const { completeOwnedStage } = require("../factory/stage-completion.cjs");
+  const firstOwner = Object.values((await store.read()).state.activeTickets)[0];
+  assert.equal(
+    (await completeOwnedStage({ store, api: f.api, owner: firstOwner, transport: f.adapter })).ok,
+    true
+  );
+  f.s.clock.value += 10 * 60000;
+  const installedSettings = {
+    ...env,
+    ...observationTrialEnv(f, {
+      expiresAt: new Date(f.s.clock.value + 60000).toISOString(),
+    }),
+  };
+  const pickup = await fundedPickup(installedSettings);
+  assert.equal(pickup.ok, true, pickup.reason);
+  const snapshot = await store.read();
+  const owner = snapshot.state.activeTickets[f.lifecycleId];
+  const { lifecycle } = await store.load(f.lifecycleId, snapshot);
+  const [stage, receiver] = [owner.grantId, companionId(owner.grantId)];
+  assert.deepEqual(Object.keys(lifecycle.runnerBudget.grants).sort(), [stage, receiver].sort());
+  assert.deepEqual(
+    lifecycle.runnerBudget.grants[receiver].identity,
+    receiverIdentity(lifecycle.runnerBudget.grants[stage].identity)
+  );
+  assert.equal(lifecycle.policyId, authority.policyId);
+  assert.equal(lifecycle.reserved.runnerMs, scoped.totalRunnerMs);
+  assert.equal(snapshot.state.meteredCompletion.grantId, receiver);
+  assert.equal(
+    r.reserveStage({
+      lifecycle,
+      phase: "review",
+      grantId: "cannot-review",
+      identity: {
+        workflowPath,
+        workflowSha: hostHead,
+        head: hostHead,
+        requestKey: "cannot-review",
+      },
+    }).decision.reason,
+    "HOLD_STAGE_BOUNDS"
+  );
+  await assert.rejects(
+    store.mutateLifecycle(
+      { expectedRef: snapshot.ref, id: lifecycle.id, mutationId: "cannot-upgrade-trial" },
+      ({ lifecycle: current }) => ({ lifecycle: { ...current, approved: f.s.ticket.approved } })
+    )
+  );
+  await assert.rejects(
+    store.mutateLifecycle(
+      { expectedRef: snapshot.ref, id: lifecycle.id, mutationId: "cannot-remove-trial" },
+      ({ lifecycle: { observationTrial: _trial, ...unscoped } }) => ({ lifecycle: unscoped })
+    )
+  );
+  f.s.state.runOverrides = { status: "in_progress" };
+  const triage = (mode, prior) =>
+    require("../factory/stage-child.cjs").runTriage({
+      ...f.s.inputs,
+      api: f.api,
+      transport: f.adapter,
+      observationFetch: f.observationFetch,
+      mode,
+      env: {
+        ...childEnvironment(f.s, mode),
+        GITHUB_RUN_ID: owner.runId,
+        FACTORY_PRIOR_TRIAGE_OUTCOME: prior,
+      },
+      inputs: { grant_id: stage, controller_sha: hostHead, nonce: owner.dispatch.nonce },
+    });
+  const first = await triage("stage");
+  assert.deepEqual(first, { ok: true, outcome: "passed" });
+  assert.deepEqual(await triage("observe", first.outcome), first);
+  f.s.state.runOverrides = {};
+  f.s.state.terminal = true;
+  f.s.clock.value += 60000;
+  const supervise = () =>
+    completion.superviseCompletion({
+      api: f.api,
+      store,
+      transport: f.adapter,
+      expectedActorId: authority.actorId,
+    });
+  assert.equal((await supervise()).ok, true);
+  assert.equal((await supervise()).ok, false);
+  assert.equal(receiverPosts, 1);
+  if (receiverVerdict === "success") {
+    const completed = await completion.runReceiver({
+      store,
+      api: f.api,
+      transport: f.adapter,
+      inputs: receiverInputs,
+      env: {
+        ...env,
+        FACTORY_LIFECYCLE_MODE: "runner-time",
+        GITHUB_REPOSITORY: repo.full_name,
+        GITHUB_EVENT_NAME: "workflow_dispatch",
+        GITHUB_RUN_ATTEMPT: "1",
+        GITHUB_RUN_ID: String(receiverRun),
+        GITHUB_REF: "refs/tags/" + tag,
+        GITHUB_WORKFLOW_REF: repo.full_name + "/" + WORKFLOW + "@refs/tags/" + tag,
+        GITHUB_WORKFLOW_SHA: hostHead,
+      },
+    });
+    assert.equal(completed.ok, true, completed.reason);
+  }
+  receiverComplete = true;
+  if (receiverVerdict === "failure") {
+    assert.equal((await supervise()).reason, "HOLD_COMPLETION_STAGE_UNSETTLED");
+    if (stopped) {
+      const current = await store.read();
+      await store.save({ ...current.state, stopped: true }, {}, current.ref);
+    }
+    f.s.clock.value += 10 * 60000;
+    const recovered = await fundedPickup({
+      ...installedSettings,
+      ...(stopped ? { FACTORY_ENABLED: "false", FACTORY_AUTOMATION_ENABLED: "false" } : {}),
+    });
+    const accounting = stopped ? recovered : recovered.completionAccounting;
+    assert.equal(accounting?.ok, true, accounting?.reason);
+    assert.deepEqual((await store.read()).state.activeTickets, {});
+  }
+  assert.equal((await supervise()).ok, true);
+  assert.equal((await supervise()).reason, "NO_METERED_COMPLETION");
+  const terminal = await store.read();
+  const { lifecycle: settled } = await store.load(f.lifecycleId, terminal);
+  assert.deepEqual(terminal.state.activeTickets, {});
+  assert.equal(settled.phase, "triage");
+  assert.equal(settled.reason, stopped ? "OWNER_STOP" : "OBSERVATION_TRIAL_TRIAGE_COMPLETE");
+  assert.equal(terminal.state.stopped, stopped);
+  assert.equal(settled.consumed.runnerMs, 11998);
+  assert.equal(settled.reserved.runnerMs, 0);
+  assert.equal(settled.runnerBudget.grants[receiver].tokenCoverage, "not-applicable");
+  assert.deepEqual(settled.approved, lifecycle.approved);
+  assert.deepEqual(Object.keys(settled.runnerBudget.grants).sort(), [stage, receiver].sort());
+  assert.equal(receiverPosts, 1);
+  assert.equal(sponsorPosts, receiverVerdict === "failure" ? 3 : 2);
+}
+
+test("the scoped observation uses one immutable allowance for two triage jobs and funded completion", async (t) => {
+  await exerciseMeteredObservationTrial(t, "success");
+});
+
+test("a failed trial completion settles the exact expired stage inside the funded supervisor", async (t) => {
+  await exerciseMeteredObservationTrial(t, "failure");
+});
+
+test("a failed trial completion recovers terminal timing without lifting the durable stop", async (t) => {
+  await exerciseMeteredObservationTrial(t, "failure", true);
+});
+
 test("the shared schedule verifies a missed canonical issue while a worker is busy", async (t) => {
   for (const [label, method] of [
     ["native schedule", "pickup"],
@@ -7170,7 +7546,7 @@ test("scoped observation issue pickup rejects unrelated and malformed trial scop
   assert.equal(result.owner?.lifecycleId, f.lifecycleId, result.reason);
   const { lifecycle } = await f.s.store.load(f.lifecycleId);
   assert.ok(lifecycle.observationTrial);
-  assert.equal(lifecycle.approved.runnerMs, f.s.ticket.approved.runnerMs);
+  assert.equal(lifecycle.approved.runnerMs, observationTrialProfile(false).totalRunnerMs);
 });
 
 test("scoped terminal continuation rejects other observations and settles its exact triage after expiry", async () => {
@@ -7268,7 +7644,7 @@ test("trial expiry after arming returns only the provably unsent runner allocati
   assert.equal(f.s.state.posts, 1);
   assert.equal((await f.s.store.read()).state.stageIntent, null);
   const { lifecycle } = await f.s.store.load(f.lifecycleId);
-  assert.equal(lifecycle.approved.runnerMs, f.s.ticket.approved.runnerMs);
+  assert.equal(lifecycle.approved.runnerMs, observationTrialProfile(false).totalRunnerMs);
   assert.equal(Object.values(lifecycle.runnerBudget.grants)[0].status, "unsent");
 });
 

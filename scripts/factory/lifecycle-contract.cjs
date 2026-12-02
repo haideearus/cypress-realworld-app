@@ -411,6 +411,7 @@ function validateLifecycle(value) {
   if (Object.hasOwn(value, "observationTrial")) {
     const policy = require("./observation-trial-policy.cjs");
     const trial = policy.parseObservationTrialPolicy(value.observationTrial);
+    const { OBSERVATION_TRIAL_SCOPE } = require("./resource-policy.cjs");
     if (
       !trial ||
       policy.serializeObservationTrialPolicy(trial) !== value.observationTrial ||
@@ -418,7 +419,9 @@ function validateLifecycle(value) {
       value.phase !== "triage" ||
       value.head !== trial.controllerSha ||
       !trial.fingerprints.includes(value.observationOrigin.key) ||
-      Object.values(value.runnerBudget.grants).some((grant) => grant.phase !== "triage")
+      (value.runnerBudget.profile.scope === OBSERVATION_TRIAL_SCOPE
+        ? !require("./metered-completion-contract.cjs").trialGrantsMatch(value.runnerBudget.grants)
+        : Object.values(value.runnerBudget.grants).some((grant) => grant.phase !== "triage"))
     )
       fail("Invalid observation trial scope");
   }

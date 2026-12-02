@@ -463,8 +463,9 @@ async function pickupScopedTicket({
       ))
     )
       continue;
-    const profile = (store.selectRunnerProfile || r.selectProfile)("ticket");
-    if (!profile?.ok) return hold("HOLD_POLICY_NOT_SELECTED");
+    const scope = observationTrial ? r.OBSERVATION_TRIAL_SCOPE : undefined;
+    const profile = (store.selectRunnerProfile || r.selectProfile)("ticket", scope);
+    if (!profile?.ok || profile.profile?.scope !== scope) return hold("HOLD_POLICY_NOT_SELECTED");
     if (!profile.profile.jobs.triage) return hold("HOLD_STAGE_BOUNDS");
     const source = candidateSource ?? readPickupSource(proof, store, api);
     if (!source || source.workflowSha !== env.GITHUB_WORKFLOW_SHA)
@@ -495,10 +496,10 @@ async function pickupScopedTicket({
           amendments: [],
           legacy: null,
         },
-        profile.profile
+        profile.profile,
+        observationTrial ? { policy: observationTrial, origin } : undefined
       ),
       [originField]: origin,
-      ...(observationTrial ? { observationTrial } : {}),
     };
     // Preflight can hold without creating an unfunded or undeliverable issue root.
     const admit = () =>
@@ -1053,7 +1054,7 @@ async function supervisePickup(input) {
         api: input.api,
         env,
         services,
-        allowRequests: pick,
+        allowRequests: pick && trial === undefined,
       })
     : null;
   const nativeCIAccounting =

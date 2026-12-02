@@ -170,6 +170,21 @@ async function observeBound({ api, store, snapshot, entry, grant }) {
   return authorizeTransition(store, snapshot, "settle", { terminalEvidence });
 }
 
+function settleStageOwner({ store, api, transport, owner, lifecycle, stopped }) {
+  if (stopped) {
+    const stage = lifecycle.runnerBudget.grants[owner.grantId];
+    return require("./lifecycle-recovery.cjs").reconcileStoppedStage({
+      store,
+      api,
+      transport,
+      runId: owner.runId,
+      workflowSha: stage.run.workflowSha,
+      repositoryId: owner.dispatch.repositoryId,
+    });
+  }
+  return require("./stage-completion.cjs").completeOwnedStage({ store, api, owner, transport });
+}
+
 async function superviseCompletion({
   store,
   api,
@@ -191,8 +206,20 @@ async function superviseCompletion({
     if (grant.run) {
       if (grant.status !== "reserved") {
         if (!owner) return await authorizeTransition(store, snapshot, "close");
-        if (grant.status === "settled" && owner.grantId === entry.stageGrantId)
+        if (grant.status === "settled" && owner.grantId === entry.stageGrantId) {
+          // A trial uses its already funded supervisor to recover a failed
+          // receiver rather than reserving another companion runner.
+          if (lifecycle.observationTrial)
+            return await settleStageOwner({
+              store,
+              api: readApi,
+              transport,
+              owner,
+              lifecycle,
+              stopped: snapshot.state.stopped,
+            });
           return await authorizeTransition(store, snapshot, "retry");
+        }
         return hold("HOLD_COMPLETION_RECONCILIATION");
       }
       return await observeBound({ api: readApi, store, snapshot, entry, grant });
@@ -345,22 +372,13 @@ async function runReceiver({ store, api, env, inputs, transport = createStageTra
       current.runnerBudget?.grants?.[entry.grantId]?.run?.runId !== env.GITHUB_RUN_ID
     )
       return hold("HOLD_COMPLETION_CHANGED");
-    if (fresh.state.stopped) {
-      const stage = lifecycle.runnerBudget.grants[owner.grantId];
-      return await require("./lifecycle-recovery.cjs").reconcileStoppedStage({
-        store,
-        api,
-        transport,
-        runId: owner.runId,
-        workflowSha: stage.run.workflowSha,
-        repositoryId: owner.dispatch.repositoryId,
-      });
-    }
-    return await require("./stage-completion.cjs").completeOwnedStage({
+    return await settleStageOwner({
       store,
       api,
-      owner,
       transport,
+      owner,
+      lifecycle: current,
+      stopped: fresh.state.stopped,
     });
   } catch {
     return hold("HOLD_COMPLETION_EVIDENCE");

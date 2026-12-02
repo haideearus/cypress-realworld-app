@@ -933,9 +933,15 @@ class LifecycleStore {
     this.checkRef(snapshot, expectedRef);
     let accepted = roots[0] || lifecycle;
     if (!roots.length && accepted.runnerBudget) {
-      const lookup = this.selectRunnerProfile || require("./resource-policy.cjs").selectProfile;
-      const profile = lookup(accepted.kind);
-      if (profile?.ok !== true || profile.digest !== accepted.policyId)
+      const { selectProfile, OBSERVATION_TRIAL_SCOPE } = require("./resource-policy.cjs");
+      const lookup = this.selectRunnerProfile || selectProfile;
+      const scope = accepted.observationTrial ? OBSERVATION_TRIAL_SCOPE : undefined;
+      const profile = lookup(accepted.kind, scope);
+      if (
+        profile?.ok !== true ||
+        profile.digest !== accepted.policyId ||
+        accepted.runnerBudget.profile.scope !== scope
+      )
         c.fail("Runner profile is not installed", "HOLD_POLICY_NOT_SELECTED");
       if (
         Object.keys(accepted.runnerBudget.grants).length ||
@@ -1412,7 +1418,12 @@ class LifecycleStore {
       if (!owner) updated = null;
       else reason ??= "HOLD_COMPLETION_STAGE_UNSETTLED";
     } else if (action === "retry") {
-      if (grant.status !== "settled" || owner?.grantId !== entry.stageGrantId || !grant.run)
+      if (
+        lifecycle.observationTrial ||
+        grant.status !== "settled" ||
+        owner?.grantId !== entry.stageGrantId ||
+        !grant.run
+      )
         return hold("HOLD_COMPLETION_CHANGED");
       const { companionId } = require("./metered-completion-contract.cjs");
       const attempt = (entry.attempt ?? 1) + 1;

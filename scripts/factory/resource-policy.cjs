@@ -14,6 +14,7 @@ const PHASES = [
   "completion",
 ];
 const KINDS = ["ticket", "plan", "discovery", "release", "supervision"];
+const OBSERVATION_TRIAL_SCOPE = "observation-trial";
 const TERMINAL = new Set([
   "success",
   "failure",
@@ -38,6 +39,7 @@ const sum = (values) => {
 };
 const emptyVector = (runnerMs) => ({ ...c.zero(), runnerMs });
 function validateProfile(profile) {
+  const observationTrial = profile?.scope === OBSERVATION_TRIAL_SCOPE;
   if (
     !c.exact(profile, [
       "version",
@@ -48,6 +50,7 @@ function validateProfile(profile) {
       "reviewReserveMs",
       "evidenceDigest",
       "jobs",
+      ...(observationTrial ? ["scope"] : []),
     ]) ||
     profile.version !== 1 ||
     !KINDS.includes(profile.kind) ||
@@ -87,6 +90,29 @@ function validateProfile(profile) {
     )
       c.fail("Invalid protected job bounds");
   }
+  if (observationTrial) {
+    const { CLEANUP_MS, hasBounds } = require("./metered-completion-contract.cjs");
+    const triage = profile.jobs.triage;
+    if (
+      profile.kind !== "ticket" ||
+      profile.reviewReserveMs !== 0 ||
+      Object.keys(profile.jobs).some((phase) => !["triage", "completion"].includes(phase)) ||
+      triage?.length !== 2 ||
+      !["stage", "observe"].every((key) =>
+        triage.some(
+          (job) =>
+            job.key === key &&
+            job.timeoutMinutes === 2 &&
+            job.cleanupMs >= CLEANUP_MS &&
+            !job.recordsTokens
+        )
+      ) ||
+      (profile.jobs.completion && !hasBounds({ runnerBudget: { profile } })) ||
+      sum(Object.values(profile.jobs).flat().map(bounds)) > profile.totalRunnerMs
+    )
+      c.fail("Invalid model-free observation trial runner quota profile");
+    return profile;
+  }
   if (
     profile.kind === "ticket" &&
     (!profile.jobs.review || profile.reviewReserveMs < sum(profile.jobs.review.map(bounds)))
@@ -112,10 +138,12 @@ function validateProfile(profile) {
     c.fail("Review reserve has no job bounds");
   return profile;
 }
-function selectProfile(kind) {
+function selectProfile(kind, scope) {
   const registry = require("./resource-profiles.json");
   const entries = Array.isArray(registry?.profiles)
-    ? registry.profiles.filter((entry) => entry?.profile?.kind === kind)
+    ? registry.profiles.filter(
+        (entry) => entry?.profile?.kind === kind && entry.profile.scope === scope
+      )
     : [];
   if (registry.version !== 1 || entries.length !== 1) return decision("HOLD_POLICY_NOT_SELECTED");
   const entry = entries[0];
@@ -127,7 +155,7 @@ function selectProfile(kind) {
     return decision("HOLD_POLICY_NOT_SELECTED");
   }
 }
-function initializeRunnerBudget(lifecycle, input) {
+function initializeRunnerBudget(lifecycle, input, trial) {
   c.validateLifecycle(lifecycle);
   const profile = structuredClone(validateProfile(input));
   if (
@@ -135,11 +163,13 @@ function initializeRunnerBudget(lifecycle, input) {
     lifecycle.runnerBudget ||
     lifecycle.legacy !== null ||
     lifecycle.status !== "queued" ||
+    (profile.scope === OBSERVATION_TRIAL_SCOPE) !== (trial !== undefined) ||
     c.KEYS.some((key) => lifecycle.consumed[key] || lifecycle.reserved[key])
   )
     c.fail("Runner quota can only initialize a new lifecycle");
   return c.validateLifecycle({
     ...lifecycle,
+    ...(trial ? { observationTrial: trial.policy, observationOrigin: trial.origin } : {}),
     policyId: c.hash(profile),
     approved: emptyVector(profile.totalRunnerMs),
     reviewReserve: emptyVector(profile.reviewReserveMs),
@@ -177,6 +207,7 @@ function validateBudget(root) {
   const profile = validateProfile(budget.profile);
   if (
     profile.kind !== root.kind ||
+    (profile.scope === OBSERVATION_TRIAL_SCOPE && !root.observationTrial) ||
     c.hash(profile) !== root.policyId ||
     root.approved.runnerMs !== profile.totalRunnerMs ||
     TOKEN_KEYS.some((k) => root.approved[k] || root.reserved[k] || root.reviewReserve[k])
@@ -685,6 +716,7 @@ function assertBudgetTransition(before, after) {
   }
 }
 module.exports = {
+  OBSERVATION_TRIAL_SCOPE,
   validateProfile,
   selectProfile,
   initializeRunnerBudget,

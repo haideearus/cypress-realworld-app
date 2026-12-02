@@ -1,5 +1,5 @@
 const c = require("./lifecycle-contract.cjs");
-const { validDispatch } = require("./stage-dispatch-contract.cjs");
+const { STAGE_WORKFLOW, validDispatch } = require("./stage-dispatch-contract.cjs");
 
 const WORKFLOW = ".github/workflows/factory-metered-completion.yml";
 const TIMEOUT_MINUTES = 2;
@@ -29,6 +29,26 @@ function validIndex(entry, lifecycleIndex) {
 
 function receiverIdentity(identity) {
   return { ...identity, workflowPath: WORKFLOW, requestKey: companionId(identity.requestKey) };
+}
+
+function trialGrantsMatch(grants) {
+  const stages = Object.values(grants).filter(({ phase }) => phase === "triage");
+  if (stages.some(({ identity }) => identity?.workflowPath !== STAGE_WORKFLOW)) return false;
+  const companions = new Map(
+    stages.map(({ identity }) => {
+      const expected = receiverIdentity(identity);
+      return [expected.requestKey, expected];
+    })
+  );
+  return Object.entries(grants).every(
+    ([key, grant]) =>
+      grant.phase === "triage" ||
+      (grant.phase === "completion" &&
+        companions.has(key) &&
+        c.json(grant.identity) === c.json(companions.get(key)) &&
+        Object.keys(grant.tokenEvents ?? {}).length === 0 &&
+        !grant.terminalModelJobIds?.length)
+  );
 }
 
 function hasBounds(lifecycle) {
@@ -78,6 +98,7 @@ module.exports = {
   CLEANUP_MS,
   companionId,
   receiverIdentity,
+  trialGrantsMatch,
   runName,
   validIndex,
   hasBounds,
