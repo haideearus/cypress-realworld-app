@@ -81,6 +81,14 @@ jobs:
               github.event.workflow_run.actor.type == 'User' &&
               github.event.workflow_run.display_title == 'Factory CI / first-main V3 bootstrap from fcca996' &&
               github.event.workflow_run.run_attempt >= 1) &&
+          !(github.event_name == 'workflow_run' &&
+            github.repository == 'haideearus/cypress-realworld-app' &&
+            github.event.workflow_run.head_branch == 'main' &&
+            github.event.workflow_run.repository.id == 1453935262 &&
+            github.event.workflow_run.head_repository.id == 1453935262 &&
+            ((github.event.workflow_run.event == 'workflow_run' && github.event.workflow_run.workflow_id == 421725344 &&
+              github.event.workflow_run.path == '.github/workflows/factory-discovery.yml' &&
+              startsWith(github.event.workflow_run.display_title, 'Factory V3 bootstrap relay from fcca996 / ')))) &&
           (vars.FACTORY_LIFECYCLE_MODE != 'runner-time' && github.repository == 'haideearus/cypress-realworld-app' &&
           github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
           vars.FACTORY_DEPENDENCY_ALERT_REPAIR_ENABLED == 'true' &&

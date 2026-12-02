@@ -35,6 +35,7 @@ function fixture() {
     head_repository: { full_name: repo },
   };
   const jobs = [{ name: "verify", head_sha: sha, status: "completed", conclusion: "success" }];
+  const workflow = { id: 10, path: run.path };
   const approvals = [
     {
       state: "approved",
@@ -49,7 +50,7 @@ function fixture() {
     async request(method, url) {
       requests.push({ method, url });
       assert.equal(method, "GET");
-      if (url === `${root}/actions/workflows/factory-ci.yml`) return { id: 10, path: run.path };
+      if (url === `${root}/actions/workflows/factory-ci.yml`) return workflow;
       if (url === `${root}/actions/runs/100`) return structuredClone(run);
       if (url === `${root}/git/ref/heads/main`) return main;
       if (url === `${root}/actions/runs/200/approvals`) return approvals;
@@ -67,6 +68,7 @@ function fixture() {
     event: { inputs: { ci_run_id: "100" } },
     ciRunId: "100",
     run,
+    workflow,
     jobs,
     approvals,
     main,
@@ -104,6 +106,26 @@ function deployment(f) {
 test("candidate is the successful main push verified by the real CI job", async () => {
   const f = fixture();
   assert.deepEqual(await prepareCandidate(f), { sha, ciRunId: "100", ciAttempt: 1 });
+});
+
+test("the bootstrap deployment route and exact owner bootstrap CI must agree", async () => {
+  const f = fixture();
+  f.event.inputs.bootstrap_release = "true";
+  await assert.rejects(prepareCandidate(f), /bootstrap_release_mismatch/);
+  f.workflow.id = 414781558;
+  Object.assign(f.run, {
+    workflow_id: 414781558,
+    display_title: "Factory CI / first-main V3 bootstrap from fcca996",
+    actor: { id: 101267861, login: "haideearus", type: "User" },
+    repository: { full_name: repo, id: 1453935262 },
+    head_repository: { full_name: repo, id: 1453935262 },
+  });
+  assert.equal((await prepareCandidate(f)).sha, sha);
+  f.event.inputs.bootstrap_release = "false";
+  await assert.rejects(prepareCandidate(f), /bootstrap_release_mismatch/);
+  f.event.inputs.bootstrap_release = "true";
+  f.run.actor.id = 1;
+  await assert.rejects(prepareCandidate(f), /bootstrap_release_mismatch/);
 });
 
 test("automatic trigger accepts the factory App actor but validates the upstream run", async () => {

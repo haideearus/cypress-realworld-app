@@ -1,4 +1,16 @@
 name: Proactive app discovery
+run-name: >-
+  ${{ (github.event_name == 'workflow_run' &&
+       github.repository == 'haideearus/cypress-realworld-app' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.repository.id == 1453935262 &&
+       github.event.workflow_run.head_repository.id == 1453935262 &&
+       ((github.event.workflow_run.workflow_id == 414781558 && github.event.workflow_run.event == 'push' &&
+         github.event.workflow_run.actor.id == 101267861 && github.event.workflow_run.actor.login == 'haideearus' &&
+         github.event.workflow_run.actor.type == 'User' && github.event.workflow_run.run_attempt >= 1 &&
+         github.event.workflow_run.display_title == 'Factory CI / first-main V3 bootstrap from fcca996'))) &&
+      format('Factory V3 bootstrap relay from fcca996 / {0}', github.event.workflow_run.id) ||
+      'Proactive app discovery' }}
 on:
   workflow_dispatch:
     inputs:

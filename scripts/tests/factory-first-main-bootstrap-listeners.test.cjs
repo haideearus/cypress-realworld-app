@@ -25,13 +25,20 @@ const listeners = {
   "factory-wake.yml": "wake",
 };
 
-function evaluate(expression, github) {
+function evaluate(expression, github, inputs = {}) {
   assert.match(expression, /^\$\{\{[\s\S]+\}\}$/);
   return runInNewContext(expression.slice(3, -2), {
     github,
-    inputs: {},
+    inputs,
+    vars: {
+      FACTORY_ACTIVITY_LOG_ENABLED: 'true', FACTORY_EVENT_PICKUP_ENABLED: 'true',
+      FACTORY_ENABLED: 'true', FACTORY_AUTOMATION_ENABLED: 'true', FACTORY_FEATURE_MODE: 'live',
+      FACTORY_DISCOVERY_ENABLED: 'true', FACTORY_FUNCTIONAL_DISCOVERY_ENABLED: 'true',
+      FACTORY_DEPENDENCY_ALERT_REPAIR_ENABLED: 'true',
+    },
     format: (label, value) => label.replace("{0}", value),
     contains: (label, needle) => String(label).toLowerCase().includes(needle.toLowerCase()),
+    startsWith: (label, prefix) => String(label).toLowerCase().startsWith(prefix.toLowerCase()),
     toJSON: JSON.stringify,
   });
 }
@@ -142,4 +149,82 @@ test("bootstrap cannot start production prepare and the explicit deploy dispatch
   assert.equal(evaluate(flow.jobs.prepare.if, ordinary), true);
   assert.equal(flow.jobs.deploy.environment.name, "production");
   assert.equal(flow.jobs.deploy.needs, "prepare");
+});
+
+const relayPrefix = "Factory V3 bootstrap relay from fcca996 / ";
+const deployTitle = "Factory V3 bootstrap deployment from fcca996 / CI 123";
+
+test("marked first-main workflows propagate their ancestry and allocate no transitive receiver", () => {
+  const first = listenerEvent();
+  first.event.workflow_run.id = 123;
+  const relays = {
+    "factory-dependencies.yml": ["factory-activity.yml", "factory-wake.yml", "factory-dependency-alerts.yml", "factory-features.yml"],
+    "factory-deploy.yml": ["factory-activity.yml", "factory-ticket-closure.yml"],
+    "factory-discovery.yml": ["factory-activity.yml", "factory-wake.yml", "factory-discovery-intake.yml", "factory-functional-discovery.yml", "factory-features.yml", "factory-dependency-alerts.yml"],
+    "factory-discovery-intake.yml": ["factory-activity.yml", "factory-wake.yml"],
+    "factory-functional-discovery.yml": ["factory-wake.yml"],
+    "factory-ticket-closure.yml": ["factory-features.yml"],
+  };
+  const eventFrom = (file, displayTitle) => {
+    const workflowId = {
+      'factory-dependencies.yml': 419081821,
+      'factory-deploy.yml': 417660213,
+      'factory-discovery.yml': 421725344,
+      'factory-discovery-intake.yml': 421847701,
+      'factory-functional-discovery.yml': 423770240,
+      'factory-ticket-closure.yml': 426691982,
+    }[file] || 1;
+    const event = listenerEvent();
+    Object.assign(event.event.workflow_run, {
+      id: 456, path: ".github/workflows/" + file, workflow_id: workflowId,
+      event: "workflow_run", display_title: displayTitle, conclusion: "skipped",
+    });
+    return event;
+  };
+  for (const [file, receivers] of Object.entries(relays)) {
+    const flow = load(file);
+    const parent = file === "factory-ticket-closure.yml"
+      ? eventFrom("factory-deploy.yml", relayPrefix + "123") : first;
+    const runTitle = evaluate(flow["run-name"], parent);
+    assert.ok(runTitle.startsWith(relayPrefix), file + " did not mark the relay");
+    const skipped = eventFrom(file, runTitle);
+    for (const receiver of receivers) {
+      const downstream = load(receiver);
+      assert.ok(downstream.on.workflow_run.workflows.includes(flow.name), receiver);
+      const job = receiver === "factory-ticket-closure.yml" ? "close" : listeners[receiver];
+      assert.equal(evaluate(downstream.jobs[job].if, skipped), false, receiver + " allocated after " + file);
+    }
+  }
+  const ordinary = eventFrom("factory-discovery.yml", "Proactive app discovery");
+  assert.equal(evaluate(load("factory-activity.yml").jobs.observe.if, ordinary), false);
+  ordinary.event.action = "completed";
+  assert.equal(evaluate(load("factory-activity.yml").jobs.observe.if, ordinary), true);
+  const malformed = eventFrom("unrelated.yml", relayPrefix + "123");
+  malformed.event.action = "completed";
+  assert.equal(evaluate(load("factory-activity.yml").jobs.observe.if, malformed), true);
+});
+
+test("owner-marked release stays human approved and fences its activity and closure chain", () => {
+  const flow = load("factory-deploy.yml");
+  const manual = listenerEvent();
+  manual.event_name = "workflow_dispatch";
+  manual.actor = manual.triggering_actor = owner.login;
+  manual.actor_id = String(owner.id);
+  const inputs = { ci_run_id: "123", bootstrap_release: true };
+  assert.equal(evaluate(flow["run-name"], manual, inputs), deployTitle);
+  assert.equal(evaluate(flow.jobs.prepare.if, manual, inputs), true);
+  assert.equal(flow.jobs.deploy.environment.name, "production");
+  assert.equal(evaluate(flow["run-name"], manual, { ci_run_id: "123" }), "Production deployment / CI 123");
+  const event = listenerEvent();
+  Object.assign(event.event.workflow_run, {
+    id: 456, event: "workflow_dispatch", path: ".github/workflows/factory-deploy.yml",
+    workflow_id: 417660213, display_title: deployTitle,
+  });
+  for (const action of ["in_progress", "completed"]) {
+    event.event.action = action;
+    assert.equal(evaluate(load("factory-activity.yml").jobs.observe.if, event), false);
+  }
+  const closure = load("factory-ticket-closure.yml");
+  assert.equal(evaluate(closure.jobs.close.if, event), false);
+  assert.equal(evaluate(closure["run-name"], event), relayPrefix + "456");
 });

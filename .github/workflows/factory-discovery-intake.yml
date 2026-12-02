@@ -1,4 +1,19 @@
 name: Verified discovery finding intake
+run-name: >-
+  ${{ (github.event_name == 'workflow_run' &&
+       github.repository == 'haideearus/cypress-realworld-app' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.repository.id == 1453935262 &&
+       github.event.workflow_run.head_repository.id == 1453935262 &&
+       ((github.event.workflow_run.workflow_id == 414781558 && github.event.workflow_run.event == 'push' &&
+         github.event.workflow_run.actor.id == 101267861 && github.event.workflow_run.actor.login == 'haideearus' &&
+         github.event.workflow_run.actor.type == 'User' && github.event.workflow_run.run_attempt >= 1 &&
+         github.event.workflow_run.display_title == 'Factory CI / first-main V3 bootstrap from fcca996') ||
+        (github.event.workflow_run.event == 'workflow_run' && github.event.workflow_run.workflow_id == 421725344 &&
+         github.event.workflow_run.path == '.github/workflows/factory-discovery.yml' &&
+         startsWith(github.event.workflow_run.display_title, 'Factory V3 bootstrap relay from fcca996 / ')))) &&
+      format('Factory V3 bootstrap relay from fcca996 / {0}', github.event.workflow_run.id) ||
+      'Verified discovery finding intake' }}
 on:
   workflow_dispatch:
     inputs:
@@ -40,6 +55,14 @@ jobs:
               github.event.workflow_run.actor.type == 'User' &&
               github.event.workflow_run.display_title == 'Factory CI / first-main V3 bootstrap from fcca996' &&
               github.event.workflow_run.run_attempt >= 1) &&
+          !(github.event_name == 'workflow_run' &&
+            github.repository == 'haideearus/cypress-realworld-app' &&
+            github.event.workflow_run.head_branch == 'main' &&
+            github.event.workflow_run.repository.id == 1453935262 &&
+            github.event.workflow_run.head_repository.id == 1453935262 &&
+            ((github.event.workflow_run.event == 'workflow_run' && github.event.workflow_run.workflow_id == 421725344 &&
+              github.event.workflow_run.path == '.github/workflows/factory-discovery.yml' &&
+              startsWith(github.event.workflow_run.display_title, 'Factory V3 bootstrap relay from fcca996 / ')))) &&
           (github.repository == 'haideearus/cypress-realworld-app' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && (github.event_name == 'workflow_dispatch' || (vars.FACTORY_DISCOVERY_ENABLED == 'true' && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
