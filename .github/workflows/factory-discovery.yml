@@ -85,6 +85,15 @@ jobs:
           node-version: 22.20.0
       - name: Preserve trusted discovery helpers outside model access
         run: node -e "require('node:fs').cpSync('scripts/factory',process.env.RUNNER_TEMP+'/factory-control',{recursive:true})"
+      - name: Validate private zero-cost controls before preparation
+        id: cost_preflight
+        run: node "$RUNNER_TEMP/factory-control/cost-guard.cjs"
+        env:
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+          FACTORY_RUNNER_CLASS: github-standard-public
+          FACTORY_EXTERNAL_PICKUP_ENABLED: ${{ vars.FACTORY_EXTERNAL_PICKUP_ENABLED }}
+          FACTORY_CLAUDE_RUNTIME: anthropics/claude-code-action@4fa93a88de49bbef68b10eb15aabedf28ca0e1ed
       - name: Install the checksum-pinned scanner without model credentials
         run: node "$RUNNER_TEMP/factory-control/scanner-install.cjs"
       - name: Scan exact tracked source before container installation
@@ -96,6 +105,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           FACTORY_OPERATION: prepare
+      - name: Record disabled replacement runtime readiness without a model call
+        id: runtime_capability
+        run: node "$RUNNER_TEMP/factory-control/model-runtime.cjs" capability
+      - name: Recheck zero-cost controls at the model boundary
+        id: cost_boundary
+        run: node "$RUNNER_TEMP/factory-control/cost-guard.cjs"
+        env:
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+          FACTORY_RUNNER_CLASS: github-standard-public
+          FACTORY_EXTERNAL_PICKUP_ENABLED: ${{ vars.FACTORY_EXTERNAL_PICKUP_ENABLED }}
+          FACTORY_CLAUDE_RUNTIME: anthropics/claude-code-action@4fa93a88de49bbef68b10eb15aabedf28ca0e1ed
+          FACTORY_COST_CHECK_ARGS: "true"
+          FACTORY_MODEL_ARGS: ${{ steps.prepare.outputs.claudeArgs }}
       - name: Run the one reserved Claude discovery session
         id: model
         timeout-minutes: ${{ fromJSON(vars.FACTORY_RUN_TIMEOUT_MINUTES || '15') }}

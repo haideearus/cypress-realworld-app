@@ -126,6 +126,44 @@ test("disabled and dry-run dependency selection never mutate the ledger or reser
   assert.equal((await x.coordinator.select(true)).ticket, 52);
   assert.equal((await x.ledger.read()).commit, before);
 });
+test("a legacy dependency finalizer releases an existing lease after the runner-time flag is set", async (t) => {
+  const x = await fixture();
+  assert.equal((await x.coordinator.select(false)).ticket, 52);
+  const slots = require("../factory/active-tickets.cjs");
+  const before = (await x.ledger.read()).state;
+  assert.equal(slots.activeFor(before, 52)?.runId, ctx.runId);
+  t.mock.method(globalThis, "fetch", x.f.fetch);
+
+  const result = await require("../factory/dependency-run.cjs").main({
+    GH_TOKEN: "fixture",
+    FACTORY_OPERATION: "dep_finalize",
+    FACTORY_INPUTS: JSON.stringify({ ticket: 52 }),
+    FACTORY_VARIABLES: JSON.stringify({
+      ...vars,
+      FACTORY_LIFECYCLE_MODE: "runner-time",
+      FACTORY_AUTOMATION_ENABLED: "true",
+      FACTORY_GITHUB_APP_CLIENT_ID: cfg.appClientId,
+      FACTORY_GITHUB_APP_SLUG: cfg.appSlug,
+    }),
+    GITHUB_REPOSITORY: ctx.repository,
+    GITHUB_ACTOR: ctx.actor,
+    GITHUB_REF: ctx.ref,
+    GITHUB_EVENT_NAME: ctx.event,
+    GITHUB_WORKFLOW_REF: ctx.workflowRef,
+    GITHUB_WORKFLOW_SHA: ctx.workflowSha,
+    GITHUB_RUN_ID: ctx.runId,
+    GITHUB_RUN_ATTEMPT: String(ctx.runAttempt),
+  });
+
+  const after = (await x.ledger.read()).state;
+  assert.match(result.reason, /admission retained and lock released/);
+  assert.equal(slots.activeFor(after, 52), null);
+  assert.equal(after.tickets[52].status, "blocked");
+  assert.deepEqual(after.days, before.days);
+  assert.deepEqual(after.grants, before.grants);
+  assert.equal(x.f.modelJobs, 0);
+});
+
 test("stale genuine dependency proposals produce a typed refresh hold, never an idle claim or grant", async () => {
   const x = await fixture();
   x.f.route = (path) =>
@@ -1687,8 +1725,23 @@ test("workflow preserves preview, trusted source, readonly model and isolated cr
     "reserve",
     "assess",
     "finalize",
-  ])
-    assert.doesNotMatch(JSON.stringify(w.jobs[name]), /secrets\./);
+  ]) {
+    const job = w.jobs[name];
+    for (const step of job.steps || []) {
+      if (
+        step.uses === "./.github/actions/factory-control" &&
+        step.with?.operation === "validate_zero_cost"
+      ) {
+        assert.equal(step.with.zero_cost_policy, "${{ secrets.FACTORY_ZERO_COST_POLICY }}");
+        assert.doesNotMatch(
+          JSON.stringify(step),
+          /CLAUDE_CODE_OAUTH_TOKEN|FACTORY_GITHUB_APP|DEPLOY/
+        );
+      } else assert.doesNotMatch(JSON.stringify(step), /secrets\./);
+    }
+    const { steps, ...jobConfiguration } = job;
+    assert.doesNotMatch(JSON.stringify(jobConfiguration), /secrets\./);
+  }
   assert.equal(w.jobs.review.with.phase, "review");
   assert.equal(w.jobs.review.with.slot, "dependency");
   assert.deepEqual(w.jobs.assess.permissions, {
@@ -1707,7 +1760,10 @@ test("workflow preserves preview, trusted source, readonly model and isolated cr
   assert.deepEqual(w.permissions, { contents: "read" });
   for (const [name, job] of Object.entries(w.jobs))
     if (name !== "assess") assert.notEqual(job.permissions?.checks, "write");
-  assert.deepEqual(Object.keys(w.jobs.review.secrets), ["CLAUDE_CODE_OAUTH_TOKEN"]);
+  assert.deepEqual(Object.keys(w.jobs.review.secrets), [
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "FACTORY_ZERO_COST_POLICY",
+  ]);
   assert.match(w.jobs.merge.if, /FACTORY_AUTOMERGE_ENABLED/);
   assert.ok(
     require("../factory/stop.cjs").AGENT_WORKFLOWS.includes(

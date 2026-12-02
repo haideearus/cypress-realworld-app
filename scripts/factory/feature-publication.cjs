@@ -76,16 +76,31 @@ async function reconcile(api, key, row, index) {
     throw Error("Feature create remains uncertain; no issue write attempted");
   return matches[0];
 }
-async function linkStage(api, key, row, stage, beforeWrite) {
-  if (!row.parent) return;
+async function exactParent(api, key, row) {
   const parent = await api.request("GET", ROOT + "/issues/" + row.parent.issue);
   if (!c.issueMatches(parent, key, row, -1)) throw Error("Feature parent issue changed");
+  return parent;
+}
+
+async function linkStage(api, key, row, stage, index, beforeWrite) {
+  if (!row.parent) return;
+  const parent = await exactParent(api, key, row);
   if (!Number.isSafeInteger(stage.id) || stage.id < 1) throw Error("Missing GitHub stage identity");
   const path = ROOT + "/issues/" + parent.number + "/sub_issues";
   const linked = async () =>
     (await api.pages(path)).some((child) => child.id === stage.id && child.number === stage.number);
   if (await linked()) return;
   await beforeWrite();
+  const [, freshStage] = await Promise.all([
+    exactParent(api, key, row),
+    api.request("GET", ROOT + "/issues/" + stage.number),
+  ]);
+  if (
+    freshStage?.id !== stage.id ||
+    (!c.issueMatches(freshStage, key, row, index) &&
+      !c.issueMatches(freshStage, key, row, index, true))
+  )
+    throw Error("Feature issue or parent changed before linking");
   await api.request("POST", path, { sub_issue_id: stage.id, replace_parent: false });
   if (!(await linked())) throw Error("GitHub stage relationship was not confirmed");
 }
@@ -102,6 +117,7 @@ async function publishPart({ api, store, beforeWrite }, { key, index }) {
       row = saved.row;
       try {
         await beforeWrite();
+        if (index >= 0 && row.parent) await exactParent(api, key, row);
       } catch (error) {
         // This attempt has not sent the POST. Compare the exact intent before clearing it.
         await advance(store, key, index, intent, null);
@@ -122,8 +138,12 @@ async function publishPart({ api, store, beforeWrite }, { key, index }) {
     !c.issueMatches(issue, key, row, index, true)
   )
     throw Error("Feature issue changed before readiness");
-  await linkStage(api, key, row, issue, beforeWrite);
+  await linkStage(api, key, row, issue, index, beforeWrite);
   await beforeWrite();
+  if (row.parent) await exactParent(api, key, row);
+  issue = await api.request("GET", ROOT + "/issues/" + item.issue);
+  if (!c.issueMatches(issue, key, row, index) && !c.issueMatches(issue, key, row, index, true))
+    throw Error("Feature issue changed before readiness");
   if (!c.issueMatches(issue, key, row, index, true)) {
     await api.request("POST", ROOT + "/issues/" + item.issue + "/labels", { labels: [c.READY] });
     issue = await api.request("GET", ROOT + "/issues/" + item.issue);

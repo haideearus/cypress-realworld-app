@@ -44,6 +44,39 @@ another finding. The production monitor keeps its own incident slot. Event
 pickup verifies the finished source workflow, successful browser and publisher
 steps, issue text, and retained incident before repair admission.
 
+## Runner-time standard browser checks
+
+The local version 3 controller can admit the standard checks after eligible
+foreground work and after exact CI on protected main. The existing 02:12 and
+14:12 UTC cadence identifies one action per tested revision and cadence slot.
+The action uses the installed discovery runner profile and shares the factory
+worker slot. It requires verified zero-cost controls and no Claude credential.
+A Claude quota wait leaves an eligible model-free check available.
+
+A protected browser job uses the fixed disposable test suite and checks the
+current revision, worker ownership, stop, and runner deadline before each
+attempt. A run dispatched before the cadence advances can finish on its
+original grant. The separately authorized observer validates the same bound
+result. Exact terminal job timing settles on the original action. A verified
+result records healthy, confirmed failure, or inconclusive. Exact timing with
+no trusted result records an unavailable result and releases the slot without
+recording a finding. Incomplete timing keeps the reservation held.
+
+The local controller links a verified current-main failure to a ready repair
+issue. It persists the issue intent before the request. A lost response can
+recover the exact bot-authored issue and keeps the request from repeating.
+The controller can add the issue to the ready list while another ticket owns
+the worker. It waits for the slot and eligible owner work before admission.
+Both triage jobs verify the exact issue and archived finding before code
+queues. A finding gets one repair allowance. Repeated scans or a recreated
+issue reuse its scope. Closing an issue alone gives no authority to fund a
+recurrence.
+
+Hosted job wiring before setup, extended weekly coverage, event-driven
+handoffs and hosted issue publication and pickup still need verification.
+The dedicated legacy CLI holds when it sees a version 3 ledger. The browser
+check inside native app CI stays on its existing CI reservation.
+
 ## Weekly full browser regression
 
 The Sunday 07:20 Europe/Bucharest run adds these cases to the regular suite.

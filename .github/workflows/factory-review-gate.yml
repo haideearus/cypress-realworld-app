@@ -13,6 +13,8 @@ permissions:
   contents: read
 jobs:
   gate:
+    # Runner-time mode uses the required gate in factory-review-status.yml.
+    if: ${{ vars.FACTORY_LIFECYCLE_MODE != 'runner-time' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

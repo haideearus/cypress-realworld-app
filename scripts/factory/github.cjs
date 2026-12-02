@@ -46,6 +46,41 @@ function primaryQuota(headers) {
   return quota;
 }
 
+function localGitHubToken(env = process.env) {
+  const token = env.GH_TOKEN || env.GITHUB_TOKEN;
+  if (token) return token;
+  const { execFileSync } = require("node:child_process");
+  const reply = execFileSync("git", ["-c", "credential.interactive=never", "credential", "fill"], {
+    input: "protocol=https\nhost=github.com\n\n",
+    encoding: "utf8",
+    timeout: 6000,
+    stdio: "pipe",
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" },
+  });
+  const password = reply
+    .split("\n")
+    .find((line) => line.startsWith("password="))
+    ?.slice(9)
+    .trim();
+  if (!password) throw new Error("Existing owner GitHub authentication is required");
+  return password;
+}
+
+async function authenticatedUser(token, transport = globalThis.fetch) {
+  const response = await transport(new URL("https://api.github.com/user"), {
+    method: "GET",
+    headers: {
+      Authorization: "Bearer " + token,
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+    },
+    redirect: "error",
+    signal: AbortSignal.timeout(6000),
+  });
+  if (!response.ok) throw new Error("Owner GitHub authentication failed");
+  return response.json();
+}
+
 class GitHub {
   constructor({
     token,
@@ -69,6 +104,10 @@ class GitHub {
     this.quotaWaits = 0;
     this.quotaWaited = 0;
   }
+  authenticatedUser() {
+    return authenticatedUser(this.token, this.fetch);
+  }
+
   async waitForQuota(error) {
     if (!this.waitOnQuota || !Number.isFinite(error?.quotaResetAt)) return false;
     const wait = Math.max(QUOTA_RESET_GRACE_MS, error.quotaResetAt - this.now());
@@ -82,11 +121,19 @@ class GitHub {
     await this.sleep(wait);
     return true;
   }
-  async request(method, path, body, { pollCache } = {}) {
-    if (!path.startsWith(`${ROOT}/`) || /[\\\s]/.test(path) || path.split(/[/?]/).includes(".."))
+  async request(method, path, body, { pollCache, retryQuota = true } = {}) {
+    const repositoryRead = path === ROOT && method === "GET" && body === undefined;
+    if (
+      (!repositoryRead && !path.startsWith(ROOT + "/")) ||
+      /[\\\s]/.test(path) ||
+      path.split(/[/?]/).includes("..")
+    )
       throw new Error("GitHub path must remain inside the factory repository");
     const url = new URL(path, "https://api.github.com");
-    if (url.origin !== "https://api.github.com" || !url.pathname.startsWith(`${ROOT}/`))
+    if (
+      url.origin !== "https://api.github.com" ||
+      !(repositoryRead ? url.pathname === ROOT : url.pathname.startsWith(ROOT + "/"))
+    )
       throw new Error("Invalid GitHub repository path");
     if (
       pollCache &&
@@ -136,6 +183,7 @@ class GitHub {
           error.quotaResetAt = await quotaResetAt(response, this.now());
           if (
             this.waitOnQuota &&
+            retryQuota &&
             quotaSafeRequest(method, path) &&
             (await this.waitForQuota(error))
           )
@@ -147,6 +195,46 @@ class GitHub {
       if (pollCache) Object.assign(pollCache, { path, etag: response.headers.get("etag"), value });
       return value;
     }
+  }
+  async readJobLog(jobId) {
+    if (
+      typeof jobId !== "string" ||
+      !/^[1-9]\d*$/.test(jobId) ||
+      !Number.isSafeInteger(Number(jobId))
+    )
+      throw Error("Invalid GitHub job identity");
+    const response = await this.fetch(
+      new URL(ROOT + "/actions/jobs/" + jobId + "/logs", "https://api.github.com"),
+      {
+        method: "GET",
+        headers: {
+          Accept: "application/vnd.github+json",
+          Authorization: "Bearer " + this.token,
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+        redirect: "manual",
+        signal: AbortSignal.timeout(8000),
+      }
+    );
+    if (response.status !== 302 || !response.headers.get("location"))
+      throw Error("GitHub job log unavailable");
+    const target = new URL(response.headers.get("location"));
+    if (target.protocol !== "https:" || target.username || target.password || target.port)
+      throw Error("Invalid GitHub log redirect");
+    const download = await this.fetch(target, {
+      method: "GET",
+      redirect: "error",
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!download.ok || !download.body) throw Error("GitHub job log unavailable");
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of download.body) {
+      size += chunk.byteLength;
+      if (size > 262144) throw Error("GitHub job log exceeded the read bound");
+      chunks.push(chunk);
+    }
+    return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
   }
   async pages(path, key) {
     const all = [];
@@ -165,6 +253,54 @@ class GitHub {
 }
 const LEDGER_LIMIT_BYTES = 1_000_000;
 const LEDGER_WARNING_BYTES = 800_000;
+
+async function parentTree(api, parent) {
+  if (!/^[a-f0-9]{40}$/.test(parent || "")) throw Error("Invalid parent commit");
+  const tree = (await api.request("GET", `${ROOT}/git/commits/${parent}`)).tree?.sha;
+  if (!/^[a-f0-9]{40}$/.test(tree || "")) throw Error("Invalid parent tree");
+  return tree;
+}
+async function writeGitFiles(api, { parent, files, message }) {
+  if (parent !== null && parent !== undefined && !/^[a-f0-9]{40}$/.test(parent))
+    throw Error("Invalid parent commit");
+  if (
+    !files ||
+    typeof files !== "object" ||
+    Array.isArray(files) ||
+    Object.keys(files).length === 0
+  )
+    throw Error("Missing Git files");
+  for (const [path, content] of Object.entries(files))
+    if (
+      !/^[a-zA-Z0-9/_-]+\.json$/.test(path) ||
+      path.includes("..") ||
+      typeof content !== "string" ||
+      Buffer.byteLength(content) > 1000000
+    )
+      throw Error("Invalid Git file or size");
+  const base_tree = parent ? await parentTree(api, parent) : undefined;
+  const entries = [];
+  for (const [path, content] of Object.entries(files)) {
+    const blob = await api.request("POST", `${ROOT}/git/blobs`, {
+      content: Buffer.from(content).toString("base64"),
+      encoding: "base64",
+    });
+    if (!/^[a-f0-9]{40}$/.test(blob.sha || "")) throw Error("Invalid Git blob response");
+    entries.push({ path, mode: "100644", type: "blob", sha: blob.sha });
+  }
+  const tree = await api.request("POST", `${ROOT}/git/trees`, {
+    ...(base_tree ? { base_tree } : {}),
+    tree: entries,
+  });
+  if (!/^[a-f0-9]{40}$/.test(tree.sha || "")) throw Error("Invalid Git tree response");
+  const commit = await api.request("POST", `${ROOT}/git/commits`, {
+    message,
+    tree: tree.sha,
+    parents: parent ? [parent] : [],
+  });
+  if (!/^[a-f0-9]{40}$/.test(commit.sha || "")) throw Error("Invalid Git commit response");
+  return commit.sha;
+}
 
 class Ledger {
   constructor(api) {
@@ -198,19 +334,11 @@ class Ledger {
       throw new Error("Ledger exceeds safe size; owner maintenance required");
     if (size >= LEDGER_WARNING_BYTES)
       console.warn(`Factory ledger nearing capacity (${size} of ${LEDGER_LIMIT_BYTES} bytes).`);
-    const blob = await this.api.request("POST", `${ROOT}/git/blobs`, {
-      content: Buffer.from(content).toString("base64"),
-      encoding: "base64",
-    });
-    const tree = await this.api.request("POST", `${ROOT}/git/trees`, {
-      tree: [{ path: "state.json", mode: "100644", type: "blob", sha: blob.sha }],
-    });
-    const commit = await this.api.request("POST", `${ROOT}/git/commits`, {
+    return writeGitFiles(this.api, {
+      parent,
+      files: { "state.json": content },
       message: "Record factory reservation and audit state",
-      tree: tree.sha,
-      parents: parent ? [parent] : [],
     });
-    return commit.sha;
   }
   async initialize() {
     try {
@@ -248,4 +376,12 @@ class Ledger {
     throw new Error("Ledger contention");
   }
 }
-module.exports = { GitHub, Ledger, ROOT };
+module.exports = {
+  GitHub,
+  Ledger,
+  ROOT,
+  parentTree,
+  writeGitFiles,
+  localGitHubToken,
+  authenticatedUser,
+};

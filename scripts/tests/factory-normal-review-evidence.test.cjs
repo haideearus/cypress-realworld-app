@@ -1,0 +1,268 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const c = require("../factory/lifecycle-contract.cjs");
+
+const head = "a".repeat(40);
+const base = "b".repeat(40);
+const lifecycle = { id: "lc-" + "c".repeat(64), head, criteriaHash: c.hash("criteria") };
+const run = { runId: "50", runAttempt: 1, requestKey: "review-grant" };
+const grant = { identity: { head }, run };
+const ci = { pullRequest: 91, base, runId: "30", runAttempt: 2, terminalDigest: c.hash("CI") };
+
+const windows = {
+  start: Date.parse("2026-11-29T04:00:00Z"),
+  end: Date.parse("2026-11-29T04:00:10Z"),
+};
+
+test("the ordinary observer receipt binds exact PR, base, CI terminal measurement and both jobs", () => {
+  const {
+    normalReviewIdentity,
+    validateNormalReviewResult,
+  } = require("../factory/normal-review-evidence.cjs");
+  const options = { lifecycle, grant, jobId: "60", ci };
+  const identity = normalReviewIdentity(options);
+  assert.deepEqual(identity, {
+    version: 1,
+    lifecycleId: "lc-" + "c".repeat(64),
+    grantId: "review-grant",
+    head,
+    base,
+    pullRequest: 91,
+    criteriaHash: lifecycle.criteriaHash,
+    ciRunId: "30",
+    ciRunAttempt: 2,
+    ciTerminalDigest: c.hash("CI"),
+    runId: "50",
+    runAttempt: 1,
+    jobId: "60",
+  });
+  const receipt = {
+    ...identity,
+    observerJobId: "61",
+    outcome: "passed",
+    reviewDigest: c.hash("review"),
+    resultDigest: c.hash("evidence"),
+  };
+  const expected = { ...identity, observerJobId: "61", outcome: "passed" };
+  assert.equal(validateNormalReviewResult(receipt, expected), true);
+  for (const [field, value] of [
+    ["head", base],
+    ["base", head],
+    ["pullRequest", 92],
+    ["ciRunAttempt", 1],
+    ["ciTerminalDigest", c.hash("other CI")],
+    ["observerJobId", "62"],
+    ["outcome", "rework"],
+  ]) {
+    assert.equal(
+      validateNormalReviewResult({ ...receipt, [field]: value }, expected),
+      false,
+      field
+    );
+  }
+  assert.equal(
+    validateNormalReviewResult({ ...receipt, review: "raw candidate data" }, expected),
+    false
+  );
+});
+
+test("normal review completion rejects an arbitrary log entry, duplicate marker and missing token evidence", () => {
+  const {
+    normalReviewIdentity,
+    marker,
+    readNormalReview,
+  } = require("../factory/normal-review-evidence.cjs");
+  const result = {
+    ...normalReviewIdentity({ lifecycle, grant, jobId: "60", ci }),
+    observerJobId: "61",
+    outcome: "passed",
+    reviewDigest: c.hash("review"),
+    receipts: [],
+  };
+  const inputs = {
+    lifecycle,
+    grant,
+    evidence: {
+      jobs: [
+        {
+          key: "stage",
+          jobId: "60",
+          conclusion: "success",
+          startedAt: new Date(windows.start).toISOString(),
+          completedAt: new Date(windows.end).toISOString(),
+        },
+        { key: "observe", jobId: "61", conclusion: "success" },
+      ],
+    },
+    worker: {
+      outcomeJob: "observe",
+      jobs: [
+        { key: "stage", recordsTokens: true },
+        { key: "observe", recordsTokens: false },
+      ],
+    },
+    witness: { outcome: "passed" },
+  };
+  const line = marker + JSON.stringify(result);
+  assert.equal(readNormalReview({ ...inputs, log: line }), null);
+  assert.equal(readNormalReview({ ...inputs, log: line + "\n" + line }), null);
+  assert.equal(readNormalReview({ ...inputs, log: marker + "{invalid" }), null);
+});
+
+test("the protected ordinary producer and credential-free observer bind one included metered review", async () => {
+  const runtime = require("./helpers/runtime-fixture.cjs");
+  const { ROOT } = require("../factory/github.cjs");
+  const { runDependencyReviewStage } = require("../factory/stage-child.cjs");
+  const { boundStageFingerprint } = require("../factory/stage-dispatch-contract.cjs");
+  const { marker, readNormalReview } = require("../factory/normal-review-evidence.cjs");
+  const normalRun = {
+    ...run,
+    workflowPath: ".github/workflows/factory-lifecycle-stage.yml",
+    workflowSha: base,
+    head,
+  };
+  const normalGrant = { ...grant, run: normalRun };
+  const root = {
+    ...lifecycle,
+    policyId: c.hash("selected"),
+    runnerBudget: { grants: { [run.requestKey]: normalGrant } },
+  };
+  const snapshot = {
+    state: {
+      stopped: false,
+      activeTickets: { [root.id]: { grantId: run.requestKey } },
+      lifecycleIndex: { [root.id]: { digest: c.hash(root) } },
+    },
+  };
+  const jobs = [
+    { key: "stage", timeoutMinutes: 2, cleanupMs: 99, recordsTokens: true },
+    { key: "observe", timeoutMinutes: 2, cleanupMs: 99, recordsTokens: false },
+  ];
+  let time = windows.start + 1000;
+  let observing = false;
+  const start = new Date(windows.start).toISOString();
+  const finish = new Date(windows.start + 3000).toISOString();
+  const job = (name, id, started_at, completed_at) => ({
+    id,
+    name,
+    run_id: 50,
+    run_attempt: 1,
+    head_sha: base,
+    started_at,
+    completed_at,
+    status: completed_at ? "completed" : "in_progress",
+    conclusion: completed_at ? "success" : null,
+  });
+  const api = {
+    async request(method, path) {
+      assert.equal(method, "GET");
+      assert.equal(path, `${ROOT}/actions/runs/50/attempts/1/jobs?per_page=100`);
+      const roster = [job("stage", 60, start, observing ? finish : null)];
+      if (observing) roster.push(job("observe", 61, new Date(time).toISOString(), null));
+      return { total_count: roster.length, jobs: roster };
+    },
+  };
+  const cost = runtime.cost();
+  const input = {
+    store: { read: async () => snapshot, load: async () => ({ lifecycle: root }) },
+    api,
+    now: () => time,
+    services: cost.services,
+    transport: {
+      authorize: async () => ({
+        ok: true,
+        phase: "review",
+        lifecycleId: root.id,
+        grantId: run.requestKey,
+        ownership: boundStageFingerprint(snapshot, root.id),
+        jobs,
+        normalCI: ci,
+      }),
+    },
+    scan: async () => ({ clean: true }),
+  };
+  const review = {
+    head,
+    verdict: "pass",
+    findings: [],
+    summary:
+      "Checked the exact product changes against the accepted issue behavior and found no regression in existing outcomes.",
+  };
+  let requests = 0;
+  const produced = await runDependencyReviewStage({
+    ...input,
+    mode: "normal-review",
+    env: { ...cost.env, GITHUB_JOB: "stage" },
+    prepareInput: async () => ({
+      title: "Synthetic",
+      criteria: "Synthetic exact acceptance",
+      files: [],
+    }),
+    runtimeOptions: {
+      capability: runtime.capability(),
+      sessionIdFactory: () => runtime.sessionId,
+      scanOutput: async () => ({ clean: true }),
+      async *query({ options, prompt }) {
+        requests++;
+        assert.deepEqual(options.tools, []);
+        for (const name of ["Read", "Glob", "Grep"])
+          assert.equal(
+            (await options.canUseTool(name, { file_path: "../credentials" })).behavior,
+            "deny"
+          );
+        assert.ok(prompt.includes("Synthetic exact acceptance"));
+        assert.equal(options.env.GH_TOKEN, undefined);
+        yield runtime.result(19, { structured_output: review });
+      },
+    },
+  });
+  assert.equal(produced.ok, true, produced.reason);
+  assert.equal(requests, 1);
+  observing = true;
+  time = windows.start + 4000;
+  const { CLAUDE_CODE_OAUTH_TOKEN, ...withoutModelCredentials } = cost.env;
+  const observer = {
+    ...input,
+    mode: "observe-normal-review",
+    prior: JSON.stringify(produced.packet),
+    env: { ...withoutModelCredentials, GITHUB_JOB: "observe" },
+  };
+  assert.equal(
+    (
+      await runDependencyReviewStage({
+        ...observer,
+        env: { ...observer.env, CLAUDE_CODE_OAUTH_TOKEN },
+      })
+    ).reason,
+    "HOLD_NORMAL_REVIEW_OBSERVER_CREDENTIAL"
+  );
+  assert.equal(
+    (
+      await runDependencyReviewStage({
+        ...observer,
+        prior: JSON.stringify({ ...produced.packet, ciTerminalDigest: c.hash("other CI") }),
+      })
+    ).reason,
+    "HOLD_NORMAL_REVIEW_RESULT"
+  );
+  const observed = await runDependencyReviewStage(observer);
+  assert.equal(observed.ok, true, observed.reason);
+  assert.equal(observed.receipt.outcome, "passed");
+  assert.equal(observed.receipt.observerJobId, "61");
+  assert.ok(!JSON.stringify(observed.receipt).includes(review.summary));
+  const result = readNormalReview({
+    log: marker + JSON.stringify(observed.receipt),
+    lifecycle: root,
+    grant: normalGrant,
+    evidence: {
+      jobs: [
+        { key: "stage", jobId: "60", conclusion: "success", startedAt: start, completedAt: finish },
+        { key: "observe", jobId: "61", conclusion: "success" },
+      ],
+    },
+    worker: { outcomeJob: "observe", jobs },
+    witness: { outcome: "passed" },
+  });
+  assert.equal(result?.receipts.at(-1)?.complete, true);
+  assert.equal(result?.receipts.at(-1)?.values.inputTokens, 19);
+});

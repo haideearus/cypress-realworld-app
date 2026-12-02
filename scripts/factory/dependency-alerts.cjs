@@ -1,7 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { ROOT } = require("./github.cjs");
-const { digest } = require("./dependency-contract.cjs");
+const { assertLegacyDependencyMode, digest } = require("./dependency-contract.cjs");
 const { OWNER, REPOSITORY, SHA, assertSubscriptionEnv } = require("./policy.cjs");
 const { toolsAt } = require("./dependency-analysis.cjs");
 
@@ -254,6 +254,7 @@ function publicSummary({ outcome, modelCalls, groups, plans }) {
 
 async function main(env = process.env) {
   assertSubscriptionEnv(env);
+  assertLegacyDependencyMode(env);
   if (
     env.GITHUB_REPOSITORY !== REPOSITORY ||
     env.GITHUB_ACTOR !== OWNER ||
@@ -281,9 +282,11 @@ async function main(env = process.env) {
 }
 
 if (require.main === module)
-  main().catch(() => {
+  main().catch((error) => {
     console.error(
-      "Dependabot ticket preview refused. Check repository context and read permission."
+      error?.code === "HOLD_DEPENDENCY_STAGE_AUTHORITY"
+        ? error.code
+        : "Dependabot ticket preview refused. Check repository context and read permission."
     );
     process.exitCode = 1;
   });

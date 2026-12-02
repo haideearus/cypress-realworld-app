@@ -1,6 +1,65 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const readline = require("node:readline");
+const crypto = require("node:crypto");
+function pinnedSetup(root, pin, expectedSetupDigest) {
+  const digest = (content) => crypto.createHash("sha256").update(content).digest("hex");
+  if (
+    typeof root !== "string" ||
+    !path.isAbsolute(root) ||
+    !/^[a-f0-9]{64}$/.test(pin || "") ||
+    !/^[a-f0-9]{64}$/.test(expectedSetupDigest || "") ||
+    digest(fs.readFileSync(__filename)) !== pin
+  )
+    throw Error("Trusted broker pin mismatch");
+  const file = path.join(root, "setup.json"),
+    stat = fs.lstatSync(file);
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 200000)
+    throw Error("Invalid broker setup");
+  const bytes = fs.readFileSync(file);
+  if (digest(bytes) !== expectedSetupDigest) throw Error("Trusted setup bytes changed");
+  const setup = JSON.parse(bytes.toString("utf8"));
+  if (
+    !setup.helperHashes ||
+    typeof setup.helperHashes !== "object" ||
+    Array.isArray(setup.helperHashes)
+  )
+    throw Error("Missing helper closure");
+  const actual = {};
+  function visit(folder, prefix = "") {
+    for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+      if (["node_modules", ".git", "runtime-capabilities.json"].includes(entry.name)) continue;
+      const key = prefix + entry.name,
+        target = path.join(folder, entry.name),
+        info = fs.lstatSync(target);
+      if (info.isSymbolicLink() || (!info.isDirectory() && !info.isFile()))
+        throw Error("Invalid trusted helper");
+      if (info.isDirectory()) visit(target, key + "/");
+      else {
+        if (info.size > 2000000) throw Error("Oversized trusted helper");
+        actual[key] = digest(fs.readFileSync(target));
+      }
+    }
+  }
+  visit(__dirname);
+  if (
+    Object.keys(actual).sort().join(",") !== Object.keys(setup.helperHashes).sort().join(",") ||
+    Object.entries(actual).some(([key, hash]) => setup.helperHashes[key] !== hash)
+  )
+    throw Error("Trusted helper closure changed");
+  return setup;
+}
+let launchSetup = null;
+if (require.main === module) {
+  for (const key of Object.keys(process.env))
+    if (!["PATH", "SystemRoot", "WINDIR"].includes(key)) delete process.env[key];
+  try {
+    launchSetup = pinnedSetup(process.argv[2], process.argv[3], process.argv[4]);
+  } catch {
+    process.stderr.write("Discovery broker failed closed.\n");
+    process.exit(1);
+  }
+}
 const c = require("./discovery-contract.cjs");
 const s = require("./discovery-sandbox.cjs");
 const e = require("./discovery-evidence.cjs");
@@ -194,16 +253,8 @@ function tools() {
 }
 async function serve() {
   const root = process.argv[2];
-  const pin = process.argv[3];
-  if (!root || c.digest(fs.readFileSync(__filename, "utf8")) !== pin)
-    throw Error("Trusted broker checksum mismatch");
-  // No provider/GitHub/deployment/database/proxy credential survives into tools.
-  for (const key of Object.keys(process.env))
-    if (!["PATH", "SystemRoot", "WINDIR"].includes(key)) delete process.env[key];
-  const setup = JSON.parse(fs.readFileSync(path.join(root, "setup.json"), "utf8"));
-  for (const [file, hash] of Object.entries(setup.helperHashes))
-    if (c.digest(fs.readFileSync(path.join(__dirname, file), "utf8")) !== hash)
-      throw Error("Trusted helper changed");
+  const setup = launchSetup;
+  if (!setup) throw Error("Pinned setup is required");
   const broker = createBroker({
     ...setup,
     root,
@@ -265,4 +316,4 @@ if (require.main === module)
     process.stderr.write("Discovery broker failed closed.\n");
     process.exitCode = 1;
   });
-module.exports = { createBroker, tools };
+module.exports = { createBroker, tools, pinnedSetup };

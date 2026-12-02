@@ -99,6 +99,7 @@ test("only the coding call receives the existing subscription secret and no job 
   const flow = workflow();
   assert.deepEqual(flow.jobs.coding.secrets, {
     CLAUDE_CODE_OAUTH_TOKEN: "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}",
+    FACTORY_ZERO_COST_POLICY: "${{ secrets.FACTORY_ZERO_COST_POLICY }}",
   });
   assert.deepEqual(flow.jobs.coding.permissions, {
     contents: "read",

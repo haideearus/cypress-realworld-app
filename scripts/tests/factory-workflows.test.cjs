@@ -145,7 +145,16 @@ test("third-party actions are immutable and model workflows contain no paid or p
             step.uses === "./.github/actions/factory-app-token"
           )
             assert.equal(secret[1], "FACTORY_GITHUB_APP_PRIVATE_KEY");
-          else assert.equal(secret[1], "CLAUDE_CODE_OAUTH_TOKEN");
+          else if (["cost_preflight", "cost_boundary"].includes(step.id)) {
+            assert.equal(secret[1], "FACTORY_ZERO_COST_POLICY");
+            assert.equal(step.env.CLAUDE_CODE_OAUTH_TOKEN, undefined);
+          } else if (
+            step.uses === "./.github/actions/factory-control" &&
+            step.with?.operation === "validate_zero_cost"
+          ) {
+            assert.equal(secret[1], "FACTORY_ZERO_COST_POLICY");
+            assert.equal(JSON.stringify(step).includes("CLAUDE_CODE_OAUTH_TOKEN"), false);
+          } else assert.equal(secret[1], "CLAUDE_CODE_OAUTH_TOKEN");
         }
       }
   }
@@ -175,9 +184,9 @@ test("CI dispatch correlation is exposed without holding the cancellation queue 
 });
 test("required CI waits for both isolated test jobs and fails closed", () => {
   const { jobs } = load("factory-ci.yml");
-  assert.deepEqual(jobs.verify.needs, ["app", "discovery_image"]);
-  assert.equal(jobs.app.needs, undefined);
-  assert.equal(jobs.discovery_image.needs, undefined);
+  assert.deepEqual(jobs.verify.needs, ["admission", "app", "discovery_image"]);
+  assert.equal(jobs.app.needs, "admission");
+  assert.equal(jobs.discovery_image.needs, "admission");
   assert.equal(jobs.verify.if, "${{ always() }}");
   assert.deepEqual(jobs.verify.permissions, {});
   assert.equal(jobs.verify["continue-on-error"], undefined);
@@ -185,14 +194,16 @@ test("required CI waits for both isolated test jobs and fails closed", () => {
   const [gate] = jobs.verify.steps;
   assert.equal(gate.if, undefined);
   assert.equal(gate["continue-on-error"], undefined);
-  assert.deepEqual(gate.env, {
-    APP_RESULT: "${{ needs.app.result }}",
-    DISCOVERY_IMAGE_RESULT: "${{ needs.discovery_image.result }}",
-  });
+  assert.equal(gate.env.APP_RESULT, "${{ needs.app.result }}");
+  assert.equal(gate.env.DISCOVERY_IMAGE_RESULT, "${{ needs.discovery_image.result }}");
+  assert.equal(gate.env.ADMISSION_ATTEMPT, "${{ needs.admission.outputs.attempt }}");
   assert.match(
     gate.run,
-    /\[\[ "\$APP_RESULT" == success && "\$DISCOVERY_IMAGE_RESULT" == success \]\]\s*$/
+    /\[\[ "\$APP_RESULT" == success && "\$DISCOVERY_IMAGE_RESULT" == success \]\]/
   );
+  assert.match(gate.run, /"\$ADMISSION_ATTEMPT" == "\$GITHUB_RUN_ATTEMPT"/);
+  assert.match(gate.run, /"\$APP_ATTEMPT" == "\$GITHUB_RUN_ATTEMPT"/);
+  assert.match(gate.run, /"\$IMAGE_ATTEMPT" == "\$GITHUB_RUN_ATTEMPT"/);
 
   const smoke = jobs.discovery_image.steps;
   const scanner = smoke.findIndex(
@@ -217,6 +228,15 @@ test("gate runs from trusted default-branch source without a model credential or
     if (step.uses?.startsWith("actions/checkout@"))
       assert.equal(step.with.ref, "${{ github.workflow_sha }}");
   }
+});
+test("runner-time mode skips only the optional legacy review evidence job", () => {
+  const legacy = load("factory-review-gate.yml");
+  assert.equal(legacy.name, "Factory independent review gate");
+  assert.deepEqual(Object.keys(legacy.on), ["pull_request_target", "workflow_dispatch"]);
+  assert.equal(legacy.jobs.gate.if, "${{ vars.FACTORY_LIFECYCLE_MODE != 'runner-time' }}");
+  const required = load("factory-review-status.yml").jobs.gate;
+  assert.equal(required.name, "Factory review gate");
+  assert.equal(required.if, undefined);
 });
 test("composite controller gets repository configuration through its declared input", () => {
   const file = fs.readFileSync(
@@ -397,7 +417,11 @@ test("dependency review needs a successfully scanned and uploaded public evidenc
   const evidence = jobs.evidence;
   assert.deepEqual(evidence.needs, ["select", "analysis", "ci"]);
   assert.match(evidence.if, /needs.ci.outputs.passed == 'true'/);
-  assert.doesNotMatch(JSON.stringify(evidence), /secrets\.|CLAUDE|ANTHROPIC|factory-ledger/);
+  const financial = evidence.steps.find((step) => step.with?.operation === "validate_zero_cost");
+  assert.equal(financial.with.zero_cost_policy, "${{ secrets.FACTORY_ZERO_COST_POLICY }}");
+  assert.doesNotMatch(JSON.stringify(financial), /CLAUDE|ANTHROPIC|factory-ledger/);
+  const nonfinancial = { ...evidence, steps: evidence.steps.filter((step) => step !== financial) };
+  assert.doesNotMatch(JSON.stringify(nonfinancial), /secrets\.|CLAUDE|ANTHROPIC|factory-ledger/);
   const operation = evidence.steps.findIndex((step) => step.with?.operation === "dep_evidence");
   const scan = evidence.steps.findIndex((step) =>
     step.run?.includes('secret-scan.cjs file "$RUNNER_TEMP/factory-dependencies/evidence.json"')

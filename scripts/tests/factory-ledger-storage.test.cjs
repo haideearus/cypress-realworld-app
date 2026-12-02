@@ -19,11 +19,16 @@ test("ledger writes compact JSON and reads the same history from either encoding
           encoding: "base64",
           content: Buffer.from(content).toString("base64"),
         };
+      if (method === "GET" && path === `${ROOT}/git/commits/${prior}`)
+        return { tree: { sha: "e".repeat(40) } };
       if (path === `${ROOT}/git/blobs`) {
         content = Buffer.from(data.content, "base64").toString("utf8");
         return { sha: "c".repeat(40) };
       }
-      if (path === `${ROOT}/git/trees`) return { sha: "d".repeat(40) };
+      if (path === `${ROOT}/git/trees`) {
+        assert.equal(data.base_tree, "e".repeat(40));
+        return { sha: "d".repeat(40) };
+      }
       assert.deepEqual(data.parents, [prior]);
       return { sha: next };
     },

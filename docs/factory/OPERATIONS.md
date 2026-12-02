@@ -5,6 +5,19 @@ This guide describes installed behavior. The [16 November evidence index](ACCEPT
 records what was observed and what remains unproven. Repository text is not owner
 authorization, a live settings source or a replacement for an enforced gate.
 
+## Lifecycle implementation starting 29 November
+
+The [29 November baseline](BASELINE-2026-11-29.md) records the refreshed refs,
+worker/grant inventory, weekly planner failure and waiting deployment candidates.
+The owner authorized sequential implementation with independent review, keeping
+the existing Claude Pro and **USD 0 additional charges**. Read the
+[cost-control evidence](ZERO-EXTRA-COST.md) and [cutover gates](CUTOVER.md) before
+publication or activation. Private cost preflight remains required; no new live
+model/deployment run is authorized by this documentation. The implementation plan
+is in [the staged plan](../superpowers/plans/2026-11-29-factory-implementation-plan.md).
+
+The 16 November values below are historical and must not be used as current settings.
+
 ## 16 November operating snapshot
 
 At the dated evidence snapshot all three agent switches are **false**, the
@@ -260,6 +273,154 @@ the original attempt and shows that the incident recovered without a shipped fix
 The [owner acknowledgment workflow](MONITOR-ACKNOWLEDGMENT.md) also remains
 available. Scope mismatch, exhausted budget, destructive data, and uncertain
 publication or merge stay held for the appropriate owner decision.
+
+### Lifecycle reservations when the worker has not started
+
+The v3 recovery fixture distinguishes a reserved stage from a dispatch that
+may have reached GitHub. The controller can record an `unsent` disposition only
+while the same reservation has neither a durable send marker nor a bound run.
+That ledger write records the reason and releases the slot together. Previously
+recorded runner and token usage and the original lifecycle allowance are
+preserved. An unused review allocation returns to the same lifecycle.
+
+A new protected controller revision lets a still-eligible ticket return to
+selection. Verified changes to the source issue place it in `held-evidence`.
+Unavailable issue evidence keeps it queued for a later trusted read. Owner stop
+cancels known active runs first and then resolves definitely unsent claims.
+After a lost dispatch response, owner stop can use a bounded GitHub run list
+to locate a candidate. Cancellation requires a fresh read of the exact attempt
+and matching durable dispatch intent. Empty, incomplete or ambiguous listings
+keep the reservation held.
+
+A stopped triage attempt can release its slot after the controller verifies the
+approved read-only workflow and the complete terminal job roster. The receipt
+records the measured runner time and `OWNER_STOP` while preserving the triage
+phase. Owner resume keeps the original allowance. Attempts with unverified
+timing or possible side effects remain held. These paths were exercised with
+synthetic GitHub metadata. The live factory has yet to adopt them.
+
+### Claude subscription quota waits
+
+After exact terminal timing and a protected failed-stage receipt, a trusted
+included-Claude quota event can record the ticket's wait and the shared model
+pause in the same ledger write. The receipt exposes only the quota scope and
+a supported reset time. The current code and review tests exercise this with
+a mocked subscription stream and synthetic GitHub metadata.
+
+At a recorded reset time the same lifecycle phase can request another stage
+grant from its remaining runner-time allowance. A reset that cannot be verified
+keeps Claude stages waiting and permits model-free work to proceed.
+
+For a v3 ledger, the repository owner can confirm the same subscription has
+included capacity and record a manual clearance. Use the existing GitHub
+owner credential and preview the current scope and wait ID.
+
+```shell
+node scripts/factory/provider-resume.cjs
+node scripts/factory/provider-resume.cjs --scope SCOPE --wait WAIT_ID --execute
+```
+
+An unknown wait is cleared only when the scope and wait ID still match. The
+ticket returns to its original phase and remaining allowance. The ledger records
+who approved the change and retains the original pause receipt. A known reset
+follows its own clock and a durable owner stop takes precedence. The normal
+queue and zero-cost checks govern the next execution.
+
+A code quota release can carry a digest-verified checkpoint reference from
+the exact terminal model job. The same ledger write records the reference
+and quota wait. After a known reset or owner clearance, normal admission
+binds that reference to the next code grant. That grant can restore the
+scanned patch into a clean checkout at the accepted base and start a fresh
+Claude session. Missing or invalid retained bytes permit the same stage to
+replay from a clean base. If a write started and then failed, the checkout
+is held for disposal. Independent review never receives the checkpoint.
+
+The local fixture uses retained bytes copied between disposable runner
+directories and a clean Git checkout. Hosted artifact retention, the
+identity of the destination model job, and active cancellation during
+checkpoint recovery still require acceptance. Automatic provider-capacity
+verification remains open.
+
+If GitHub accepts a factory publication but its reply is lost, the
+completion controller reads the existing branch, candidate commit and PR.
+Recovery requires the original settled code grant, successful terminal
+jobs, the accepted issue and the exact PR author and repository.
+It records the PR number and retains the original failed observer
+outcome. The ticket moves to native CI on its existing allowance. An
+unverified or branch-only publication stays held. The recovery path
+performs no branch or PR writes, and a concurrent owner stop takes
+precedence over release. The hosted publication handoff still requires
+acceptance.
+
+If GitHub accepted a squash but its reply was lost, the completion
+controller reads the exact closed PR, merge actor, recorded squash
+parent and current `main`. It verifies the approved CI workflow and
+uses the existing release allowance for that squash SHA. The ticket
+releases the repair slot and waits for native main CI. The exact bound
+run and its latest settled successful attempt must still match current
+main before the ticket can wait for the named human approval. Either
+completion order is handled by the local controller. A missing merge,
+unproven or superseded release, failed CI, new rerun or durable stop
+can hold the transition. The controller does not resend the squash or
+start deployment during recovery.
+
+When the early native CI events are missed, the completed event can
+account for the original grant if GitHub proves the admission step
+failed and both heavyweight jobs were skipped without a runner. The
+controller charges measured admission and verification time. It leaves
+unknown timing or an overrun held. The same rule can recover a main
+push backed by the exact squash reservation.
+
+An eligible full rerun can also reconcile its exact earlier attempt
+if the completed event was missed. It must reserve time from the
+original allowance before the pre-job gate opens. A late receipt can
+never turn a failed run green. A rerun without sufficient runner
+time or a verified earlier attempt stays held. These recovery paths
+are verified locally. Hosted event delivery, scheduled reconciliation of
+missed CI events, and supervision accounting for runs without a reservation
+remain open.
+
+The protected completion controller can use a classified failure from
+the independent observer once runner timing and side effects are
+settled. The first failure with new deterministic evidence can queue
+the same phase after a delay. A repeat with the same accepted criteria,
+head, workflow and evidence is held with NO_PROGRESS. Temporary
+infrastructure failures can back off without erasing the last
+deterministic failure. Delays follow the existing ten-minute cadence
+with jitter. Each retry requires enough time in the existing lifecycle
+allowance. A held ticket releases the worker so the queue can take
+another admitted issue.
+
+The typed observer input and queue behavior were exercised with local
+fixtures. The hosted code and review observers still need to emit the
+classified evidence. A coarse failed outcome alone remains held. A
+parked NO_PROGRESS ticket needs fresh authorized evidence to resume.
+
+## Version 3 pickup supervision
+
+The native schedule and the authenticated timer request compete for one pickup
+check per ten-minute window. The check records whether it selected work,
+found an idle queue, or held. If a verified worker completion frees the slot,
+the controller can check again in the same window. A completion at the window
+boundary is evaluated in the window where the controller observes it. The
+latest three windows are indexed in the ledger. A completed receipt is also
+stored as a separate ledger file keyed by the controller run ID.
+
+The local ledger reader exposes this as readSupervisionHealth. It reports
+unknown before the first expected window closes, delayed after one missed
+closed window, and degraded after two consecutive misses. An unfinished
+receipt counts as a miss once its window closes. A completed hold proves the
+controller checked the queue and reports the hold reason. A healthy check
+alone does not show that an eligible ticket ran or that Claude had capacity.
+
+The staged workflows invoke the version 3 controller from the native
+schedule and the authenticated owner timer. A separate job settles the exact
+terminal worker. Follow-on pickup verifies the durable slot-release record
+before it checks the queue. The controller and these entry points have local
+fixture coverage. Live default-branch delivery, the Workers Free installation,
+and observation with the PC off still require verification. A timer-shaped
+GitHub receipt proves the owner-authorized request matched the window.
+Correlate it with the Worker log to verify the delivery source.
 
 ## Remaining scheduled acceptance and course handover
 

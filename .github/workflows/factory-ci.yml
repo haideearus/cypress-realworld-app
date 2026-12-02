@@ -21,8 +21,49 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  app:
+  admission:
+    if: >-
+      ${{ vars.FACTORY_LIFECYCLE_MODE == 'runner-time' &&
+          github.repository == 'haideearus/cypress-realworld-app' &&
+          github.event.repository.private == false &&
+          (github.event_name == 'pull_request' || github.event_name == 'push') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      allowed: ${{ steps.gate.outputs.allowed }}
+      run_id: ${{ steps.gate.outputs.run_id }}
+      attempt: ${{ steps.gate.outputs.attempt }}
+    steps:
+      - name: Check out only the protected default branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: refs/heads/${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: scripts/factory
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.20.0
+      - name: Verify the live ledger before scheduling the heavy jobs
+        id: gate
+        run: node scripts/factory/ci-admission-cli.cjs gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+  app:
+    needs: admission
+    if: >-
+      ${{ !cancelled() && (vars.FACTORY_LIFECYCLE_MODE == '' || vars.FACTORY_LIFECYCLE_MODE == 'legacy' ||
+          (vars.FACTORY_LIFECYCLE_MODE == 'runner-time' && needs.admission.result == 'success' &&
+           needs.admission.outputs.allowed == 'true' &&
+           needs.admission.outputs.run_id == github.run_id &&
+           needs.admission.outputs.attempt == format('{0}', github.run_attempt))) }}
+    runs-on: ubuntu-latest
+    outputs:
+      completed_attempt: ${{ steps.complete.outputs.attempt }}
     timeout-minutes: 30
     services:
       postgres:
@@ -104,16 +145,29 @@ jobs:
             node scripts/factory/secret-scan.cjs file /tmp/factory-app.log
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: ${{ failure() && steps.failure_scan.outcome == 'success' }}
+        if: ${{ failure() && steps.failure_scan.outcome == 'success' && (vars.FACTORY_LIFECYCLE_MODE == '' || vars.FACTORY_LIFECYCLE_MODE == 'legacy') }}
         with:
           name: test-failure-evidence
           retention-days: 7
           path: |
             cypress/screenshots
             /tmp/factory-app.log
+      - name: Mark the substantive checks complete for this attempt
+        id: complete
+        if: ${{ vars.FACTORY_LIFECYCLE_MODE == 'runner-time' }}
+        run: printf 'attempt=%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   discovery_image:
+    needs: admission
+    if: >-
+      ${{ !cancelled() && (vars.FACTORY_LIFECYCLE_MODE == '' || vars.FACTORY_LIFECYCLE_MODE == 'legacy' ||
+          (vars.FACTORY_LIFECYCLE_MODE == 'runner-time' && needs.admission.result == 'success' &&
+           needs.admission.outputs.allowed == 'true' &&
+           needs.admission.outputs.run_id == github.run_id &&
+           needs.admission.outputs.attempt == format('{0}', github.run_attempt))) }}
     runs-on: ubuntu-latest
+    outputs:
+      completed_attempt: ${{ steps.complete.outputs.attempt }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -131,9 +185,13 @@ jobs:
         run: node --test scripts/tests/factory-discovery-image.test.cjs
         env:
           FACTORY_DISCOVERY_IMAGE_TEST: "true"
+      - name: Mark the substantive checks complete for this attempt
+        id: complete
+        if: ${{ vars.FACTORY_LIFECYCLE_MODE == 'runner-time' }}
+        run: printf 'attempt=%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   verify:
-    needs: [app, discovery_image]
+    needs: [admission, app, discovery_image]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -143,6 +201,22 @@ jobs:
         env:
           APP_RESULT: ${{ needs.app.result }}
           DISCOVERY_IMAGE_RESULT: ${{ needs.discovery_image.result }}
+          FACTORY_LIFECYCLE_MODE: ${{ vars.FACTORY_LIFECYCLE_MODE }}
+          ADMISSION_RESULT: ${{ needs.admission.result }}
+          ADMISSION_ALLOWED: ${{ needs.admission.outputs.allowed }}
+          ADMISSION_RUN: ${{ needs.admission.outputs.run_id }}
+          ADMISSION_ATTEMPT: ${{ needs.admission.outputs.attempt }}
+          APP_ATTEMPT: ${{ needs.app.outputs.completed_attempt }}
+          IMAGE_ATTEMPT: ${{ needs.discovery_image.outputs.completed_attempt }}
         run: |
           printf 'App checks: %s\nDiscovery image: %s\n' "$APP_RESULT" "$DISCOVERY_IMAGE_RESULT"
           [[ "$APP_RESULT" == success && "$DISCOVERY_IMAGE_RESULT" == success ]]
+          case "$FACTORY_LIFECYCLE_MODE" in
+            ''|legacy) ;;
+            runner-time)
+              [[ "$ADMISSION_RESULT" == success && "$ADMISSION_ALLOWED" == true &&
+                 "$ADMISSION_RUN" == "$GITHUB_RUN_ID" && "$ADMISSION_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" &&
+                 "$APP_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" && "$IMAGE_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]]
+              ;;
+            *) exit 1 ;;
+          esac

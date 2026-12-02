@@ -592,14 +592,19 @@ async function verifyWake({
   await verifySource(api, receipt.signal, receipt.receiver !== null, vars, receipt.receiver);
   if (!receipt.receiver) {
     if (!bind) throw new PendingWakeBinding("Wake receiver has not been bound");
-    await store.update((s) => {
-      const r = c.validateReceipt(s.receipts[receiptId]);
-      if (r.receiver && JSON.stringify(r.receiver) !== JSON.stringify(expected))
-        throw Error("Wake already bound to another receiver");
-      r.receiver = expected;
-      r.status = "bound";
-      return { state: s };
-    });
+    await store.update(
+      (s) => {
+        const r = c.validateReceipt(s.receipts[receiptId]);
+        if (r.receiver && JSON.stringify(r.receiver) !== JSON.stringify(expected))
+          throw Error("Wake already bound to another receiver");
+        r.receiver = expected;
+        r.status = "bound";
+        return { state: s };
+      },
+      lane === "dependency"
+        ? { beforeRef: () => dependency.assertLegacyDependencyLedger(api) }
+        : undefined
+    );
   }
   const proof = Object.freeze({
     receiptId,

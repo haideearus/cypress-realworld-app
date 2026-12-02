@@ -198,3 +198,17 @@ test("a claimed merge without the exact feature receipt cannot advance a major",
   );
   assert.equal(selected, null);
 });
+
+test("an issue edited during the publication guard cannot receive a ready label", async () => {
+  const f = fixture();
+  let checks = 0;
+  f.beforeWrite = async () => {
+    if (++checks === 3) f.issues[0].body += " edited during proof";
+  };
+  await assert.rejects(() => publishPart(f, { key, index: 0 }), /changed|unconfirmed/i);
+  assert.equal(
+    f.calls.some((call) => call.endsWith("/labels")),
+    false
+  );
+  assert.equal((await f.store.read()).state.records[key].stages[0].phase, "created");
+});

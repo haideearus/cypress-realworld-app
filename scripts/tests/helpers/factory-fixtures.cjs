@@ -75,6 +75,17 @@ class GitHubFixture {
           })
         : response(404, { message: "Not Found" });
     }
+    if (method === "GET" && /^\/git\/commits\/[a-f0-9]{40}$/.test(path)) {
+      const commit = this.objects.get(path.split("/").at(-1));
+      return commit ? response(200, { ...commit, tree: { sha: commit.tree } }) : response(404, {});
+    }
+    if (method === "POST" && path === "/git/trees") {
+      const entries = new Map(
+        (body.base_tree ? this.objects.get(body.base_tree)?.tree || [] : []).map((e) => [e.path, e])
+      );
+      for (const entry of body.tree) entries.set(entry.path, entry);
+      return response(201, { sha: this.object({ tree: [...entries.values()] }) });
+    }
     if (method === "POST" && ["/git/blobs", "/git/trees", "/git/commits"].includes(path))
       return response(201, { sha: this.object(body) });
     if (method === "POST" && path === "/git/refs") {
@@ -137,7 +148,12 @@ class FactoryFixture extends GitHubFixture {
       if (method === "GET" && path.startsWith("/git/commits/"))
         return respond(
           200,
-          this.objects.get(path.split("/").at(-1)) || { tree: { sha: "b".repeat(40) } }
+          (() => {
+            const commit = this.objects.get(path.split("/").at(-1));
+            return commit
+              ? { ...commit, tree: { sha: commit.tree } }
+              : { tree: { sha: "b".repeat(40) } };
+          })()
         );
       if (method === "GET" && path.startsWith("/git/ref/heads/agent/")) {
         const branch = path.slice("/git/ref/heads/".length);

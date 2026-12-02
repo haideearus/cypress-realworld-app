@@ -43,6 +43,18 @@ function validWeek(value) {
   const date = new Date(value + "T12:00:00Z");
   return Number.isFinite(date.getTime()) && weekKey(date) === value;
 }
+async function weeklyMainMatches(api, head) {
+  const { ROOT } = require("./github.cjs");
+  const main = await api.request("GET", ROOT + "/branches/main").catch(() => null);
+  if (typeof main?.protected !== "boolean" || !SHA.test(main.commit?.sha || "")) return null;
+  return main.protected && main.commit.sha === head;
+}
+
+function currentPlanWeek(sourceKey, time) {
+  const date = new Date(time);
+  return Number.isFinite(date.getTime()) && sourceKey === "plan:" + weekKey(date);
+}
+
 function validateProposal(proposal) {
   if (
     !exact(proposal, "size,title,problem,benefit,evidence,steps") ||
@@ -135,12 +147,28 @@ function validateRegistry(state) {
   const plans = new Map();
   for (const [key, row] of Object.entries(state.records)) {
     if (
-      !exact(row, "week,producer,proposal,parent,stages") ||
+      !exact(
+        row,
+        Object.hasOwn(row ?? {}, "weeklyRoot")
+          ? "week,producer,proposal,parent,stages,weeklyRoot"
+          : "week,producer,proposal,parent,stages"
+      ) ||
       !validWeek(row.week) ||
       !producerOK(row.producer) ||
       !Array.isArray(row.stages)
     )
       throw Error("Invalid feature record");
+    if (row.weeklyRoot !== undefined) {
+      const { hash, ID, DIGEST, stringMatch } = require("./lifecycle-contract.cjs");
+      if (
+        !exact(row.weeklyRoot, "lifecycleId,resultDigest") ||
+        row.producer.mode !== "live" ||
+        !stringMatch(ID, row.weeklyRoot.lifecycleId) ||
+        row.weeklyRoot.lifecycleId !== "lc-" + hash("plan:" + row.week) ||
+        !stringMatch(DIGEST, row.weeklyRoot.resultDigest)
+      )
+        throw Error("Invalid runner-time weekly publication origin");
+    }
     validateProposal(row.proposal);
     const staged = row.proposal.size === "major";
     if (
@@ -268,6 +296,8 @@ module.exports = {
   marked,
   producerOK,
   validWeek,
+  weeklyMainMatches,
+  currentPlanWeek,
   weekKey,
   validateProposal,
   validatePlan,

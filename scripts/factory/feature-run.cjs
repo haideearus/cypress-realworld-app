@@ -13,6 +13,17 @@ const turns = require("./feature-turn.cjs");
 const { readyFeature } = require("./feature-origin.cjs");
 const { storeFor, nextPart, publishPart, stageTicket } = require("./feature-publication.cjs");
 const { secretLike } = require("./artifacts.cjs");
+const lifecycleContract = require("./lifecycle-contract.cjs");
+const resource = require("./resource-policy.cjs");
+const { selectNextStage } = require("./lifecycle-engine.cjs");
+const { assertZeroCostConfig } = require("./cost-guard.cjs");
+const weeklyPublicationProofs = new WeakMap();
+function matchesWeeklyPublication(proof, api, lifecycles, env) {
+  const source = weeklyPublicationProofs.get(proof);
+  return Boolean(
+    source && source.api === api && source.lifecycles === lifecycles && source.env === env
+  );
+}
 
 const PRODUCTION_WAIT = "Feature turn is queued behind a production incident";
 const workStillActive = (state) =>
@@ -24,9 +35,25 @@ class FeatureHold extends Error {
   }
 }
 
-async function verifyRun(api, context) {
+async function verifyRun(api, context, publicOnly = false) {
   meter.assertContext(context);
   const run = await api.request("GET", ROOT + "/actions/runs/" + context.runId + "/attempts/1");
+  if (publicOnly) {
+    const { numericId, publicRepository } = require("./stage-dispatch-contract.cjs");
+    const { OWNER_ID } = require("./wake-contract.cjs");
+    const id = String(run.repository?.id);
+    if (
+      !numericId(id) ||
+      !publicRepository(run.repository, id) ||
+      !publicRepository(run.head_repository, id) ||
+      (context.event !== "workflow_run" &&
+        (run.actor?.id !== OWNER_ID ||
+          run.triggering_actor?.id !== OWNER_ID ||
+          run.actor.type !== "User" ||
+          run.triggering_actor.type !== "User"))
+    )
+      throw Error("Untrusted public weekly workflow identity");
+  }
   if (
     run.id !== Number(context.runId) ||
     run.run_attempt !== 1 ||
@@ -52,6 +79,58 @@ async function issues(api) {
     if (rows.length < 100) return collected;
   }
   throw Error("Open issue inventory exceeds the safe feature lookup");
+}
+
+async function plannerEvidence(api, head, week, checkout, store = storeFor(api)) {
+  const [openIssues, { state: registry }] = await Promise.all([
+    issues(api),
+    store.read({ allowMissing: true }),
+  ]);
+  const feedback = openIssues
+    .filter((issue) => issue.user?.id === 101267861 && !c.marked(issue))
+    .slice(0, 20)
+    .map((issue) => ({
+      number: issue.number,
+      title: issue.title,
+      body: String(issue.body || "").slice(0, 500),
+    }))
+    .filter((issue) => !secretLike(issue.title + issue.body));
+  return {
+    week,
+    product: planner.productSnapshot(head, week, checkout),
+    issues: {
+      openTitles: openIssues
+        .map((issue) => issue.title)
+        .filter((title) => !secretLike(title))
+        .slice(0, 200),
+      feedback,
+    },
+    previous: Object.values(registry.records)
+      .slice(-30)
+      .map((row) => row.proposal.title),
+  };
+}
+
+async function checkPlanProposals(api, proposals, head, week, snapshot) {
+  if (!proposals.length) return [];
+  const [openIssues, registry] = await Promise.all([
+    issues(api),
+    snapshot ??
+      storeFor(api)
+        .read({ allowMissing: true })
+        .then(({ state }) => state),
+  ]);
+  return planner.availablePlan(
+    await planner.filterPlan(
+      api,
+      proposals,
+      registry,
+      openIssues.map((row) => row.title),
+      head
+    ),
+    registry,
+    week
+  );
 }
 
 async function featureCounts(api, state, ledger, week) {
@@ -82,7 +161,211 @@ async function featureCounts(api, state, ledger, week) {
   return { planned, merged, deployed };
 }
 
+async function continueWeeklyPlan({ store, api = store.api, rootId, week, expectedRef }) {
+  const hold = (reason) => ({ ok: false, reason });
+  if (typeof week !== "string" || !c.validWeek(week)) return hold("HOLD_WEEKLY_PLAN_SCOPE");
+  const sourceKey = "plan:" + week;
+  if (rootId !== "lc-" + lifecycleContract.hash(sourceKey)) return hold("HOLD_WEEKLY_PLAN_SCOPE");
+  const snapshot = await store.read();
+  const { state, ref } = snapshot;
+  if (expectedRef !== undefined && ref !== expectedRef) return hold("WEEKLY_PRIORITY_CHANGED");
+  if (snapshot.legacy)
+    return hold(state.featurePlans?.[week] ? "USAGE_UNAVAILABLE" : "HOLD_STAGE_MODE");
+  if (!Object.hasOwn(state.sources, sourceKey)) return hold("NO_WEEKLY_PLAN");
+  if (state.sources[sourceKey] !== rootId) return hold("HOLD_WEEKLY_PLAN_SCOPE");
+  const { lifecycle } = await store.load(rootId, snapshot);
+  if (lifecycle.kind !== "plan" || lifecycle.phase !== "plan" || lifecycle.sourceKey !== sourceKey)
+    return hold("HOLD_WEEKLY_PLAN_SCOPE");
+  if (lifecycle.legacy?.usageComplete === false) return hold("USAGE_UNAVAILABLE");
+
+  const now = store.now();
+  if (!c.currentPlanWeek(sourceKey, now)) return hold("WEEKLY_PLAN_WINDOW_CLOSED");
+  if (state.stopped) return hold("FACTORY_STOPPED");
+  if (state.stageIntent || Object.keys(state.activeTickets).length) return hold("WORKER_BUSY");
+  if (lifecycle.status === "completed") return hold("PLAN_ALREADY_COMPLETED");
+  if (!lifecycle.runnerBudget) return hold("HOLD_POLICY_NOT_SELECTED");
+  if (lifecycle.status.startsWith("held-") || lifecycle.status === "stopped")
+    return hold(lifecycle.reason || "HOLD_LIFECYCLE_STATUS");
+  if (resource.stageRunnerMs(lifecycle, "plan") > resource.available(lifecycle, "plan"))
+    return hold("RUN_RESOURCES_EXHAUSTED");
+  const selection = selectNextStage({
+    state,
+    now: new Date(now).toISOString(),
+    queue: [lifecycle],
+  });
+  if (!selection.ok) return selection;
+  if ((await c.weeklyMainMatches(api, lifecycle.head)) !== true)
+    return hold("HOLD_WEEKLY_PLAN_HEAD");
+  if (!c.currentPlanWeek(sourceKey, store.now())) return hold("WEEKLY_PLAN_WINDOW_CLOSED");
+  return { ok: true, rootId, ref, selection };
+}
+
+async function verifyWeeklyTestedMain(api, head) {
+  const hold = (reason) => ({ ok: false, reason });
+  if ((await c.weeklyMainMatches(api, head)) !== true) return hold("HOLD_WEEKLY_PLAN_HEAD");
+  try {
+    const { ciRunId } = await testedMain(api, { workflowSha: head }, {}, { exactHead: true });
+    return { ok: true, ciRunId };
+  } catch (error) {
+    if (/^Current main changed/.test(error?.message)) return hold("HOLD_WEEKLY_PLAN_HEAD");
+    if (
+      /^Successful current-main push CI required|^Current-main verification job required/.test(
+        error?.message
+      )
+    )
+      return hold("CURRENT_MAIN_CI_REQUIRED");
+    throw error;
+  }
+}
+
+async function prepareWeeklyPlan({ store, api, proof, env, services, expectedRef }) {
+  const hold = (reason) => ({ ok: false, reason });
+  const source = require("./stage-pickup.cjs").readPickupSource(proof, store, api);
+  if (!source || source.workflowSha !== env.GITHUB_WORKFLOW_SHA)
+    return hold("HOLD_STAGE_PICKUP_PROVENANCE");
+  if (env.FACTORY_FEATURE_MODE !== "live") return hold("HOLD_STAGE_MODE");
+  const { week } = source;
+  const sourceKey = "plan:" + week;
+  if (!c.currentPlanWeek(sourceKey, store.now())) return hold("WEEKLY_PLAN_WINDOW_CLOSED");
+  const rootId = "lc-" + lifecycleContract.hash(sourceKey);
+  const snapshot = await store.read();
+  if (snapshot.legacy || snapshot.state.stopped) return hold("FACTORY_STOPPED");
+  if (snapshot.ref !== expectedRef) return hold("WEEKLY_PRIORITY_CHANGED");
+  if (snapshot.state.sources[sourceKey]) {
+    if (snapshot.state.sources[sourceKey] !== rootId) return hold("HOLD_WEEKLY_PLAN_SCOPE");
+    const { lifecycle } = await store.load(rootId, snapshot);
+    if (lifecycle.head === source.workflowSha)
+      return continueWeeklyPlan({ store, api, week, rootId, expectedRef });
+    const refreshed = await store.refreshWeeklySource({
+      expectedRef,
+      proof,
+      api,
+      env,
+      services,
+    });
+    return refreshed.ok
+      ? continueWeeklyPlan({ store, api, week, rootId, expectedRef: refreshed.ref })
+      : refreshed;
+  }
+  const lookup = store.selectRunnerProfile || resource.selectProfile;
+  const selected = lookup("plan");
+  if (selected?.ok !== true) return hold("HOLD_POLICY_NOT_SELECTED");
+  const tested = await verifyWeeklyTestedMain(api, source.workflowSha);
+  if (!tested.ok) return tested;
+  assertZeroCostConfig({ env, services, requiresModel: false, now: store.now() });
+
+  const lifecycle = resource.initializeRunnerBudget(
+    {
+      id: rootId,
+      kind: "plan",
+      sourceKey,
+      issue: null,
+      criteriaHash: lifecycleContract.hash({
+        role: "weekly-feature-planning",
+        week,
+        limits: c.LIMITS,
+      }),
+      phase: "plan",
+      status: "queued",
+      head: source.workflowSha,
+      policyId: "unselected",
+      approved: lifecycleContract.zero(),
+      consumed: lifecycleContract.zero(),
+      reserved: lifecycleContract.zero(),
+      reviewReserve: lifecycleContract.zero(),
+      nextEligibleAt: null,
+      reason: null,
+      amendments: [],
+      legacy: null,
+    },
+    selected.profile
+  );
+  let admitted;
+  try {
+    admitted = await store.admit({
+      expectedRef: snapshot.ref,
+      mutationId: "weekly-admit:" + lifecycleContract.hash(sourceKey),
+      lifecycle,
+      weeklyPickup: { proof, api },
+    });
+  } catch (error) {
+    if (
+      [
+        "FACTORY_STOPPED",
+        "HOLD_WEEKLY_PLAN_HEAD",
+        "WEEKLY_PLAN_WINDOW_CLOSED",
+        "HOLD_POLICY_NOT_SELECTED",
+      ].includes(error?.code)
+    )
+      return hold(error.code);
+    if (error?.code !== "REF_CONFLICT") throw error;
+    return hold("WEEKLY_PRIORITY_CHANGED");
+  }
+  return continueWeeklyPlan({ store, api, week, rootId, expectedRef: admitted.ref });
+}
+
+async function runVerifiedWeeklyPublication(env, dependencies) {
+  const result = (values) => {
+    output(values, env);
+    return values;
+  };
+  if (
+    env.FACTORY_OPERATION !== "select" ||
+    env.FACTORY_FEATURE_MODE !== "live" ||
+    env.FACTORY_ENABLED !== "true" ||
+    env.FACTORY_AUTOMATION_ENABLED !== "true"
+  )
+    return result({ ok: false, reason: "HOLD_STAGE_MODE" });
+  const context = runtimeContext(env);
+  if (env.CLAUDE_CODE_OAUTH_TOKEN || env.GITHUB_SHA !== context.workflowSha)
+    return result({ ok: false, reason: "HOLD_WEEKLY_PUBLICATION_PROVENANCE" });
+  const api = dependencies.api || new GitHub({ token: env.GH_TOKEN, retryReads: true });
+  let services;
+  try {
+    if (
+      context.event === "workflow_dispatch" &&
+      JSON.parse(env.FACTORY_INPUTS || "{}").operation !== "run"
+    )
+      throw Error("Unexpected publication operation");
+    if (
+      context.event === "workflow_run" &&
+      !(await verifyContinuation(
+        api,
+        context,
+        dependencies.event || readJson(env.GITHUB_EVENT_PATH, 2000000)
+      ))
+    )
+      throw Error("Unverified weekly wake");
+    await verifyRun(api, context, true);
+  } catch {
+    return result({ ok: false, reason: "HOLD_WEEKLY_PUBLICATION_PROVENANCE" });
+  }
+  try {
+    services = dependencies.services ?? JSON.parse(env.FACTORY_ZERO_COST_POLICY);
+  } catch {
+    return result({ ok: false, reason: "HOLD_COST_CONFIGURATION" });
+  }
+  const { LifecycleStore } = require("./lifecycle-store.cjs");
+  const { publishWeeklyTurn } = require("./weekly-feature-publication.cjs");
+  const lifecycles = dependencies.lifecycleStore || new LifecycleStore(api);
+  const proof = Object.freeze({});
+  weeklyPublicationProofs.set(proof, { api, lifecycles, env });
+  return result(
+    await publishWeeklyTurn({
+      api,
+      env,
+      services,
+      lifecycles,
+      proof,
+      registry: dependencies.store,
+      verifyLive: dependencies.verifyLive,
+    })
+  );
+}
+
 async function main(env = process.env, dependencies = {}) {
+  if (env.FACTORY_LIFECYCLE_MODE === "runner-time")
+    return runVerifiedWeeklyPublication(env, dependencies);
   const now = dependencies.now || (() => new Date());
   const context = runtimeContext(env);
   p.assertSubscriptionEnv(env);
@@ -226,20 +509,13 @@ async function main(env = process.env, dependencies = {}) {
         secretLike(env.FACTORY_MODEL_RESULT)
       )
         throw new FeatureHold("Planner result unavailable");
-      const value = JSON.parse(env.FACTORY_MODEL_RESULT);
-      if (!c.exact(value, "proposals")) throw Error("Invalid planner artifact");
+      const proposals = planner.validateOutput(JSON.parse(env.FACTORY_MODEL_RESULT));
       const { head } = await tested();
       const openIssues = await issues(api);
       p.assertNotStopped((await ledger.read()).state);
       if (!meter.headroom(api.primaryQuota, now()))
         throw new FeatureHold("GitHub API headroom not available");
-      accepted = await savePlan(
-        value.proposals,
-        head,
-        mode,
-        c.weekKey(new Date(grant.at)),
-        openIssues
-      );
+      accepted = await savePlan(proposals, head, mode, c.weekKey(new Date(grant.at)), openIssues);
       outcome = "accepted";
     } catch {
       // Output and errors can contain model or source text. Keep only a fixed status.
@@ -286,36 +562,11 @@ async function main(env = process.env, dependencies = {}) {
     }
     if (operation === "prepare") {
       meter.preflight(state, context, config, input.grant, now());
-      const [openIssues, { state: registry }] = await Promise.all([issues(api), readStore()]);
-      const feedback = openIssues
-        .filter((issue) => issue.user?.id === 101267861 && !c.marked(issue))
-        .slice(0, 20)
-        .map((issue) => ({
-          number: issue.number,
-          title: issue.title,
-          body: String(issue.body || "").slice(0, 500),
-        }))
-        .filter((issue) => !secretLike(issue.title + issue.body));
-      const product = planner.productSnapshot(head, week, env.GITHUB_WORKSPACE);
+      const evidence = await plannerEvidence(api, head, week, env.GITHUB_WORKSPACE, store);
       await beforeWrite();
       return result({
         ready: true,
-        promptJson: JSON.stringify(
-          planner.prompt({
-            week,
-            product,
-            issues: {
-              openTitles: openIssues
-                .map((issue) => issue.title)
-                .filter((title) => !secretLike(title))
-                .slice(0, 200),
-              feedback,
-            },
-            previous: Object.values(registry.records)
-              .slice(-30)
-              .map((row) => row.proposal.title),
-          })
-        ),
+        promptJson: JSON.stringify(planner.prompt(evidence)),
         claudeArgs: planner.modelArgs(config),
         allowedBots: continuation && context.actor !== p.OWNER ? context.actor : "",
       });
@@ -336,10 +587,11 @@ async function main(env = process.env, dependencies = {}) {
       records: Object.fromEntries(
         Object.entries(registry.records).filter(
           ([, row]) =>
-            row.producer.mode === "pilot" ||
-            (state.featurePlans?.[row.week]?.status === "accepted" &&
-              state.featurePlans[row.week].runId === row.producer.runId &&
-              state.featurePlans[row.week].head === row.producer.head)
+            !row.weeklyRoot &&
+            (row.producer.mode === "pilot" ||
+              (state.featurePlans?.[row.week]?.status === "accepted" &&
+                state.featurePlans[row.week].runId === row.producer.runId &&
+                state.featurePlans[row.week].head === row.producer.head))
         )
       ),
     };
@@ -396,4 +648,12 @@ if (require.main === module)
     process.exitCode = 1;
   });
 
-module.exports = { main };
+module.exports = {
+  main,
+  continueWeeklyPlan,
+  prepareWeeklyPlan,
+  verifyWeeklyTestedMain,
+  plannerEvidence,
+  checkPlanProposals,
+  matchesWeeklyPublication,
+};

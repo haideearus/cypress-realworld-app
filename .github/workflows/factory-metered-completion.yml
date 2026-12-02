@@ -1,0 +1,56 @@
+name: Factory metered completion
+run-name: Factory completion ${{ inputs.nonce }}
+on:
+  workflow_dispatch:
+    inputs:
+      controller_sha:
+        description: Immutable controller revision
+        required: true
+        type: string
+      grant_id:
+        description: Reserved completion grant
+        required: true
+        type: string
+      nonce:
+        description: Persisted dispatch identity
+        required: true
+        type: string
+permissions: {}
+jobs:
+  complete:
+    if: >-
+      ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+          github.event.repository.private == false && github.run_attempt == 1 &&
+          github.ref == format('refs/tags/factory-stage-{0}', inputs.controller_sha) &&
+          github.workflow_sha == inputs.controller_sha &&
+          vars.FACTORY_METERED_COMPLETION == 'reserved' &&
+          vars.FACTORY_LIFECYCLE_MODE == 'runner-time' &&
+          github.actor_id == vars.FACTORY_METERED_COMPLETION_ACTOR_ID &&
+          github.actor == github.triggering_actor }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: write
+      issues: read
+      pull-requests: read
+    env:
+      FACTORY_LIFECYCLE_MODE: ${{ vars.FACTORY_LIFECYCLE_MODE }}
+      FACTORY_METERED_COMPLETION: ${{ vars.FACTORY_METERED_COMPLETION }}
+      FACTORY_REPOSITORY_PRIVATE: ${{ github.event.repository.private && 'true' || 'false' }}
+      FACTORY_RUNNER_CLASS: github-standard-public
+      FACTORY_CLAUDE_RUNTIME: factory-supervisor-sdk@0.3.322
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/factory
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.20.0
+      - name: Settle the exact terminal stage
+        run: node scripts/factory/metered-completion-cli.cjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}

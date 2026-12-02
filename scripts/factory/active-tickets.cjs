@@ -1,3 +1,4 @@
+// Intentionally legacy-only. LifecycleStore owns schema 3 one-slot execution.
 // Usage-ledger execution ownership only. Monitor registries have a different `active` field.
 const record = (value) => value && typeof value === "object" && !Array.isArray(value);
 function activeEntries(state) {

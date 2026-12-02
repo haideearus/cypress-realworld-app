@@ -1,6 +1,10 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const policy = require("./policy.cjs");
+const {
+  assertLegacyDependencyMode,
+  assertLegacyDependencyLedger,
+} = require("./dependency-contract.cjs");
 const { GitHub, ROOT } = require("./github.cjs");
 const { runtimeContext, output, readJson } = require("./controller.cjs");
 const { DependencyCoordinator, DependencyMerger, expectedReport } = require("./dependencies.cjs");
@@ -73,18 +77,23 @@ async function analyze(coordinator, number, stage, { transport = fetch } = {}) {
 }
 async function main(env = process.env) {
   policy.assertSubscriptionEnv(env);
-  const config = policy.readConfig(JSON.parse(env.FACTORY_VARIABLES || "{}"));
-  const inputs = JSON.parse(env.FACTORY_INPUTS || "{}") || {};
   const op = env.FACTORY_OPERATION;
+  const vars = JSON.parse(env.FACTORY_VARIABLES || "{}");
+  if (op !== "dep_finalize") assertLegacyDependencyMode(env, vars);
+  const config = policy.readConfig(vars);
+  const inputs = JSON.parse(env.FACTORY_INPUTS || "{}") || {};
   const runtime = runtimeContext(env);
   const preview =
     inputs.preview === undefined ? runtime.event === "workflow_dispatch" : inputs.preview;
   const api = new GitHub({ token: env.GH_TOKEN, retryReads: true, retryInternalReads: true });
   const afterMainCI = runtime.event === "workflow_run" && op === "dep_recover_tracked";
+  const bindWake = op === "dep_select" && preview === false;
+  if (bindWake && runtime.actor === require("./wake-contract.cjs").BOT)
+    await assertLegacyDependencyLedger(api);
   const context = afterMainCI
     ? runtime
     : await require("./trusted-wake.cjs").loadWakeContext(api, runtime, env, {
-        bind: op === "dep_select" && preview === false,
+        bind: bindWake,
       });
   const c = new DependencyCoordinator(api, config, context);
   if (!afterMainCI) c.authorize();
@@ -178,6 +187,8 @@ async function main(env = process.env) {
   return result;
 }
 function refusalReason(error, operation) {
+  if (["HOLD_DEPENDENCY_STAGE_AUTHORITY", "FACTORY_STOPPED"].includes(error?.code))
+    return error.code;
   const knownStage = {
     dep_analysis: "analysis",
     dep_premerge: "premerge",

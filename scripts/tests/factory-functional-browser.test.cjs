@@ -4,8 +4,8 @@ const { functionalChecks } = require("../factory/functional-discovery-contract.c
 
 const checks = functionalChecks();
 
-function report(failures = {}, extended = false) {
-  const checks = functionalChecks(extended);
+function report(failures = {}, extended = false, observations = false) {
+  const checks = functionalChecks(extended, observations);
   const tests = checks.map((check) => {
     const error = failures[check];
     const state = error ? "failed" : "passed";
@@ -394,5 +394,104 @@ test("each weekly replay gets its own loopback database and cleans only that fix
   await assert.rejects(
     withFreshWeeklyDatabase("postgresql://fixture@production.example/rwa_test", () => {}, Client),
     /Disposable loopback/
+  );
+});
+
+test("the protected fixed run retains a normal discovery and every independently reproduced browser fault", async () => {
+  const { inspectAttempt, verifyFunctionalChecks } = require("../factory/functional-browser.cjs");
+  const { fixedVerdict } = require("../factory/stage-functional-browser.cjs");
+  const observed = {
+    settings: assertion("settings-form"),
+    "observation-bank-accounts": assertion("unhandled-error-bank-accounts"),
+    "observation-notifications": assertion("render-error-notifications"),
+  };
+  const classify = (values) => inspectAttempt(report(values, false, true), false, true);
+  const both = classify(observed);
+  const verdict = await verifyFunctionalChecks(async () => both, false, undefined, true);
+  assert.equal(verdict.check, "settings");
+  const pairs = [
+    { check: "observation-bank-accounts", assertion: "unhandled-error-bank-accounts" },
+    { check: "observation-notifications", assertion: "render-error-notifications" },
+  ];
+  assert.deepEqual(verdict.observationAssertions, pairs);
+  assert.deepEqual(fixedVerdict(verdict), verdict);
+  for (const forged of [
+    pairs.toReversed(),
+    [pairs[0], pairs[0]],
+    [{ ...pairs[0], extra: "raw" }],
+    [{ ...pairs[0], assertion: pairs[1].assertion }],
+    [],
+    [{ check: "other", assertion: "unknown" }],
+  ])
+    assert.equal(fixedVerdict({ ...verdict, observationAssertions: forged }), null);
+  assert.equal(fixedVerdict({ ...verdict, passedChecks: [pairs[1].check] }), null);
+  assert.equal(
+    fixedVerdict({
+      ...verdict,
+      check: pairs[0].check,
+      assertion: pairs[0].assertion,
+      observationAssertions: [pairs[1]],
+    }),
+    null
+  );
+  const unknown = { name: "CypressError", message: "setup failed" };
+  const ordinary = classify({ settings: observed.settings, "observation-notifications": unknown });
+  const regular = await verifyFunctionalChecks(async () => ordinary, false, undefined, true);
+  assert.equal(regular.check, "settings");
+  assert.ok(!regular.passedChecks.includes("observation-notifications"));
+  assert.equal(regular.observationAssertions, undefined);
+  const runs = [
+    both,
+    classify({
+      ...observed,
+      "observation-notifications": assertion("unhandled-error-notifications"),
+    }),
+  ];
+  const changed = await verifyFunctionalChecks(async () => runs.shift(), false, undefined, true);
+  assert.deepEqual(changed.observationAssertions, [pairs[0]]);
+  const unknownOrdinary = classify({ ...observed, "feed-tabs": unknown });
+  const scoped = await verifyFunctionalChecks(async () => unknownOrdinary, false, undefined, true);
+  assert.deepEqual(scoped.observationAssertions, pairs);
+  assert.ok(scoped.check.startsWith("observation-"));
+  assert.ok(!scoped.passedChecks.includes("feed-tabs"));
+});
+
+test("repeated browser faults on one screen retain exactly the observed intersection", async () => {
+  const { inspectAttempt, verifyFunctionalChecks } = require("../factory/functional-browser.cjs");
+  const { fixedVerdict } = require("../factory/stage-functional-browser.cjs");
+  const check = "observation-notifications";
+  const render = { check, assertion: "render-error-notifications" };
+  const unhandled = { check, assertion: "unhandled-error-notifications" };
+  const combined = "render-and-unhandled-error-notifications";
+  const run = async (left, right) => {
+    const attempts = [left, right].map((id) =>
+      inspectAttempt(report({ [check]: assertion(id) }, false, true), false, true)
+    );
+    return verifyFunctionalChecks(async () => attempts.shift(), false, undefined, true);
+  };
+  const both = await run(combined, combined);
+  assert.deepEqual(both.observationAssertions, [render, unhandled]);
+  assert.deepEqual(fixedVerdict(both), both);
+  for (const [left, right, expected] of [
+    [render.assertion, combined, render],
+    [combined, render.assertion, render],
+    [unhandled.assertion, combined, unhandled],
+    [combined, unhandled.assertion, unhandled],
+  ]) {
+    const verdict = await run(left, right);
+    assert.deepEqual(verdict.observationAssertions, [expected]);
+    assert.equal(verdict.assertion, expected.assertion);
+  }
+  assert.deepEqual(await run(unhandled.assertion, render.assertion), inconclusive);
+  for (const forged of [[render, render], [unhandled, render], [{ check, assertion: combined }]])
+    assert.equal(fixedVerdict({ ...both, observationAssertions: forged }), null);
+  assert.equal(fixedVerdict({ ...both, assertion: combined }), null);
+  assert.equal(
+    inspectAttempt(
+      report({ [check]: assertion("render-and-unhandled-error-bank-accounts") }, false, true),
+      false,
+      true
+    ),
+    undefined
   );
 });

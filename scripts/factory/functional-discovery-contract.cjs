@@ -11,7 +11,35 @@ const WEEKLY_CHECKS = Object.freeze([
   "mobile-feed-filters",
   "bank-account-deletion",
 ]);
+const OBSERVATION_SCREENS = Object.freeze([
+  "transaction-feed",
+  "transaction-create",
+  "transaction-detail",
+  "account-settings",
+  "notifications",
+  "bank-accounts",
+]);
+const observationChecks = Object.fromEntries(
+  OBSERVATION_SCREENS.map((route) => [
+    "observation-" + route,
+    ["render-error-" + route, "unhandled-error-" + route],
+  ])
+);
+function isObservationAssertion(check, assertion) {
+  return Object.hasOwn(observationChecks, check) && observationChecks[check].includes(assertion);
+}
+// This combined marker belongs to a single browser invocation. Durable verdicts
+// contain only the individual categories that repeated on the same screen.
+function observationAttemptAssertions(check, assertion) {
+  if (!Object.hasOwn(observationChecks, check)) return [];
+  if (assertion === "render-and-unhandled-error-" + check.slice("observation-".length))
+    return [...observationChecks[check]];
+  return isObservationAssertion(check, assertion) ? [assertion] : [];
+}
 const CHECKS = Object.freeze({
+  ...Object.fromEntries(
+    OBSERVATION_SCREENS.map((route) => ["observation-" + route, "Browser faults on " + route])
+  ),
   "sign-in": "Browser sign-in",
   navigation: "Home and Settings navigation",
   settings: "Opening Settings",
@@ -34,6 +62,7 @@ const CHECKS = Object.freeze({
   "bank-account-deletion": "Deleting demo bank accounts and signing in again",
 });
 const ASSERTIONS = Object.freeze({
+  ...observationChecks,
   "sign-in": ["sign-in-form", "sign-in-route", "sign-in-identity", "sign-in-session"],
   navigation: [
     "navigation-settings-link",
@@ -147,8 +176,12 @@ const ASSERTIONS = Object.freeze({
   ],
 });
 
-function functionalChecks(extended = false) {
-  return Object.keys(ASSERTIONS).filter((check) => extended || !WEEKLY_CHECKS.includes(check));
+function functionalChecks(extended = false, observations = false) {
+  return Object.keys(ASSERTIONS).filter(
+    (check) =>
+      (observations || !Object.hasOwn(observationChecks, check)) &&
+      (extended || !WEEKLY_CHECKS.includes(check))
+  );
 }
 
 function validAssertion(check, assertion) {
@@ -177,6 +210,9 @@ function functionalIssueCheck(issue) {
 }
 
 module.exports = {
+  OBSERVATION_SCREENS,
+  isObservationAssertion,
+  observationAttemptAssertions,
   WORKFLOW_FILE,
   WORKFLOW_PATH,
   PROBE_MODE,

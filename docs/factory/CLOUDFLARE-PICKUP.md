@@ -13,6 +13,26 @@ the factory immediately. Each tick can select a ticket, reconcile a merge,
 report that the slot is busy or the queue is empty, or record why evidence was
 held. Any selected work must still pass the usual factory gates.
 
+## Version 3 supervision
+
+The local version 3 controller authenticates schedule and timer runs against
+the current workflow revision and claims their shared ten-minute window in
+the ledger. A verified worker completion can trigger the next pickup when it
+frees the slot in that same window. Each completed check leaves a receipt
+showing the decision. After two consecutive closed windows without a
+completed check, supervision reports degraded.
+
+A rejected or exhausted timer request has no paid fallback. GitHub's native
+schedule can still check the queue independently. For live acceptance, match
+the Worker log to the GitHub timer run and completed ledger receipt, record
+a separate native schedule receipt, and verify recovery from a missed event
+with the PC off. An owner can issue the same timer-shaped GitHub dispatch,
+so the GitHub receipt alone does not establish that the Worker ran.
+The version 3 entry points and Worker delivery have local fixture coverage.
+Live acceptance remains pending.
+[Cloudflare Workers limits](https://developers.cloudflare.com/workers/platform/limits/)
+[GitHub schedule behavior](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+
 ## Set up after merge
 
 1. On GitHub, open **Settings → Developer settings → Personal access tokens →

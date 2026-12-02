@@ -10,6 +10,7 @@ import {
 } from "xstate";
 import { Container, Grid, useMediaQuery, useTheme } from "@mui/material";
 
+import FactoryErrorBoundary from "./FactoryErrorBoundary";
 import Footer from "./Footer";
 import NavBar from "./NavBar";
 import NavDrawer from "./NavDrawer";
@@ -124,4 +125,10 @@ const MainLayout: React.FC<Props> = ({ children, notificationsService, authServi
   );
 };
 
-export default MainLayout;
+export default function AuthenticatedLayout(props: Props) {
+  return (
+    <FactoryErrorBoundary>
+      <MainLayout {...props} />
+    </FactoryErrorBoundary>
+  );
+}

@@ -2,6 +2,7 @@ const { execFileSync } = require("node:child_process");
 const { ROOT } = require("./github.cjs");
 const { secretLike, validPath } = require("./artifacts.cjs");
 const c = require("./feature-contract.cjs");
+const { runIncludedStage } = require("./model-runtime.cjs");
 
 const PILOT = {
   size: "minor",
@@ -162,7 +163,55 @@ function prompt({ product, issues, previous, week }) {
   ].join("\n\n");
 }
 
+function runtimeRoleFor(evidence) {
+  return {
+    role: "plan",
+    prompt: prompt(evidence),
+    toolPolicy: { tools: [], outputSchema: structuredClone(SCHEMA) },
+  };
+}
+
+function validateOutput(value) {
+  if (!c.exact(value, "proposals")) throw Error("Invalid planner artifact");
+  return c.validatePlan(value.proposals);
+}
+
+async function runMeteredPlan(
+  { grant, evidence, onReceipt, signal, runnerDeadlineAt },
+  runtimeOptions = {}
+) {
+  let proposals;
+  const outcome = await runIncludedStage(
+    {
+      ...runtimeRoleFor(evidence ?? {}),
+      planWeek: evidence?.week,
+      grant,
+      onReceipt,
+      signal,
+      runnerDeadlineAt,
+    },
+    {
+      ...runtimeOptions,
+      async onStructuredOutput(value) {
+        try {
+          proposals = validateOutput(value);
+        } catch {
+          // Only the structured result classification can leave the planner.
+        }
+      },
+    }
+  );
+  if (outcome.status !== "completed") return outcome;
+  if (!proposals) return { ...outcome, status: "failed", reason: "PLAN_OUTPUT_INVALID" };
+  return proposals.length
+    ? { ...outcome, status: "validated", proposals }
+    : { ...outcome, status: "empty", reason: "PLAN_NO_PROPOSALS", proposals };
+}
+
 module.exports = {
+  runtimeRoleFor,
+  validateOutput,
+  runMeteredPlan,
   PILOT,
   validateEvidence,
   filterPlan,

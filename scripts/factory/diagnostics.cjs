@@ -185,4 +185,50 @@ if (require.main === module) {
     process.exitCode = 1;
   }
 }
-module.exports = { summarizeExecution, main };
+function summarizeStageOutcome(value) {
+  const statuses = new Set(["completed", "waiting-provider", "held-evidence", "held-resources"]);
+  const reasons = new Set([
+    "PAID_PATH_FORBIDDEN",
+    "HOLD_COST_CONFIGURATION",
+    "HOLD_RUNTIME_CAPABILITY",
+    "HOLD_GRANT_IDENTITY",
+    "HOLD_INFLIGHT_RESERVATION",
+    "HOLD_TOOL_POLICY",
+    "HOLD_OUTPUT_HANDLER",
+    "HOLD_OUTPUT_EVIDENCE",
+    "HOLD_DISCOVERY_BROKER",
+    "HOLD_RUNTIME_CLEANUP",
+    "HOLD_USAGE_SCOPE",
+    "USAGE_SCOPE_RESET",
+    "SDK_RETRY_PENDING",
+    "RUNNER_RESOURCES_EXHAUSTED",
+    "STOPPED",
+    "CHECKPOINT_UNTRUSTED",
+    "PROVIDER_QUOTA_EXHAUSTED",
+    "QUOTA_RESET_UNKNOWN",
+    "RUN_RESOURCES_EXHAUSTED",
+    "MODEL_STAGE_FAILED",
+    "USAGE_INCOMPLETE",
+  ]);
+  const known = statuses.has(value?.status),
+    reason = reasons.has(value?.reason)
+      ? value.reason
+      : known && value.status === "completed"
+        ? null
+        : "HOLD_RUNTIME_EVIDENCE";
+  const reset =
+    typeof value?.nextEligibleAt === "string" &&
+    Number.isFinite(Date.parse(value.nextEligibleAt)) &&
+    new Date(value.nextEligibleAt).toISOString() === value.nextEligibleAt
+      ? value.nextEligibleAt
+      : null;
+  return {
+    version: 1,
+    status: known ? value.status : "held-evidence",
+    reason,
+    usageComplete: value?.usageComplete === true,
+    reservedRetained: value?.reservedRetained !== false,
+    nextEligibleAt: reset,
+  };
+}
+module.exports = { summarizeExecution, summarizeStageOutcome, main };

@@ -36,8 +36,23 @@ function queueIssue(issue) {
   );
 }
 
+const functionalMarked = (issue) => require("./functional-finding.cjs").marked(issue);
 function eligibleIssue(issue) {
-  return queueIssue(issue) && issue.user?.login === policy.OWNER;
+  return queueIssue(issue) && issue.user?.login === policy.OWNER && !functionalMarked(issue);
+}
+
+function eligibleOwnerIssue(issue, activityIssue) {
+  return eligibleIssue(issue) && !marked(issue) && issue.number !== activityIssue;
+}
+
+async function readReadyIssues(api, page) {
+  const rows = await api.request(
+    "GET",
+    `${ROOT}/issues?state=open&labels=${QUEUE_LABEL}&sort=created&direction=asc&per_page=100&page=${page}`
+  );
+  if (!Array.isArray(rows) || rows.length > 100)
+    throw new Error("Invalid bounded issue queue response");
+  return rows;
 }
 
 function assertAutomaticContext(context) {
@@ -58,17 +73,13 @@ class AutomaticCoordinator {
   async candidate(state, { complete = false } = {}) {
     let ordinary = null;
     for (let page = 1; page <= MAX_QUEUE_PAGES; page++) {
-      const rows = await this.api.request(
-        "GET",
-        `${ROOT}/issues?state=open&labels=${QUEUE_LABEL}&sort=created&direction=asc&per_page=100&page=${page}`
-      );
-      if (!Array.isArray(rows) || rows.length > 100)
-        throw new Error("Invalid bounded issue queue response");
+      const rows = await readReadyIssues(this.api, page);
       const candidates = rows
         .filter(
           (issue) =>
             queueIssue(issue) &&
             !marked(issue) &&
+            !functionalMarked(issue) &&
             issue.number !== this.config.activityIssue &&
             !state.tickets[String(issue.number)]
         )
@@ -103,7 +114,12 @@ class AutomaticCoordinator {
   }
 
   async verifyDelayedIssue(issue, ticket) {
-    if (!queueIssue(issue) || criteriaHash(issue) !== ticket.criteriaHash) return false;
+    if (
+      !queueIssue(issue) ||
+      functionalMarked(issue) ||
+      criteriaHash(issue) !== ticket.criteriaHash
+    )
+      return false;
     if (ticket.feature)
       return (
         ["pilot", "live"].includes(this.config.featureMode) &&
@@ -653,6 +669,9 @@ module.exports = {
   QUEUE_LABEL,
   MAX_QUEUE_PAGES,
   eligibleIssue,
+  eligibleOwnerIssue,
+  queueIssue,
+  readReadyIssues,
   assertAutomaticContext,
   AutomaticCoordinator,
   dryRunInput,

@@ -26,7 +26,7 @@ test("wake observer is main-only, metadata-only and cannot observe itself or not
   const checkout = j.steps.find((s) => s.uses?.startsWith("actions/checkout@"));
   assert.equal(checkout.with.ref, "${{ github.workflow_sha }}");
   assert.equal(checkout.with["persist-credentials"], false);
-  assert.equal(JSON.stringify(w).includes("secrets."), false);
+  assert.equal(JSON.stringify(j).includes("secrets."), false);
 });
 test("receivers expose a typed wake id and retain read-only previews", () => {
   for (const [file, preview] of [

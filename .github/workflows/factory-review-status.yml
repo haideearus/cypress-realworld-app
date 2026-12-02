@@ -1,4 +1,5 @@
 name: Factory review status
+run-name: "Factory review PR #${{ github.event.pull_request.number }} ${{ github.event.pull_request.head.sha }} ${{ github.event.action }}"
 on:
   pull_request:
     branches: [main]
@@ -8,7 +9,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: factory-review-status-${{ github.event.pull_request.number }}
+  # A label, reopen or draft change cannot cancel funded open/synchronize work.
+  group: factory-review-status-${{ github.event.pull_request.number }}-${{ github.event.action == 'opened' || github.event.action == 'synchronize' }}
   cancel-in-progress: true
 jobs:
   gate:
@@ -16,8 +18,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read
       contents: read
       pull-requests: read
+      issues: read
     steps:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -73,12 +77,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           FACTORY_PR: ${{ github.event.pull_request.number }}
+          FACTORY_PR_ACTION: ${{ github.event.action }}
           FACTORY_HEAD: ${{ github.event.pull_request.head.sha }}
           FACTORY_VERIFIER_SHA: ${{ steps.main.outputs.sha }}
         run: |
           node <<'NODE'
           const policy = require('./scripts/factory/policy.cjs');
           const { GitHub, Ledger, ROOT } = require('./scripts/factory/github.cjs');
+          function verifierInstalled() {
+            try {
+              require.resolve('./scripts/factory/normal-review-gate.cjs');
+              return true;
+            } catch (error) {
+              if (error.code !== 'MODULE_NOT_FOUND') throw error;
+              return false;
+            }
+          }
           class GateFailure extends Error {
             constructor(code, message) {
               super(message);
@@ -102,11 +116,28 @@ jobs:
               throw new GateFailure('pr-changed', 'PR head or repository changed');
             if (main.name !== 'main' || main.protected !== true || main.commit?.sha !== env.FACTORY_VERIFIER_SHA)
               throw new GateFailure('trusted-main-changed', 'Trusted main changed while starting the review gate');
-            const { state } = await new Ledger(api).read().catch(error => {
+            const store = verifierInstalled()
+              ? new (require('./scripts/factory/lifecycle-store.cjs').LifecycleStore)(api)
+              : null;
+            const { state, legacy = true } = await (store || new Ledger(api)).read().catch(error => {
               const code = Number.isSafeInteger(error?.status) ? 'ledger-unavailable' : 'ledger-invalid';
               throw new GateFailure(code, 'Review ledger is unavailable or invalid');
             });
-            const result = policy.reviewGate(state, { number, head: pr.head.sha });
+            if (!legacy && env.GITHUB_RUN_ATTEMPT === '1') {
+              const initial = await require('./scripts/factory/initial-review-check.cjs')
+                .authorize({ api, store, pr, base: env.FACTORY_VERIFIER_SHA, env });
+              if (!initial.ok) throw new GateFailure('initial-check-unreserved', 'Initial review check was not reserved');
+            } else if (!legacy) {
+              const refresh = await require('./scripts/factory/review-check-refresh.cjs')
+                .createReviewCheckRefresh().authorize({ api, store, number, head: pr.head.sha,
+                  base: env.FACTORY_VERIFIER_SHA, env });
+              if (!refresh.ok) throw new GateFailure('refresh-unreserved', 'Review refresh was not reserved');
+            }
+            const result = legacy
+              ? policy.reviewGate(state, { number, head: pr.head.sha })
+              : await require('./scripts/factory/normal-review-gate.cjs').verifyNormalPRReview({ api, store, context: {
+                  number, head: env.FACTORY_HEAD, base: env.FACTORY_VERIFIER_SHA,
+                } });
             if (!result.ok) throw new GateFailure('approval-missing', result.reason);
             return result;
           }
