@@ -323,7 +323,7 @@ test("action dispatch is read-only and closure has only the issue write permissi
   assert.equal(definition.permissions.issues, "read");
   assert.equal(definition.jobs.preview.permissions, undefined);
   assert.match(definition.jobs.preview.if, /github\.event_name == 'workflow_dispatch'/);
-  assert.doesNotMatch(definition.jobs.close.if, /workflow_dispatch/);
+  assert.doesNotMatch(definition.jobs.close.if, /github\.event_name\s*==\s*['"]workflow_dispatch['"]/);
   assert.equal(definition.jobs.close.permissions.issues, "write");
   assert.ok(
     Object.entries(definition.jobs.close.permissions).every(

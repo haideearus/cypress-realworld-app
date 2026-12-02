@@ -1,5 +1,7 @@
 const { readFileSync } = require("node:fs");
 const { createHash } = require("node:crypto");
+const { runInNewContext } = require("node:vm");
+const { load } = require("js-yaml");
 const { CI_WORKFLOW_BLOB, CI_CLEANUP_MS, CI_TIMEOUTS } = require("../factory/native-ci-index.cjs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
@@ -589,10 +591,49 @@ test("the normal CI template binds its ticket grant and holds a source that mask
 test("the actual workflow puts both heavy jobs and the required success behind an exact attempt", () => {
   const file = workflowFile();
   assert.equal(workflowBlob(file), CI_WORKFLOW_BLOB);
+  const definition = load(file);
   const jobs = file.split(/\r?\n(?=  [a-z_]+:)/);
+  const bootstrapBase = "fcca996cafa06f5bc2876f348b7742877c98eb26";
+  const ownerRepository = { id: 1453935262, private: false };
+  const owner = {
+    repository: "haideearus/cypress-realworld-app",
+    repository_id: String(ownerRepository.id),
+    actor: "haideearus",
+    actor_id: "101267861",
+    triggering_actor: "haideearus",
+    run_attempt: 1,
+  };
+  const bootstrapPR = {
+    ...owner, event_name: "pull_request", ref: "refs/pull/347/merge", base_ref: "main",
+    head_ref: "factory-calibration/p12-queue-disabled-20261202",
+    event: { repository: ownerRepository, pull_request: {
+      number: 347, base: { repo: ownerRepository, sha: bootstrapBase }, head: { repo: ownerRepository },
+    } },
+  };
+  const bootstrapPush = {
+    ...owner, event_name: "push", ref: "refs/heads/main", sha: head,
+    event: { repository: ownerRepository, before: bootstrapBase, after: head,
+      head_commit: { message: "Stage P12 disabled queue trial [factory-bootstrap-ci]" } },
+  };
+  const scopedTimeouts = { app: 15, discovery_image: 17 };
   for (const [name, timeout] of Object.entries(CI_TIMEOUTS)) {
     const job = jobs.find((block) => block.startsWith("  " + name + ":"));
-    assert.match(job, new RegExp("timeout-minutes: " + timeout + "\\b"));
+    const value = definition.jobs[name]["timeout-minutes"];
+    if (Object.hasOwn(scopedTimeouts, name)) {
+      assert.match(value, /^\$\{\{[\s\S]+\}\}$/);
+      const evaluate = (github, mode) => runInNewContext(value.slice(3, -2), {
+        github, vars: { FACTORY_LIFECYCLE_MODE: mode }, toJSON: JSON.stringify,
+        contains: (text, marker) => String(text).toLowerCase().includes(marker.toLowerCase()),
+      });
+      assert.equal(evaluate(bootstrapPR, ""), scopedTimeouts[name]);
+      assert.equal(evaluate(bootstrapPush, "legacy"), scopedTimeouts[name]);
+      assert.equal(evaluate(bootstrapPR, "runner-time"), timeout);
+      assert.equal(evaluate(bootstrapPush, "runner-time"), timeout);
+      assert.equal(evaluate({ ...bootstrapPR, head_ref: "agent/factory-10" }, ""), timeout);
+      assert.equal(evaluate({ ...bootstrapPush, run_attempt: 2 }, ""), timeout);
+    } else {
+      assert.equal(value, timeout);
+    }
     assert.match(job, /runs-on: ubuntu-latest/);
     assert.doesNotMatch(job, /continue-on-error:/);
   }

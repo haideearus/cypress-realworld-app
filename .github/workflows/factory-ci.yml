@@ -116,7 +116,22 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       completed_attempt: ${{ steps.complete.outputs.attempt }}
-    timeout-minutes: 30
+    timeout-minutes: >-
+      ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+          github.repository_id == '1453935262' && toJSON(github.event.repository.private) == 'false' &&
+          (vars.FACTORY_LIFECYCLE_MODE == '' || vars.FACTORY_LIFECYCLE_MODE == 'legacy') &&
+          github.actor == 'haideearus' && github.actor_id == '101267861' &&
+          github.triggering_actor == github.actor && github.run_attempt == 1 &&
+          ((github.event_name == 'pull_request' && github.event.pull_request.number == 347 &&
+            github.ref == 'refs/pull/347/merge' && github.base_ref == 'main' &&
+            github.head_ref == 'factory-calibration/p12-queue-disabled-20261202' &&
+            github.event.pull_request.base.repo.id == 1453935262 &&
+            github.event.pull_request.head.repo.id == 1453935262 &&
+            github.event.pull_request.base.sha == 'fcca996cafa06f5bc2876f348b7742877c98eb26') ||
+           (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+            github.event.before == 'fcca996cafa06f5bc2876f348b7742877c98eb26' &&
+            github.event.after == github.sha &&
+            contains(github.event.head_commit.message, '[factory-bootstrap-ci]'))) && 15 || 30 }}
     environment:
       name: >-
         ${{ (vars.FACTORY_LIFECYCLE_MODE != '' && vars.FACTORY_LIFECYCLE_MODE != 'legacy') &&
@@ -246,7 +261,22 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       completed_attempt: ${{ steps.complete.outputs.attempt }}
-    timeout-minutes: 25
+    timeout-minutes: >-
+      ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+          github.repository_id == '1453935262' && toJSON(github.event.repository.private) == 'false' &&
+          (vars.FACTORY_LIFECYCLE_MODE == '' || vars.FACTORY_LIFECYCLE_MODE == 'legacy') &&
+          github.actor == 'haideearus' && github.actor_id == '101267861' &&
+          github.triggering_actor == github.actor && github.run_attempt == 1 &&
+          ((github.event_name == 'pull_request' && github.event.pull_request.number == 347 &&
+            github.ref == 'refs/pull/347/merge' && github.base_ref == 'main' &&
+            github.head_ref == 'factory-calibration/p12-queue-disabled-20261202' &&
+            github.event.pull_request.base.repo.id == 1453935262 &&
+            github.event.pull_request.head.repo.id == 1453935262 &&
+            github.event.pull_request.base.sha == 'fcca996cafa06f5bc2876f348b7742877c98eb26') ||
+           (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+            github.event.before == 'fcca996cafa06f5bc2876f348b7742877c98eb26' &&
+            github.event.after == github.sha &&
+            contains(github.event.head_commit.message, '[factory-bootstrap-ci]'))) && 17 || 25 }}
     environment:
       name: >-
         ${{ (vars.FACTORY_LIFECYCLE_MODE != '' && vars.FACTORY_LIFECYCLE_MODE != 'legacy') &&
