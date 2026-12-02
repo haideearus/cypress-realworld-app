@@ -3320,7 +3320,10 @@ test("the stage definition has two bounded jobs and sets OAuth only after truste
     );
   }
   const review = flow.jobs.stage.steps.find(({ id }) => id === "review");
-  assert.equal(review.if, "steps.review_admission.outputs.reviewAdmitted == 'true'");
+  assert.equal(
+    review.if,
+    "vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' && steps.review_admission.outputs.reviewAdmitted == 'true'"
+  );
   assert.match(JSON.stringify(review), /CLAUDE_CODE_OAUTH_TOKEN/);
   assert.doesNotMatch(
     JSON.stringify(flow.jobs.observe),
