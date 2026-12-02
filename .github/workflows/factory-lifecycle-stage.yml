@@ -29,13 +29,21 @@ jobs:
   stage:
     if: >-
       ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+          github.repository_id == '1453935262' &&
           github.event.repository.private == false &&
           github.run_attempt == 1 &&
           github.ref == format('refs/tags/factory-stage-{0}', inputs.controller_sha) &&
           github.workflow_sha == inputs.controller_sha &&
-          vars.FACTORY_LIFECYCLE_MODE == 'runner-time' }}
+          vars.FACTORY_LIFECYCLE_MODE == 'runner-time' &&
+          (vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' ||
+           (github.actor_id == '356310548' &&
+            github.actor == 'haideearus-software-factory[bot]' &&
+            github.actor == github.triggering_actor)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
+    environment:
+      name: factory-ticket-trial-stage
+      deployment: true
     permissions:
       actions: read
       contents: read
@@ -61,6 +69,7 @@ jobs:
         with:
           node-version: 22.20.0
       - name: Authenticate the ordinary review without Claude credentials
+        if: vars.FACTORY_OBSERVATION_TRIAL_POLICY == ''
         id: review_admission
         continue-on-error: true
         run: node scripts/factory/stage-child.cjs normal-review-evidence
@@ -68,12 +77,12 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
       - name: Install protected review tools without model credentials
-        if: steps.review_admission.outputs.reviewAdmitted == 'true'
+        if: vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' && steps.review_admission.outputs.reviewAdmitted == 'true'
         run: |
           node scripts/factory/scanner-install.cjs
           npm ci --prefix scripts/factory/runtime-tools --ignore-scripts --no-audit --fund=false
       - name: Independently review the exact ordinary PR
-        if: steps.review_admission.outputs.reviewAdmitted == 'true'
+        if: vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' && steps.review_admission.outputs.reviewAdmitted == 'true'
         id: review
         run: node scripts/factory/stage-child.cjs normal-review
         env:
@@ -94,13 +103,21 @@ jobs:
     if: >-
       ${{ needs.stage.result == 'success' &&
           github.repository == 'haideearus/cypress-realworld-app' &&
+          github.repository_id == '1453935262' &&
           github.event.repository.private == false &&
           github.run_attempt == 1 &&
           github.ref == format('refs/tags/factory-stage-{0}', inputs.controller_sha) &&
           github.workflow_sha == inputs.controller_sha &&
-          vars.FACTORY_LIFECYCLE_MODE == 'runner-time' }}
+          vars.FACTORY_LIFECYCLE_MODE == 'runner-time' &&
+          (vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' ||
+           (github.actor_id == '356310548' &&
+            github.actor == 'haideearus-software-factory[bot]' &&
+            github.actor == github.triggering_actor)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
+    environment:
+      name: factory-ticket-trial-observe
+      deployment: true
     permissions:
       actions: read
       contents: read
@@ -126,7 +143,7 @@ jobs:
           FACTORY_PRIOR_TRIAGE_OUTCOME: ${{ needs.stage.outputs.outcome }}
           FACTORY_OBSERVATION_TRIAL_POLICY: ${{ vars.FACTORY_OBSERVATION_TRIAL_POLICY }}
       - name: Observe the exact ordinary review without model credentials
-        if: needs.stage.outputs.review_admitted == 'true'
+        if: vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' && needs.stage.outputs.review_admitted == 'true'
         id: review_witness
         run: node scripts/factory/stage-child.cjs observe-normal-review
         env:

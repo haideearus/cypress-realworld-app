@@ -32,6 +32,10 @@ test("the first native gate stays required and its reserved job binds the exact 
   assert.equal(gitBlob.stdout.trim(), WORKFLOW_BLOB);
   assert.equal(gate.name, "Factory review gate");
   assert.equal(gate.if, undefined);
+  assert.equal(
+    gate.environment?.name,
+    "${{ github.run_attempt == 1 && 'factory-pr-quota-review-status' || 'factory-pr-quota-rerun-denied' }}"
+  );
   assert.equal(gate["timeout-minutes"], 5);
   assert.equal(gate.permissions.actions, "read");
   assert.equal(gate.permissions.contents, "read");

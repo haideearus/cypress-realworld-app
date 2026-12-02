@@ -557,14 +557,38 @@ test("forged and concurrent stopped recovery cannot create a historical binding"
   assert.deepEqual(Object.values(after.state.nativeCI)[0].attempts, {});
 });
 
-test("the actual workflow puts both heavy jobs and the required success behind an exact attempt", () => {
-  const file = readFileSync(path.join(__dirname, "../../.github/workflows/factory-ci.yml"), "utf8");
+function workflowFile() {
+  return readFileSync(path.join(__dirname, "../../.github/workflows/factory-ci.yml"), "utf8");
+}
+
+function workflowBlob(file) {
   const bytes = Buffer.from(file.replace(/\r\n/g, "\n"));
-  const gitBlob = createHash("sha1")
+  return createHash("sha1")
     .update("blob " + bytes.length + "\0")
     .update(bytes)
     .digest("hex");
-  assert.equal(gitBlob, CI_WORKFLOW_BLOB);
+}
+
+test("the normal CI template binds its ticket grant and holds a source that masks the admission environment", async () => {
+  const file = workflowFile();
+  const actual = workflowBlob(file);
+  const masked = workflowBlob(file.replace("'factory-pr-quota-ci-admission'", "'factory-bootstrap-ci-off'"));
+  assert.notEqual(actual, masked);
+  const s = await setup();
+  assert.equal((await s.reserve(s.first, { ...target, workflowBlob: masked })).reason, "HOLD_CI_PROVENANCE");
+  assert.equal((await s.reserve(s.first, { ...target, workflowBlob: actual })).ok, true);
+  assert.equal((await s.bind()).ok, true);
+  const reserved = await s.observe();
+  s.data.workflowBlob = masked;
+  assert.equal((await s.authorize()).reason, "HOLD_CI_AUTHORIZATION");
+  assert.equal((await s.observe()).ref, reserved.ref);
+  s.data.workflowBlob = actual;
+  assert.equal((await s.authorize()).ok, true);
+});
+
+test("the actual workflow puts both heavy jobs and the required success behind an exact attempt", () => {
+  const file = workflowFile();
+  assert.equal(workflowBlob(file), CI_WORKFLOW_BLOB);
   const jobs = file.split(/\r?\n(?=  [a-z_]+:)/);
   for (const [name, timeout] of Object.entries(CI_TIMEOUTS)) {
     const job = jobs.find((block) => block.startsWith("  " + name + ":"));

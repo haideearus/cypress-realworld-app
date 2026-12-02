@@ -218,7 +218,7 @@ test("required CI waits for both isolated test jobs and fails closed", () => {
     false
   );
 });
-test("bootstrap CI protects every runner using immutable PR and first-main events", () => {
+test("native CI selects a protected environment before every runner, including admission", () => {
   const { runInNewContext } = require("node:vm");
   const workflow = load("factory-ci.yml");
   const branch = "factory-calibration/p12-queue-disabled-20261202";
@@ -265,37 +265,84 @@ test("bootstrap CI protects every runner using immutable PR and first-main event
     discovery_image: "discovery",
     verify: "verify",
   };
-  const evaluate = (input, github) => {
+  const evaluate = (input, github, mode) => {
     assert.match(input, /^\$\{\{[\s\S]+\}\}$/);
     return runInNewContext(input.slice(3, -2), {
       github,
+      vars: { FACTORY_LIFECYCLE_MODE: mode },
+      startsWith: (text, prefix) => String(text ?? "").toLowerCase().startsWith(prefix.toLowerCase()),
+      toJSON: (value) => JSON.stringify(value ?? null),
+      format: (pattern, value) => pattern.replace("{0}", String(value)),
       contains: (text, marker) =>
         String(text ?? "")
           .toLowerCase()
           .includes(marker.toLowerCase()),
     });
   };
+  const publicRepo = { id: Number(repo), private: false };
+  const ticket = {
+    ...pr,
+    head_ref: "agent/factory-333",
+    base_ref: "main",
+    ref: "refs/pull/336/merge",
+    event: {
+      repository: publicRepo,
+      pull_request: { number: 336, head: { repo: publicRepo }, base: { repo: publicRepo } },
+    },
+  };
+  const denied = "factory-pr-quota-rerun-denied";
+  const withPr = (changes) => ({
+    ...ticket, event: { ...ticket.event, pull_request: { ...ticket.event.pull_request, ...changes } },
+  });
+  const normalRoutes = [
+    ["runner-time", ticket, true],
+    ["runner-time", { ...ticket, head_ref: "owner/topic" }, true],
+    ["runner-time", { ...ticket, head_ref: branch }, true],
+    ["runner-time", { ...ticket, run_attempt: 2 }, false],
+    ["runner-time", { ...ticket, repository_id: "8" }, false],
+    ["runner-time", { ...ticket, ref: "refs/pull/335/merge" }, false],
+    ["runner-time", { ...ticket, base_ref: "release" }, false],
+    ["runner-time", withPr({ head: { repo: { id: 8 } } }), false],
+    ["runner-time", withPr({ base: { repo: { id: 8 } } }), false],
+    ["runner-time", { ...ticket, event: { ...ticket.event, repository: { private: true } } }, false],
+    ["runner-time", { ...ticket, event: { ...ticket.event, repository: {} } }, false],
+    ["runner-time", { ...ticket, event_name: "workflow_dispatch", ref: "refs/heads/" + branch }, false],
+    ["runner-time", main, false],
+    ["runner-time", { ...main, event: { before: "a".repeat(40), head_commit: { message: "[factory-bootstrap-ci]" } } }, false],
+    ["unknown-mode", ticket, false],
+    ["unknown-mode", main, false],
+    ["legacy", ticket, false],
+    ["", ticket, false],
+    ["legacy", { ...ticket, event_name: "workflow_dispatch", ref: "refs/heads/agent/factory-333" }, false],
+  ];
   assert.deepEqual(Object.keys(workflow.jobs), Object.keys(role));
   for (const [key, job] of Object.entries(workflow.jobs)) {
     assert.equal(job["runs-on"], "ubuntu-latest");
-    assert.equal(job.environment?.deployment, workflow.env?.FACTORY_BOOTSTRAP_CI);
+    for (const [mode, github, allowed] of normalRoutes) {
+      const expected = allowed ? `factory-pr-quota-ci-${role[key]}` : denied;
+      assert.equal(evaluate(job.environment?.name, github, mode), expected, `${key} ${mode} ${github.ref}`);
+      assert.equal(evaluate(job.environment?.deployment, github, mode), true);
+    }
+    assert.equal(job.environment?.deployment, workflow.env?.FACTORY_PROTECTED_CI);
     for (const [github, scope] of values) {
       const expected = !scope
         ? "factory-bootstrap-ci-off"
         : github.run_attempt === 1
           ? `factory-bootstrap-${scope}-${role[key]}`
           : "factory-bootstrap-ci-rerun-denied";
-      assert.equal(evaluate(job.environment?.name, github), expected);
-      assert.equal(evaluate(job.environment?.deployment, github), Boolean(scope));
+      for (const mode of ["", "legacy"]) {
+        assert.equal(evaluate(job.environment?.name, github, mode), expected);
+        assert.equal(evaluate(job.environment?.deployment, github, mode), Boolean(scope));
+      }
     }
   }
   const upload = workflow.jobs.app.steps.find((step) =>
     step.uses?.startsWith("actions/upload-artifact@")
   );
-  assert.match(upload.if, /env\.FACTORY_BOOTSTRAP_CI != 'true'/);
+  assert.match(upload.if, /env\.FACTORY_PROTECTED_CI != 'true'/);
   for (const key of ["app", "discovery_image"]) {
     const marker = workflow.jobs[key].steps.find((step) => step.id === "complete");
-    assert.match(marker.if, /env\.FACTORY_BOOTSTRAP_CI == 'true'/);
+    assert.match(marker.if, /env\.FACTORY_PROTECTED_CI == 'true'/);
   }
   assert.equal(workflow.jobs.verify.if, "${{ always() }}");
   assert.match(workflow.jobs.verify.steps[0].run, /"\$GITHUB_RUN_ATTEMPT" == 1/);

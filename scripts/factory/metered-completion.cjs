@@ -2,7 +2,12 @@ const { randomBytes } = require("node:crypto");
 const c = require("./lifecycle-contract.cjs");
 const { ROOT } = require("./github.cjs");
 const { REPOSITORY } = require("./policy.cjs");
-const { WORKFLOW, runName, hasBounds } = require("./metered-completion-contract.cjs");
+const {
+  WORKFLOW,
+  runName,
+  hasBounds,
+  receiverIdentity,
+} = require("./metered-completion-contract.cjs");
 const {
   numericId,
   publicRepository,
@@ -146,9 +151,9 @@ async function findRun(api, grant, dispatch) {
   return matches.length === 1 ? String(matches[0].id) : null;
 }
 
-async function observeBound({ api, store, snapshot, entry, grant }) {
+async function observeBound({ api, store, snapshot, entry, grant, raw }) {
   const { run } = grant;
-  const raw = await exactAttempt(api, run.runId);
+  raw ??= await exactAttempt(api, run.runId);
   if (!matchesRun(raw, run.runId, grant, entry.dispatch) || raw.status !== "completed")
     return hold("HOLD_COMPLETION_RUNNING");
   const roster = await api.request(
@@ -168,6 +173,76 @@ async function observeBound({ api, store, snapshot, entry, grant }) {
     evidenceDigest: c.hash({ workflow: entry.dispatch.workflowBlob, run, jobs }),
   };
   return authorizeTransition(store, snapshot, "settle", { terminalEvidence });
+}
+
+// Stop may have already settled and released the triage owner. Resolve only
+// the paired trial entry. This path can retire a reservation, never send one.
+async function stoppedTrialCompletion({ api, store, snapshot, recover = false }) {
+  const entry = snapshot.state.meteredCompletion;
+  if (snapshot.legacy || !entry) return null;
+  try {
+    const { lifecycle } = await store.load(entry.lifecycleId, snapshot);
+    if (!lifecycle.observationTrial) return null;
+    const owner = snapshot.state.activeTickets[entry.lifecycleId];
+    const stage = lifecycle.runnerBudget?.grants?.[entry.stageGrantId];
+    const grant = lifecycle.runnerBudget?.grants?.[entry.grantId];
+    const stoppedId = `stage-stop:${c.hash([entry.lifecycleId, entry.stageGrantId])}`;
+    const stoppedTriage =
+      snapshot.state.stopped &&
+      lifecycle.reason === "OWNER_STOP" &&
+      stage?.status === "settled" &&
+      snapshot.state.mutations[stoppedId]?.lifecycleId === entry.lifecycleId;
+    if (
+      lifecycle.runnerBudget?.profile.scope !== "observation-trial" ||
+      stage?.phase !== "triage" ||
+      grant?.phase !== "completion" ||
+      !hasBounds(lifecycle) ||
+      !same(grant.identity, receiverIdentity(stage.identity)) ||
+      (owner ? owner.grantId !== entry.stageGrantId : !stoppedTriage) ||
+      (recover && !snapshot.state.stopped)
+    )
+      return hold("HOLD_COMPLETION_STOP_EVIDENCE");
+
+    if (recover && !owner) {
+      if (grant.status === "settled" || grant.status === "overrun")
+        return authorizeTransition(store, snapshot, "close");
+      if (grant.status === "reserved" && !grant.run && !entry.dispatch)
+        return authorizeTransition(store, snapshot, "unused");
+    }
+
+    const run = grant.run;
+    if (grant.status !== "reserved" || !run || run.runAttempt !== 1)
+      return hold("HOLD_COMPLETION_STOP_RECONCILIATION");
+    const authority = selectedAuthority(lifecycle);
+    if (
+      !validAuthority(authority, lifecycle) ||
+      !validDispatch(entry.dispatch) ||
+      !["workflowId", "repositoryId", "actorId", "workflowBlob"].every(
+        (key) => authority[key] === entry.dispatch[key]
+      ) ||
+      !(await workerAuthority(api, run.workflowSha, authority))
+    )
+      return hold("HOLD_COMPLETION_WORKFLOW_AUTHORITY");
+
+    const raw = await exactAttempt(api, run.runId);
+    if (!matchesRun(raw, run.runId, grant, entry.dispatch))
+      return hold("HOLD_COMPLETION_RUN_PROVENANCE");
+    if (raw.status === "completed") {
+      const observed = recover
+        ? await observeBound({ api, store, snapshot, entry, grant, raw })
+        : hold("HOLD_COMPLETION_STOP_RECONCILIATION");
+      return { ...observed, terminalRunId: run.runId };
+    }
+    if (!["queued", "in_progress", "waiting", "pending", "requested"].includes(raw.status))
+      return hold("HOLD_COMPLETION_RUN_PROVENANCE");
+    return {
+      ...hold("HOLD_COMPLETION_STOP_RECONCILIATION"),
+      run,
+      completion: { ref: snapshot.ref, grant, dispatch: entry.dispatch },
+    };
+  } catch {
+    return hold("HOLD_COMPLETION_STOP_EVIDENCE");
+  }
 }
 
 function settleStageOwner({ store, api, transport, owner, lifecycle, stopped }) {
@@ -387,8 +462,10 @@ async function runReceiver({ store, api, env, inputs, transport = createStageTra
 
 module.exports = {
   preflightCompletion,
+  selectedAuthority,
   matchesRun,
   readTransition,
+  stoppedTrialCompletion,
   superviseCompletion,
   runReceiver,
 };

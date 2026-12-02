@@ -52,7 +52,20 @@ function validPermissions(permissions) {
   );
 }
 
-async function createOffRunnerGitHub({
+function createOffRunnerGitHub(options) {
+  if (!validPermissions(options.permissions)) return Promise.reject(denied());
+  return mintRepositoryClient(options);
+}
+
+// The quota App cannot mutate the ledger. Only the callback uses its token.
+function createQuotaApprovalGitHub({ keyFile, fetch, now, signal }) {
+  return mintRepositoryClient({
+    appId: 6021221, installationId: 188163703, permissions: { deployments: "write" },
+    keyFile, fetch, now, signal,
+  });
+}
+
+async function mintRepositoryClient({
   appId,
   installationId,
   keyFile,
@@ -68,8 +81,7 @@ async function createOffRunnerGitHub({
       typeof keyFile !== "string" ||
       !isAbsolute(keyFile) ||
       keyFile.length > 4096 ||
-      /^[\\/]{2}|[\x00-\x1f]/.test(keyFile) ||
-      !validPermissions(permissions)
+      /^[\\/]{2}|[\x00-\x1f]/.test(keyFile)
     )
       throw denied();
     const scope = { ...permissions };
@@ -123,4 +135,4 @@ async function createOffRunnerGitHub({
   }
 }
 
-module.exports = { createOffRunnerGitHub, expectedPublicRepository, REPOSITORY_ID };
+module.exports = { createOffRunnerGitHub, createQuotaApprovalGitHub, expectedPublicRepository, REPOSITORY_ID };

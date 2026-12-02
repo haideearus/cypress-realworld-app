@@ -1,0 +1,132 @@
+const c = require("./lifecycle-contract.cjs");
+const { ROOT } = require("./github.cjs");
+const { REPOSITORY } = require("./policy.cjs");
+const { selectProfile } = require("./resource-policy.cjs");
+const ix = require("./native-ci-index.cjs");
+
+const REPO_ID = 1453935262;
+const OWNER_ID = 101267861;
+const FACTORY_BOT_ID = 356310548;
+const WORKFLOW_ID = 414781558;
+const { claimAndApproveWaitingJob, owner } = require("./protected-job-claim.cjs");
+const pendingRun = new Set(["requested", "queued", "pending", "waiting", "in_progress"]);
+const roles = Object.freeze({
+  "ci-admission": { job: "admission", environment: "factory-pr-quota-ci-admission", id: 29308502226, ruleId: 74914573 },
+  "ci-app": { job: "app", environment: "factory-pr-quota-ci-app", id: 29289038801, ruleId: 74884403 },
+  "ci-discovery": { job: "discovery_image", environment: "factory-pr-quota-ci-discovery", id: 29289062179, ruleId: 74884423 },
+  "ci-verify": { job: "verify", environment: "factory-pr-quota-ci-verify", id: 29289083488, ruleId: 74884439 },
+});
+const hold = (reason) => ({ status: 503, code: reason });
+const approvedPullAuthor = (pull, issue) =>
+  owner(pull.user) ||
+  (pull.user?.id === FACTORY_BOT_ID && pull.user.login === "haideearus-software-factory[bot]" &&
+    pull.user.type === "Bot" && pull.head?.ref === `agent/factory-${issue}`);
+const publicRepo = (repo) =>
+  repo?.id === REPO_ID && repo.full_name === REPOSITORY && repo.private === false;
+
+// approveWaitingProtection is supplied by the existing authenticated App host.
+// This adapter cannot install that host, alter policy or authorize another phase.
+async function approveNativeCI({
+  store, api, runId, role, approveWaitingProtection, requestApproval, readBound, signal, inspectOnly = false,
+}) {
+  const spec = Object.hasOwn(roles, role) && roles[role];
+  if (!spec || !ix.numericId(runId) || typeof approveWaitingProtection !== "function" ||
+      typeof requestApproval !== "function") return hold("HOLD_NATIVE_PROTECTION_ROLE");
+  const runPath = `${ROOT}/actions/runs/${runId}`;
+  const claimPath = `native-ci-protection/${runId}-${role}.json`;
+  const ref = (sha) => `${ROOT}/contents/${ix.CI_WORKFLOW}?ref=${sha}`;
+  const read = async (path) => {
+    signal?.throwIfAborted();
+    if (!path.includes("per_page=")) return api.request("GET", path);
+    const page = await api.readPage(path);
+    if (page.link !== null) throw Error("Incomplete protection evidence page");
+    return page.value;
+  };
+
+  async function observeBound() {
+    const found = await readBound({ store, api, runId });
+    if (!found) return null;
+    const { snapshot, binding, lifecycle, grantId, raw, route } = found;
+    // The existing polling bridge requires an owner-created deployment. The
+    // GitHub-App publisher, push/release and manual routes have separate proof.
+    if (route.target.event !== "pull_request" || lifecycle.kind !== "ticket" ||
+        !["code", "ci"].includes(lifecycle.phase) || lifecycle.observationTrial ||
+        !owner(raw.actor) || !owner(raw.triggering_actor) ||
+        !publicRepo(raw.repository) || !publicRepo(raw.head_repository) ||
+        raw.workflow_id !== WORKFLOW_ID) return null;
+    const profile = lifecycle.runnerBudget.profile;
+    const selected = (store.selectRunnerProfile || selectProfile)("ticket");
+    const job = profile.jobs.ci.find((item) => item.key === spec.job);
+    if (!selected?.ok || selected.digest !== lifecycle.policyId ||
+        job?.timeoutMinutes !== ix.CI_TIMEOUTS[spec.job] ||
+        job.cleanupMs < ix.CI_CLEANUP_MS || job.recordsTokens) return null;
+    const [main, pull, latest, mode] = await Promise.all([
+      read(`${ROOT}/branches/main`), read(`${ROOT}/pulls/${binding.pullRequest}`), read(runPath),
+      read(`${ROOT}/actions/variables/FACTORY_LIFECYCLE_MODE`),
+    ]);
+    const base = route.target.workflowSha;
+    const merge = pull?.merge_commit_sha;
+    if (mode?.name !== "FACTORY_LIFECYCLE_MODE" || mode.value !== "runner-time" ||
+        main?.name !== "main" || main.protected !== true || main.commit?.sha !== base ||
+        pull?.state !== "open" || pull.draft !== false || !approvedPullAuthor(pull, lifecycle.issue) ||
+        pull.head?.sha !== lifecycle.head ||
+        pull.base?.sha !== base || !publicRepo(pull.head.repo) || !publicRepo(pull.base.repo) ||
+        !c.stringMatch(c.SHA, merge) || latest?.id !== raw.id || latest.run_attempt !== 1 ||
+        latest.head_sha !== raw.head_sha || latest.head_branch !== raw.head_branch ||
+        latest.workflow_id !== WORKFLOW_ID || latest.check_suite_id !== raw.check_suite_id ||
+        !ix.positive(raw.check_suite_id) || latest.event !== raw.event || latest.path !== raw.path ||
+        latest.conclusion !== null || !pendingRun.has(latest.status) ||
+        !owner(latest.actor) || !owner(latest.triggering_actor) ||
+        !publicRepo(latest.repository) || !publicRepo(latest.head_repository)) return null;
+    const blobs = await Promise.all([base, lifecycle.head, merge].map((sha) => read(ref(sha))));
+    if (blobs.some((row) => row?.type !== "file" || row.path !== ix.CI_WORKFLOW ||
+        row.sha !== route.target.workflowBlob)) return null;
+    const identity = {
+      repositoryId: REPO_ID, phase: "ci", lifecycleId: lifecycle.id, grantId,
+      policyId: lifecycle.policyId, workflowId: WORKFLOW_ID, workflowBlob: route.target.workflowBlob,
+      head: lifecycle.head, base, merge, pull: binding.pullRequest, actorId: OWNER_ID,
+      pullAuthorId: pull.user.id,
+      runId, runAttempt: 1, environment: spec.environment, environmentId: spec.id,
+      runnerMs: job.timeoutMinutes * 60000 + job.cleanupMs,
+    };
+    return { snapshot, identity };
+  }
+
+  try {
+    const first = await observeBound();
+    if (!first) return hold("HOLD_NATIVE_PROTECTION_GRANT");
+    const { identity } = first;
+    const scope = {
+      runId: Number(runId), runPath, runHead: identity.head, isPr: true, refSha: identity.merge,
+      environments: { [spec.environment]: spec.id },
+      roles: Object.fromEntries(Object.entries(roles).map(([name, value]) => [name, {
+        ...value, runnerMs: name === role ? identity.runnerMs : 0,
+      }])),
+    };
+    async function readWaitingJob() {
+      const roster = await read(`${runPath}/attempts/1/jobs?per_page=100`);
+      if (!Array.isArray(roster?.jobs) || roster.jobs.length !== roster.total_count ||
+          roster.jobs.length > Object.keys(ix.CI_TIMEOUTS).length ||
+          new Set(roster.jobs.map(({ id }) => id)).size !== roster.jobs.length ||
+          new Set(roster.jobs.map(({ name }) => name)).size !== roster.jobs.length ||
+          roster.jobs.some((job) => !ix.positive(job.id) || !Object.hasOwn(ix.CI_TIMEOUTS, job.name) ||
+            job.run_id !== Number(runId) || job.run_attempt !== 1 || job.head_sha !== identity.head))
+        return null;
+      const job = roster.jobs.find(({ name }) => name === spec.job);
+      if (job?.status !== "waiting" || job.conclusion !== null || job.completed_at !== null ||
+          ![0, null].includes(job.runner_id) || ![0, null].includes(job.runner_group_id) ||
+          !["", null].includes(job.runner_name) || !["", null].includes(job.runner_group_name) ||
+          !Array.isArray(job.steps) || job.steps.length !== 0 || !Array.isArray(job.labels) ||
+          job.labels.length !== 1 || job.labels[0] !== "ubuntu-latest") return null;
+      return { jobId: job.id };
+    }
+    return await claimAndApproveWaitingJob({
+      scope, role, spec, identity, runPath, claimPath, observeBound, store, read, signal,
+      readWaitingJob, approveWaitingProtection, requestApproval, inspectOnly,
+    });
+  } catch {
+    return hold("HOLD_NATIVE_PROTECTION_EVIDENCE");
+  }
+}
+
+module.exports = { approveNativeCI, roles };

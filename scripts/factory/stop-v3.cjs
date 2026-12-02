@@ -8,6 +8,10 @@ const {
 } = require("./stage-dispatch-contract.cjs");
 const { createStageTransport } = require("./stage-transport.cjs");
 const { reconcileUnsentStage, reconcileStoppedStage } = require("./lifecycle-recovery.cjs");
+const {
+  matchesRun: matchesCompletionRun,
+  stoppedTrialCompletion,
+} = require("./metered-completion.cjs");
 
 const ACTIVE = new Set(["queued", "in_progress", "waiting", "pending", "requested"]);
 const elapsed = (clock, started) => Math.ceil(clock() - started);
@@ -26,6 +30,8 @@ function repositoryMatches(repo, repositoryId) {
 }
 function matchesRun(raw, owned, expectedWorkflowId) {
   const { run, native } = owned;
+  if (owned.completion)
+    return matchesCompletionRun(raw, run.runId, owned.completion.grant, owned.completion.dispatch);
   if (owned.dispatch) return matchesStageRun(raw, run, owned.dispatch);
   if (
     !Number.isSafeInteger(raw?.id) ||
@@ -280,6 +286,8 @@ async function controlV3({
       };
     if (Object.keys(snapshot.state.activeTickets).length)
       throw Error("V3 worker slot still needs terminal reconciliation before resume");
+    if (await stoppedTrialCompletion({ api, store, snapshot }))
+      throw Error("V3 trial completion still needs reconciliation before resume");
     const proof = await inspect(snapshot);
     if (proof.pending.size || !withinDeadline())
       throw Error("Active or unverified V3 workflow attempts still need reconciliation");
@@ -294,6 +302,8 @@ async function controlV3({
   }
   if (!execute) {
     const proof = await inspect(snapshot);
+    const completion = await stoppedTrialCompletion({ api, store, snapshot });
+    if (completion?.run) proof.pending.add(completion.run.runId);
     return {
       preview: true,
       mode: "v3",
@@ -301,6 +311,7 @@ async function controlV3({
       stopped: snapshot.state.stopped,
       unresolvedSquash,
       ...(pendingDispatch ? { pendingDispatch: true } : {}),
+      ...(completion?.reason ? { pendingCompletionRecovery: completion.reason } : {}),
     };
   }
   const stopRef = await persistStop(store, snapshot, withinDeadline, sleep);
@@ -310,6 +321,7 @@ async function controlV3({
   let durableStop = true;
   let pendingDispatchReason = null;
   let pendingStageRecovery = null;
+  let pendingCompletionRecovery = null;
   const attempts = new Map();
   while (withinDeadline()) {
     try {
@@ -320,6 +332,7 @@ async function controlV3({
       pendingDispatch = Boolean(current.state.stageIntent);
       pendingDispatchReason = null;
       pendingStageRecovery = null;
+      pendingCompletionRecovery = null;
       const cancel = async (path, attempt, workflowId) => {
         const { run } = attempt;
         const key = run.runId + ":" + run.runAttempt;
@@ -330,6 +343,8 @@ async function controlV3({
           throw Error("Durable stop changed before cancellation");
         if (attempt.intent && !matchesPendingStage(ledger, attempt.intent, attempt.lifecycleDigest))
           throw Error("Armed dispatch changed before cancellation");
+        if (attempt.completion && ledger.ref !== attempt.completion.ref)
+          throw Error("Completion reservation changed before cancellation");
         // GitHub cancels by run ID. Re-check the current attempt immediately
         // before the write, so a known predecessor never targets a later retry.
         const latest = await api.request("GET", path);
@@ -436,6 +451,22 @@ async function controlV3({
           errorCount++;
         }
       }
+      if (current.state.meteredCompletion && withinDeadline()) {
+        const fresh = await store.read();
+        durableStop = !fresh.legacy && fresh.state.stopped;
+        if (!durableStop) break;
+        const completion = await stoppedTrialCompletion({ api, store, snapshot: fresh, recover: true });
+        pendingCompletionRecovery = completion?.reason ?? null;
+        if (completion?.terminalRunId) proof.terminal.add(completion.terminalRunId);
+        if (completion?.run) {
+          proof.pending.add(completion.run.runId);
+          await cancel(
+            ROOT + "/actions/runs/" + completion.run.runId,
+            completion,
+            Number(completion.completion.dispatch.workflowId)
+          );
+        }
+      }
       inventoryComplete = withinDeadline();
       if (!proof.pending.size && !retryUnsent) break;
     } catch {
@@ -451,7 +482,8 @@ async function controlV3({
     proof.pending.size === 0 &&
     unresolvedSquash === 0 &&
     !pendingDispatch &&
-    !pendingStageRecovery;
+    !pendingStageRecovery &&
+    !pendingCompletionRecovery;
   return {
     preview: false,
     mode: "v3",
@@ -464,6 +496,7 @@ async function controlV3({
     ...(pendingDispatch ? { pendingDispatch: true } : {}),
     ...(pendingDispatch && pendingDispatchReason ? { pendingDispatchReason } : {}),
     ...(pendingStageRecovery ? { pendingStageRecovery } : {}),
+    ...(pendingCompletionRecovery ? { pendingCompletionRecovery } : {}),
     pendingRunIds: ascending(proof.pending),
     terminalRunIds: ascending([...proof.terminal].filter((id) => !proof.pending.has(id))),
     errorCount,

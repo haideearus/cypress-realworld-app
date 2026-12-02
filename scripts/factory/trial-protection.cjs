@@ -1,0 +1,374 @@
+const c = require("./lifecycle-contract.cjs");
+const { ROOT } = require("./github.cjs");
+const {
+  STAGE_WORKFLOW,
+  matchesStageRun,
+  numericId,
+  publicRepository,
+} = require("./stage-dispatch-contract.cjs");
+const { companionId, receiverIdentity, hasBounds } = require("./metered-completion-contract.cjs");
+const { matchesRun, preflightCompletion, selectedAuthority } = require("./metered-completion.cjs");
+const {
+  installedWorker,
+  immutableStageTag,
+  createStageTransport,
+} = require("./stage-transport.cjs");
+const { verifyTrialChild } = require("./observation-repair.cjs");
+const { stageRunnerMs } = require("./resource-policy.cjs");
+const { claimAndApproveWaitingJob } = require("./protected-job-claim.cjs");
+const installedWitness = require("./trial-provider-witness.json");
+
+const REPO_ID = "1453935262";
+const bot = { id: 356310548, login: "haideearus-software-factory[bot]", type: "Bot" };
+const same = (left, right) => c.json(left) === c.json(right);
+const hold = (code) => ({ status: 503, code });
+const waiting = new Set(["requested", "queued", "pending", "waiting", "in_progress"]);
+const trialRoles = Object.freeze({
+  "trial-stage": {
+    job: "stage",
+    environment: "factory-ticket-trial-stage",
+    id: 29313881120,
+    ruleId: 74922490,
+  },
+  "trial-observe": {
+    job: "observe",
+    environment: "factory-ticket-trial-observe",
+    id: 29313897916,
+    ruleId: 74922511,
+  },
+  "trial-complete": {
+    job: "complete",
+    environment: "factory-ticket-trial-complete",
+    id: 29313914361,
+    ruleId: 74922533,
+  },
+});
+const matchesPerson = (actual, expected) =>
+  actual?.id === expected.id && actual.login === expected.login && actual.type === expected.type;
+const exactPerson = (person) =>
+  c.exact(person, ["id", "login", "type"]) &&
+  Number.isSafeInteger(person.id) &&
+  person.id > 0 &&
+  typeof person.login === "string" &&
+  /^[a-z0-9][a-z0-9-]*(\[bot\])?$/.test(person.login) &&
+  ["User", "Bot"].includes(person.type);
+const trial = (lifecycle) =>
+  lifecycle.kind === "ticket" &&
+  lifecycle.phase === "triage" &&
+  lifecycle.status === "running" &&
+  Boolean(lifecycle.observationTrial) &&
+  lifecycle.runnerBudget?.profile?.scope === "observation-trial" &&
+  c.hash(lifecycle.runnerBudget.profile) === lifecycle.policyId &&
+  hasBounds(lifecycle);
+
+async function trialCandidates(store, snapshot) {
+  const candidates = [];
+  if (snapshot.state.stopped) return candidates;
+  const [owner] = Object.values(snapshot.state.activeTickets ?? {});
+  if (!owner?.dispatch || owner.runAttempt !== 1) return candidates;
+  const { lifecycle } = await store.load(owner.lifecycleId, snapshot);
+  if (!trial(lifecycle)) return candidates;
+  candidates.push({ runId: owner.runId, roles: ["trial-stage", "trial-observe"] });
+  const entry = snapshot.state.meteredCompletion;
+  const run =
+    entry?.lifecycleId === owner.lifecycleId &&
+    entry.stageGrantId === owner.grantId &&
+    lifecycle.runnerBudget.grants[entry.grantId]?.run;
+  if (run?.runAttempt === 1) candidates.push({ runId: run.runId, roles: ["trial-complete"] });
+  return candidates;
+}
+
+async function approveTrialJob({
+  api,
+  store,
+  runId,
+  role,
+  approveWaitingProtection,
+  requestApproval,
+  signal,
+  inspectOnly = false,
+  witness = installedWitness,
+  workerFor = installedWorker,
+  completionFor = selectedAuthority,
+  verifyTrialChild: checkTrial = verifyTrialChild,
+  readTerminal = (input) => createStageTransport().readTerminal(input),
+}) {
+  const spec = Object.hasOwn(trialRoles, role) && trialRoles[role];
+  if (
+    !spec ||
+    !numericId(runId) ||
+    typeof approveWaitingProtection !== "function" ||
+    typeof requestApproval !== "function"
+  )
+    return hold("HOLD_TRIAL_INPUT");
+  if (
+    !c.exact(witness, [
+      "version",
+      "evidenceRunId",
+      "deploymentCreator",
+      "deploymentApp",
+      "statusCreator",
+    ]) ||
+    witness.version !== 1 ||
+    !numericId(witness.evidenceRunId) ||
+    witness.deploymentApp !== null ||
+    !exactPerson(witness.deploymentCreator) ||
+    !exactPerson(witness.statusCreator) ||
+    !matchesPerson(witness.deploymentCreator, bot) ||
+    !matchesPerson(witness.statusCreator, bot)
+  )
+    return hold("HOLD_TRIAL_PROVIDER_IDENTITY");
+  const creators = {
+    deployment: (person) => matchesPerson(person, witness.deploymentCreator),
+    status: (person) => matchesPerson(person, witness.statusCreator),
+  };
+  const completing = role === "trial-complete";
+  const runPath = ROOT + "/actions/runs/" + runId;
+  const read = async (path) => {
+    signal?.throwIfAborted();
+    if (!path.includes("per_page=")) return api.request("GET", path);
+    const page = await api.readPage(path);
+    if (page.link !== null) throw Error("Incomplete trial protection evidence");
+    return page.value;
+  };
+  async function variable(name) {
+    const row = await read(ROOT + "/actions/variables/" + name);
+    return row?.name === name ? row.value : null;
+  }
+  async function observeBound() {
+    const snapshot = await store.read();
+    if (snapshot.legacy || snapshot.state.stopped) return null;
+    const [owner] = Object.values(snapshot.state.activeTickets);
+    if (owner?.runAttempt !== 1 || !owner.dispatch || owner.dispatch.actorId !== String(bot.id))
+      return null;
+    const { lifecycle } = await store.load(owner.lifecycleId, snapshot);
+    if (!trial(lifecycle)) return null;
+    const { grants, profile } = lifecycle.runnerBudget;
+    const stage = grants[owner.grantId];
+    const entry = snapshot.state.meteredCompletion;
+    const companion =
+      entry?.lifecycleId === lifecycle.id &&
+      entry.stageGrantId === owner.grantId &&
+      entry.grantId === companionId(owner.grantId) &&
+      grants[entry.grantId];
+    if (
+      stage?.status !== "reserved" ||
+      stage.phase !== "triage" ||
+      stage.run?.runId !== owner.runId ||
+      stage.run.runAttempt !== 1 ||
+      stage.run.workflowPath !== STAGE_WORKFLOW ||
+      stage.run.head !== lifecycle.head ||
+      stage.run.workflowSha !== lifecycle.head ||
+      stage.identity.requestKey !== owner.grantId ||
+      !companion ||
+      companion.status !== "reserved" ||
+      companion.phase !== "completion" ||
+      !same(companion.identity, receiverIdentity(stage.identity)) ||
+      companion.runnerMs !== stageRunnerMs(lifecycle, "completion") ||
+      stage.runnerMs !== stageRunnerMs(lifecycle, "triage")
+    )
+      return null;
+    const grantId = completing ? entry.grantId : owner.grantId;
+    const grant = completing ? companion : stage;
+    const run = grant.run;
+    const marker = completing ? entry.dispatch : owner.dispatch;
+    if (
+      run?.runId !== runId ||
+      run.runAttempt !== 1 ||
+      run.head !== grant.identity.head ||
+      run.workflowSha !== grant.identity.workflowSha ||
+      run.workflowPath !== grant.identity.workflowPath ||
+      run.requestKey !== grantId ||
+      marker?.actorId !== String(bot.id) ||
+      marker.repositoryId !== REPO_ID
+    )
+      return null;
+    const [mode, main, repository, latest, attempt] = await Promise.all([
+      variable("FACTORY_LIFECYCLE_MODE"),
+      read(ROOT + "/branches/main"),
+      read(ROOT),
+      read(runPath),
+      read(runPath + "/attempts/1"),
+    ]);
+    const match = (raw) =>
+      waiting.has(raw?.status) &&
+      raw.conclusion === null &&
+      matchesPerson(raw.actor, bot) &&
+      matchesPerson(raw.triggering_actor, bot) &&
+      (completing ? matchesRun(raw, runId, grant, marker) : matchesStageRun(raw, run, marker));
+    if (
+      mode !== "runner-time" ||
+      main?.name !== "main" ||
+      main.protected !== true ||
+      (!completing && main.commit?.sha !== run.workflowSha) ||
+      !publicRepository(repository, REPO_ID) ||
+      ![latest, attempt].every(match)
+    )
+      return null;
+    if (completing) {
+      const [completionMode, actorId, terminal] = await Promise.all([
+        variable("FACTORY_METERED_COMPLETION"),
+        variable("FACTORY_METERED_COMPLETION_ACTOR_ID"),
+        readTerminal({ store, api, owner }),
+      ]);
+      if (!terminal.ok || !terminal.evidence) return null;
+      const preflight = await preflightCompletion({
+        api,
+        lifecycle,
+        identity: grant.identity,
+        authorityFor: completionFor,
+        worker: { actorId: marker.actorId, repositoryId: marker.repositoryId },
+        env: {
+          FACTORY_METERED_COMPLETION: completionMode,
+          FACTORY_METERED_COMPLETION_ACTOR_ID: actorId,
+        },
+      });
+      if (!preflight.ok) return null;
+      const registered = completionFor(lifecycle);
+      if (
+        !registered ||
+        !["workflowId", "workflowBlob", "repositoryId", "actorId"].every(
+          (key) => registered[key] === marker[key]
+        )
+      )
+        return null;
+    } else {
+      const worker = workerFor({ lifecycle, grant });
+      if (
+        !worker ||
+        !["workflowId", "workflowBlob", "repositoryId", "actorId"].every(
+          (key) => worker[key] === marker[key]
+        ) ||
+        !same(worker.jobs, profile.jobs.triage)
+      )
+        return null;
+      const [workflow, file, immutable, policy] = await Promise.all([
+        read(ROOT + "/actions/workflows/" + marker.workflowId),
+        read(ROOT + "/contents/" + run.workflowPath + "?ref=" + run.workflowSha),
+        immutableStageTag(api, run.workflowSha, worker.rulesetId),
+        variable("FACTORY_OBSERVATION_TRIAL_POLICY"),
+      ]);
+      if (
+        workflow?.id !== Number(marker.workflowId) ||
+        workflow.path !== run.workflowPath ||
+        workflow.state !== "active" ||
+        file?.type !== "file" ||
+        file.path !== run.workflowPath ||
+        file.sha !== marker.workflowBlob ||
+        !immutable ||
+        !(await checkTrial({
+          api,
+          lifecycle,
+          now: () => store.now(),
+          env: { GITHUB_WORKFLOW_SHA: run.workflowSha, FACTORY_OBSERVATION_TRIAL_POLICY: policy },
+        }))
+      )
+        return null;
+    }
+    const job = profile.jobs[grant.phase].find(({ key }) => key === spec.job);
+    if (!job || job.recordsTokens) return null;
+    return {
+      snapshot,
+      identity: {
+        lifecycleId: lifecycle.id,
+        policyId: lifecycle.policyId,
+        grantId,
+        runId,
+        runAttempt: 1,
+        phase: grant.phase,
+        workflowId: marker.workflowId,
+        workflowBlob: marker.workflowBlob,
+        repositoryId: REPO_ID,
+        actorId: marker.actorId,
+        providerEvidenceRunId: witness.evidenceRunId,
+        head: run.workflowSha,
+        environment: spec.environment,
+        environmentId: spec.id,
+        runnerMs: job.timeoutMinutes * 60000 + job.cleanupMs,
+      },
+    };
+  }
+
+  try {
+    const first = await observeBound();
+    if (!first) return hold("HOLD_TRIAL_RESERVATION");
+    const { identity } = first;
+    const siblings = completing ? ["trial-complete"] : ["trial-stage", "trial-observe"];
+    const expectedJobs = siblings.map((key) => trialRoles[key].job);
+    const scope = {
+      runId: Number(runId),
+      runPath,
+      runHead: identity.head,
+      isPr: false,
+      environments: { [spec.environment]: spec.id },
+      creators,
+      matchesDeploymentApp: (app) => app === witness.deploymentApp,
+      roles: Object.fromEntries(
+        siblings.map((key) => [
+          key,
+          {
+            ...trialRoles[key],
+            runnerMs: key === role ? identity.runnerMs : 0,
+          },
+        ])
+      ),
+    };
+    async function readWaitingJob() {
+      const roster = await read(runPath + "/attempts/1/jobs?per_page=100");
+      if (
+        !Array.isArray(roster?.jobs) ||
+        roster.jobs.length !== roster.total_count ||
+        roster.jobs.length > expectedJobs.length ||
+        new Set(roster.jobs.map(({ id }) => id)).size !== roster.jobs.length ||
+        new Set(roster.jobs.map(({ name }) => name)).size !== roster.jobs.length ||
+        roster.jobs.some(
+          (job) =>
+            !expectedJobs.includes(job.name) ||
+            !Number.isSafeInteger(job.id) ||
+            job.id <= 0 ||
+            job.run_id !== Number(runId) ||
+            job.run_attempt !== 1 ||
+            job.head_sha !== identity.head
+        )
+      )
+        return null;
+      const job = roster.jobs.find(({ name }) => name === spec.job);
+      if (
+        job?.status !== "waiting" ||
+        job.conclusion !== null ||
+        job.completed_at !== null ||
+        ![null, 0].includes(job.runner_id) ||
+        ![null, 0].includes(job.runner_group_id) ||
+        ![null, ""].includes(job.runner_name) ||
+        ![null, ""].includes(job.runner_group_name) ||
+        !Array.isArray(job.steps) ||
+        job.steps.length ||
+        !same(job.labels, ["ubuntu-latest"])
+      )
+        return null;
+      return { jobId: job.id };
+    }
+    return await claimAndApproveWaitingJob({
+      scope,
+      role,
+      spec,
+      identity,
+      runPath,
+      claimPath:
+        "trial-job-protection/" + c.hash([identity.lifecycleId, identity.grantId, role]) + ".json",
+      observeBound,
+      store,
+      read,
+      signal,
+      readWaitingJob,
+      approveWaitingProtection,
+      requestApproval,
+      inspectOnly,
+      matchesDeploymentCreator: creators.deployment,
+    });
+  } catch {
+    return hold("HOLD_TRIAL_EVIDENCE");
+  }
+}
+
+module.exports = { approveTrialJob, trialCandidates, trialRoles };

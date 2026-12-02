@@ -6,6 +6,7 @@ const { publicRepository } = require("./stage-dispatch-contract.cjs");
 const { readAttemptJobs } = require("./runner-terminal.cjs");
 const { reserveStage, bindRunnerGrant } = require("./resource-policy.cjs");
 const { PICKUP_WINDOW_MS, pickupWindowStart } = require("./wake-contract.cjs");
+const { matchesPublishedPullAuthor } = require("./factory-pr-identity.cjs");
 
 const workflow = ".github/workflows/factory-review-status.yml";
 const jobName = "Factory review gate";
@@ -288,13 +289,13 @@ async function readContext({ api, store, number }) {
   if (
     route?.attempts[1]?.pullRequest !== number ||
     !numericId(scope.publisherId) ||
-    pr.user?.id !== Number(scope.publisherId) ||
     !matchesPull(pr, scope) ||
     !scope.workflowBlob
   )
     return null;
   const { lifecycle } = await store.load(route.lifecycleId, snapshot);
   if (
+    !matchesPublishedPullAuthor(pr, route, lifecycle) ||
     branch !== `agent/factory-${lifecycle.issue}` ||
     lifecycle.head !== head ||
     !c.stringMatch(c.MUTATION, lifecycle.normalReviewGrantId)

@@ -1,0 +1,375 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const { ROOT } = require("../factory/github.cjs");
+const c = require("../factory/lifecycle-contract.cjs");
+const { STAGE_WORKFLOW, stageTag, runTitle } = require("../factory/stage-dispatch-contract.cjs");
+const {
+  WORKFLOW,
+  companionId,
+  receiverIdentity,
+  runName,
+} = require("../factory/metered-completion-contract.cjs");
+const { approveTrialJob, trialRoles, trialCandidates } = require("../factory/trial-protection.cjs");
+const { approveWaitingProtection } = require("../factory/pr-protection-poll.cjs");
+
+const head = "a".repeat(40);
+const repo = { id: 1453935262, full_name: "haideearus/cypress-realworld-app", private: false };
+const bot = { id: 356310548, login: "haideearus-software-factory[bot]", type: "Bot" };
+const date = "2026-12-02T10:00:00.000Z";
+const grantId = "trial-triage";
+const completionId = companionId(grantId);
+const lifecycleId = "lc-" + "c".repeat(64);
+const tag = stageTag(head);
+const jobSpec = (key) => ({ key, timeoutMinutes: 2, cleanupMs: 300999, recordsTokens: false });
+
+function fixture(role) {
+  const isComplete = role === "trial-complete";
+  const stage = {
+    workflowId: "51",
+    workflowBlob: "b".repeat(40),
+    repositoryId: String(repo.id),
+    actorId: String(bot.id),
+    nonce: "d".repeat(64),
+    requestedAt: date,
+  };
+  const completion = {
+    ...stage,
+    workflowId: "52",
+    workflowBlob: "e".repeat(40),
+    nonce: "f".repeat(64),
+  };
+  const marked = isComplete ? completion : stage;
+  const runId = isComplete ? "92" : "91";
+  const runPath = ROOT + "/actions/runs/" + runId;
+  const expected = { workflowPath: STAGE_WORKFLOW, workflowSha: head, head, requestKey: grantId };
+  const grants = {
+    [grantId]: {
+      phase: "triage",
+      status: "reserved",
+      runnerMs: 841998,
+      identity: expected,
+      run: { ...expected, runId: "91", runAttempt: 1 },
+    },
+    [completionId]: {
+      phase: "completion",
+      status: "reserved",
+      runnerMs: 420999,
+      identity: receiverIdentity(expected),
+      run: null,
+    },
+  };
+  if (isComplete)
+    grants[completionId].run = { ...grants[completionId].identity, runId, runAttempt: 1 };
+  const profile = {
+    scope: "observation-trial",
+    jobs: { triage: [jobSpec("stage"), jobSpec("observe")], completion: [jobSpec("complete")] },
+  };
+  const lifecycle = {
+    id: lifecycleId,
+    head,
+    kind: "ticket",
+    status: "running",
+    phase: "triage",
+    observationTrial: "protected fixture",
+    policyId: c.hash(profile),
+    runnerBudget: { profile, grants },
+  };
+  const owner = { lifecycleId, grantId, runId: "91", runAttempt: 1, dispatch: stage };
+  const entry = {
+    lifecycleId,
+    stageGrantId: grantId,
+    grantId: completionId,
+    dispatch: isComplete ? completion : null,
+  };
+  const snapshot = {
+    legacy: false,
+    ref: "one",
+    state: { stopped: false, activeTickets: { [lifecycleId]: owner }, meteredCompletion: entry },
+  };
+  const claimed = new Map(),
+    posts = [];
+  const store = {
+    read: async () => ({ ...snapshot }),
+    now: () => Date.parse(date),
+    load: async () => ({ lifecycle }),
+    async readJson(path, _ref, digest) {
+      if (!claimed.has(path)) throw Object.assign(Error(), { status: 404 });
+      if (digest) assert.equal(c.hash(claimed.get(path)), digest);
+      return JSON.parse(claimed.get(path));
+    },
+    async save(_state, records, parent) {
+      assert.equal(parent, snapshot.ref);
+      for (const [path, content] of Object.entries(records)) claimed.set(path, content);
+      snapshot.ref = "two";
+    },
+  };
+  const path = isComplete ? WORKFLOW : STAGE_WORKFLOW;
+  const rawRun = {
+    id: Number(runId),
+    run_attempt: 1,
+    workflow_id: Number(marked.workflowId),
+    path,
+    event: "workflow_dispatch",
+    created_at: date,
+    head_sha: head,
+    head_branch: tag,
+    repository: repo,
+    head_repository: repo,
+    actor: bot,
+    triggering_actor: bot,
+    display_title: isComplete ? runName(marked.nonce) : runTitle(marked.nonce),
+    status: role === "trial-observe" ? "in_progress" : "waiting",
+    conclusion: null,
+  };
+  const spec = trialRoles[role];
+  const env = spec.environment;
+  const job = {
+    name: spec.job,
+    id: 19,
+    run_id: Number(runId),
+    run_attempt: 1,
+    head_sha: head,
+    status: "waiting",
+    conclusion: null,
+    completed_at: null,
+    runner_id: 0,
+    runner_group_id: 0,
+    runner_name: "",
+    runner_group_name: "",
+    steps: [],
+    labels: ["ubuntu-latest"],
+  };
+  const deployment = {
+    id: 22,
+    sha: head,
+    environment: env,
+    task: "deploy",
+    created_at: date,
+    creator: bot,
+    url: "https://api.github.com" + ROOT + "/deployments/22",
+    performed_via_github_app: null,
+  };
+  const jobUrl = "https://github.com/" + repo.full_name + "/actions/runs/" + runId + "/job/19";
+  const status = {
+    id: 23,
+    deployment_url: deployment.url,
+    environment: env,
+    creator: bot,
+    performed_via_github_app: null,
+    log_url: jobUrl,
+    target_url: jobUrl,
+    created_at: date,
+    updated_at: date,
+    state: "waiting",
+  };
+  const endpoints = {
+    [ROOT]: repo,
+    [ROOT + "/branches/main"]: { name: "main", protected: true, commit: { sha: head } },
+    [ROOT + "/git/ref/tags/" + tag]: {
+      ref: "refs/tags/" + tag,
+      object: { type: "commit", sha: head },
+    },
+    [ROOT + "/rulesets/54"]: {
+      id: 54,
+      target: "tag",
+      source: repo.full_name,
+      source_type: "Repository",
+      enforcement: "active",
+      bypass_actors: [],
+      conditions: { ref_name: { include: ["refs/tags/" + tag], exclude: [] } },
+      rules: [{ type: "update" }, { type: "deletion" }],
+    },
+    [ROOT + "/actions/variables/FACTORY_LIFECYCLE_MODE"]: {
+      name: "FACTORY_LIFECYCLE_MODE",
+      value: "runner-time",
+    },
+    [ROOT + "/actions/variables/FACTORY_OBSERVATION_TRIAL_POLICY"]: {
+      name: "FACTORY_OBSERVATION_TRIAL_POLICY",
+      value: "protected fixture",
+    },
+    [ROOT + "/actions/variables/FACTORY_METERED_COMPLETION"]: {
+      name: "FACTORY_METERED_COMPLETION",
+      value: "reserved",
+    },
+    [ROOT + "/actions/variables/FACTORY_METERED_COMPLETION_ACTOR_ID"]: {
+      name: "FACTORY_METERED_COMPLETION_ACTOR_ID",
+      value: String(bot.id),
+    },
+    [ROOT + "/actions/workflows/" + marked.workflowId]: {
+      id: Number(marked.workflowId),
+      path,
+      state: "active",
+    },
+    [ROOT + "/contents/" + path + "?ref=" + head]: { type: "file", path, sha: marked.workflowBlob },
+    [runPath]: rawRun,
+    [runPath + "/attempts/1"]: rawRun,
+    [runPath + "/attempts/1/jobs?per_page=100"]: { total_count: 1, jobs: [job] },
+    [runPath + "/pending_deployments"]: [
+      {
+        environment: {
+          name: env,
+          id: spec.id,
+          url: "https://api.github.com" + ROOT + "/environments/" + env,
+        },
+      },
+    ],
+    [ROOT + "/deployments?sha=" + head + "&environment=" + env + "&per_page=100"]: [deployment],
+    [ROOT + "/deployments/22/statuses?per_page=100"]: [status],
+    [ROOT + "/environments/" + env]: { id: spec.id, name: env, can_admins_bypass: false },
+    [ROOT + "/environments/" + env + "/deployment_protection_rules"]: {
+      total_count: 1,
+      custom_deployment_protection_rules: [
+        { id: spec.ruleId, enabled: true, app: { id: 6021221, slug: "haide-factory-quota" } },
+      ],
+    },
+  };
+  const api = {
+    async request(method, key) {
+      assert.equal(method, "GET");
+      assert.ok(Object.hasOwn(endpoints, key), key);
+      return structuredClone(endpoints[key]);
+    },
+    async readPage(key) {
+      return { value: await this.request("GET", key), link: null };
+    },
+  };
+  const behavior = { verified: true, terminal: true };
+  const input = {
+    api,
+    store,
+    runId,
+    role,
+    approveWaitingProtection,
+    requestApproval: async (...args) => posts.push(args),
+    witness: {
+      version: 1,
+      evidenceRunId: "99",
+      deploymentCreator: bot,
+      deploymentApp: null,
+      statusCreator: bot,
+    },
+    workerFor: () => ({ ...stage, rulesetId: "54", jobs: profile.jobs.triage }),
+    completionFor: () => ({
+      workflowId: completion.workflowId,
+      workflowBlob: completion.workflowBlob,
+      repositoryId: completion.repositoryId,
+      actorId: completion.actorId,
+      rulesetId: "54",
+      policyId: lifecycle.policyId,
+    }),
+    verifyTrialChild: async () => behavior.verified,
+    readTerminal: async () => ({ ok: behavior.terminal, evidence: behavior.terminal ? {} : null }),
+  };
+  return {
+    input,
+    behavior,
+    snapshot,
+    lifecycle,
+    claimed,
+    posts,
+    deployment,
+    status,
+    rawRun,
+    job,
+    endpoints,
+  };
+}
+
+for (const role of ["trial-stage", "trial-observe", "trial-complete"]) {
+  test(role + " approves an exact, pre-funded waiting job only once", async () => {
+    const f = fixture(role);
+    assert.equal((await approveTrialJob({ ...f.input, inspectOnly: true })).code, "READY");
+    assert.equal(f.claimed.size, 0);
+    assert.equal((await approveTrialJob(f.input)).code, "APPROVED");
+    assert.equal(f.claimed.size, 1);
+    assert.equal((await approveTrialJob(f.input)).code, "HOLD_RESERVATION");
+    assert.equal(f.posts.length, 1);
+  });
+}
+
+test("identity evidence, owner stop, an allocated runner and mismatched status creator hold", async () => {
+  const f = fixture("trial-stage");
+  assert.equal(
+    (await approveTrialJob({ ...f.input, witness: null })).code,
+    "HOLD_TRIAL_PROVIDER_IDENTITY"
+  );
+  f.snapshot.state.stopped = true;
+  assert.equal((await approveTrialJob(f.input)).code, "HOLD_TRIAL_RESERVATION");
+  f.snapshot.state.stopped = false;
+  f.job.runner_id = 44;
+  assert.equal((await approveTrialJob(f.input)).code, "HOLD_PROVIDER_PROOF");
+  f.job.runner_id = 0;
+  f.status.creator = { ...bot, id: 42 };
+  assert.equal((await approveTrialJob(f.input)).code, "HOLD_PROVIDER_PROOF");
+  f.status.creator = bot;
+  delete f.deployment.performed_via_github_app;
+  assert.equal((await approveTrialJob(f.input)).code, "HOLD_PROVIDER_PROOF");
+  assert.equal(f.claimed.size, 0);
+});
+
+test("completion waits for the exact terminal triage owner and a bound completion run", async () => {
+  const f = fixture("trial-complete");
+  f.behavior.terminal = false;
+  assert.equal((await approveTrialJob(f.input)).code, "HOLD_TRIAL_RESERVATION");
+  f.behavior.terminal = true;
+  f.lifecycle.runnerBudget.grants[completionId].run = null;
+  assert.equal((await approveTrialJob(f.input)).code, "HOLD_TRIAL_RESERVATION");
+  assert.equal(f.claimed.size, 0);
+});
+
+test("a bound completion can account for terminal work after main advances", async () => {
+  const f = fixture("trial-complete");
+  f.endpoints[ROOT + "/branches/main"].commit.sha = "3".repeat(40);
+  assert.equal((await approveTrialJob(f.input)).code, "APPROVED");
+});
+
+test("a completion with withdrawn immutable tag protection stays off the runner", async () => {
+  const f = fixture("trial-complete");
+  f.endpoints[ROOT + "/rulesets/54"].enforcement = "disabled";
+  assert.equal((await approveTrialJob(f.input)).code, "HOLD_TRIAL_RESERVATION");
+  assert.equal(f.claimed.size, 0);
+});
+
+test("stopping after the approval claim keeps the bound completion off the runner", async () => {
+  const f = fixture("trial-complete");
+  const save = f.input.store.save;
+  f.input.store.save = async (...args) => {
+    await save(...args);
+    f.snapshot.state.stopped = true;
+  };
+  assert.equal((await approveTrialJob(f.input)).code, "HOLD_PROVIDER_PROOF");
+  assert.equal(f.posts.length, 0);
+  assert.equal(f.claimed.size, 1);
+});
+
+test("the watcher reads only the trial's bound run ids and prevents approvals after stop", async () => {
+  const f = fixture("trial-complete");
+  assert.deepEqual(await trialCandidates(f.input.store, f.snapshot), [
+    { runId: "91", roles: ["trial-stage", "trial-observe"] },
+    { runId: "92", roles: ["trial-complete"] },
+  ]);
+  f.endpoints[ROOT + "/actions/runs/91/pending_deployments"] = [];
+  const { scanOnce } = require("../factory/pr-protection-scan.cjs");
+  const scan = await scanOnce({
+    store: f.input.store,
+    api: f.input.api,
+    decide: async ({ role }) => ({ status: 204, code: role }),
+  });
+  assert.deepEqual(scan.decisions, [
+    { runId: "92", role: "trial-complete", status: 204, code: "trial-complete" },
+  ]);
+  const { decideProtection } = require("../factory/pr-protection-host.cjs");
+  f.snapshot.state.stopped = true;
+  assert.deepEqual(await trialCandidates(f.input.store, f.snapshot), []);
+  assert.equal(
+    (await scanOnce({ store: f.input.store, api: f.input.api })).code,
+    "FACTORY_STOPPED"
+  );
+  const blocked = await decideProtection({
+    ...f.input,
+    mode: "approve",
+    openApproval: () =>
+      assert.fail("App credential must remain untouched until evidence is installed"),
+  });
+  assert.equal(blocked.code, "FACTORY_STOPPED");
+});

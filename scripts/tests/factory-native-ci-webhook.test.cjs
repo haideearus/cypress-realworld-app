@@ -300,4 +300,23 @@ test("scoped GitHub App authentication signs a short JWT and mints only for the 
   await assert.rejects(() =>
     createOffRunnerGitHub({ ...input, permissions: { ...permissions, issues: "write" } })
   );
+  const { createQuotaApprovalGitHub } = require("../factory/offrunner-github.cjs");
+  let widened = false;
+  const quotaFetch = async (target, options) => {
+    assert.equal(String(target), "https://api.github.com/app/installations/188163703/access_tokens");
+    const body = JSON.parse(options.body);
+    assert.deepEqual(body, { repository_ids: [repo.id], permissions: { deployments: "write" } });
+    const jwt = options.headers.Authorization.slice(7).split(".");
+    assert.equal(JSON.parse(Buffer.from(jwt[1], "base64url")).iss, "6021221");
+    assert.equal(verify("RSA-SHA256", Buffer.from(jwt.slice(0, 2).join(".")), publicKey,
+      Buffer.from(jwt[2], "base64url")), true);
+    return Response.json({
+      token: "fixture-quota", repositories: [repo], expires_at: new Date(clock + 3600000).toISOString(),
+      permissions: { deployments: "write", metadata: "read", ...(widened ? { contents: "write" } : {}) },
+    });
+  };
+  const quotaInput = { ...input, fetch: quotaFetch, signal: undefined };
+  assert.ok(await createQuotaApprovalGitHub(quotaInput));
+  widened = true;
+  await assert.rejects(() => createQuotaApprovalGitHub(quotaInput));
 });

@@ -20,6 +20,7 @@ jobs:
   complete:
     if: >-
       ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+          github.repository_id == '1453935262' &&
           github.event.repository.private == false && github.run_attempt == 1 &&
           github.ref == format('refs/tags/factory-stage-{0}', inputs.controller_sha) &&
           github.workflow_sha == inputs.controller_sha &&
@@ -29,6 +30,9 @@ jobs:
           github.actor == github.triggering_actor }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
+    environment:
+      name: factory-ticket-trial-complete
+      deployment: true
     permissions:
       actions: read
       contents: write

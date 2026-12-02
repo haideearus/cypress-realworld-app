@@ -35,10 +35,14 @@ permissions:
   contents: read
 jobs:
   observe:
+    # V3 records native PR CI on the ticket itself. This observer reads the legacy ledger.
     if: >-
       ${{ github.repository == 'haideearus/cypress-realworld-app' &&
       github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
       (github.event_name == 'workflow_dispatch' || vars.FACTORY_ACTIVITY_LOG_ENABLED == 'true') &&
+      !(vars.FACTORY_LIFECYCLE_MODE == 'runner-time' && github.event_name == 'workflow_run' &&
+        github.event.workflow_run.path == '.github/workflows/factory-ci.yml' &&
+        github.event.workflow_run.event == 'pull_request') &&
       (github.event_name != 'workflow_run' || github.event.action == 'completed' ||
       (github.event.action == 'in_progress' && github.event.workflow_run.path == '.github/workflows/factory-deploy.yml')) }}
     runs-on: ubuntu-latest

@@ -13,7 +13,8 @@ const base = "b".repeat(40);
 const ref = "c".repeat(40);
 const grantId = "review-normal-1";
 const publishedBranch = "agent/factory-10";
-const repo = { full_name: REPOSITORY, id: 501 };
+const repo = { full_name: REPOSITORY, id: 501, private: false };
+const factoryAuthor = { id: 356310548, login: "haideearus-software-factory[bot]", type: "Bot" };
 const identity = { workflowPath: STAGE_WORKFLOW, workflowSha: base, head, requestKey: grantId };
 const context = { number: 73, head, base };
 const digest = c.hash("review evidence");
@@ -196,6 +197,32 @@ test("v3 normal review gate requires an exact protected, metered review and curr
       hash: c.hash(trace.receipt),
     },
   ]);
+});
+
+test("the required review accepts the existing factory author without changing the owner run evidence", async () => {
+  const setup = () => {
+    const sample = fixture();
+    const route = Object.values(sample.trace.state.nativeCI)[0];
+    Object.assign(route.target, { actorId: "101267861", pullRequest: context.number, workflowSha: base });
+    sample.trace.pr.user = { ...factoryAuthor };
+    return { ...sample, route };
+  };
+  assert.equal((await setup().check()).ok, true);
+  for (const change of [
+    ({ trace }) => { trace.pr.user.login = "unknown-factory[bot]"; },
+    ({ trace }) => { trace.pr.head.repo = { ...repo, private: true }; },
+    ({ trace }) => { trace.pr.head.ref = "agent/factory-11"; },
+    ({ route }) => { route.target.pullRequest = null; },
+    ({ route }) => { route.target.workflowSha = ref; },
+    ({ route }) => { delete route.publication; },
+    ({ trace }) => { trace.lifecycle.runnerBudget.grants.published.status = "reserved"; },
+    ({ trace }) => { trace.afterMainRead = () => { trace.pr.user = { id: 111 }; }; },
+    ({ trace }) => { trace.afterMainRead = () => { trace.pr.user = { id: 101267861 }; }; },
+  ]) {
+    const sample = setup();
+    change(sample);
+    assert.equal((await sample.check()).ok, false);
+  }
 });
 
 test("a generic passed completion or earlier review attempt provides no v3 approval", async () => {

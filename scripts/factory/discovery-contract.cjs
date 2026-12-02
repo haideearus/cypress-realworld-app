@@ -136,6 +136,7 @@ module.exports = {
   sweepKey,
   exact,
   FACTORY_APP,
+  FACTORY_APP_ID,
   actorAllowed,
   runActorOK,
   factoryAppCIOK,

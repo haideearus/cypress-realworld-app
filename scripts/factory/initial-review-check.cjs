@@ -4,14 +4,17 @@ const index = require("./native-ci-index.cjs");
 const { ROOT } = require("./github.cjs");
 const { publicRepository } = require("./stage-dispatch-contract.cjs");
 const { gateBlob, matchesRun, reviewJob } = require("./review-check-refresh.cjs");
+const { matchesPublishedPullAuthor } = require("./factory-pr-identity.cjs");
 
 const WORKFLOW = ".github/workflows/factory-review-status.yml";
-const WORKFLOW_BLOB = "a24aaad3fea812d97b86d50c81604513e7d9f7e0";
+const WORKFLOW_BLOB = "cf263abffc203782477c34ff8447dfcb36c7b7b9";
+const PRE_PROTECTION_BLOB = "a24aaad3fea812d97b86d50c81604513e7d9f7e0";
 const proofs = new WeakMap();
 const hold = () => ({ ok: false, reason: "HOLD_NATIVE_INITIAL_REVIEW" });
 const read = (api, path) => api.request("GET", ROOT + path);
 const same = (left, right) => c.json(left) === c.json(right);
 const grantIdFor = (key) => "native-review-initial:" + key;
+const claimPathFor = (grantId) => `initial-review-protection/${c.hash(grantId)}.json`;
 const identityFor = (target, key) => ({
   workflowPath: WORKFLOW,
   workflowSha: target.workflowSha,
@@ -132,7 +135,7 @@ async function authorize({ api, store, pr, base, env }) {
       pr.base?.ref !== "main" ||
       pr.base?.sha !== base ||
       pr.head?.ref !== route.target.headBranch ||
-      pr.user?.id !== Number(route.target.actorId) ||
+      !matchesPublishedPullAuthor(pr, route, lifecycle) ||
       !publicRepository(pr.base?.repo, route.target.repositoryId) ||
       !publicRepository(pr.head?.repo, route.target.repositoryId) ||
       !c.stringMatch(c.SHA, env.GITHUB_WORKFLOW_SHA) ||
@@ -140,10 +143,14 @@ async function authorize({ api, store, pr, base, env }) {
     )
       return hold();
     const exact = await exactInitialRun(api, route, key);
+    const main = await read(api, "/branches/main");
     return exact?.identity.runId === env.GITHUB_RUN_ID &&
       exact.scope.pullRequest === pr.number &&
       exact.action === env.FACTORY_PR_ACTION &&
       exact.raw.status === "in_progress" &&
+      main?.name === "main" &&
+      main.protected === true &&
+      main.commit?.sha === base &&
       (await store.read()).ref === snapshot.ref
       ? { ok: true }
       : hold();
@@ -161,6 +168,25 @@ async function settle({ api, store, snapshot, key, route, lifecycle }) {
     if (exact?.raw.status !== "completed") return hold();
     const job = await reviewJob(api, exact.scope, exact.identity, exact.raw.conclusion);
     if (!job) return hold();
+    if (route.initialReview.workflowBlob !== PRE_PROTECTION_BLOB) {
+      try {
+        const receipt = await store.readJson(claimPathFor(grantId), snapshot.ref);
+        if (
+          receipt.version !== 1 ||
+          receipt.grantId !== grantId ||
+          receipt.lifecycleId !== lifecycle.id ||
+          receipt.policyId !== lifecycle.policyId ||
+          receipt.workflowBlob !== route.initialReview.workflowBlob ||
+          String(receipt.jobId) !== job.jobId ||
+          receipt.pull !== exact.scope.pullRequest ||
+          Object.entries(exact.identity).some(([field, value]) => receipt[field] !== value)
+        )
+          return hold();
+      } catch (error) {
+        // A provider-cancelled waiting job can terminate before an allocation claim exists.
+        if (error?.status !== 404 || job.evidence.jobs[0].runnerless !== true) return hold();
+      }
+    }
     const proof = Object.freeze({});
     proofs.set(proof, {
       store,
@@ -180,10 +206,14 @@ module.exports = {
   WORKFLOW,
   WORKFLOW_BLOB,
   grantIdFor,
+  claimPathFor,
   identityFor,
   hasJobBounds,
   reserve,
   authorize,
+  approveWaitingInitialReview(input) {
+    return require("./initial-review-protection.cjs").protect(input, exactInitialRun);
+  },
   settle,
   readSettlementProof: (proof, store) => {
     const accepted = proofs.get(proof);

@@ -2,12 +2,13 @@ const c = require("./lifecycle-contract.cjs");
 const resource = require("./resource-policy.cjs");
 const { releaseSlot } = require("./lifecycle-engine.cjs");
 const { createStageTransport } = require("./stage-transport.cjs");
-const { publicRepository, numericId } = require("./stage-dispatch-contract.cjs");
+const { publicRepository } = require("./stage-dispatch-contract.cjs");
 const { ROOT } = require("./github.cjs");
 const { REPOSITORY } = require("./policy.cjs");
 const { routeKey, runnerGrantId, CI_WORKFLOW_BLOB } = require("./native-ci-index.cjs");
 const { drillIssueReason } = require("./controller.cjs");
 const { acceptedTicketIssue } = require("./feature-origin.cjs");
+const { matchesPublishedPullAuthor } = require("./factory-pr-identity.cjs");
 const recoveredEffects = new WeakMap();
 const stageFailures = new WeakMap();
 function readRecoveredEffect(proof, store) {
@@ -133,10 +134,18 @@ async function verifyPublication({ api, store, state, lifecycle, grant, owner, o
     !publicRepository(pr.head.repo, repositoryId) ||
     pr.base?.ref !== "main" ||
     !publicRepository(pr.base.repo, repositoryId) ||
-    !numericId(actorId) ||
-    pr.user?.id !== Number(actorId)
+    !matchesPublishedPullAuthor(pr, route, lifecycle)
   )
     return hold(reason);
+  if (pr.user.id !== Number(actorId)) {
+    const main = await read(api, "/branches/main");
+    if (
+      main?.name !== "main" ||
+      main.protected !== true ||
+      main.commit?.sha !== route.target.workflowSha
+    )
+      return hold(reason);
+  }
   if (recovery) {
     const issue = await read(api, "/issues/" + lifecycle.issue).catch(() => null);
     if (!(await acceptedTicketIssue({ api, store, lifecycle, issue }))) return hold(reason);

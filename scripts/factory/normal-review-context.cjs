@@ -4,6 +4,7 @@ const { ROOT } = require("./github.cjs");
 const { validPath } = require("./artifacts.cjs");
 const ci = require("./native-ci-index.cjs");
 const { publicRepository } = require("./stage-dispatch-contract.cjs");
+const { matchesPublishedPullAuthor, normalReviewPublicationMatches } = require("./factory-pr-identity.cjs");
 
 const hold = () => ({ ok: false, reason: "HOLD_NORMAL_REVIEW_EVIDENCE" });
 const isNormalReview = (lifecycle) =>
@@ -12,21 +13,6 @@ const isNormalReview = (lifecycle) =>
   !lifecycle.dependencyOrigin &&
   ci.positive(lifecycle.issue) &&
   lifecycle.sourceKey === "issue:" + lifecycle.issue;
-
-function normalReviewPublicationMatches(lifecycle, route) {
-  const publication = route?.publication;
-  const code = lifecycle.runnerBudget?.grants?.[publication?.grantId];
-  return (
-    route?.lifecycleId === lifecycle.id &&
-    route.target?.workflowBlob === ci.CI_WORKFLOW_BLOB &&
-    Boolean(
-      publication &&
-        code?.phase === "code" &&
-        code.status === "settled" &&
-        code.identity?.head === publication.base
-    )
-  );
-}
 
 function normalReviewRoute(state, lifecycle) {
   if (!isNormalReview(lifecycle)) return null;
@@ -58,7 +44,7 @@ async function normalReviewEvidence({ api, store, lifecycle, env }) {
       (route.publicationPull !== undefined && route.publicationPull !== pullRequest)
     )
       return hold();
-    const { repositoryId, actorId } = route.target;
+    const { repositoryId } = route.target;
     const currentSource = async () => {
       const [pr, main, issue] = await Promise.all([
         api.request("GET", ROOT + "/pulls/" + pullRequest),
@@ -70,7 +56,7 @@ async function normalReviewEvidence({ api, store, lifecycle, env }) {
         pr?.number !== pullRequest ||
         pr.state !== "open" ||
         pr.draft !== false ||
-        pr.user?.id !== Number(actorId) ||
+        !matchesPublishedPullAuthor(pr, route, lifecycle) ||
         !publicRepository(pr.head?.repo, repositoryId) ||
         !publicRepository(pr.base?.repo, repositoryId) ||
         pr.head?.ref !== branch ||
@@ -91,10 +77,11 @@ async function normalReviewEvidence({ api, store, lifecycle, env }) {
         }))
       )
         return null;
-      return base;
+      return { base, authorId: pr.user.id };
     };
-    const base = await currentSource();
-    if (!base) return hold();
+    const source = await currentSource();
+    if (!source) return hold();
+    const sourceStillCurrent = async () => c.json(await currentSource()) === c.json(source);
     const { currentPullCI, currentReviewCICheck } = require("./ci-admission.cjs");
     const evidence = await currentPullCI({
       store,
@@ -109,17 +96,17 @@ async function normalReviewEvidence({ api, store, lifecycle, env }) {
       !ci.numericId(evidence.runId) ||
       !ci.positive(evidence.runAttempt) ||
       !c.stringMatch(c.DIGEST, evidence.terminalDigest) ||
-      (await currentSource()) !== base ||
+      !(await sourceStillCurrent()) ||
       (await store.read()).ref !== snapshot.ref
     )
       return hold();
     const beforeRef = currentReviewCICheck(evidence, store, snapshot, lifecycle.id);
     if (!beforeRef) return hold();
     await beforeRef();
-    if ((await currentSource()) !== base || (await store.read()).ref !== snapshot.ref)
+    if (!(await sourceStillCurrent()) || (await store.read()).ref !== snapshot.ref)
       return hold();
     const { runId, runAttempt, terminalDigest } = evidence;
-    return { ok: true, base, pullRequest, runId, runAttempt, terminalDigest };
+    return { ok: true, base: source.base, pullRequest, runId, runAttempt, terminalDigest };
   } catch {
     return hold();
   }

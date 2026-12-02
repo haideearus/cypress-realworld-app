@@ -4,7 +4,7 @@ const { REPOSITORY } = require("./policy.cjs");
 const { routeKey, CI_WORKFLOW_BLOB, numericId, positive } = require("./native-ci-index.cjs");
 const { STAGE_WORKFLOW } = require("./stage-dispatch-contract.cjs");
 const { validCompletion } = require("./stage-outcome-evidence.cjs");
-const { normalReviewPublicationMatches } = require("./normal-review-context.cjs");
+const { matchesPublishedPullAuthor, normalReviewPublicationMatches } = require("./factory-pr-identity.cjs");
 
 const hold = () => ({ ok: false, reason: "Exact current v3 independent review is unavailable" });
 const receiptKeys = [
@@ -27,13 +27,11 @@ const receiptKeys = [
   "resultDigest",
 ];
 
-function matchesPull(pr, { number, head, base }, { repositoryId, actorId }, branch) {
+function matchesPull(pr, { number, head, base }, { repositoryId }, branch) {
   return (
     pr?.number === number &&
     pr.state === "open" &&
     pr.draft === false &&
-    numericId(actorId) &&
-    pr.user?.id === Number(actorId) &&
     pr.head?.ref === branch &&
     pr.head.sha === head &&
     pr.base?.ref === "main" &&
@@ -117,6 +115,7 @@ async function verifyNormalPRReview({
     const grantId = lifecycle.normalReviewGrantId;
     const grant = grants?.[grantId];
     if (
+      !matchesPublishedPullAuthor(pr, route, lifecycle) ||
       lifecycle.kind !== "ticket" ||
       lifecycle.legacy !== null ||
       lifecycle.dependencyOrigin ||
@@ -188,6 +187,8 @@ async function verifyNormalPRReview({
         main.commit?.sha === base &&
         currentIssue &&
         matchesPull(latestPR, context, route.target, branch) &&
+        latestPR.user?.id === pr.user?.id &&
+        matchesPublishedPullAuthor(latestPR, route, lifecycle) &&
         fresh.ref === snapshot.ref &&
         !fresh.legacy &&
         !fresh.state.stopped

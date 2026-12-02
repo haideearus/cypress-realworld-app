@@ -5,6 +5,64 @@ const test = require("node:test"),
   path = require("node:path"),
   yaml = require("js-yaml");
 const { fixture, sha } = require("./helpers/event-fixtures.cjs");
+test("owner PR synchronization and its native CI callbacks need no legacy listener runner in supervised mode", () => {
+  const { runInNewContext } = require("node:vm");
+  const load = (name) =>
+    yaml.load(fs.readFileSync(path.join(__dirname, "../../.github/workflows", name + ".yml"), "utf8"));
+  const repo = "haideearus/cypress-realworld-app";
+  const vars = {
+    FACTORY_LIFECYCLE_MODE: "runner-time",
+    FACTORY_ACTIVITY_LOG_ENABLED: "true",
+    FACTORY_EVENT_PICKUP_ENABLED: "true",
+    FACTORY_OBSERVATION_INTAKE_ENABLED: "true",
+    FACTORY_OBSERVATION_GITHUB_REPOSITORY_ID: "1453935262",
+    FACTORY_OBSERVATION_TRIAL_POLICY: "",
+    FACTORY_NATIVE_CI_RECEIVER: "offrunner-reserved",
+    FACTORY_NATIVE_CI_SETTLEMENT: "supervised",
+    FACTORY_METERED_COMPLETION: "reserved",
+  };
+  const github = {
+    repository: repo, repository_id: "1453935262", ref: "refs/heads/main", run_attempt: 1,
+    actor: "haideearus", triggering_actor: "haideearus", event_name: "workflow_run",
+    event: {
+      action: "completed", repository: { private: false },
+      workflow_run: { id: 17, path: ".github/workflows/factory-ci.yml", event: "pull_request",
+        head_branch: "agent/factory-333" },
+    },
+  };
+  const eligible = (job, context = github, variables = vars) => {
+    assert.match(job.if, /^\$\{\{[\s\S]+\}\}$/);
+    return runInNewContext(job.if.slice(3, -2), { github: context, vars: variables });
+  };
+  const notification = (action, changes = {}) => ({
+    ...github, event: { ...github.event, action, workflow_run: { ...github.event.workflow_run, ...changes } },
+  });
+  const activity = load("factory-activity").jobs.observe;
+  const wake = load("factory-wake").jobs;
+  const reconcile = load("factory-ci-admission").jobs.reconcile;
+  const target = load("factory-review-gate").jobs.gate;
+  assert.equal(eligible(target, { ...github, event_name: "pull_request_target" }), false);
+  for (const action of ["requested", "in_progress", "completed"]) {
+    const context = notification(action);
+    assert.equal(eligible(activity, context), false, "legacy activity: " + action);
+    assert.equal(eligible(reconcile, context), false, "legacy reconciler: " + action);
+    for (const job of Object.values(wake)) assert.equal(eligible(job, context), false);
+  }
+  assert.equal(eligible(activity, notification("completed", { event: "push" })), true);
+  assert.equal(eligible(activity, notification("in_progress", { path: ".github/workflows/factory-deploy.yml" })), true);
+  assert.equal(eligible(activity, { ...github, event_name: "issues" }), true);
+  assert.equal(eligible(activity, { ...github, event_name: "workflow_dispatch" }), true);
+  assert.equal(eligible(activity, github, { ...vars, FACTORY_LIFECYCLE_MODE: "legacy" }), true);
+  assert.equal(eligible(target, github, { ...vars, FACTORY_LIFECYCLE_MODE: "legacy" }), true);
+  assert.equal(eligible(wake.wake, github, { ...vars, FACTORY_LIFECYCLE_MODE: "legacy" }), true);
+  for (const [action, missing] of [
+    ["requested", "FACTORY_NATIVE_CI_RECEIVER"], ["in_progress", "FACTORY_NATIVE_CI_RECEIVER"],
+    ["completed", "FACTORY_NATIVE_CI_SETTLEMENT"], ["completed", "FACTORY_METERED_COMPLETION"],
+  ]) {
+    assert.equal(eligible(reconcile, notification(action), { ...vars, [missing]: "" }), true);
+  }
+});
+
 test("activity workflow observes lifecycle and issue metadata without model, App or deploy credentials", () => {
   const w = yaml.load(
     fs.readFileSync(`${__dirname}/../../.github/workflows/factory-activity.yml`, "utf8")

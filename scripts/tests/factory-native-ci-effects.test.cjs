@@ -22,6 +22,8 @@ const base = "c".repeat(40);
 const release = "d".repeat(40);
 const repo = { full_name: "haideearus/cypress-realworld-app", id: 100, private: false };
 const sender = { id: 900, login: "factory-app[bot]" };
+const owner = { id: 101267861, login: "haideearus", type: "User" };
+const factoryAuthor = { id: 356310548, login: "haideearus-software-factory[bot]", type: "Bot" };
 const pull = {
   number: 18,
   state: "open",
@@ -97,6 +99,8 @@ async function setup(profile = ticketProfile) {
       if (method === "GET" && endpoint === ROOT + "/issues/10") return data.issue;
       if (method === "GET" && endpoint === ROOT + "/git/ref/heads/main")
         return { object: { sha: data.main } };
+      if (method === "GET" && endpoint === ROOT + "/branches/main")
+        return { name: "main", protected: data.protected !== false, commit: { sha: data.main } };
       if (method === "GET" && endpoint.startsWith(ROOT + "/contents/" + ix.CI_WORKFLOW))
         return { path: ix.CI_WORKFLOW, type: "file", sha: ix.CI_WORKFLOW_BLOB };
       if (method === "GET" && endpoint.startsWith(ROOT + "/contents/" + reviewWorkflow))
@@ -223,12 +227,22 @@ test("the immutable historical review workflow blob remains readable after a wor
   );
 });
 
-async function initialCheck({ pullRequest = null } = {}) {
+async function initialCheck({
+  pullRequest = null,
+  publisher = sender,
+  repository = repo,
+  workflowId = 81,
+} = {}) {
   const checker = require("../factory/initial-review-check.cjs");
   const s = await setup(reviewProfile);
   s.data.reviewBlob = checker.WORKFLOW_BLOB;
   await codeProof(s);
-  const targetForPull = { ...target, pullRequest };
+  const targetForPull = {
+    ...target,
+    pullRequest,
+    actorId: String(publisher.id),
+    repositoryId: String(repository.id),
+  };
   const before = await s.store.read();
   const decision = await load().claimPublicationCI({
     store: s.store,
@@ -239,7 +253,7 @@ async function initialCheck({ pullRequest = null } = {}) {
     target: targetForPull,
   });
   assert.equal(decision.ok, true, decision.reason);
-  const associationRepo = { id: repo.id, url: `https://api.github.com${ROOT}` };
+  const associationRepo = { id: repository.id, url: `https://api.github.com${ROOT}` };
   const association = {
     number: pull.number,
     url: `https://api.github.com${ROOT}/pulls/${pull.number}`,
@@ -250,7 +264,7 @@ async function initialCheck({ pullRequest = null } = {}) {
   const run = {
     id: 80,
     run_attempt: 1,
-    workflow_id: 81,
+    workflow_id: workflowId,
     check_suite_id: 82,
     path: reviewWorkflow,
     event: "pull_request",
@@ -258,11 +272,11 @@ async function initialCheck({ pullRequest = null } = {}) {
     conclusion: "failure",
     head_sha: candidate,
     head_branch: pull.head.ref,
-    repository: repo,
-    head_repository: repo,
+    repository,
+    head_repository: repository,
     pull_requests: [association],
-    actor: sender,
-    triggering_actor: sender,
+    actor: publisher,
+    triggering_actor: publisher,
     display_title: `Factory review PR #${pull.number} ${candidate} ${action}`,
   };
   const job = {
@@ -301,7 +315,7 @@ async function initialCheck({ pullRequest = null } = {}) {
     async request(method, endpoint) {
       assert.equal(method, "GET");
       if (endpoint === ROOT + "/actions/workflows/factory-review-status.yml")
-        return { id: 81, state: "active", path: reviewWorkflow };
+        return { id: workflowId, state: "active", path: reviewWorkflow };
       if (
         endpoint ===
         `${ROOT}/actions/workflows/factory-review-status.yml/runs?event=pull_request&head_sha=${candidate}&per_page=100`
@@ -316,6 +330,203 @@ async function initialCheck({ pullRequest = null } = {}) {
   };
   return { ...s, api, checker, env, run, job, check, listing, key: ix.routeKey(targetForPull) };
 }
+
+async function protectedInitial() {
+  const repository = { ...repo, id: 1453935262 };
+  const s = await initialCheck({
+    pullRequest: pull.number,
+    publisher: owner,
+    repository,
+    workflowId: 417149120,
+  });
+  const environment = "factory-pr-quota-review-status";
+  const env = { id: 29289116929, name: environment, can_admins_bypass: false };
+  const rule = { id: 74884479, enabled: true, app: { id: 6021221, slug: "haide-factory-quota" } };
+  s.data.pr = {
+    ...pull,
+    user: factoryAuthor,
+    merge_commit_sha: prior,
+    head: { ...pull.head, repo: repository },
+    base: { ...pull.base, repo: repository },
+  };
+  Object.assign(s.run, { status: "waiting", conclusion: null });
+  Object.assign(s.job, {
+    status: "waiting",
+    conclusion: null,
+    completed_at: null,
+    runner_id: 0,
+    runner_group_id: 0,
+    runner_name: "",
+    runner_group_name: "",
+    steps: [],
+    labels: ["ubuntu-latest"],
+  });
+  const sent = [];
+  const mode = { name: "FACTORY_LIFECYCLE_MODE", value: "runner-time" };
+  const api = {
+    async request(method, path) {
+      if (path === ROOT + "/actions/runs/80") return s.run;
+      if (path === ROOT + "/actions/variables/FACTORY_LIFECYCLE_MODE") return mode;
+      if (path === ROOT + "/environments/" + environment) return env;
+      if (path === ROOT + "/environments/" + environment + "/deployment_protection_rules")
+        return { total_count: 1, custom_deployment_protection_rules: [rule] };
+      return s.api.request(method, path);
+    },
+    async readPage(path) {
+      return { value: await this.request("GET", path), link: null };
+    },
+  };
+  const deployment = { id: 91, sha: prior, environment, creator: owner };
+  const afterClaim = { run() {} };
+  async function bridge({
+    role,
+    scope,
+    readWaitingJob,
+    verify,
+    claimAvailable,
+    claim,
+    approve,
+    inspectOnly,
+  }) {
+    assert.equal(role, "review-status");
+    assert.equal(scope.roles[role].runnerMs, 600999);
+    async function observe() {
+      if (!(await readWaitingJob())) return null;
+      const observed = await verify({ deployment, statusId: 92 });
+      return (
+        observed && { ...observed, authorizationSource: "github-rest", deploymentStatusId: 92 }
+      );
+    }
+    const first = await observe();
+    if (inspectOnly) return { status: first && (await claimAvailable(first)) ? 200 : 503 };
+    if (!first || !(await claim(first))) return { status: 503 };
+    await afterClaim.run();
+    if (!(await observe())) return { status: 503 };
+    await approve(scope.runPath + "/deployment_protection_rule", {
+      environment_name: environment,
+      state: "approved",
+    });
+    return { status: 204 };
+  }
+  const protect = (overrides = {}) =>
+    s.checker.approveWaitingInitialReview({
+      api,
+      store: s.store,
+      runId: "80",
+      role: "review-status",
+      approveWaitingProtection: bridge,
+      requestApproval: async (path, body) => sent.push([path, body]),
+      ...overrides,
+    });
+  return { ...s, api, sent, mode, env, rule, afterClaim, protect };
+}
+
+test("the pre-runner initial review spends its funded grant once", async () => {
+  const s = await protectedInitial();
+  const before = (await s.store.read()).ref;
+  assert.equal((await s.protect({ inspectOnly: true })).status, 200);
+  assert.equal((await s.store.read()).ref, before);
+  assert.equal(s.sent.length, 0);
+  assert.equal((await s.protect()).status, 204);
+  assert.equal((await s.protect({ inspectOnly: true })).status, 503);
+  assert.equal((await s.protect()).status, 503);
+  assert.equal(s.sent.length, 1);
+});
+
+test("a stale or unfunded review cannot start a runner", async () => {
+  const s = await protectedInitial();
+  for (const [object, key, wrong] of [
+    [s.run, "run_attempt", 2],
+    [s.run, "display_title", s.run.display_title.replace("synchronize", "labeled")],
+    [s.run, "check_suite_id", 0],
+    [s.env, "can_admins_bypass", true],
+    [s.rule, "enabled", false],
+    [s.job, "runner_id", 321],
+    [s.mode, "value", "legacy"],
+    [s.data, "main", prior],
+    [s.data.pr.head, "sha", prior],
+    [s.data.pr, "merge_commit_sha", null],
+  ]) {
+    const saved = object[key];
+    object[key] = wrong;
+    assert.equal((await s.protect()).status, 503, key);
+    object[key] = saved;
+  }
+  assert.equal((await s.protect({ role: "ci-app" })).status, 503);
+  s.afterClaim.run = async () => {
+    s.mode.value = "legacy";
+  };
+  assert.equal((await s.protect()).status, 503);
+  s.mode.value = "runner-time";
+  assert.equal((await s.protect()).status, 503, "an ambiguous claim cannot be sent later");
+  assert.equal(s.sent.length, 0);
+});
+
+test("two simultaneous requests cannot send identical Git protection claims twice", async () => {
+  const s = await protectedInitial();
+  const save = s.store.save.bind(s.store);
+  const bothArrived = Promise.withResolvers();
+  let firstWrite;
+  s.store.save = async (state, records, parent) => {
+    const identity = c.hash([parent, state, records]);
+    if (firstWrite) {
+      bothArrived.resolve();
+      // GitHub can acknowledge advancing to the exact same content-addressed commit twice.
+      if (firstWrite.identity === identity) return firstWrite.result;
+      throw Object.assign(Error("sibling CAS"), { status: 422 });
+    }
+    const result = bothArrived.promise.then(() => save(state, records, parent));
+    firstWrite = { identity, result };
+    return result;
+  };
+  const attempts = await Promise.all([s.protect(), s.protect()]);
+  assert.deepEqual(attempts.map(({ status }) => status).sort(), [204, 503]);
+  assert.equal(s.sent.length, 1);
+});
+
+test("stopping the ticket after review claim prevents the callback", async () => {
+  const s = await protectedInitial();
+  s.afterClaim.run = async () => {
+    const snapshot = await s.store.read();
+    await s.store.save({ ...snapshot.state, stopped: true }, {}, snapshot.ref);
+  };
+  assert.equal((await s.protect()).status, 503);
+  assert.equal(s.sent.length, 0);
+});
+
+test("the initial review accepts exact owner synchronization of the original factory PR", async () => {
+  const s = await initialCheck({ pullRequest: pull.number, publisher: owner });
+  s.run.status = "in_progress";
+  const pr = { ...pull, user: factoryAuthor };
+  const verify = (pr, store = s.store) =>
+    s.checker.authorize({ api: s.api, store, pr, base, env: s.env });
+  const unchanged = (await s.store.read()).ref;
+  assert.deepEqual(await verify(pr), { ok: true });
+  for (const changed of [
+    { ...pr, user: { ...factoryAuthor, id: sender.id } },
+    { ...pr, user: { ...factoryAuthor, type: "User" } },
+    { ...pr, head: { ...pr.head, ref: "agent/factory-11" } },
+    { ...pr, head: { ...pr.head, sha: prior } },
+    { ...pr, head: { ...pr.head, repo: { ...repo, id: 101 } } },
+    { ...pr, number: 19 },
+  ])
+    assert.equal((await verify(changed)).ok, false);
+  const unboundStore = {
+    load: s.store.load.bind(s.store),
+    async read() {
+      const snapshot = await s.store.read();
+      delete snapshot.state.nativeCI[s.key].publication;
+      return snapshot;
+    },
+  };
+  assert.equal((await verify(pr, unboundStore)).ok, false);
+  s.data.protected = false;
+  assert.equal((await verify(pr)).ok, false);
+  s.data.protected = true;
+  s.run.triggering_actor = factoryAuthor;
+  assert.equal((await verify(pr)).ok, false);
+  assert.equal((await s.store.read()).ref, unchanged);
+});
 
 for (const pullRequest of [null, pull.number]) {
   const action = pullRequest === null ? "opened" : "synchronize";
@@ -342,12 +553,26 @@ for (const pullRequest of [null, pull.number]) {
 }
 
 test("the supervisor settles the exact failed initial review once and releases unused runner time", async () => {
-  const s = await initialCheck();
+  const s = await protectedInitial();
+  assert.equal((await s.protect()).status, 204);
+  Object.assign(s.run, { status: "completed", conclusion: "failure" });
+  Object.assign(s.job, {
+    status: "completed",
+    conclusion: "failure",
+    runner_id: 97,
+    completed_at: "2026-11-29T04:00:03Z",
+    steps: [{ name: "Verify exact-head review with current trusted main", conclusion: "failure" }],
+  });
   const { superviseReviewCheck } = require("../factory/review-check-refresh.cjs");
   const run = () => superviseReviewCheck({ store: s.store, api: s.api, allowRequests: false });
   const before = await s.store.read();
   const { lifecycle: armed } = await s.store.load(s.initial.id, before);
   const grantId = before.state.nativeCI[s.key].initialReview.grantId;
+  s.job.id = 85;
+  s.check.details_url = s.check.details_url.replace("/job/83", "/job/85");
+  assert.equal((await run()).ok, false, "a different job cannot settle this grant");
+  s.job.id = 83;
+  s.check.details_url = s.check.details_url.replace("/job/85", "/job/83");
   s.check.app.id = 900;
   assert.equal((await run()).ok, false);
   assert.equal((await s.store.read()).ref, before.ref);

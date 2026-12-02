@@ -1,6 +1,7 @@
 const c = require("./lifecycle-contract.cjs");
 const active = require("./active-tickets.cjs");
-const { validateState } = require("./policy.cjs");
+const { REPOSITORY, validateState } = require("./policy.cjs");
+const pinnedUsage = require("./legacy-usage-receipts.json");
 const held = (reason) => ({ ok: false, reason });
 function inventoryGate(state, expectedRef, inventory) {
   if (!state.stop) return "ADMISSIONS_NOT_STOPPED";
@@ -66,6 +67,40 @@ function inventoryGate(state, expectedRef, inventory) {
     return "LEGACY_SIDE_EFFECT_UNSETTLED";
   return null;
 }
+
+async function includePinnedUsage(store, usage, sources) {
+  const resolved = { ...usage };
+  for (const [sourceKey, anchor] of Object.entries(pinnedUsage)) {
+    if (!sources.has(sourceKey)) continue;
+    const receipt = await store.readJson(anchor.path, anchor.commit, anchor.sha256);
+    if (
+      receipt?.version !== 1 ||
+      receipt.repository !== REPOSITORY ||
+      !Number.isSafeInteger(receipt.ticket) ||
+      sourceKey !== `issue:${receipt.ticket}` ||
+      !Number.isSafeInteger(receipt.accountedRunnerMs) ||
+      receipt.accountedRunnerMs <= 0 ||
+      receipt.historicalCoverage !== "partial" ||
+      receipt.admission !== "held" ||
+      receipt.approvedWholeTicketCapMs !== null ||
+      receipt.remainingRunnerMs !== null ||
+      receipt.modelTokens !== null
+    )
+      c.fail("Invalid anchored legacy usage receipt");
+    const derived = {
+      consumed: { ...c.zero(), runnerMs: receipt.accountedRunnerMs },
+      // The schema requires numbers. Incomplete coverage holds the root without an allowance.
+      unknownAllocation: c.zero(),
+      complete: false,
+      evidenceDigest: anchor.sha256,
+    };
+    if (Object.hasOwn(usage, sourceKey) && c.hash(usage[sourceKey]) !== c.hash(derived))
+      c.fail("Conflicting anchored legacy usage receipt");
+    resolved[sourceKey] = derived;
+  }
+  return resolved;
+}
+
 // Inventory and usage must be supplied by a pinned trusted control-plane collector,
 // never issue text, candidate artifacts or a model. This module is not wired live.
 async function migrateV3({ store, expectedRef, inventory, legacyUsage, dryRun = true }) {
@@ -76,9 +111,14 @@ async function migrateV3({ store, expectedRef, inventory, legacyUsage, dryRun = 
     if (snapshot.state.migration?.sourceRef !== expectedRef)
       c.fail("REF_CONFLICT: different migration parent", "REF_CONFLICT");
     const m = snapshot.state.migration;
-    if (c.hash(inventory) !== m.inventoryDigest || c.hash(legacyUsage) !== m.usageDigest)
+    if (c.hash(inventory) !== m.inventoryDigest || !c.record(legacyUsage))
       c.fail("Migration replay identity changed");
     const report = await store.readJson(m.reportPath, snapshot.ref, m.reportDigest);
+    if (c.hash(legacyUsage) !== m.usageDigest) {
+      const sources = new Set(report.roots.map(({ sourceKey }) => sourceKey));
+      const resolved = await includePinnedUsage(store, legacyUsage, sources);
+      if (c.hash(resolved) !== m.usageDigest) c.fail("Migration replay identity changed");
+    }
     return {
       ok: true,
       alreadyMigrated: true,
@@ -123,13 +163,14 @@ async function migrateV3({ store, expectedRef, inventory, legacyUsage, dryRun = 
   const sourceSet = new Set(imported.map((r) => r.sourceKey));
   if (Object.keys(legacyUsage).some((key) => !sourceSet.has(key)))
     c.fail("Invalid extraneous legacy usage receipt");
+  const resolvedUsage = await includePinnedUsage(store, legacyUsage, sourceSet);
   const state = c.emptyV3(),
     files = {},
     records = [];
   for (const { alias, ...source } of imported) {
     if (Object.hasOwn(state.sources, source.sourceKey))
       c.fail("MIGRATION_SOURCE_COLLISION: reconcile duplicate historical scope");
-    const usage = legacyUsage[source.sourceKey];
+    const usage = resolvedUsage[source.sourceKey];
     if (
       usage !== undefined &&
       (!c.exact(usage, ["consumed", "unknownAllocation", "complete", "evidenceDigest"]) ||
@@ -181,7 +222,7 @@ async function migrateV3({ store, expectedRef, inventory, legacyUsage, dryRun = 
     sourceRef: expectedRef,
     stateDigest: c.hash(legacy),
     inventoryDigest: c.hash(inventory),
-    usageDigest: c.hash(legacyUsage),
+    usageDigest: c.hash(resolvedUsage),
     roots: records.map((r) => ({
       id: r.id,
       sourceKey: r.sourceKey,

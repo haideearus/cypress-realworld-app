@@ -7,6 +7,43 @@ authorization, a live settings source or a replacement for an enforced gate.
 
 ## Lifecycle implementation starting 29 November
 
+### Checking PR jobs before GitHub assigns a runner
+
+The staged V3 controller can inspect the four native PR CI jobs and the initial
+review-status job from a trusted local checkout. Run this command to inspect
+pending jobs with the existing GitHub repository sign-in.
+
+```sh
+node scripts/factory/pr-protection-host.cjs inspect scan-once
+```
+
+For a single job, use `inspect <run-id> <role>`. The roles are `ci-admission`,
+`ci-app`, `ci-discovery`, `ci-verify`, and `review-status`. A legacy ledger
+returns `HOLD_LEGACY_LEDGER`. A stopped V3 ledger returns `FACTORY_STOPPED`.
+Inspection reads GitHub and leaves the ledger and the waiting job untouched.
+
+On a trusted host running the reviewed revision, `approve watch` checks once
+per minute until interrupted. It requires the V3 runner-time configuration,
+a funded reservation for the ticket, repository evidence access, and a
+Contents-write credential for the ledger. Set `FACTORY_QUOTA_APP_KEY_FILE`
+to the local private signing-key path for the installed quota App. The host
+records the claim on `factory/state` before using a separate repository-scoped
+deployment token to approve that one waiting job. An uncertain callback leaves
+the claim in place for reconciliation. This selection covers owner-triggered PR
+events on the first attempt. The model review itself, review refresh, and
+merge or deployment require their own funded stages.
+
+The observation trial uses the same inspector with roles `trial-stage`,
+`trial-observe`, and `trial-complete`. The watcher reads the exact bound runs
+from the ticket and its paired completion reservation. The provider witness
+pins the Software Factory bot identity observed on its runnerless probe.
+Every trial approval rechecks the immutable workflow tag, worker authority,
+reservation, and current stop state. When stopped, the controller cancels
+and accounts for the matching bound companion without approving it.
+The trial registry and immutable workflow authority must be installed before
+the hosted lane can acquire work.
+[GitHub probe job](https://github.com/haideearus/cypress-realworld-app/actions/runs/46918268674/job/143592257867)
+
 The [29 November baseline](BASELINE-2026-11-29.md) records the refreshed refs,
 worker/grant inventory, weekly planner failure and waiting deployment candidates.
 The owner authorized sequential implementation with independent review, keeping

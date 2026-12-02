@@ -751,6 +751,32 @@ function bindReservedNativeCI(input) {
   return bindNativeCI(input);
 }
 
+function approveWaitingNativeCI(input) {
+  return require("./native-ci-protection.cjs").approveNativeCI({
+    ...input,
+    async readBound({ store, api, runId }) {
+      const found = await currentRequest({ store, api, runId, runAttempt: 1, statuses: isPending });
+      if (!found) return null;
+      const { route, binding, lifecycle, grantId, boundRun, raw } = found;
+      const grant = lifecycle.runnerBudget?.grants[grantId];
+      if (
+        raw.conclusion !== null ||
+        lifecycle.legacy !== null ||
+        !launchStates.has(lifecycle.status) ||
+        lifecycle.head !== route.target.head ||
+        grant?.phase !== "ci" ||
+        grant.status !== "reserved" ||
+        c.json(grant.run) !== c.json(boundRun) ||
+        c.json(route.attempts[1]) !== c.json(binding) ||
+        Object.values(lifecycle.runnerBudget.grants).some(({ status }) => status === "overrun") ||
+        !hasCIJobBounds(lifecycle) ||
+        !(await matchesCurrentSource(api, route.target, binding.pullRequest, lifecycle))
+      ) return null;
+      return found;
+    },
+  });
+}
+
 async function authorizeNativeCI({ store, api, context }) {
   const { runId, runAttempt, workflowSha } = context;
   if (!nativeInputs(runId, runAttempt) || !c.stringMatch(c.SHA, workflowSha))
@@ -1376,6 +1402,7 @@ module.exports = {
   reserveExpectedCI,
   bindNativeCI,
   bindReservedNativeCI,
+  approveWaitingNativeCI,
   authorizeNativeCI,
   settleNativeCI,
   reconcileNativeCI,

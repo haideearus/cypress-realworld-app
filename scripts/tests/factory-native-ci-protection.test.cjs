@@ -1,0 +1,252 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const c = require("../factory/lifecycle-contract.cjs");
+const { ROOT } = require("../factory/github.cjs");
+const { initializeRunnerBudget } = require("../factory/resource-policy.cjs");
+const { CI_WORKFLOW, CI_WORKFLOW_BLOB, CI_TIMEOUTS, CI_CLEANUP_MS } = require("../factory/native-ci-index.cjs");
+const { reserveExpectedCI, bindNativeCI, approveWaitingNativeCI } = require("../factory/ci-admission.cjs");
+const f = require("./helpers/lifecycle-fixture.cjs");
+
+const repo = { id: 1453935262, full_name: "haideearus/cypress-realworld-app", private: false };
+const owner = { id: 101267861, login: "haideearus", type: "User" };
+const factoryBot = { id: 356310548, login: "haideearus-software-factory[bot]", type: "Bot" };
+const workflowId = 414781558;
+const head = "a".repeat(40), base = "b".repeat(40), merge = "c".repeat(40);
+const runPath = `${ROOT}/actions/runs/123`;
+const environment = "factory-pr-quota-ci-app";
+const environmentId = 29289038801;
+const rulePath = `${ROOT}/environments/${environment}`;
+
+async function fixture() {
+  const jobs = Object.entries(CI_TIMEOUTS).map(([key, timeoutMinutes]) => ({
+    key, timeoutMinutes, cleanupMs: CI_CLEANUP_MS, recordsTokens: false,
+  }));
+  const stageJob = (key) => ({ key, timeoutMinutes: 1, cleanupMs: 1000, recordsTokens: false });
+  const profile = {
+    version: 1, kind: "ticket", model: "claude-sonnet-5", runtime: "factory-supervisor-sdk@0.3.322",
+    totalRunnerMs: 12000000, reviewReserveMs: 61000, evidenceDigest: c.hash("fixture"),
+    jobs: { ci: jobs, code: [stageJob("code")], review: [stageJob("review")], merge: [stageJob("merge")] },
+  };
+  const { store, api: ledger } = await f.setup({ selectRunnerProfile: () => ({ ok: true, digest: c.hash(profile) }) });
+  const ticket = initializeRunnerBudget(f.lifecycle(), profile);
+  await f.admit(store, ticket);
+  await store.mutateLifecycle({ expectedRef: (await store.read()).ref, id: ticket.id, mutationId: "resume" },
+    ({ lifecycle }) => ({ lifecycle, stopped: false }));
+  const pull = {
+    number: 18, state: "open", draft: false, merge_commit_sha: merge, user: factoryBot,
+    head: { sha: head, ref: "agent/factory-10", repo }, base: { ref: "main", sha: base, repo },
+  };
+  const target = {
+    event: "pull_request", head, headBranch: pull.head.ref, pullRequest: pull.number,
+    repositoryId: String(repo.id), actorId: String(owner.id), workflowSha: base, workflowBlob: CI_WORKFLOW_BLOB,
+  };
+  const raw = {
+    id: 123, run_attempt: 1, event: target.event, head_branch: pull.head.ref, head_sha: head,
+    workflow_id: workflowId, check_suite_id: 456, path: CI_WORKFLOW, repository: repo,
+    head_repository: repo, actor: owner, triggering_actor: owner,
+    pull_requests: [pull], status: "waiting", conclusion: null,
+  };
+  const job = {
+    name: "app", id: 789, run_id: 123, run_attempt: 1, head_sha: head, status: "waiting",
+    conclusion: null, completed_at: null, runner_id: null, runner_group_id: null,
+    runner_name: null, runner_group_name: null, labels: ["ubuntu-latest"], steps: [],
+  };
+  const endpoints = {
+    [runPath]: raw, [runPath + "/attempts/1"]: raw,
+    [runPath + "/attempts/1/jobs?per_page=100"]: { jobs: [job], total_count: 1 },
+    [ROOT + "/actions/workflows/factory-ci.yml"]: { id: workflowId, state: "active", path: CI_WORKFLOW },
+    [ROOT + "/branches/main"]: { protected: true, name: "main", commit: { sha: base } },
+    [ROOT + "/actions/variables/FACTORY_LIFECYCLE_MODE"]: { name: "FACTORY_LIFECYCLE_MODE", value: "runner-time" },
+    [ROOT + "/git/ref/heads/main"]: { object: { sha: base } },
+    [ROOT + "/pulls/18"]: pull,
+    [rulePath]: { id: environmentId, name: environment, can_admins_bypass: false },
+    [rulePath + "/deployment_protection_rules"]: {
+      total_count: 1,
+      custom_deployment_protection_rules: [{ id: 74884403, enabled: true, app: { id: 6021221, slug: "haide-factory-quota" } }],
+    },
+  };
+  for (const sha of [base, head, merge]) endpoints[`${ROOT}/contents/${CI_WORKFLOW}?ref=${sha}`] =
+    { type: "file", path: CI_WORKFLOW, sha: CI_WORKFLOW_BLOB };
+  const api = {
+    async request(method, path) {
+      assert.equal(method, "GET");
+      assert.ok(Object.hasOwn(endpoints, path), path);
+      return structuredClone(endpoints[path]);
+    },
+    async readPage(path) { return { value: await this.request("GET", path), link: null }; },
+  };
+  assert.equal((await reserveExpectedCI({ store, api, lifecycleId: ticket.id, target })).ok, true);
+  assert.equal((await bindNativeCI({ store, api, runId: "123", runAttempt: 1 })).ok, true);
+  const requests = [];
+  const behavior = {};
+  const options = {
+    store, api, runId: "123", role: "ci-app",
+    async approveWaitingProtection({ scope, readWaitingJob, verify, claim, approve }) {
+      const current = await readWaitingJob();
+      if (!current) return { code: "HOLD_PROVIDER_PROOF" };
+      const observation = { deployment: { id: 555, sha: merge, environment, creator: owner }, statusId: 666 };
+      const proof = await verify(observation);
+      if (!proof) return { code: "HOLD_PROVIDER_PROOF" };
+      if (!(await claim({
+        ...proof, ...behavior.forgedProof, authorizationSource: "github-rest", deploymentStatusId: 666,
+      })))
+        return { code: "HOLD_BOOTSTRAP_RESERVATION" };
+      if (!await verify(observation)) return { code: "HOLD_PROVIDER_PROOF" };
+      await behavior.beforeApprove?.();
+      await approve(scope.runPath + "/deployment_protection_rule", { environment_name: environment, state: "approved" });
+      if (behavior.doubleApprove)
+        await approve(scope.runPath + "/deployment_protection_rule", { environment_name: environment, state: "approved" });
+      return { status: 204, code: "APPROVED" };
+    },
+    async requestApproval(...args) {
+      requests.push(args);
+      if (behavior.ambiguous) throw Error("Synthetic lost GitHub acknowledgement");
+    },
+  };
+  return { store, ledger, ticket, raw, job, endpoints, requests, options, behavior };
+}
+
+test("operator host inspects and approves the same funded waiting job once through GitHub REST", async () => {
+  const { decideProtection } = require("../factory/pr-protection-host.cjs");
+  const s = await fixture();
+  const apiRoot = "https://api.github.com" + ROOT;
+  const deployment = {
+    id: 555, sha: merge, url: apiRoot + "/deployments/555", task: "deploy", environment,
+    created_at: "2026-12-01T10:00:00Z", creator: owner,
+    performed_via_github_app: { id: 15368, slug: "github-actions", owner: { id: 9919, login: "github" } },
+  };
+  const jobUrl = "https://github.com/" + repo.full_name + "/actions/runs/123/job/789";
+  Object.assign(s.endpoints, {
+    [runPath + "/pending_deployments"]: [{ environment: { name: environment, id: environmentId, url: "https://api.github.com" + rulePath } }],
+    [ROOT + "/deployments?sha=" + head + "&environment=" + environment + "&per_page=100"]: [],
+    [ROOT + "/deployments?sha=" + merge + "&environment=" + environment + "&per_page=100"]: [deployment],
+    [ROOT + "/deployments/555/statuses?per_page=100"]: [{
+      id: 666, deployment_url: deployment.url, environment, creator: owner, performed_via_github_app: null,
+      log_url: jobUrl, target_url: jobUrl, state: "waiting",
+      created_at: "2026-12-01T10:00:01Z", updated_at: "2026-12-01T10:00:01Z",
+    }],
+  });
+  let credentials = 0;
+  const input = {
+    store: s.store, api: s.options.api, runId: "123", role: "ci-app",
+    openApproval: async () => { credentials++; return s.options.requestApproval; },
+  };
+  const before = (await s.store.read()).ref;
+  assert.equal((await decideProtection(input)).code, "READY");
+  assert.equal((await s.store.read()).ref, before);
+  assert.equal(credentials, 0);
+  assert.equal((await decideProtection({ ...input, mode: "approve" })).code, "APPROVED");
+  const after = await s.store.read();
+  assert.equal((await s.store.readJson("native-ci-protection/123-ci-app.json", after.ref)).jobId, 789);
+  assert.notEqual(after.ref, before);
+  assert.deepEqual(s.requests, [[runPath + "/deployment_protection_rule", { environment_name: environment, state: "approved" }]]);
+  assert.equal((await decideProtection({ ...input, mode: "approve" })).code, "HOLD_RESERVATION");
+  assert.equal((await decideProtection(input)).code, "HOLD_RESERVATION");
+  assert.equal(s.requests.length, 1);
+});
+
+test("operator host holds a legacy ticket and an unknown role before requesting App authority", async () => {
+  const { decideProtection } = require("../factory/pr-protection-host.cjs");
+  const { LifecycleStore } = require("../factory/lifecycle-store.cjs");
+  const legacy = await f.seed();
+  const store = new LifecycleStore(legacy.api);
+  const ref = (await store.read()).ref;
+  const args = { store, api: {}, runId: "123", role: "ci-app", mode: "approve" };
+  assert.equal((await decideProtection(args)).code, "HOLD_LEGACY_LEDGER");
+  assert.equal((await decideProtection({ ...args, role: "production" })).code, "HOLD_PROTECTION_INPUT");
+  assert.equal((await store.read()).ref, ref);
+});
+
+test("operator access permits only Git object writes and a non-force factory ledger update", async () => {
+  const { ledgerApi } = require("../factory/pr-protection-host.cjs");
+  const calls = [];
+  const client = { request: (...args) => { calls.push(args); } };
+  const readOnly = ledgerApi(client, false);
+  const write = ledgerApi(client, true);
+  const target = ROOT + "/git/refs/heads/factory/state";
+  const update = { sha: head, force: false };
+  assert.throws(() => readOnly.request("PATCH", target, update));
+  assert.throws(() => write.request("PATCH", ROOT + "/git/refs/heads/main", update));
+  assert.throws(() => write.request("PATCH", target, { ...update, force: true }));
+  assert.throws(() => write.request("POST", runPath + "/deployment_protection_rule", {}));
+  write.request("PATCH", target, update);
+  assert.deepEqual(calls, [["PATCH", target, update]]);
+});
+
+test("pre-runner CI approval CAS claims only exact already-funded waiting job, without granting more", async () => {
+  const s = await fixture();
+  const prior = (await s.store.load(s.ticket.id)).lifecycle;
+  assert.equal((await approveWaitingNativeCI(s.options)).code, "APPROVED");
+  const snapshot = await s.store.read();
+  const claim = await s.store.readJson("native-ci-protection/123-ci-app.json", snapshot.ref);
+  assert.equal(claim.runnerMs, 2100999);
+  assert.equal(claim.jobId, 789);
+  assert.equal(claim.runAttempt, 1);
+  assert.equal(claim.deploymentId, 555);
+  assert.equal(claim.environmentId, environmentId);
+  assert.equal(claim.actorId, owner.id);
+  assert.equal(claim.pullAuthorId, factoryBot.id);
+  assert.deepEqual((await s.store.load(s.ticket.id)).lifecycle, prior);
+  assert.equal((await approveWaitingNativeCI(s.options)).code, "HOLD_BOOTSTRAP_RESERVATION");
+  assert.equal(s.requests.length, 1);
+  assert.equal((await s.store.read()).ref, snapshot.ref);
+});
+
+test("pre-runner CI holds V1, unsupported roles, changed actor, rerun and unfunded provider job", async () => {
+  const s = await fixture();
+  for (const role of ["review-status", "review-target", "ci-activity", "ci-wake", "rerun-denied"]) {
+    assert.equal((await approveWaitingNativeCI({ ...s.options, role })).code, "HOLD_NATIVE_PROTECTION_ROLE");
+  }
+  const expectedRef = (await s.store.read()).ref;
+  const legacy = await f.seed();
+  const { LifecycleStore } = require("../factory/lifecycle-store.cjs");
+  assert.equal((await approveWaitingNativeCI({ ...s.options, store: new LifecycleStore(legacy.api) })).code,
+    "HOLD_NATIVE_PROTECTION_GRANT");
+  s.raw.triggering_actor = { id: 1234 };
+  assert.equal((await approveWaitingNativeCI(s.options)).code, "HOLD_NATIVE_PROTECTION_GRANT");
+  s.raw.triggering_actor = owner;
+  s.raw.run_attempt = 2;
+  assert.equal((await approveWaitingNativeCI(s.options)).code, "HOLD_NATIVE_PROTECTION_GRANT");
+  s.raw.run_attempt = 1;
+  const pull = s.endpoints[ROOT + "/pulls/18"];
+  const headFile = s.endpoints[ROOT + "/contents/" + CI_WORKFLOW + "?ref=" + head];
+  headFile.sha = "f".repeat(40);
+  assert.equal((await approveWaitingNativeCI(s.options)).code, "HOLD_NATIVE_PROTECTION_GRANT");
+  headFile.sha = CI_WORKFLOW_BLOB;
+  pull.user = { ...factoryBot, id: 1234 };
+  assert.equal((await approveWaitingNativeCI(s.options)).code, "HOLD_NATIVE_PROTECTION_GRANT");
+  pull.user = factoryBot;
+  s.endpoints[ROOT + "/actions/variables/FACTORY_LIFECYCLE_MODE"].value = "legacy";
+  assert.equal((await approveWaitingNativeCI(s.options)).code, "HOLD_NATIVE_PROTECTION_GRANT");
+  s.endpoints[ROOT + "/actions/variables/FACTORY_LIFECYCLE_MODE"].value = "runner-time";
+  s.job.runner_id = 901;
+  assert.equal((await approveWaitingNativeCI(s.options)).code, "HOLD_PROVIDER_PROOF");
+  assert.equal(s.requests.length, 0);
+  assert.equal((await s.store.read()).ref, expectedRef);
+});
+
+test("pre-runner CI never resends an ambiguous approval or issues it after owner stop", async () => {
+  const s = await fixture();
+  s.behavior.forgedProof = { jobId: 777 };
+  assert.equal((await approveWaitingNativeCI(s.options)).code, "HOLD_BOOTSTRAP_RESERVATION");
+  assert.equal(s.requests.length, 0);
+  delete s.behavior.forgedProof;
+  s.behavior.ambiguous = true;
+  assert.equal((await approveWaitingNativeCI(s.options)).code, "HOLD_NATIVE_PROTECTION_EVIDENCE");
+  assert.equal((await approveWaitingNativeCI(s.options)).code, "HOLD_BOOTSTRAP_RESERVATION");
+  assert.equal(s.requests.length, 1);
+
+  const stopped = await fixture();
+  stopped.behavior.beforeApprove = async () => stopped.store.mutateLifecycle(
+    { expectedRef: (await stopped.store.read()).ref, id: stopped.ticket.id, mutationId: "owner-stop" },
+    ({ lifecycle }) => ({ lifecycle, stopped: true })
+  );
+  assert.equal((await approveWaitingNativeCI(stopped.options)).code, "HOLD_NATIVE_PROTECTION_EVIDENCE");
+  assert.equal(stopped.requests.length, 0);
+  assert.equal((await stopped.store.read()).state.stopped, true);
+
+  const duplicate = await fixture();
+  duplicate.behavior.doubleApprove = true;
+  assert.equal((await approveWaitingNativeCI(duplicate.options)).code, "HOLD_NATIVE_PROTECTION_EVIDENCE");
+  assert.equal(duplicate.requests.length, 1);
+});

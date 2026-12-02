@@ -190,13 +190,13 @@ async function setup({
             number: 33,
             state: "open",
             draft: false,
-            user: { id: state.publisherId ?? actor.id },
+            user: state.pullAuthor ?? { id: state.publisherId ?? actor.id },
             head: { ref: "agent/factory-10", sha: state.publicationHead, repo },
-            base: { ref: "main", repo },
+            base: { ref: "main", sha: hostHead, repo },
           };
       }
       if (method === "GET" && path === ROOT + "/branches/main")
-        return { protected: true, commit: { sha: state.branch } };
+        return { name: "main", protected: true, commit: { sha: state.branch } };
       if (method === "GET" && path === ROOT + "/git/ref/tags/" + tag)
         return {
           ref: "refs/tags/" + tag,
@@ -1678,6 +1678,34 @@ test("verified publication advances a tightly bound code stage to CI on the same
   assert.equal(result.lifecycle.status, "waiting-ci");
   assert.deepEqual(result.lifecycle.approved, s.ticket.approved);
   assert.ok(result.lifecycle.reserved.runnerMs > 0);
+});
+
+test("owner synchronization advances only the funded publication of the existing factory PR", async () => {
+  const s = await setup({ witnessed: true, publication: true });
+  const worker = s.create();
+  const { owner } = await worker.dispatch(s.inputs);
+  s.state.terminal = true;
+  const finish = () => require("../factory/stage-completion.cjs").completeOwnedStage({
+    ...s.inputs, owner, transport: worker,
+  });
+  assert.equal((await finish()).reason, "HOLD_STAGE_PUBLICATION_EVIDENCE");
+  s.state.publicationHead = "e".repeat(40);
+  const result = await require("../factory/native-ci-effects.cjs").claimPublicationCI({
+    ...s.inputs, lifecycleId: s.ticket.id, expectedHead: s.ticket.head, owner,
+    target: {
+      event: "pull_request", head: s.state.publicationHead, headBranch: "agent/factory-10",
+      pullRequest: 33, repositoryId: String(repo.id), actorId: "101267861",
+      workflowSha: hostHead, workflowBlob: native.CI_WORKFLOW_BLOB,
+    },
+  });
+  assert.equal(result.ok, true, result.reason);
+  s.state.pullAuthor = { id: 356310548, login: "unrelated-factory[bot]", type: "Bot" };
+  assert.equal((await finish()).reason, "HOLD_STAGE_PUBLICATION_EVIDENCE");
+  s.state.pullAuthor.login = "haideearus-software-factory[bot]";
+  const completed = await finish();
+  assert.equal(completed.ok, true, completed.reason);
+  assert.equal(completed.lifecycle.phase, "ci");
+  assert.deepEqual(completed.lifecycle.approved, s.ticket.approved);
 });
 
 async function lostPublication({ prAccepted = true } = {}) {
@@ -7115,6 +7143,11 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
   let receiverInputs,
     receiverPosts = 0,
     receiverComplete = false,
+    receiverCancels = 0,
+    receiverCreatedAt,
+    receiverLaterAttempt = false,
+    receiverWrongWorkflow = false,
+    receiverMissingRoster = false,
     sponsorPosts = 0,
     sponsorRun;
   const receiverRun = 47;
@@ -7164,21 +7197,37 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
     if (method === "GET" && path === ROOT + "/actions/workflows/31")
       return { id: 31, state: "active", path: WORKFLOW };
     if (method === "GET" && path === ROOT + "/contents/" + WORKFLOW + "?ref=" + hostHead)
-      return { type: "file", path: WORKFLOW, sha: authority.workflowBlob };
+      return {
+        type: "file",
+        path: WORKFLOW,
+        sha: receiverWrongWorkflow ? "e".repeat(40) : authority.workflowBlob,
+      };
     if (method === "POST" && path === ROOT + "/actions/workflows/31/dispatches") {
       receiverPosts++;
       receiverInputs = body.inputs;
+      receiverCreatedAt = new Date(f.s.clock.value).toISOString();
       const snapshot = await f.s.store.read();
       assert.equal(snapshot.state.meteredCompletion.dispatch.nonce, receiverInputs.nonce);
       return { workflow_run_id: receiverRun };
     }
-    if (method === "GET" && path === ROOT + "/actions/runs/47/attempts/1")
+    if (method === "POST" && path === ROOT + "/actions/runs/47/cancel") {
+      assert.equal(receiverVerdict, "cancelled");
+      const current = await store.read();
+      assert.equal(current.state.stopped, true);
+      assert.equal(current.state.activeTickets[f.lifecycleId], undefined);
+      receiverCancels++;
+      receiverComplete = true;
+      return null;
+    }
+    if (method === "GET" && ["/actions/runs/47", "/actions/runs/47/attempts/1"].some(
+      (suffix) => path === ROOT + suffix
+    ))
       return {
         id: receiverRun,
-        run_attempt: 1,
+        run_attempt: path.endsWith("/47") && receiverLaterAttempt ? 2 : 1,
         workflow_id: 31,
         path: WORKFLOW,
-        status: receiverComplete ? "completed" : "in_progress",
+        status: receiverComplete ? "completed" : receiverVerdict === "cancelled" ? "waiting" : "in_progress",
         event: "workflow_dispatch",
         head_branch: tag,
         head_sha: hostHead,
@@ -7187,10 +7236,10 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
         actor,
         triggering_actor: actor,
         display_title: "Factory completion " + receiverInputs.nonce,
-        created_at: new Date(f.s.clock.value).toISOString(),
+        created_at: receiverCreatedAt,
       };
     if (method === "GET" && path === ROOT + "/actions/runs/47/attempts/1/jobs?per_page=100")
-      return {
+      return receiverMissingRoster ? { total_count: 0, jobs: [] } : {
         total_count: 1,
         jobs: [
           {
@@ -7201,8 +7250,10 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
             name: "complete",
             status: "completed",
             conclusion: receiverVerdict,
-            runner_id: 3,
-            runner_name: "GitHub Actions 3",
+            runner_id: receiverVerdict === "cancelled" ? null : 3,
+            runner_name: receiverVerdict === "cancelled" ? null : "GitHub Actions 3",
+            runner_group_id: receiverVerdict === "cancelled" ? null : 3,
+            runner_group_name: receiverVerdict === "cancelled" ? null : "GitHub Actions",
             started_at: new Date(now + 61000).toISOString(),
             completed_at: new Date(now + 64000).toISOString(),
             steps: [],
@@ -7328,6 +7379,74 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
   assert.equal((await supervise()).ok, true);
   assert.equal((await supervise()).ok, false);
   assert.equal(receiverPosts, 1);
+  if (receiverVerdict === "cancelled") {
+    const current = await store.read();
+    await store.save({ ...current.state, stopped: true }, {}, current.ref);
+    const stoppedStage = await require("../factory/lifecycle-recovery.cjs").reconcileStoppedStage({
+      store,
+      api: f.api,
+      transport: f.adapter,
+      runId: owner.runId,
+      workflowSha: hostHead,
+      repositoryId: String(repo.id),
+    });
+    assert.equal(stoppedStage.ok, true, stoppedStage.reason);
+    const snapshot = await store.read();
+    assert.deepEqual(snapshot.state.activeTickets, {});
+    assert.equal(snapshot.state.meteredCompletion.grantId, receiver);
+    const { controlV3 } = require("../factory/stop-v3.cjs");
+    const stop = (snapshot, overrides = {}) =>
+      controlV3({
+        api: f.api,
+        store,
+        snapshot,
+        execute: true,
+        resume: false,
+        started: f.s.clock.value,
+        clock: () => f.s.clock.value,
+        sleep: async (ms) => { f.s.clock.value += ms; },
+        activeWorkflows: [],
+        stageTransport: f.adapter,
+        ...overrides,
+      });
+    await assert.rejects(stop(snapshot, { execute: false, resume: true }), /reconciliation/);
+    receiverWrongWorkflow = true;
+    const wrongWorkflow = await stop(snapshot);
+    assert.equal(wrongWorkflow.stopped, false);
+    assert.equal(wrongWorkflow.pendingCompletionRecovery, "HOLD_COMPLETION_WORKFLOW_AUTHORITY");
+    receiverWrongWorkflow = false;
+    receiverLaterAttempt = true;
+    const laterAttempt = await stop(await store.read(), {
+      sleep: async () => { f.s.clock.value += 55000; },
+    });
+    assert.equal(laterAttempt.stopped, false);
+    assert.deepEqual(laterAttempt.pendingRunIds, [47]);
+    assert.equal(receiverCancels, 0);
+    receiverLaterAttempt = false;
+    receiverMissingRoster = true;
+    const withoutRoster = await stop(await store.read());
+    assert.equal(withoutRoster.stopped, false);
+    assert.equal(withoutRoster.pendingCompletionRecovery, "HOLD_COMPLETION_RECEIPT");
+    assert.equal(receiverCancels, 1);
+    assert.equal((await store.load(f.lifecycleId)).lifecycle.reserved.runnerMs, 420999);
+    receiverMissingRoster = false;
+    const result = await stop(await store.read());
+    assert.equal(result.stopped, true, result.pendingCompletionRecovery);
+    assert.equal(receiverCancels, 1);
+    assert.equal(receiverPosts, 1);
+    assert.deepEqual(result.terminalRunIds, [47]);
+    const terminal = await store.read();
+    assert.equal(terminal.state.stopped, true);
+    assert.equal(terminal.state.meteredCompletion, undefined);
+    const { lifecycle: settled } = await store.load(f.lifecycleId, terminal);
+    assert.deepEqual(settled.approved, lifecycle.approved);
+    assert.equal(settled.consumed.runnerMs, 8998);
+    assert.equal(settled.reserved.runnerMs, 0);
+    assert.equal(settled.runnerBudget.grants[receiver].actualRunnerMs, 0);
+    assert.equal(settled.runnerBudget.grants[receiver].status, "settled");
+    assert.deepEqual(Object.keys(settled.runnerBudget.grants).sort(), [stage, receiver].sort());
+    return;
+  }
   if (receiverVerdict === "success") {
     const completed = await completion.runReceiver({
       store,
@@ -7391,6 +7510,10 @@ test("a failed trial completion settles the exact expired stage inside the funde
 
 test("a failed trial completion recovers terminal timing without lifting the durable stop", async (t) => {
   await exerciseMeteredObservationTrial(t, "failure", true);
+});
+
+test("owner stop cancels and settles only the waiting trial completion after releasing the triage owner", async (t) => {
+  await exerciseMeteredObservationTrial(t, "cancelled", true);
 });
 
 test("the shared schedule verifies a missed canonical issue while a worker is busy", async (t) => {
