@@ -7,12 +7,14 @@ const {
   CHECKS,
   functionalChecks,
   validAssertion,
+  observationAttemptAssertions,
   validateFunctionalResult,
 } = require("./functional-discovery-contract.cjs");
 
 const spec = "scripts/tests/factory-functional-discovery.cy.js";
 const suite = "functional discovery";
 const inconclusive = { status: "inconclusive", check: "", assertion: "" };
+const STANDARD_ATTEMPT_TIMEOUT_MS = 120000;
 const browserEnvironment = new Set([
   "APPDATA",
   "CI",
@@ -84,8 +86,8 @@ async function withFreshWeeklyDatabase(uri, run, Client = require("pg").Client) 
   }
 }
 
-function inspectAttempt(report, extended = false) {
-  const checks = functionalChecks(extended);
+function inspectAttempt(report, extended = false, observations = false) {
+  const checks = functionalChecks(extended, observations);
   if (
     !report ||
     report.status === "failed" ||
@@ -132,11 +134,30 @@ function inspectAttempt(report, extended = false) {
       /^AssertionError: (?:Timed out retrying after \d+ms: )?Functional discovery \[([a-z-]+)\]: /.exec(
         test.displayError
       )?.[1];
-    if (!ASSERTIONS[check].includes(assertion)) return;
-    failures[check] = assertion;
+    if (!ASSERTIONS[check].includes(assertion) && !observations) return;
+    const known =
+      ASSERTIONS[check].includes(assertion) ||
+      (observations && observationAttemptAssertions(check, assertion).length > 0);
+    failures[check] = known ? assertion : null;
   }
 
+  const unknownOrdinary = Object.entries(failures).some(
+    ([check, id]) => id === null && !check.startsWith("observation-")
+  );
+  if (unknownOrdinary) {
+    // Unknown failures can coexist with an independently completed exact fault probe.
+    // They never supply affirmative coverage or authorize ordinary functional findings.
+    if (
+      !Object.entries(failures).some(
+        ([check, id]) => observationAttemptAssertions(check, id).length
+      )
+    )
+      return;
+    for (const [check, id] of Object.entries(failures))
+      if (!observationAttemptAssertions(check, id).length) failures[check] = null;
+  }
   const failed = Object.keys(failures).length;
+  if (failed && !Object.values(failures).some(Boolean)) return;
   const passed = checks.length - failed;
   if (
     report.totalFailed !== failed ||
@@ -149,28 +170,56 @@ function inspectAttempt(report, extended = false) {
   return failed ? { status: "failed", failures } : { status: "healthy", check: "", assertion: "" };
 }
 
-async function verifyFunctionalChecks(run, extended = false, target) {
-  const checks = functionalChecks(extended);
+async function verifyFunctionalChecks(run, extended = false, target, observations = false) {
+  const checks = functionalChecks(extended, observations);
   if (target && (!checks.includes(target.check) || !validAssertion(target.check, target.assertion)))
     return inconclusive;
   const first = await run();
   if (first?.status === "healthy") return first;
   if (first?.status !== "failed" || !first.failures) return inconclusive;
-  if (target && first.failures[target.check] !== target.assertion) return inconclusive;
+  if (
+    target &&
+    first.failures[target.check] !== target.assertion &&
+    !observationAttemptAssertions(target.check, first.failures[target.check]).includes(
+      target.assertion
+    )
+  )
+    return inconclusive;
 
   const second = await run();
   if (second?.status !== "failed" || !second.failures) return inconclusive;
 
-  const check = (target ? [target.check] : checks).find(
-    (id) => first.failures[id] && first.failures[id] === second.failures[id]
-  );
-  if (!check) return inconclusive;
+  const observationAssertions = [];
+  if (observations) {
+    for (const check of [...checks].sort()) {
+      const corroborated = observationAttemptAssertions(check, second.failures[check]);
+      for (const assertion of observationAttemptAssertions(check, first.failures[check]))
+        if (corroborated.includes(assertion)) observationAssertions.push({ check, assertion });
+    }
+  }
+  const confirmed = checks
+    .filter(
+      (check) =>
+        !check.startsWith("observation-") &&
+        first.failures[check] &&
+        first.failures[check] === second.failures[check]
+    )
+    .map((check) => ({ check, assertion: first.failures[check] }))
+    .concat(observationAssertions);
+  const primary = target
+    ? confirmed.find(
+        ({ check, assertion }) => check === target.check && assertion === target.assertion
+      )
+    : confirmed[0];
+  if (!primary) return inconclusive;
 
   return {
     status: "confirmed_failure",
-    check,
-    assertion: first.failures[check],
-    passedChecks: checks.filter((id) => !first.failures[id] && !second.failures[id]),
+    ...primary,
+    ...(observationAssertions.length ? { observationAssertions } : {}),
+    passedChecks: checks.filter(
+      (id) => !Object.hasOwn(first.failures, id) && !Object.hasOwn(second.failures, id)
+    ),
   };
 }
 
@@ -209,13 +258,14 @@ function browserSummary({ status, check, assertion, passedChecks = [] }, extende
 
 async function runCypress() {
   const extended = process.argv[3] === "extended";
+  const observations = process.argv[5] === "observations";
   const report = await require("cypress").run({
     browser: "electron",
     configFile: "scripts/cypress.production.config.cjs",
     spec,
     record: false,
     quiet: true,
-    expose: { factoryFunctionalExtended: extended },
+    expose: { factoryFunctionalExtended: extended, factoryObservationChecks: observations },
     env: { factoryAvatarFixtureOrigin: process.argv[4] || "" },
     config: {
       baseUrl: origin,
@@ -228,19 +278,24 @@ async function runCypress() {
       testIsolation: true,
     },
   });
-  process.send(inspectAttempt(report, extended) || inconclusive);
+  process.send(inspectAttempt(report, extended, observations) || inconclusive);
 }
 
-function freshCypressRun(env, extended, avatarFixtureOrigin) {
+function freshCypressRun(env, extended, avatarFixtureOrigin, observations) {
   return new Promise((resolve) => {
     // The child sends only the classified result. All browser and backend logs stay out of CI output.
     const child = fork(
       __filename,
-      ["--run-cypress", extended ? "extended" : "standard", avatarFixtureOrigin || ""],
+      [
+        "--run-cypress",
+        extended ? "extended" : "standard",
+        avatarFixtureOrigin || "",
+        observations ? "observations" : "",
+      ],
       {
         env,
         stdio: ["ignore", "ignore", "ignore", "ipc"],
-        timeout: extended ? 240000 : 120000,
+        timeout: extended ? 240000 : STANDARD_ATTEMPT_TIMEOUT_MS,
       }
     );
     let result;
@@ -252,8 +307,49 @@ function freshCypressRun(env, extended, avatarFixtureOrigin) {
   });
 }
 
+async function runDisposableChecks({
+  env = process.env,
+  extended = false,
+  observations = false,
+  target,
+  beforeAttempt = async () => true,
+} = {}) {
+  const uri = env.TEST_DATABASE_URL;
+  let verdict = inconclusive;
+  if (isDisposableDatabase(uri)) {
+    const isolated = { ...isolatedBrowserEnvironment(env), CYPRESS_CRASH_REPORTS: "0" };
+    try {
+      const attempt = async (avatarFixtureOrigin) =>
+        (await beforeAttempt())
+          ? freshCypressRun(isolated, extended, avatarFixtureOrigin, observations)
+          : inconclusive;
+      if (await beforeAttempt()) {
+        verdict =
+          extended || target
+            ? await verifyFunctionalChecks(
+                () =>
+                  withFreshWeeklyDatabase(uri, (testUri) =>
+                    withProductionBrowser(
+                      { uri: testUri, quiet: true, env: isolated, avatarFixture: extended },
+                      ({ avatarFixtureOrigin }) => attempt(avatarFixtureOrigin)
+                    )
+                  ),
+                extended,
+                target,
+                observations
+              )
+            : await withProductionBrowser({ uri, quiet: true, env: isolated }, () =>
+                verifyFunctionalChecks(() => attempt(), false, undefined, observations)
+              );
+      }
+    } catch {
+      // Setup, crashes, and infrastructure failures are inconclusive.
+    }
+  }
+  return { ...verdict, passedChecks: verdict.passedChecks || [] };
+}
+
 async function main() {
-  const uri = process.env.TEST_DATABASE_URL;
   const extended = process.env.FACTORY_FUNCTIONAL_EXTENDED === "true";
   const expectedCheck = process.env.FACTORY_FUNCTIONAL_EXPECTED_CHECK;
   const expectedAssertion = process.env.FACTORY_FUNCTIONAL_EXPECTED_ASSERTION;
@@ -261,30 +357,7 @@ async function main() {
     expectedCheck || expectedAssertion
       ? { check: expectedCheck, assertion: expectedAssertion }
       : undefined;
-  let verdict = inconclusive;
-  if (isDisposableDatabase(uri)) {
-    const env = { ...isolatedBrowserEnvironment(process.env), CYPRESS_CRASH_REPORTS: "0" };
-    try {
-      verdict =
-        extended || target
-          ? await verifyFunctionalChecks(
-              () =>
-                withFreshWeeklyDatabase(uri, (testUri) =>
-                  withProductionBrowser(
-                    { uri: testUri, quiet: true, env, avatarFixture: extended },
-                    ({ avatarFixtureOrigin }) => freshCypressRun(env, extended, avatarFixtureOrigin)
-                  )
-                ),
-              extended,
-              target
-            )
-          : await withProductionBrowser({ uri, quiet: true, env }, () =>
-              verifyFunctionalChecks(() => freshCypressRun(env, false))
-            );
-    } catch {
-      // Setup, crashes, and infrastructure failures are inconclusive.
-    }
-  }
+  const verdict = await runDisposableChecks({ extended, target });
   const { status, check, assertion } = verdict;
   const line = `Functional browser discovery result is ${status}${check ? ` for ${check}` : ""}.\n`;
   if (process.env.GITHUB_OUTPUT)
@@ -316,4 +389,6 @@ module.exports = {
   isolatedBrowserEnvironment,
   verifyFunctionalChecks,
   browserSummary,
+  runDisposableChecks,
+  STANDARD_ATTEMPT_TIMEOUT_MS,
 };

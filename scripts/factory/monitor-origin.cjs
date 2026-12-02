@@ -24,6 +24,7 @@ async function verifyMonitorIssue(api, issue, { proof, requireActive = true } = 
   if (
     issue?.user?.login !== "github-actions[bot]" ||
     issue.user.type !== "Bot" ||
+    require("./functional-finding.cjs").marked(issue) ||
     !Number.isSafeInteger(issue.number) ||
     (proof !== undefined && !validateMonitorProof(proof))
   )

@@ -52,7 +52,30 @@ jobs:
           FACTORY_OPERATION: preview
   select:
     if: >-
-      ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+      ${{ !(github.event_name == 'workflow_run' &&
+              github.event.workflow_run.workflow_id == 414781558 &&
+              github.event.workflow_run.event == 'push' &&
+              github.event.workflow_run.head_branch == 'main' &&
+              github.repository == 'haideearus/cypress-realworld-app' &&
+              github.event.workflow_run.repository.id == 1453935262 &&
+              github.event.workflow_run.head_repository.id == 1453935262 &&
+              github.event.workflow_run.actor.id == 101267861 &&
+              github.event.workflow_run.actor.login == 'haideearus' &&
+              github.event.workflow_run.actor.type == 'User' &&
+              github.event.workflow_run.display_title == 'Factory CI / first-main V3 bootstrap from fcca996' &&
+              github.event.workflow_run.run_attempt >= 1) &&
+          !(github.event_name == 'workflow_run' &&
+            github.repository == 'haideearus/cypress-realworld-app' &&
+            github.event.workflow_run.head_branch == 'main' &&
+            github.event.workflow_run.repository.id == 1453935262 &&
+            github.event.workflow_run.head_repository.id == 1453935262 &&
+            ((github.event.workflow_run.event == 'workflow_run' && github.event.workflow_run.workflow_id == 421725344 &&
+              github.event.workflow_run.path == '.github/workflows/factory-discovery.yml' &&
+              startsWith(github.event.workflow_run.display_title, 'Factory V3 bootstrap relay from fcca996 / ')) ||
+             (github.event.workflow_run.event == 'workflow_run' && github.event.workflow_run.workflow_id == 426691982 &&
+              github.event.workflow_run.path == '.github/workflows/factory-ticket-closure.yml' &&
+              startsWith(github.event.workflow_run.display_title, 'Factory V3 bootstrap relay from fcca996 / ')))) &&
+          (github.repository == 'haideearus/cypress-realworld-app' &&
           github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
           vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' &&
           ((github.event_name == 'workflow_run' &&
@@ -65,7 +88,7 @@ jobs:
             ((github.event_name == 'workflow_dispatch' && inputs.operation == 'pilot' &&
               vars.FACTORY_FEATURE_MODE == 'pilot') ||
              ((github.event_name == 'schedule' || inputs.operation == 'run') &&
-              vars.FACTORY_FEATURE_MODE == 'live')))) }}
+              vars.FACTORY_FEATURE_MODE == 'live'))))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency:
@@ -123,6 +146,15 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22.20.0
+      - name: Validate private zero-cost controls before preparation
+        id: cost_preflight
+        run: node scripts/factory/cost-guard.cjs
+        env:
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+          FACTORY_RUNNER_CLASS: github-standard-public
+          FACTORY_EXTERNAL_PICKUP_ENABLED: ${{ vars.FACTORY_EXTERNAL_PICKUP_ENABLED }}
+          FACTORY_CLAUDE_RUNTIME: anthropics/claude-code-action@4fa93a88de49bbef68b10eb15aabedf28ca0e1ed
       - name: Install the checksum-pinned source scanner
         run: node scripts/factory/scanner-install.cjs
       - name: Scan source before preparing product excerpts
@@ -135,6 +167,21 @@ jobs:
           FACTORY_VARIABLES: ${{ toJSON(vars) }}
           FACTORY_INPUTS: ${{ toJSON(needs.select.outputs) }}
           FACTORY_OPERATION: prepare
+      - name: Record disabled replacement runtime readiness without a model call
+        id: runtime_capability
+        run: node scripts/factory/model-runtime.cjs capability
+      - name: Recheck zero-cost controls at the model boundary
+        id: cost_boundary
+        if: ${{ steps.prepare.outputs.ready == 'true' }}
+        run: node scripts/factory/cost-guard.cjs
+        env:
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+          FACTORY_RUNNER_CLASS: github-standard-public
+          FACTORY_EXTERNAL_PICKUP_ENABLED: ${{ vars.FACTORY_EXTERNAL_PICKUP_ENABLED }}
+          FACTORY_CLAUDE_RUNTIME: anthropics/claude-code-action@4fa93a88de49bbef68b10eb15aabedf28ca0e1ed
+          FACTORY_COST_CHECK_ARGS: "true"
+          FACTORY_MODEL_ARGS: ${{ steps.prepare.outputs.claudeArgs }}
       - name: Run the single reserved Claude subscription planning session
         id: model
         if: ${{ steps.prepare.outputs.ready == 'true' }}

@@ -236,6 +236,31 @@ function publicationSummary({ outcome, issue, observation, repeatEvidence }) {
 async function main(env = process.env) {
   assertSubscriptionEnv(env);
   const api = new GitHub({ token: env.GITHUB_TOKEN });
+  const { LifecycleStore } = require("./lifecycle-store.cjs");
+  const current =
+    env.FACTORY_LIFECYCLE_MODE === "runner-time"
+      ? { legacy: false }
+      : await new LifecycleStore(api).read().catch(async (error) => {
+          if (error?.status !== 404) throw error;
+          // An absent ledger is compatible with a legacy preview. A present
+          // ref whose state cannot be fetched cannot authorize an old route.
+          const absent = await api.request("GET", ROOT + "/git/ref/heads/factory/state").then(
+            () => false,
+            (refError) => {
+              if (refError?.status === 404) return true;
+              throw refError;
+            }
+          );
+          if (!absent || env.FACTORY_FUNCTIONAL_DISCOVERY_ENABLED === "true") throw error;
+          return null;
+        });
+  if (current && (!current.legacy || current.state.stop)) {
+    if (env.GITHUB_OUTPUT && env.FACTORY_FUNCTIONAL_OPERATION === "plan")
+      appendFileSync(env.GITHUB_OUTPUT, "probe=false\n");
+    const reason = current.legacy ? "FACTORY_STOPPED" : "HOLD_FUNCTIONAL_STAGE_AUTHORITY";
+    writeSummary(env, "## Functional discovery held\n\n" + reason);
+    return { outcome: "held", reason, modelCalls: 0 };
+  }
   const context = monitorContext(env);
   const event =
     context.eventName === "workflow_run"

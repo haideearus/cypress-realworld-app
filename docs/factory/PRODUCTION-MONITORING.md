@@ -125,3 +125,138 @@ work, use the supported owner `node scripts/factory/stop.cjs --execute` command
 and verify its result and all three false variables. Setting variables alone is
 not the demonstrated active-stop procedure; see [operations](OPERATIONS.md).
 Previously admitted ticket history and outstanding incident evidence remain.
+
+## Automatically captured app errors
+
+The P11 capture route accepts signed-in, same-origin browser hints. The
+server also observes unexpected API 5xx responses on supported app screens.
+The PostgreSQL record has a fixed category and screen, the server-stamped
+release and observation times, and a count. Server confirmation is recorded
+separately from browser hints. The collector reads one exact receipt, with
+no acknowledgment write.
+
+Capture is disabled by default. Configuration on the protected server needs
+a valid deployed SHA, `FACTORY_OBSERVATION_CAPTURE_ENABLED=true`, an explicitly
+verified `FACTORY_OBSERVATION_STORAGE_BYTES` allocation, and
+`FACTORY_OBSERVATION_RETENTION_DAYS`. A separate server-only
+`FACTORY_OBSERVATION_READ_SECRET` authorizes receipt and status reads under
+`/api/factory/observations`. Keep that secret outside the browser and
+model jobs. Capture can be disabled independently while the collector reads
+existing receipts.
+
+The write guard measures its two observation relations and reserves pages for
+the next write. The status route reports the configured allocation, measured
+size, reserved pages, and capture hold or overflow. Retention expires evidence
+for verification and resets the sighting count after an idle gap. The compact
+identity and publication state stay available for deduplication across
+releases. The status route lists the count in each publication state and
+the publisher pause deadline when one applies.
+
+### Automatic issue filing
+
+P12's app-side publisher wakes immediately after the first observation
+commits. It also recovers due work at service startup or after a scheduled
+wait for a pending item. A bounded sweep on ordinary signed-in app activity
+recovers rows from the previous Render instance during a deployment. With
+no outstanding work or app use, the publisher stays idle. [Render deployment sequence](https://render.com/docs/deploys#zero-downtime-deploys)
+
+The service can publish without taking the factory's repair worker slot.
+Repeated sightings retain the original issue number and update the
+observation record. Issues show the initial **awaiting automated verification**
+status. The protected intake records whether independent evidence has
+verified the fault. The repair controller will use that evidence with
+its existing queue and runner allowance.
+
+Publication is disabled by default with a separate
+`FACTORY_OBSERVATION_PUBLISH_ENABLED` switch. Either capture or publication
+can be disabled independently. Disabling publication preserves the outbox
+and existing GitHub issues. The publisher uses a dedicated GitHub App
+installed on this repository with `Issues: write` and `Metadata: read`.
+Configure `FACTORY_OBSERVATION_GITHUB_APP_ID`,
+`FACTORY_OBSERVATION_GITHUB_INSTALLATION_ID`,
+`FACTORY_OBSERVATION_GITHUB_REPOSITORY_ID`,
+`FACTORY_OBSERVATION_GITHUB_BOT_LOGIN` including `[bot]`, and
+`FACTORY_OBSERVATION_GITHUB_BOT_ID` in the protected service. Put the key
+in a server secret file and configure its absolute path through
+`FACTORY_OBSERVATION_GITHUB_KEY_FILE`. The process mints an installation
+token scoped to that single repository and those permissions. Receipt
+readers use the separate collector secret. [GitHub installation token scope](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app)
+
+The database lease ensures only its owner can arm an issue create. A
+confirmed GitHub rate rejection postpones publication across service
+instances until the wait passes. A lost or ambiguous response is
+reconciled by exact bot identity, repository and immutable issue text,
+including issues that have already closed. Keep the v1 issue title and body
+stable so a new deployment can still match an earlier request. An
+unresolved send stays `uncertain` until reconciliation finds an exact
+match. A confirmed rejection appears as `held` and can recover after a
+backoff once its permission or configuration is corrected.
+
+Local tests use disposable PostgreSQL and a simulated GitHub boundary.
+Capture, publication and verification use zero Claude calls. Enable the
+live publisher only through the protected rollout with verified Render and
+Neon headroom. The protected rollout includes the 60-second deployed
+acceptance test.
+
+### Protected observation intake
+
+The existing **Factory event wake** workflow can accept an issue-open
+event from the configured app bot. Its isolated intake job reads the
+canonical GitHub issue and the exact Neon receipt from the existing
+Render service. The job starts only when
+`FACTORY_OBSERVATION_INTAKE_ENABLED` and runner-time mode are configured.
+Set the app ID, bot login and ID, and repository ID to the same values
+as the publisher. Give the intake job the same collector read secret
+configured on Render. Its zero-cost policy and public-repository checks
+run before the Render request. The job uses model-free metadata access
+and stores sanitized evidence in `factory/app-observations`.
+
+An issue that arrives before the publisher saves its GitHub number is
+recorded as pending. The existing scheduled wake can recover a missed
+event or revisit pending evidence. For a render error or an unhandled
+exception, the metered discovery worker exercises the affected screen
+in a disposable app at the deployed revision. The fixed checks cover
+the transaction feed, new transaction, transaction detail, settings,
+notifications, and bank accounts. The verifier requires the matching
+fault in two attempts. Intake reads the latest settled result and its
+independent observer receipt. A newer incomplete or conflicting run
+holds repair eligibility. Unclassified screens stay awaiting verification.
+Browser-reported HTTP errors require a matching server confirmation. A matching server
+confirmation requires the current deployed SHA and a release on
+protected main's history. A later release can refresh the same issue's
+evidence. The runner-time pickup controller reads fresh proof from the
+exact issue, collector receipt, live release, and protected main before
+reserving or sending work. When evidence changes after a reservation,
+the controller releases unused runner time if it can prove the request
+was unsent.
+
+The local shared queue gives existing owner repairs and verified
+functional discovery repairs their established priority. Eligible app
+observations are considered before feature work. The exact fingerprint
+and issue admit one repair lifecycle. An active worker keeps its slot
+until its authenticated completion settles. Both triage jobs are
+model-free, and their measured time counts against the same allowance
+used by later stages.
+
+When `FACTORY_EVENT_PICKUP_ENABLED` is enabled, a verified opening from
+the configured bot can immediately start its own model-free triage if
+the shared slot and queue order allow it. Scheduled pickup and the
+check after terminal settlement use the same queue. The local fixture verifies the handoff through
+triage. Hosted pickup requires approved worker authority and runner
+profiles. Live acceptance uses the existing Render app and its Neon
+database after protected rollout. The test measures issue filing within 60
+seconds while another repair runs, verifies one issue for repeats, and
+checks that the next eligible repair starts after terminal slot release.
+Full repair acceptance also requires the installed coding worker and
+hosted delivery of the fixed browser evidence.
+
+For the hosted test, sign in on the existing Render URL with a dedicated
+test account while a different repair owns the worker slot. Exercise a
+controlled, non-destructive failure on a supported screen. Record the
+observation time and GitHub issue creation time, then repeat the same
+action. Check the single issue number against the collector receipt and
+its updated count. Record the previous worker's terminal release and
+the next eligible repair's job start. A browser fault used to test repair
+pickup must also reproduce in the independent check at the deployed
+revision. A browser-only injection can exercise capture and filing while
+its issue stays awaiting verification.

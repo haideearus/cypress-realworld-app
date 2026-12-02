@@ -354,4 +354,4 @@ async function retireIncident(options) {
   await store.save(state, commit);
   return { outcome: "incident_retired", issue: incident.issue, observation };
 }
-module.exports = { verifyRepair, retireIncident, verifyApprovedDeploymentRun };
+module.exports = { verifyRepair, retireIncident, verifyApprovedDeploymentRun, approvedDeployment };

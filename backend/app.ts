@@ -1,4 +1,5 @@
 import express from "express";
+import { readFileSync } from "fs";
 import { join } from "path";
 import logger from "morgan";
 import passport from "passport";
@@ -31,6 +32,7 @@ import { checkAuth0Jwt, verifyOktaToken, checkCognitoJwt, checkGoogleJwt } from 
 import resolvers from "./graphql/resolvers";
 import { avatarRoutes } from "./avatar-routes";
 import { avatarSession } from "./avatar-session";
+import { factoryObservationRoutes, FactoryObservationRuntime } from "./factory-observation-routes";
 
 const schema = loadSchemaSync(join(__dirname, "./graphql/schema.graphql"), {
   loaders: [new GraphQLFileLoader()],
@@ -41,8 +43,12 @@ const schemaWithResolvers = addResolversToSchema({
   resolvers,
 });
 
-export function createApp(config: AppConfig, persistence?: { pool: Pool; state: PostgresState }) {
+export function createApp(
+  config: AppConfig,
+  persistence?: { pool: Pool; state: PostgresState; observations?: FactoryObservationRuntime }
+) {
   const app = express();
+  const observationPath = "/api/factory/observations";
   if (config.production) app.set("trust proxy", 1);
   app.get("/healthz", (_req, res) => res.json({ status: "ok", release: config.release }));
   app.get("/readyz", async (_req, res) => {
@@ -71,30 +77,40 @@ export function createApp(config: AppConfig, persistence?: { pool: Pool; state: 
       next();
     });
   }
-  app.use(logger("dev"));
+  app.use(logger(config.production ? ":method :status :response-time ms" : "dev"));
+  const loadSession = session({
+    secret: config.sessionSecret,
+    resave: false,
+    saveUninitialized: false,
+    unset: "destroy",
+    ...(persistence
+      ? {
+          store: new (connectPgSimple(session))({
+            pool: persistence.pool,
+            tableName: "rwa_sessions",
+            createTableIfMissing: true,
+            errorLog: () => console.error("Session store unavailable"),
+          }),
+        }
+      : {}),
+    cookie: { httpOnly: true, secure: config.production, sameSite: "lax" },
+  });
+  const observation =
+    config.production && persistence?.observations
+      ? factoryObservationRoutes(
+          persistence.observations,
+          config.origin,
+          config.release,
+          loadSession
+        )
+      : undefined;
+  if (observation) app.use(observationPath, observation.collect, observation.intake);
+  if (config.production) app.use(observationPath, (_req, res) => void res.sendStatus(404));
   app.use(bodyParser.urlencoded({ extended: false }));
   app.use(bodyParser.json());
-
-  app.use(
-    session({
-      secret: config.sessionSecret,
-      resave: false,
-      saveUninitialized: false,
-      unset: "destroy",
-      ...(persistence
-        ? {
-            store: new (connectPgSimple(session))({
-              pool: persistence.pool,
-              tableName: "rwa_sessions",
-              createTableIfMissing: true,
-              errorLog: () => console.error("Session store unavailable"),
-            }),
-          }
-        : {}),
-      cookie: { httpOnly: true, secure: config.production, sameSite: "lax" },
-    })
-  );
+  app.use(loadSession);
   app.use(passport.initialize());
+  if (observation) app.use(observation.serverErrors);
   app.use(
     config.production ? "/api/avatars" : "/avatars",
     persistence ? avatarSession(persistence.state) : passport.session(),
@@ -160,8 +176,23 @@ export function createApp(config: AppConfig, persistence?: { pool: Pool; state: 
   if (config.production) {
     app.use(["/testData", "/api"], (_req, res) => res.status(404).json({ error: "Not found" }));
     const client = join(__dirname, "../../client");
-    app.use(express.static(client));
-    app.get("*", (_req, res) => res.sendFile(join(client, "index.html")));
+    const indexPath = join(client, "index.html");
+    const captureEnabled = persistence?.observations?.capture === true;
+    let captureShell: string | undefined;
+    const serveShell: express.RequestHandler = (_req, res) => {
+      if (!captureEnabled) {
+        res.sendFile(indexPath);
+        return;
+      }
+      captureShell ??= readFileSync(indexPath, "utf8").replace(
+        "</head>",
+        '<meta name="factory-observation-capture" content="enabled"></head>'
+      );
+      res.set("Cache-Control", "public, max-age=0").type("html").send(captureShell);
+    };
+    app.get(["/", "/index.html"], serveShell);
+    app.use(express.static(client, { index: false }));
+    app.get("*", serveShell);
   } else {
     app.use(express.static(join(__dirname, "../public")));
   }

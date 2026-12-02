@@ -211,19 +211,7 @@ async function prepare(env, inputs, api, config) {
   const identity = { head: g.head, grantId: g.id };
   const out = path.join(root, "output");
   fs.mkdirSync(out);
-  const helperHashes = Object.fromEntries(
-    [
-      "discovery-broker.cjs",
-      "discovery-browser.cjs",
-      "discovery-sandbox.cjs",
-      "discovery-oracles.cjs",
-      "discovery-contract.cjs",
-      "discovery-evidence.cjs",
-      "discovery-functional.cjs",
-      "artifacts.cjs",
-      "policy.cjs",
-    ].map((f) => [f, c.digest(fs.readFileSync(path.join(__dirname, f), "utf8"))])
-  );
+  const helperHashes = runtimeHelperHashes();
   const setup = {
     source,
     output: out,
@@ -238,7 +226,8 @@ async function prepare(env, inputs, api, config) {
     runAttempt: 1,
     ticket: g.ticket,
   };
-  fs.writeFileSync(path.join(root, "setup.json"), JSON.stringify(setup), { mode: 0o600 });
+  const setupBytes = JSON.stringify(setup);
+  fs.writeFileSync(path.join(root, "setup.json"), setupBytes, { mode: 0o600 });
   const mcpFile = path.join(root, "mcp.json");
   fs.writeFileSync(
     mcpFile,
@@ -251,6 +240,7 @@ async function prepare(env, inputs, api, config) {
             path.join(__dirname, "discovery-broker.cjs"),
             root,
             helperHashes["discovery-broker.cjs"],
+            c.digest(setupBytes),
           ],
         },
       },
@@ -422,4 +412,26 @@ if (require.main === module)
     console.error(JSON.stringify(diagnostic("discovery", error)));
     process.exitCode = 1;
   });
-module.exports = { manifestFor, argsFor, promptFor, buildImage, prepare, collect, replay, main };
+function runtimeHelperHashes() {
+  return require("./runtime-authority.cjs").sourceManifest();
+}
+function runtimeRoleFor(identity, charter, browserLed = false) {
+  return {
+    role: "discover",
+    prompt: promptFor(identity, charter, browserLed),
+    toolPolicy: { tools: [], discoveryMcp: true },
+  };
+}
+
+module.exports = {
+  runtimeRoleFor,
+  runtimeHelperHashes,
+  manifestFor,
+  argsFor,
+  promptFor,
+  buildImage,
+  prepare,
+  collect,
+  replay,
+  main,
+};

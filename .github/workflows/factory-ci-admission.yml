@@ -1,0 +1,66 @@
+name: Factory native CI admissions
+on:
+  workflow_run:
+    workflows: [Factory CI]
+    types: [requested, in_progress, completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Factory CI run ID
+        required: true
+        type: string
+      run_attempt:
+        description: Exact Factory CI attempt
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  reconcile:
+    if: >-
+      ${{ !(github.event_name == 'workflow_run' &&
+              github.event.workflow_run.workflow_id == 414781558 &&
+              github.event.workflow_run.event == 'push' &&
+              github.event.workflow_run.head_branch == 'main' &&
+              github.repository == 'haideearus/cypress-realworld-app' &&
+              github.event.workflow_run.repository.id == 1453935262 &&
+              github.event.workflow_run.head_repository.id == 1453935262 &&
+              github.event.workflow_run.actor.id == 101267861 &&
+              github.event.workflow_run.actor.login == 'haideearus' &&
+              github.event.workflow_run.actor.type == 'User' &&
+              github.event.workflow_run.display_title == 'Factory CI / first-main V3 bootstrap from fcca996' &&
+              github.event.workflow_run.run_attempt >= 1) &&
+          (github.repository == 'haideearus/cypress-realworld-app' &&
+          github.event.repository.private == false && github.ref == 'refs/heads/main' &&
+          github.run_attempt == 1 &&
+          vars.FACTORY_LIFECYCLE_MODE == 'runner-time' &&
+          ((github.event_name == 'workflow_run' &&
+            ((github.event.action != 'completed' &&
+              vars.FACTORY_NATIVE_CI_RECEIVER != 'offrunner-reserved') ||
+             (github.event.action == 'completed' &&
+              (vars.FACTORY_NATIVE_CI_SETTLEMENT != 'supervised' ||
+               vars.FACTORY_METERED_COMPLETION != 'reserved')))) ||
+           (github.event_name == 'workflow_dispatch' && github.actor == 'haideearus' &&
+            github.actor == github.triggering_actor &&
+            vars.FACTORY_NATIVE_CI_RECEIVER != 'offrunner-reserved'))) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Check out only the protected controller revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/factory
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.20.0
+      - name: Bind exact native reservations or reconcile terminal usage
+        run: node scripts/factory/ci-admission-cli.cjs controller
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

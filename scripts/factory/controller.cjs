@@ -11,6 +11,17 @@ const criteriaHash = (issue) =>
   createHash("sha256")
     .update(JSON.stringify([issue.title, issue.body || ""]))
     .digest("hex");
+function acceptedOwnerTicket(lifecycle, issue) {
+  return (
+    lifecycle.kind === "ticket" &&
+    issue?.number === lifecycle.issue &&
+    issue.state === "open" &&
+    !issue.pull_request &&
+    issue.user?.login === policy.OWNER &&
+    !require("./functional-finding.cjs").marked(issue) &&
+    criteriaHash(issue) === lifecycle.criteriaHash
+  );
+}
 function nextCycleSlot(slot) {
   const match = typeof slot === "string" && /^cycle([1-9]\d*)$/.exec(slot);
   const cycle = match ? Number(match[1]) : 0;
@@ -25,6 +36,43 @@ const CI_MAX_POLLS = 60;
 const CI_POLL_BUDGET_MS = (CI_MAX_POLLS - 1) * CI_DISCOVERY_POLL_MS;
 const QUOTA_WAIT_OPERATIONS = new Set(["ci", "review", "assess", "assess_pr", "preflight_pr"]);
 const identity = (ctx, extra = {}) => ({ ...ctx, ...extra });
+async function drillIssueReason(api, issue) {
+  if (
+    /\[DRILL\]/i.test(issue.title) ||
+    issue.labels?.some(
+      (label) => (typeof label === "string" ? label : label?.name) === "factory-drill"
+    )
+  )
+    return "Drill issues cannot enter ordinary factory work";
+  const { state } = await new MonitorStore(api, "drill").read();
+  // The durable receipt remains authoritative after labels or ticket text are edited.
+  return Object.values(state.incidents).some((incident) => incident.issue === issue.number)
+    ? "Drill receipt cannot enter ordinary factory work"
+    : null;
+}
+async function createCandidateCommit(api, head, files, ticket) {
+  const baseCommit = await api.request("GET", `${ROOT}/git/commits/${head}`);
+  const tree = [];
+  for (const f of files) {
+    if (f.deleted) tree.push({ path: f.path, mode: "100644", type: "blob", sha: null });
+    else {
+      const blob = await api.request("POST", `${ROOT}/git/blobs`, {
+        content: f.content,
+        encoding: "utf-8",
+      });
+      tree.push({ path: f.path, mode: "100644", type: "blob", sha: blob.sha });
+    }
+  }
+  const createdTree = await api.request("POST", `${ROOT}/git/trees`, {
+    base_tree: typeof baseCommit.tree === "string" ? baseCommit.tree : baseCommit.tree.sha,
+    tree,
+  });
+  return api.request("POST", `${ROOT}/git/commits`, {
+    message: `Factory repair for ticket #${ticket}`,
+    tree: createdTree.sha,
+    parents: [head],
+  });
+}
 class Controller {
   constructor(api, config, context, { sleep = delay, maxPolls = CI_MAX_POLLS } = {}) {
     this.api = api;
@@ -56,17 +104,8 @@ class Controller {
     return issue;
   }
   async rejectDrillIssue(issue) {
-    if (
-      /\[DRILL\]/i.test(issue.title) ||
-      issue.labels?.some(
-        (label) => (typeof label === "string" ? label : label?.name) === "factory-drill"
-      )
-    )
-      throw new Error("Drill issues cannot enter ordinary factory work");
-    const { state } = await new MonitorStore(this.api, "drill").read();
-    // The durable receipt remains authoritative after labels or ticket text are edited.
-    if (Object.values(state.incidents).some((incident) => incident.issue === issue.number))
-      throw new Error("Drill receipt cannot enter ordinary factory work");
+    const reason = await drillIssueReason(this.api, issue);
+    if (reason) throw Error(reason);
   }
   result(grant) {
     return {
@@ -91,6 +130,8 @@ class Controller {
     if (automatic && recover) throw new Error("Automatic admission cannot request recovery");
     const issue = await this.issue(ticket);
     await this.rejectDrillIssue(issue);
+    if (require("./functional-finding.cjs").marked(issue))
+      throw Error("Functional repair requires its runner-time origin");
     let monitor = null;
     let finding = null;
     let feature = null;
@@ -395,27 +436,7 @@ class Controller {
       if (error.status !== 404) throw error;
     }
     if (t.pr && !branchExists) throw new Error("Published branch disappeared");
-    const baseCommit = await this.api.request("GET", `${ROOT}/git/commits/${grant.head}`);
-    const tree = [];
-    for (const f of bundle.files) {
-      if (f.deleted) tree.push({ path: f.path, mode: "100644", type: "blob", sha: null });
-      else {
-        const blob = await this.api.request("POST", `${ROOT}/git/blobs`, {
-          content: f.content,
-          encoding: "utf-8",
-        });
-        tree.push({ path: f.path, mode: "100644", type: "blob", sha: blob.sha });
-      }
-    }
-    const createdTree = await this.api.request("POST", `${ROOT}/git/trees`, {
-      base_tree: typeof baseCommit.tree === "string" ? baseCommit.tree : baseCommit.tree.sha,
-      tree,
-    });
-    const commit = await this.api.request("POST", `${ROOT}/git/commits`, {
-      message: `Factory repair for ticket #${grant.ticket}`,
-      tree: createdTree.sha,
-      parents: [grant.head],
-    });
+    const commit = await createCandidateCommit(this.api, grant.head, bundle.files, grant.ticket);
     if (branchExists)
       await this.api.request("PATCH", `${ROOT}/git/refs/heads/${branch}`, {
         sha: commit.sha,
@@ -460,6 +481,193 @@ class Controller {
       return { state: next };
     });
     return { ready: true, pr: pr.number, head: commit.sha, ticket: grant.ticket };
+  }
+  async matchesAcceptedLifecycleTicket(store, lifecycle) {
+    if (lifecycle.kind !== "ticket") return false;
+    return require("./feature-origin.cjs").acceptedTicketIssue({
+      api: this.api,
+      store,
+      lifecycle,
+      issue: await this.issue(lifecycle.issue),
+    });
+  }
+  async publishLifecycle({
+    store,
+    lifecycleId,
+    codeGrantId,
+    bundle,
+    pullRequest = null,
+    repositoryId,
+    actorId,
+  }) {
+    this.authorize();
+    const { CI_WORKFLOW_BLOB, numericId, positive } = require("./native-ci-index.cjs");
+    const effects = require("./native-ci-effects.cjs");
+    if (
+      !this.config.enabled ||
+      !this.config.automatic ||
+      !policy.isAutomaticContext(this.context) ||
+      !numericId(repositoryId) ||
+      !numericId(actorId) ||
+      (pullRequest !== null && !positive(pullRequest))
+    )
+      throw Error("Untrusted v3 publication context");
+    const snapshot = await store.read();
+    if (snapshot.legacy || snapshot.state.stopped) return { ok: false, reason: "HOLD_CI_LEDGER" };
+    const { lifecycle } = await store.load(lifecycleId, snapshot);
+    const owner = snapshot.state.activeTickets[lifecycleId];
+    const grant = lifecycle.runnerBudget?.grants[codeGrantId];
+    if (
+      lifecycle.kind !== "ticket" ||
+      lifecycle.phase !== "code" ||
+      lifecycle.status !== "running" ||
+      owner?.grantId !== codeGrantId ||
+      owner.runId !== this.context.runId ||
+      owner.runAttempt !== this.context.runAttempt ||
+      grant?.phase !== "code" ||
+      grant.status !== "settled" ||
+      grant.identity.head !== lifecycle.head ||
+      bundle?.kind !== "code" ||
+      bundle.grantId !== codeGrantId ||
+      bundle.base !== lifecycle.head ||
+      typeof bundle.evidence !== "string" ||
+      !bundle.evidence.trim() ||
+      bundle.evidence.length > 20000 ||
+      secretLike(bundle.evidence)
+    )
+      return { ok: false, reason: "HOLD_CI_PUBLICATION" };
+    if (!(await this.matchesAcceptedLifecycleTicket(store, lifecycle)))
+      return { ok: false, reason: "HOLD_CI_ISSUE_CHANGED" };
+    validateChanges(bundle.files);
+    const branch = "agent/factory-" + lifecycle.issue;
+    const publisher = this.config.appSlug + "[bot]";
+    let existing = false;
+    try {
+      const ref = await this.api.request("GET", ROOT + "/git/ref/heads/" + branch);
+      if (pullRequest === null || ref.object?.sha !== lifecycle.head)
+        return { ok: false, reason: "HOLD_CI_PUBLICATION_BRANCH" };
+      existing = true;
+    } catch (error) {
+      if (error.status !== 404) throw error;
+    }
+    if (existing !== (pullRequest !== null))
+      return { ok: false, reason: "HOLD_CI_PUBLICATION_BRANCH" };
+    if (existing) {
+      const pr = await this.api.request("GET", ROOT + "/pulls/" + pullRequest);
+      if (
+        pr.number !== pullRequest ||
+        pr.state !== "open" ||
+        pr.draft !== false ||
+        pr.user?.login !== publisher ||
+        String(pr.user?.id) !== actorId ||
+        pr.head?.sha !== lifecycle.head ||
+        pr.head.ref !== branch ||
+        pr.head.repo?.full_name !== policy.REPOSITORY ||
+        String(pr.head.repo.id) !== repositoryId ||
+        pr.base?.ref !== "main" ||
+        pr.base.repo?.full_name !== policy.REPOSITORY ||
+        String(pr.base.repo.id) !== repositoryId
+      )
+        return { ok: false, reason: "HOLD_CI_PUBLICATION_BRANCH" };
+    }
+    const base = await effects.mainHead(this.api);
+    const candidate = await createCandidateCommit(
+      this.api,
+      lifecycle.head,
+      bundle.files,
+      lifecycle.issue
+    );
+    const reservation = await effects.claimPublicationCI({
+      store,
+      api: this.api,
+      lifecycleId,
+      expectedHead: lifecycle.head,
+      owner,
+      target: {
+        event: "pull_request",
+        head: candidate.sha,
+        headBranch: branch,
+        pullRequest,
+        repositoryId,
+        actorId,
+        workflowSha: base,
+        workflowBlob: CI_WORKFLOW_BLOB,
+      },
+    });
+    if (!reservation.ok) return reservation;
+    const stillOwned = () =>
+      effects.freshEffect({
+        store,
+        lifecycleId,
+        owner,
+        head: candidate.sha,
+        routeKey: require("./native-ci-index.cjs").routeKey({
+          event: "pull_request",
+          head: candidate.sha,
+          headBranch: branch,
+        }),
+      });
+    try {
+      if (!(await this.matchesAcceptedLifecycleTicket(store, lifecycle)) || !(await stillOwned()))
+        return { ok: false, reason: "HOLD_CI_PUBLICATION_PENDING" };
+      if (existing) {
+        await this.api.request("PATCH", ROOT + "/git/refs/heads/" + branch, {
+          sha: candidate.sha,
+          force: false,
+        });
+        return { ok: true, pullRequest, head: candidate.sha, grantId: reservation.grantId };
+      }
+      await this.api.request("POST", ROOT + "/git/refs", {
+        ref: "refs/heads/" + branch,
+        sha: candidate.sha,
+      });
+      if (!(await stillOwned())) return { ok: false, reason: "HOLD_CI_PUBLICATION_PENDING" };
+      const pr = await this.api.request("POST", ROOT + "/pulls", {
+        head: branch,
+        base: "main",
+        draft: false,
+        title: "Factory repair for #" + lifecycle.issue,
+        body:
+          "Maintenance ticket: #" +
+          lifecycle.issue +
+          "\n\nIndependent review and required CI are pending.",
+      });
+      if (
+        !positive(pr?.number) ||
+        pr.user?.login !== publisher ||
+        String(pr.user.id) !== actorId ||
+        pr.head?.sha !== candidate.sha
+      )
+        return { ok: false, reason: "HOLD_CI_PUBLICATION_PENDING" };
+      return {
+        ok: true,
+        pullRequest: pr.number,
+        head: candidate.sha,
+        grantId: reservation.grantId,
+      };
+    } catch {
+      // A ref or PR write may have happened. Keep the allocation for reconciliation.
+      return { ok: false, reason: "HOLD_CI_PUBLICATION_PENDING" };
+    }
+  }
+  async ciLifecycle({ store, lifecycleId, pullRequest }) {
+    this.authorize();
+    const { lifecycle } = await store.load(lifecycleId);
+    if (
+      lifecycle.kind !== "ticket" ||
+      (lifecycle.dependencyOrigin && lifecycle.dependencyOrigin.pullRequest !== pullRequest)
+    )
+      return { ok: false, reason: "HOLD_CI_PROVENANCE" };
+    return require("./ci-admission.cjs").currentPullCI({
+      store,
+      api: this.api,
+      lifecycleId,
+      pullRequest,
+      head: lifecycle.head,
+      branch: lifecycle.dependencyOrigin
+        ? require("./dependency-contract.cjs").alertBranch(lifecycle.dependencyOrigin.key)
+        : "agent/factory-" + lifecycle.issue,
+    });
   }
   activeRun(state, ticket) {
     if (!slots.owns(slots.activeFor(state, ticket), { ...this.context, ticket }))
@@ -1089,7 +1297,9 @@ if (require.main === module)
   });
 module.exports = {
   Controller,
+  acceptedOwnerTicket,
   criteriaHash,
+  drillIssueReason,
   nextCycleSlot,
   runtimeContext,
   readJson,

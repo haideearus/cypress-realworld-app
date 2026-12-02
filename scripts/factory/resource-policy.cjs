@@ -1,0 +1,735 @@
+const c = require("./lifecycle-contract.cjs");
+const TOKEN_KEYS = c.KEYS.filter((key) => key !== "runnerMs");
+const PHASES = [
+  "triage",
+  "code",
+  "ci",
+  "review",
+  "review-check",
+  "merge",
+  "deployment",
+  "verify-live",
+  "plan",
+  "discover",
+  "completion",
+];
+const KINDS = ["ticket", "plan", "discovery", "release", "supervision"];
+const OBSERVATION_TRIAL_SCOPE = "observation-trial";
+const TERMINAL = new Set([
+  "success",
+  "failure",
+  "cancelled",
+  "skipped",
+  "timed_out",
+  "action_required",
+  "neutral",
+  "stale",
+  "startup_failure",
+]);
+const id = (value) => c.stringMatch(c.MUTATION, value);
+const numericId = (value) => typeof value === "string" && /^[1-9]\d*$/.test(value);
+const digest = (value) => c.stringMatch(c.DIGEST, value);
+const ms = (value) => Number.isSafeInteger(value) && value >= 0;
+const decision = (reason) => ({ ok: false, reason });
+const bounds = (job) => job.timeoutMinutes * 60000 + job.cleanupMs;
+const sum = (values) => {
+  const total = values.reduce((result, value) => result + value, 0);
+  if (!ms(total)) c.fail("Invalid runner-time arithmetic");
+  return total;
+};
+const emptyVector = (runnerMs) => ({ ...c.zero(), runnerMs });
+function validateProfile(profile) {
+  const observationTrial = profile?.scope === OBSERVATION_TRIAL_SCOPE;
+  if (
+    !c.exact(profile, [
+      "version",
+      "kind",
+      "model",
+      "runtime",
+      "totalRunnerMs",
+      "reviewReserveMs",
+      "evidenceDigest",
+      "jobs",
+      ...(observationTrial ? ["scope"] : []),
+    ]) ||
+    profile.version !== 1 ||
+    !KINDS.includes(profile.kind) ||
+    profile.model !== "claude-sonnet-5" ||
+    profile.runtime !== "factory-supervisor-sdk@0.3.322" ||
+    !ms(profile.totalRunnerMs) ||
+    profile.totalRunnerMs === 0 ||
+    !ms(profile.reviewReserveMs) ||
+    profile.reviewReserveMs > profile.totalRunnerMs ||
+    !digest(profile.evidenceDigest) ||
+    !c.record(profile.jobs) ||
+    !Object.keys(profile.jobs).length
+  )
+    c.fail("Invalid runner quota profile");
+  for (const [phase, jobs] of Object.entries(profile.jobs)) {
+    if (
+      !PHASES.includes(phase) ||
+      (phase === "review-check" && profile.kind !== "ticket") ||
+      (profile.kind === "supervision" && phase !== "triage") ||
+      !Array.isArray(jobs) ||
+      !jobs.length ||
+      jobs.length > 64 ||
+      jobs.some(
+        (job) =>
+          !c.exact(job, ["key", "timeoutMinutes", "cleanupMs", "recordsTokens"]) ||
+          !id(job.key) ||
+          typeof job.recordsTokens !== "boolean" ||
+          (profile.kind === "supervision" && job.recordsTokens) ||
+          !Number.isSafeInteger(job.timeoutMinutes) ||
+          job.timeoutMinutes < 1 ||
+          job.timeoutMinutes > 360 ||
+          !ms(job.cleanupMs) ||
+          job.cleanupMs === 0
+      ) ||
+      new Set(jobs.map(({ key }) => key)).size !== jobs.length ||
+      sum(jobs.map(bounds)) > profile.totalRunnerMs
+    )
+      c.fail("Invalid protected job bounds");
+  }
+  if (observationTrial) {
+    const { CLEANUP_MS, hasBounds } = require("./metered-completion-contract.cjs");
+    const triage = profile.jobs.triage;
+    if (
+      profile.kind !== "ticket" ||
+      profile.reviewReserveMs !== 0 ||
+      Object.keys(profile.jobs).some((phase) => !["triage", "completion"].includes(phase)) ||
+      triage?.length !== 2 ||
+      !["stage", "observe"].every((key) =>
+        triage.some(
+          (job) =>
+            job.key === key &&
+            job.timeoutMinutes === 2 &&
+            job.cleanupMs >= CLEANUP_MS &&
+            !job.recordsTokens
+        )
+      ) ||
+      (profile.jobs.completion && !hasBounds({ runnerBudget: { profile } })) ||
+      sum(Object.values(profile.jobs).flat().map(bounds)) > profile.totalRunnerMs
+    )
+      c.fail("Invalid model-free observation trial runner quota profile");
+    return profile;
+  }
+  if (
+    profile.kind === "ticket" &&
+    (!profile.jobs.review || profile.reviewReserveMs < sum(profile.jobs.review.map(bounds)))
+  )
+    c.fail("Independent review must be fully reserved");
+  const required = {
+    ticket: ["code", "ci", "review", "merge"],
+    plan: ["plan"],
+    discovery: ["discover"],
+    release: ["ci", "deployment", "verify-live"],
+    supervision: ["triage"],
+  }[profile.kind];
+  if (
+    required.some((phase) => !profile.jobs[phase]) ||
+    Object.entries(profile.jobs).some(
+      ([phase, jobs]) =>
+        phase !== "review" &&
+        sum(jobs.map(bounds)) > profile.totalRunnerMs - profile.reviewReserveMs
+    )
+  )
+    c.fail("Runner quota profile cannot admit its required stages");
+  if (!profile.jobs.review && profile.reviewReserveMs !== 0)
+    c.fail("Review reserve has no job bounds");
+  return profile;
+}
+function selectProfile(kind, scope) {
+  const registry = require("./resource-profiles.json");
+  const entries = Array.isArray(registry?.profiles)
+    ? registry.profiles.filter(
+        (entry) => entry?.profile?.kind === kind && entry.profile.scope === scope
+      )
+    : [];
+  if (registry.version !== 1 || entries.length !== 1) return decision("HOLD_POLICY_NOT_SELECTED");
+  const entry = entries[0];
+  try {
+    const profile = validateProfile(entry.profile);
+    if (entry.digest !== c.hash(profile)) return decision("HOLD_POLICY_NOT_SELECTED");
+    return { ok: true, profile: structuredClone(profile), digest: entry.digest };
+  } catch {
+    return decision("HOLD_POLICY_NOT_SELECTED");
+  }
+}
+function initializeRunnerBudget(lifecycle, input, trial) {
+  c.validateLifecycle(lifecycle);
+  const profile = structuredClone(validateProfile(input));
+  if (
+    profile.kind !== lifecycle.kind ||
+    lifecycle.runnerBudget ||
+    lifecycle.legacy !== null ||
+    lifecycle.status !== "queued" ||
+    (profile.scope === OBSERVATION_TRIAL_SCOPE) !== (trial !== undefined) ||
+    c.KEYS.some((key) => lifecycle.consumed[key] || lifecycle.reserved[key])
+  )
+    c.fail("Runner quota can only initialize a new lifecycle");
+  return c.validateLifecycle({
+    ...lifecycle,
+    ...(trial ? { observationTrial: trial.policy, observationOrigin: trial.origin } : {}),
+    policyId: c.hash(profile),
+    approved: emptyVector(profile.totalRunnerMs),
+    reviewReserve: emptyVector(profile.reviewReserveMs),
+    runnerBudget: { profile, grants: {} },
+  });
+}
+const expectedKeys = ["workflowPath", "workflowSha", "head", "requestKey"];
+const runKeys = [...expectedKeys, "runId", "runAttempt"];
+function validExpected(value, { bound = false } = {}) {
+  return (
+    c.exact(value, bound ? runKeys : expectedKeys) &&
+    typeof value.workflowPath === "string" &&
+    /^\.github\/workflows\/[a-zA-Z0-9_-]+\.ya?ml$/.test(value.workflowPath) &&
+    c.stringMatch(c.SHA, value.workflowSha) &&
+    c.stringMatch(c.SHA, value.head) &&
+    id(value.requestKey) &&
+    (!bound ||
+      (numericId(value.runId) && Number.isSafeInteger(value.runAttempt) && value.runAttempt > 0))
+  );
+}
+const validUnsentReason = (reason) =>
+  [
+    "OWNER_STOP",
+    "WORKFLOW_REVISION_CHANGED",
+    "SOURCE_EVIDENCE_CHANGED",
+    "SOURCE_EVIDENCE_UNAVAILABLE",
+    "WEEKLY_PLAN_DEFERRED",
+    "WEEKLY_FEATURE_DEFERRED",
+  ].includes(reason);
+
+function validateBudget(root) {
+  const budget = root.runnerBudget;
+  if (!c.exact(budget, ["profile", "grants"]) || !c.record(budget.grants))
+    c.fail("Invalid runner quota record");
+  const profile = validateProfile(budget.profile);
+  if (
+    profile.kind !== root.kind ||
+    (profile.scope === OBSERVATION_TRIAL_SCOPE && !root.observationTrial) ||
+    c.hash(profile) !== root.policyId ||
+    root.approved.runnerMs !== profile.totalRunnerMs ||
+    TOKEN_KEYS.some((k) => root.approved[k] || root.reserved[k] || root.reviewReserve[k])
+  )
+    c.fail("Runner quota profile mismatch");
+  const grants = Object.entries(budget.grants);
+  const seenRuns = new Set();
+  for (const [key, grant] of grants) {
+    const unsent = grant?.status === "unsent";
+    if (
+      !id(key) ||
+      !c.exact(grant, [
+        "phase",
+        "identity",
+        "run",
+        "runnerMs",
+        "drawnReviewMs",
+        "status",
+        "terminalDigest",
+        "actualRunnerMs",
+        "tokenCoverage",
+        "terminalModelJobIds",
+        "tokenEvents",
+        ...(unsent ? ["unsentReason"] : []),
+      ]) ||
+      !Object.hasOwn(profile.jobs, grant.phase) ||
+      !validExpected(grant.identity) ||
+      grant.identity.requestKey !== key ||
+      grant.runnerMs !== sum(profile.jobs[grant.phase].map(bounds)) ||
+      !ms(grant.drawnReviewMs) ||
+      grant.drawnReviewMs > Math.min(grant.runnerMs, profile.reviewReserveMs) ||
+      (grant.phase !== "review" && grant.drawnReviewMs !== 0) ||
+      !["reserved", "settled", "overrun", "unsent"].includes(grant.status) ||
+      (unsent && (grant.run !== null || !validUnsentReason(grant.unsentReason))) ||
+      (grant.run !== null &&
+        (!validExpected(grant.run, { bound: true }) ||
+          expectedKeys.some((k) => grant.run[k] !== grant.identity[k]))) ||
+      (grant.status === "reserved" || unsent
+        ? grant.terminalDigest !== null ||
+          grant.actualRunnerMs !== null ||
+          grant.tokenCoverage !== null ||
+          grant.terminalModelJobIds !== null
+        : !grant.run ||
+          !digest(grant.terminalDigest) ||
+          !ms(grant.actualRunnerMs) ||
+          !["reported", "incomplete", "none", "not-applicable"].includes(grant.tokenCoverage)) ||
+      (grant.status === "settled" && grant.actualRunnerMs > grant.runnerMs)
+    )
+      c.fail("Invalid runner grant record");
+    if (grant.run) {
+      const runKey = `${grant.run.runId}:${grant.run.runAttempt}`;
+      if (seenRuns.has(runKey)) c.fail("Duplicate platform run attempt in lifecycle");
+      seenRuns.add(runKey);
+    }
+  }
+  const records = grants.map(([, grant]) => grant);
+  const tokenTotals = c.zero();
+  for (const grant of records) {
+    const measured = grant.status === "settled" || grant.status === "overrun";
+    if (!c.record(grant.tokenEvents) || (!measured && Object.keys(grant.tokenEvents).length))
+      c.fail("Invalid token observation journal");
+    if (measured) {
+      if (
+        !Array.isArray(grant.terminalModelJobIds) ||
+        grant.terminalModelJobIds.some((key) => !numericId(key)) ||
+        new Set(grant.terminalModelJobIds).size !== grant.terminalModelJobIds.length ||
+        grant.tokenCoverage !== summarizeTokenEvents(grant, tokenTotals)
+      )
+        c.fail("Invalid terminal job or token observations");
+    }
+  }
+  if (TOKEN_KEYS.some((key) => root.consumed[key] !== tokenTotals[key]))
+    c.fail("Token observation totals differ from journal");
+  const reserved = sum(
+    records.filter((g) => g.status === "reserved" || g.status === "overrun").map((g) => g.runnerMs)
+  );
+  const consumed = sum(records.filter((g) => g.status === "settled").map((g) => g.actualRunnerMs));
+  const reviewSpent = sum(
+    records
+      .filter((g) => g.status !== "unsent")
+      .map((g) =>
+        g.status === "settled" ? Math.min(g.drawnReviewMs, g.actualRunnerMs) : g.drawnReviewMs
+      )
+  );
+  if (
+    reserved !== root.reserved.runnerMs ||
+    consumed !== root.consumed.runnerMs ||
+    reviewSpent + root.reviewReserve.runnerMs !== profile.reviewReserveMs
+  )
+    c.fail("Invalid runner balance");
+}
+function stageRunnerMs(lifecycle, phase) {
+  const jobs = lifecycle.runnerBudget?.profile.jobs[phase];
+  return jobs ? sum(jobs.map(bounds)) : Infinity;
+}
+function available(lifecycle, phase) {
+  c.validateLifecycle(lifecycle);
+  if (
+    !lifecycle.runnerBudget ||
+    Object.values(lifecycle.runnerBudget.grants).some((grant) => grant.status === "overrun")
+  )
+    return 0;
+  return (
+    lifecycle.approved.runnerMs -
+    lifecycle.consumed.runnerMs -
+    lifecycle.reserved.runnerMs -
+    (phase === "review" ? 0 : lifecycle.reviewReserve.runnerMs)
+  );
+}
+function reserveStage({ lifecycle, phase, grantId, identity }) {
+  c.validateLifecycle(lifecycle);
+  const budget = lifecycle.runnerBudget;
+  if (!budget) return { decision: decision("HOLD_POLICY_NOT_SELECTED"), lifecycle };
+  if (
+    !id(grantId) ||
+    !validExpected(identity) ||
+    identity.requestKey !== grantId ||
+    identity.head !== lifecycle.head
+  )
+    c.fail("Invalid runner reservation identity");
+  if (!Object.hasOwn(budget.profile.jobs, phase))
+    return { decision: decision("HOLD_STAGE_BOUNDS"), lifecycle };
+  const prior = Object.hasOwn(budget.grants, grantId) ? budget.grants[grantId] : null;
+  if (prior) {
+    if (prior.phase !== phase || c.hash(prior.identity) !== c.hash(identity))
+      c.fail("Runner grant identity conflict");
+    return {
+      decision: decision("RUNNER_GRANT_ALREADY_EXISTS"),
+      lifecycle,
+      grant: structuredClone(prior),
+    };
+  }
+  if (Object.values(budget.grants).some((grant) => grant.status === "overrun"))
+    return { decision: decision("HOLD_RUNNER_OVERRUN"), lifecycle };
+  if (
+    ["stopped", "completed", "observed-recovered", "failed", "held-side-effect"].includes(
+      lifecycle.status
+    )
+  )
+    return { decision: decision("HOLD_LIFECYCLE_STATUS"), lifecycle };
+  const runnerMs = stageRunnerMs(lifecycle, phase);
+  if (runnerMs > available(lifecycle, phase))
+    return { decision: decision("RUN_RESOURCES_EXHAUSTED"), lifecycle };
+  const next = structuredClone(lifecycle);
+  const drawnReviewMs = phase === "review" ? Math.min(runnerMs, next.reviewReserve.runnerMs) : 0;
+  const grant = {
+    phase,
+    identity: structuredClone(identity),
+    run: null,
+    runnerMs,
+    drawnReviewMs,
+    status: "reserved",
+    terminalDigest: null,
+    actualRunnerMs: null,
+    tokenCoverage: null,
+    terminalModelJobIds: null,
+    tokenEvents: {},
+  };
+  Object.defineProperty(next.runnerBudget.grants, grantId, {
+    value: grant,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+  next.reserved.runnerMs += runnerMs;
+  next.reviewReserve.runnerMs -= drawnReviewMs;
+  if (phase === "review" && next.kind === "ticket" && !next.dependencyOrigin)
+    next.normalReviewGrantId = grantId;
+  return {
+    decision: { ok: true },
+    lifecycle: c.validateLifecycle(next),
+    grant: structuredClone(grant),
+  };
+}
+// The lifecycle store verifies the absence of a send marker under the same CAS.
+function withdrawUnsentGrant(lifecycle, grantId, reason) {
+  c.validateLifecycle(lifecycle);
+  const grant = lifecycle.runnerBudget?.grants[grantId];
+  if (grant?.status !== "reserved" || grant.run !== null || !validUnsentReason(reason))
+    c.fail("Runner grant does not support unsent disposition");
+  const next = structuredClone(lifecycle);
+  next.runnerBudget.grants[grantId] = { ...grant, status: "unsent", unsentReason: reason };
+  next.reserved.runnerMs -= grant.runnerMs;
+  next.reviewReserve.runnerMs += grant.drawnReviewMs;
+  if (reason === "SOURCE_EVIDENCE_CHANGED") {
+    next.status = "held-evidence";
+    next.reason = "EVIDENCE_STALE";
+    next.nextEligibleAt = null;
+  }
+  return c.validateLifecycle(next);
+}
+
+function bindRunnerGrant(lifecycle, grantId, run) {
+  c.validateLifecycle(lifecycle);
+  const grants = lifecycle.runnerBudget?.grants;
+  const grant = grants && Object.hasOwn(grants, grantId) ? grants[grantId] : null;
+  if (
+    !grant ||
+    grant.status === "unsent" ||
+    !validExpected(run, { bound: true }) ||
+    expectedKeys.some((k) => run[k] !== grant.identity[k])
+  )
+    c.fail("Runner binding identity conflict");
+  if (grant.run) {
+    if (c.hash(grant.run) !== c.hash(run)) c.fail("Runner binding identity conflict");
+    return lifecycle;
+  }
+  const next = structuredClone(lifecycle);
+  next.runnerBudget.grants[grantId].run = structuredClone(run);
+  return c.validateLifecycle(next);
+}
+function timestamp(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(value))
+    return NaN;
+  const parsed = Date.parse(value);
+  const canonical = value.length === 20 ? value.slice(0, -1) + ".000Z" : value;
+  return Number.isFinite(parsed) && new Date(parsed).toISOString() === canonical ? parsed : NaN;
+}
+function measureTerminalJob(job) {
+  if (job.status !== "completed" || !TERMINAL.has(job.conclusion)) return null;
+  if (Object.hasOwn(job, "runnerless"))
+    return job.runnerless === true &&
+      ["cancelled", "failure"].includes(job.conclusion) &&
+      job.startedAt === null &&
+      job.completedAt === null
+      ? 0
+      : null;
+  if (job.conclusion === "skipped")
+    return job.startedAt === null && job.completedAt === null ? 0 : null;
+  const elapsed = timestamp(job.completedAt) - timestamp(job.startedAt);
+  if (!ms(elapsed)) return null;
+  return elapsed + (job.startedAt.length === 20 || job.completedAt.length === 20 ? 999 : 0);
+}
+function summarizeTokenEvents(grant, totals) {
+  if (grant.terminalModelJobIds.length === 0 && Object.keys(grant.tokenEvents).length === 0)
+    return "not-applicable";
+  const sessions = new Map();
+  const finals = new Map();
+  const events = Object.entries(grant.tokenEvents);
+  for (const [key, event] of events) {
+    if (
+      !digest(key) ||
+      !c.exact(event, ["digest", "jobId", "sessionId", "kind", "complete", "values"]) ||
+      !digest(event.digest) ||
+      !digest(event.sessionId) ||
+      !grant.terminalModelJobIds.includes(event.jobId) ||
+      !["snapshot", "final", "interrupted"].includes(event.kind) ||
+      typeof event.complete !== "boolean" ||
+      !c.record(event.values) ||
+      Object.entries(event.values).some(
+        ([name, value]) => !TOKEN_KEYS.includes(name) || !ms(value)
+      ) ||
+      (event.complete &&
+        (event.kind !== "final" || !TOKEN_KEYS.every((name) => Object.hasOwn(event.values, name))))
+    )
+      c.fail("Invalid token observation journal");
+    if (sessions.has(event.jobId) && sessions.get(event.jobId) !== event.sessionId)
+      c.fail("Token receipt session conflict");
+    sessions.set(event.jobId, event.sessionId);
+    if (event.kind === "final") {
+      if (finals.has(event.jobId)) c.fail("Conflicting final token receipts");
+      finals.set(event.jobId, event.complete);
+    }
+    for (const [name, value] of Object.entries(event.values))
+      totals[name] = sum([totals[name], value]);
+  }
+  if (
+    grant.terminalModelJobIds.length &&
+    grant.terminalModelJobIds.every((job) => finals.get(job) === true)
+  )
+    return "reported";
+  return events.length ? "incomplete" : "none";
+}
+const tokenReceiptFields = [
+  "eventId",
+  "lifecycleId",
+  "grantId",
+  "identity",
+  "sessionId",
+  "model",
+  "sourceDigest",
+  "kind",
+  "delta",
+  "duplicate",
+  "reportedComplete",
+  "complete",
+  "values",
+  "accounting",
+  "observedAt",
+  "policyDigest",
+];
+function assertTokenReceipt(receipt, { lifecycleId, grantId, run, modelJobIds }) {
+  if (
+    !c.exact(receipt, tokenReceiptFields) ||
+    !digest(receipt.eventId) ||
+    !digest(receipt.sourceDigest) ||
+    !digest(receipt.sessionId) ||
+    !digest(receipt.policyDigest) ||
+    !Number.isFinite(timestamp(receipt.observedAt)) ||
+    receipt.lifecycleId !== lifecycleId ||
+    receipt.grantId !== grantId ||
+    receipt.accounting !== "delta" ||
+    receipt.model !== "all" ||
+    receipt.duplicate !== false ||
+    !["snapshot", "final", "interrupted"].includes(receipt.kind) ||
+    typeof receipt.reportedComplete !== "boolean" ||
+    typeof receipt.complete !== "boolean" ||
+    (receipt.complete && !receipt.reportedComplete) ||
+    (receipt.reportedComplete &&
+      (receipt.kind !== "final" ||
+        !TOKEN_KEYS.every((k) => Object.hasOwn(receipt.values ?? {}, k)))) ||
+    !c.exact(receipt.identity, [
+      "workflowPath",
+      "workflowSha",
+      "head",
+      "runId",
+      "runAttempt",
+      "jobId",
+    ]) ||
+    !modelJobIds.includes(receipt.identity.jobId) ||
+    ["workflowPath", "workflowSha", "head", "runId", "runAttempt"].some(
+      (key) => receipt.identity[key] !== run[key]
+    ) ||
+    !c.record(receipt.values) ||
+    !c.record(receipt.delta) ||
+    c.hash(receipt.values) !== c.hash(receipt.delta) ||
+    Object.entries(receipt.values).some(([name, value]) => !TOKEN_KEYS.includes(name) || !ms(value))
+  )
+    c.fail("Invalid token receipt identity or values");
+}
+function recordTokenReceipts({ lifecycle, grantId, receipts }) {
+  c.validateLifecycle(lifecycle);
+  const existing = lifecycle.runnerBudget?.grants;
+  const grant = existing && Object.hasOwn(existing, grantId) ? existing[grantId] : null;
+  if (!grant?.terminalModelJobIds || !Array.isArray(receipts))
+    c.fail("Token observations require terminal runner identity");
+  const next = structuredClone(lifecycle);
+  const journal = next.runnerBudget.grants[grantId];
+  const tokenTotals = c.zero();
+  for (const receipt of receipts) {
+    assertTokenReceipt(receipt, {
+      lifecycleId: lifecycle.id,
+      grantId,
+      run: grant.run,
+      modelJobIds: journal.terminalModelJobIds,
+    });
+    const fingerprint = c.hash(receipt);
+    const old = Object.hasOwn(journal.tokenEvents, receipt.eventId)
+      ? journal.tokenEvents[receipt.eventId]
+      : null;
+    if (old) {
+      if (old.digest !== fingerprint) c.fail("Token receipt replay conflict");
+      continue;
+    }
+    journal.tokenEvents[receipt.eventId] = {
+      digest: fingerprint,
+      jobId: receipt.identity.jobId,
+      sessionId: receipt.sessionId,
+      kind: receipt.kind,
+      complete: receipt.complete,
+      values: structuredClone(receipt.values),
+    };
+    for (const [key, value] of Object.entries(receipt.values))
+      tokenTotals[key] = sum([tokenTotals[key], value]);
+  }
+  journal.tokenCoverage = summarizeTokenEvents(journal, c.zero());
+  next.consumed = c.sum(next.consumed, tokenTotals);
+  return c.validateLifecycle(next);
+}
+function settleGrant({ lifecycle, grantId, terminalEvidence }) {
+  c.validateLifecycle(lifecycle);
+  const grants = lifecycle.runnerBudget?.grants;
+  const grant = grants && Object.hasOwn(grants, grantId) ? grants[grantId] : null;
+  const held = () => ({ settled: false, reason: "RUNNER_TERMINAL_EVIDENCE_REQUIRED", lifecycle });
+  if (
+    !grant?.run ||
+    !c.exact(terminalEvidence, ["run", "jobs", "evidenceDigest"]) ||
+    !digest(terminalEvidence.evidenceDigest) ||
+    c.hash(terminalEvidence.run) !== c.hash(grant.run) ||
+    !Array.isArray(terminalEvidence.jobs)
+  )
+    return held();
+  const jobBounds = lifecycle.runnerBudget.profile.jobs[grant.phase];
+  const jobs = terminalEvidence.jobs;
+  if (
+    jobs.length !== jobBounds.length ||
+    new Set(jobs.map((job) => job?.key)).size !== jobs.length ||
+    new Set(jobs.map((job) => job?.jobId)).size !== jobs.length
+  )
+    return held();
+  const measurements = [];
+  for (const planned of jobBounds) {
+    const job = jobs.find((item) => item?.key === planned.key);
+    if (
+      !c.exact(job, [
+        ...runKeys,
+        "key",
+        "jobId",
+        "status",
+        "conclusion",
+        "startedAt",
+        "completedAt",
+        ...(Object.hasOwn(job ?? {}, "runnerless") ? ["runnerless"] : []),
+      ]) ||
+      !numericId(job.jobId) ||
+      runKeys.some((key) => job[key] !== grant.run[key])
+    )
+      return held();
+    const actual = measureTerminalJob(job);
+    if (actual === null) return held();
+    measurements.push({
+      job,
+      recordsTokens: planned.recordsTokens,
+      overrun: actual > bounds(planned),
+      actual,
+    });
+  }
+  const terminalDigest = c.hash({
+    evidenceDigest: terminalEvidence.evidenceDigest,
+    jobs: measurements.map((m) => m.job),
+  });
+  if (grant.status !== "reserved") {
+    if (terminalDigest !== grant.terminalDigest) c.fail("Runner settlement replay conflict");
+    return {
+      settled: grant.status === "settled",
+      replayed: true,
+      lifecycle,
+      ...(grant.status === "overrun" ? { reason: "HOLD_RUNNER_OVERRUN" } : {}),
+    };
+  }
+  const next = structuredClone(lifecycle);
+  const actualRunnerMs = sum(measurements.map((m) => m.actual));
+  const overrun = measurements.some((m) => m.overrun);
+  const record = next.runnerBudget.grants[grantId];
+  const terminalModelJobIds = measurements
+    .filter(
+      ({ job, recordsTokens }) => recordsTokens && job.conclusion !== "skipped" && !job.runnerless
+    )
+    .map(({ job }) => job.jobId)
+    .sort();
+  Object.assign(record, {
+    status: overrun ? "overrun" : "settled",
+    terminalDigest,
+    actualRunnerMs,
+    tokenCoverage: terminalModelJobIds.length ? "none" : "not-applicable",
+    terminalModelJobIds,
+  });
+  if (!overrun) {
+    next.reserved.runnerMs -= grant.runnerMs;
+    next.consumed.runnerMs += actualRunnerMs;
+    next.reviewReserve.runnerMs += Math.max(0, grant.drawnReviewMs - actualRunnerMs);
+  }
+  return {
+    settled: !overrun,
+    ...(overrun ? { reason: "HOLD_RUNNER_OVERRUN" } : {}),
+    lifecycle: c.validateLifecycle(next),
+  };
+}
+function assertBudgetTransition(before, after) {
+  const previous = before.runnerBudget;
+  const current = after.runnerBudget;
+  if (!previous && !current) return;
+  if (!previous || !current) c.fail("Runner budget mode is immutable");
+  if (before.kind === "ticket" && !before.dependencyOrigin) {
+    const newReviews = Object.keys(current.grants).filter(
+      (key) => !Object.hasOwn(previous.grants, key) && current.grants[key].phase === "review"
+    );
+    if (
+      newReviews.length > 1 ||
+      after.normalReviewGrantId !== (newReviews[0] ?? before.normalReviewGrantId)
+    )
+      c.fail("Normal review pointer must follow the most recent reservation");
+  }
+  for (const [key, old] of Object.entries(previous.grants)) {
+    const next = Object.hasOwn(current.grants, key) ? current.grants[key] : null;
+    if (!next) c.fail("Runner grants cannot be deleted");
+    if (c.hash(old) === c.hash(next)) continue;
+    if (old.status === "unsent" || next.status === "unsent")
+      c.fail("Unsent runner disposition requires the protected stage transition");
+    if (
+      ["phase", "identity", "runnerMs", "drawnReviewMs"].some(
+        (k) => c.hash(old[k]) !== c.hash(next[k])
+      ) ||
+      (old.run !== null && c.hash(old.run) !== c.hash(next.run)) ||
+      (old.run === null && next.status !== "reserved")
+    )
+      c.fail("Existing runner grant accounting is immutable");
+    if (
+      old.status !== "reserved" &&
+      ["status", "terminalDigest", "actualRunnerMs", "terminalModelJobIds"].some(
+        (k) => c.hash(old[k]) !== c.hash(next[k])
+      )
+    )
+      c.fail("Terminal runner measurement is immutable");
+    if (
+      Object.entries(old.tokenEvents).some(
+        ([id, event]) =>
+          !Object.hasOwn(next.tokenEvents, id) || c.hash(event) !== c.hash(next.tokenEvents[id])
+      )
+    )
+      c.fail("Token receipt journal is immutable");
+  }
+  for (const [key, added] of Object.entries(current.grants)) {
+    if (!Object.hasOwn(previous.grants, key) && (added.status !== "reserved" || added.run !== null))
+      c.fail("New runner grant must be reserved before binding or settlement");
+  }
+}
+module.exports = {
+  OBSERVATION_TRIAL_SCOPE,
+  validateProfile,
+  selectProfile,
+  initializeRunnerBudget,
+  validateBudget,
+  assertBudgetTransition,
+  available,
+  stageRunnerMs,
+  reserveStage,
+  validUnsentReason,
+  withdrawUnsentGrant,
+  bindRunnerGrant,
+  settleGrant,
+  measureTerminalJob,
+  assertTokenReceipt,
+  recordTokenReceipts,
+};

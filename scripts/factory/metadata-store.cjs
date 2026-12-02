@@ -1,4 +1,4 @@
-const { ROOT } = require("./github.cjs");
+const { ROOT, parentTree } = require("./github.cjs");
 const SHA = /^[a-f0-9]{40}$/;
 // Dedicated metadata namespaces. Never aliases the usage, monitor or grant ledger.
 class MetadataStore {
@@ -9,6 +9,8 @@ class MetadataStore {
         "activity",
         "discovery",
         "findings",
+        "app-observations",
+        "functional-findings",
         "features",
         "dependency-alerts",
         "dependency-tracking",
@@ -47,18 +49,13 @@ class MetadataStore {
       commit,
     };
   }
-  async save(state, parent, retainedFiles = null) {
+  async save(state, parent, retainedFiles = null, { beforeRef } = {}) {
     this.validate(state);
     if (parent !== null && !SHA.test(parent || "")) throw Error("Invalid metadata parent");
     const content = JSON.stringify(state, null, 2) + "\n";
     if (Buffer.byteLength(content) > 1000000)
       throw Error("Metadata registry full; owner maintenance required");
-    const baseTree =
-      retainedFiles && parent
-        ? (await this.api.request("GET", `${ROOT}/git/commits/${parent}`)).tree?.sha
-        : undefined;
-    if (retainedFiles && parent && !SHA.test(baseTree || ""))
-      throw Error("Invalid retained metadata tree");
+    const baseTree = parent ? await parentTree(this.api, parent) : undefined;
 
     const blob = await this.api.request("POST", `${ROOT}/git/blobs`, {
       content: Buffer.from(content).toString("base64"),
@@ -77,6 +74,7 @@ class MetadataStore {
       parents: parent ? [parent] : [],
     });
     if (!SHA.test(c.sha || "")) throw Error("Invalid metadata write response");
+    if (beforeRef) await beforeRef();
     const saved = parent
       ? await this.api.request("PATCH", `${ROOT}/git/refs/heads/${this.branch}`, {
           sha: c.sha,
@@ -105,7 +103,10 @@ class MetadataStore {
       if (!result?.state) throw Error("Metadata mutation must return state");
       if (result.unchanged === true) return { ...result, commit };
       try {
-        return { ...result, commit: await this.save(result.state, commit) };
+        return {
+          ...result,
+          commit: await this.save(result.state, commit, null, { beforeRef: options?.beforeRef }),
+        };
       } catch (e) {
         if (![409, 422].includes(e.status) || attempt === 2) throw e;
       }

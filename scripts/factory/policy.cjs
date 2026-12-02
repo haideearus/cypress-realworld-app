@@ -92,25 +92,9 @@ function readConfig(vars) {
   return { ...config, timezone: vars.FACTORY_TIMEZONE };
 }
 function assertSubscriptionEnv(env, requireToken = false) {
-  const forbidden = [
-    "ANTHROPIC_API_KEY",
-    "OPENAI_API_KEY",
-    "ANTHROPIC_AUTH_TOKEN",
-    "ANTHROPIC_BASE_URL",
-    "ANTHROPIC_CUSTOM_HEADERS",
-    "ANTHROPIC_PROFILE",
-    "ANTHROPIC_API_KEY_HELPER",
-    "CLAUDE_CODE_API_KEY_HELPER",
-    "CLAUDE_CODE_USE_BEDROCK",
-    "CLAUDE_CODE_USE_VERTEX",
-    "CLAUDE_CODE_USE_FOUNDRY",
-    "ANTHROPIC_FEDERATION_RULE_ID",
-    "ANTHROPIC_FEDERATION_TOKEN_FILE",
-  ];
-  if (forbidden.some((key) => env[key] && !["0", "false"].includes(env[key])))
-    deny("Only Claude subscription authentication is permitted");
-  if (requireToken && !env.CLAUDE_CODE_OAUTH_TOKEN) deny("Claude subscription token is required");
+  return require("./cost-guard.cjs").assertSubscriptionEnv(env, requireToken);
 }
+
 function emptyState(repository) {
   return { version: 1, repository, days: {}, tickets: {}, grants: {}, active: null, audit: [] };
 }

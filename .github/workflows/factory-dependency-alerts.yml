@@ -33,7 +33,7 @@ permissions:
 jobs:
   preview:
     if: >-
-      ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+      ${{ vars.FACTORY_LIFECYCLE_MODE != 'runner-time' && github.repository == 'haideearus/cypress-realworld-app' &&
           github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
           github.actor == 'haideearus' && github.triggering_actor == 'haideearus' &&
           github.event_name == 'workflow_dispatch' && inputs.operation == 'preview' }}
@@ -61,6 +61,7 @@ jobs:
       - name: Preview prioritized dependency tickets
         env:
           DEPENDABOT_READ_TOKEN: ${{ steps.alerts.outputs.token }}
+          FACTORY_LIFECYCLE_MODE: ${{ vars.FACTORY_LIFECYCLE_MODE }}
           ACTUAL_APP_SLUG: ${{ steps.alerts.outputs.app-slug }}
           EXPECTED_APP_SLUG: ${{ vars.FACTORY_GITHUB_APP_SLUG }}
         run: |
@@ -68,7 +69,27 @@ jobs:
           node scripts/factory/dependency-alerts.cjs
   repair:
     if: >-
-      ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+      ${{ !(github.event_name == 'workflow_run' &&
+              github.event.workflow_run.workflow_id == 414781558 &&
+              github.event.workflow_run.event == 'push' &&
+              github.event.workflow_run.head_branch == 'main' &&
+              github.repository == 'haideearus/cypress-realworld-app' &&
+              github.event.workflow_run.repository.id == 1453935262 &&
+              github.event.workflow_run.head_repository.id == 1453935262 &&
+              github.event.workflow_run.actor.id == 101267861 &&
+              github.event.workflow_run.actor.login == 'haideearus' &&
+              github.event.workflow_run.actor.type == 'User' &&
+              github.event.workflow_run.display_title == 'Factory CI / first-main V3 bootstrap from fcca996' &&
+              github.event.workflow_run.run_attempt >= 1) &&
+          !(github.event_name == 'workflow_run' &&
+            github.repository == 'haideearus/cypress-realworld-app' &&
+            github.event.workflow_run.head_branch == 'main' &&
+            github.event.workflow_run.repository.id == 1453935262 &&
+            github.event.workflow_run.head_repository.id == 1453935262 &&
+            ((github.event.workflow_run.event == 'workflow_run' && github.event.workflow_run.workflow_id == 421725344 &&
+              github.event.workflow_run.path == '.github/workflows/factory-discovery.yml' &&
+              startsWith(github.event.workflow_run.display_title, 'Factory V3 bootstrap relay from fcca996 / ')))) &&
+          (vars.FACTORY_LIFECYCLE_MODE != 'runner-time' && github.repository == 'haideearus/cypress-realworld-app' &&
           github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
           vars.FACTORY_DEPENDENCY_ALERT_REPAIR_ENABLED == 'true' &&
           vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' &&
@@ -98,7 +119,7 @@ jobs:
              (vars.FACTORY_GITHUB_APP_SLUG != '' &&
               github.actor == format('{0}[bot]', vars.FACTORY_GITHUB_APP_SLUG) &&
               github.event.workflow_run.path == '.github/workflows/factory-discovery.yml' &&
-              github.event.workflow_run.event == 'workflow_run')))) }}
+              github.event.workflow_run.event == 'workflow_run'))))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:

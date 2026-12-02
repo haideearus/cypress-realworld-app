@@ -1,0 +1,161 @@
+name: Factory lifecycle stage
+run-name: Factory stage ${{ inputs.nonce }}
+on:
+  workflow_dispatch:
+    inputs:
+      controller_sha:
+        description: Protected controller commit
+        required: true
+        type: string
+      grant_id:
+        description: Reserved lifecycle grant
+        required: true
+        type: string
+      nonce:
+        description: Durable dispatch nonce
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  FACTORY_CLAUDE_RUNTIME: factory-supervisor-sdk@0.3.322
+  FACTORY_LIFECYCLE_MODE: ${{ vars.FACTORY_LIFECYCLE_MODE }}
+  FACTORY_REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+  FACTORY_RUNNER_CLASS: github-standard-public
+  FACTORY_EXTERNAL_PICKUP_ENABLED: ${{ vars.FACTORY_EXTERNAL_PICKUP_ENABLED }}
+
+jobs:
+  stage:
+    if: >-
+      ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+          github.repository_id == '1453935262' &&
+          github.event.repository.private == false &&
+          github.run_attempt == 1 &&
+          github.ref == format('refs/tags/factory-stage-{0}', inputs.controller_sha) &&
+          github.workflow_sha == inputs.controller_sha &&
+          vars.FACTORY_LIFECYCLE_MODE == 'runner-time' &&
+          (vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' ||
+           (github.actor_id == '356310548' &&
+            github.actor == 'haideearus-software-factory[bot]' &&
+            github.actor == github.triggering_actor)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    environment:
+      name: factory-ticket-trial-stage
+      deployment: true
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      outcome: ${{ steps.triage.outputs.outcome }}
+      review_admitted: ${{ steps.review_admission.outputs.reviewAdmitted }}
+      review_packet: ${{ steps.review.outputs.reviewPacket }}
+    steps:
+      - name: Check out only the protected controller revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/factory
+            scripts/tests
+            src
+            backend
+            cypress/tests
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.20.0
+      - name: Authenticate the ordinary review without Claude credentials
+        if: vars.FACTORY_OBSERVATION_TRIAL_POLICY == ''
+        id: review_admission
+        continue-on-error: true
+        run: node scripts/factory/stage-child.cjs normal-review-evidence
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+      - name: Install protected review tools without model credentials
+        if: vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' && steps.review_admission.outputs.reviewAdmitted == 'true'
+        run: |
+          node scripts/factory/scanner-install.cjs
+          npm ci --prefix scripts/factory/runtime-tools --ignore-scripts --no-audit --fund=false
+      - name: Independently review the exact ordinary PR
+        if: vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' && steps.review_admission.outputs.reviewAdmitted == 'true'
+        id: review
+        run: node scripts/factory/stage-child.cjs normal-review
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      - name: Check the admitted issue
+        if: steps.review_admission.outputs.reviewAdmitted != 'true'
+        id: triage
+        run: node scripts/factory/stage-child.cjs stage
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_OBSERVATION_TRIAL_POLICY: ${{ vars.FACTORY_OBSERVATION_TRIAL_POLICY }}
+
+  observe:
+    needs: stage
+    if: >-
+      ${{ needs.stage.result == 'success' &&
+          github.repository == 'haideearus/cypress-realworld-app' &&
+          github.repository_id == '1453935262' &&
+          github.event.repository.private == false &&
+          github.run_attempt == 1 &&
+          github.ref == format('refs/tags/factory-stage-{0}', inputs.controller_sha) &&
+          github.workflow_sha == inputs.controller_sha &&
+          vars.FACTORY_LIFECYCLE_MODE == 'runner-time' &&
+          (vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' ||
+           (github.actor_id == '356310548' &&
+            github.actor == 'haideearus-software-factory[bot]' &&
+            github.actor == github.triggering_actor)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    environment:
+      name: factory-ticket-trial-observe
+      deployment: true
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - name: Check out only the protected controller revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/factory
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.20.0
+      - name: Independently check the admitted issue
+        if: needs.stage.outputs.review_admitted != 'true'
+        id: triage_witness
+        run: node scripts/factory/stage-child.cjs observe
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_PRIOR_TRIAGE_OUTCOME: ${{ needs.stage.outputs.outcome }}
+          FACTORY_OBSERVATION_TRIAL_POLICY: ${{ vars.FACTORY_OBSERVATION_TRIAL_POLICY }}
+      - name: Observe the exact ordinary review without model credentials
+        if: vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' && needs.stage.outputs.review_admitted == 'true'
+        id: review_witness
+        run: node scripts/factory/stage-child.cjs observe-normal-review
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_PRIOR_NORMAL_REVIEW: ${{ needs.stage.outputs.review_packet }}
+      - name: Factory result passed
+        if: steps.triage_witness.outputs.outcome == 'passed' || steps.review_witness.outputs.outcome == 'passed'
+        run: "true"
+      - name: Factory result rework
+        if: steps.review_witness.outputs.outcome == 'rework'
+        run: "true"
+      - name: Factory result failed
+        if: steps.triage_witness.outputs.outcome == 'failed' || steps.review_witness.outputs.outcome == 'failed'
+        run: "true"

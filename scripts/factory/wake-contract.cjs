@@ -19,6 +19,13 @@ const DRAIN_LANES = Object.freeze({
   ".github/workflows/factory-discovery.yml": "app",
 });
 const MAX_RECEIPTS = 1200;
+const PICKUP_WINDOW_MS = 10 * 60 * 1000;
+const PICKUP_OFFSET_MS = 3 * 60 * 1000;
+function pickupWindowStart(time) {
+  return (
+    Math.floor((time - PICKUP_OFFSET_MS) / PICKUP_WINDOW_MS) * PICKUP_WINDOW_MS + PICKUP_OFFSET_MS
+  );
+}
 class StaleWakeSource extends Error {}
 
 const exact = (o, keys) =>
@@ -197,6 +204,8 @@ module.exports = {
   DRAIN_LANES,
   MAX_RECEIPTS,
   StaleWakeSource,
+  PICKUP_WINDOW_MS,
+  pickupWindowStart,
   exact,
   digest,
   actor,

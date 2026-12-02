@@ -1657,6 +1657,7 @@ async function runRepair({
 
 async function main(env = process.env) {
   policy.assertSubscriptionEnv(env);
+  d.assertLegacyDependencyMode(env);
   const event =
     env.GITHUB_EVENT_NAME === "workflow_run"
       ? JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, "utf8"))
@@ -1664,6 +1665,7 @@ async function main(env = process.env) {
   const api = new GitHub({ token: env.GH_TOKEN });
   const config = policy.readConfig(JSON.parse(env.FACTORY_VARIABLES || "{}"));
   if (env.FACTORY_HELD_WAKE_CHECK_ONLY === "true") {
+    await d.assertLegacyDependencyLedger(api);
     if (!SLOT_WORKFLOWS.has(event?.workflow_run?.path)) throw Error("Expected a slot completion");
     const source = await assertAlertTrigger(api, config, env.GITHUB_SHA, { env, event });
     const { state } = await storeFor(api).read({ allowMissing: true });
@@ -1717,8 +1719,12 @@ async function main(env = process.env) {
 }
 
 if (require.main === module)
-  main().catch(() => {
-    console.error("Dependency alert repair held. Inspect the factory receipt before retrying.");
+  main().catch((error) => {
+    console.error(
+      error?.code === "HOLD_DEPENDENCY_STAGE_AUTHORITY"
+        ? error.code
+        : "Dependency alert repair held. Inspect the factory receipt before retrying."
+    );
     process.exitCode = 1;
   });
 
@@ -1735,6 +1741,7 @@ module.exports = {
   heldMergeCapacity,
   verifyAlertGitDiff,
   patchLock,
+  main,
   runRepair,
   storeFor,
 };

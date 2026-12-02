@@ -35,12 +35,50 @@ permissions:
   contents: read
 jobs:
   observe:
+    # V3 records native PR CI on the ticket itself. This observer reads the legacy ledger.
     if: >-
-      ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+      ${{ !(github.event_name == 'workflow_run' &&
+              github.event.workflow_run.workflow_id == 414781558 &&
+              github.event.workflow_run.event == 'push' &&
+              github.event.workflow_run.head_branch == 'main' &&
+              github.repository == 'haideearus/cypress-realworld-app' &&
+              github.event.workflow_run.repository.id == 1453935262 &&
+              github.event.workflow_run.head_repository.id == 1453935262 &&
+              github.event.workflow_run.actor.id == 101267861 &&
+              github.event.workflow_run.actor.login == 'haideearus' &&
+              github.event.workflow_run.actor.type == 'User' &&
+              github.event.workflow_run.display_title == 'Factory CI / first-main V3 bootstrap from fcca996' &&
+              github.event.workflow_run.run_attempt >= 1) &&
+          !(github.event_name == 'workflow_run' &&
+            github.repository == 'haideearus/cypress-realworld-app' &&
+            github.event.workflow_run.head_branch == 'main' &&
+            github.event.workflow_run.repository.id == 1453935262 &&
+            github.event.workflow_run.head_repository.id == 1453935262 &&
+            ((github.event.workflow_run.event == 'workflow_run' && github.event.workflow_run.workflow_id == 419081821 &&
+              github.event.workflow_run.path == '.github/workflows/factory-dependencies.yml' &&
+              startsWith(github.event.workflow_run.display_title, 'Factory V3 bootstrap relay from fcca996 / ')) ||
+             (github.event.workflow_run.event == 'workflow_run' && github.event.workflow_run.workflow_id == 417660213 &&
+              github.event.workflow_run.path == '.github/workflows/factory-deploy.yml' &&
+              startsWith(github.event.workflow_run.display_title, 'Factory V3 bootstrap relay from fcca996 / ')) ||
+             (github.event.workflow_run.event == 'workflow_run' && github.event.workflow_run.workflow_id == 421725344 &&
+              github.event.workflow_run.path == '.github/workflows/factory-discovery.yml' &&
+              startsWith(github.event.workflow_run.display_title, 'Factory V3 bootstrap relay from fcca996 / ')) ||
+             (github.event.workflow_run.event == 'workflow_run' && github.event.workflow_run.workflow_id == 421847701 &&
+              github.event.workflow_run.path == '.github/workflows/factory-discovery-intake.yml' &&
+              startsWith(github.event.workflow_run.display_title, 'Factory V3 bootstrap relay from fcca996 / ')) ||
+             (github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.workflow_id == 417660213 &&
+              github.event.workflow_run.path == '.github/workflows/factory-deploy.yml' &&
+              github.event.workflow_run.actor.id == 101267861 && github.event.workflow_run.actor.login == 'haideearus' &&
+              github.event.workflow_run.actor.type == 'User' && github.event.workflow_run.run_attempt >= 1 &&
+              startsWith(github.event.workflow_run.display_title, 'Factory V3 bootstrap deployment from fcca996 / CI ')))) &&
+          (github.repository == 'haideearus/cypress-realworld-app' &&
       github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
       (github.event_name == 'workflow_dispatch' || vars.FACTORY_ACTIVITY_LOG_ENABLED == 'true') &&
+      !(vars.FACTORY_LIFECYCLE_MODE == 'runner-time' && github.event_name == 'workflow_run' &&
+        github.event.workflow_run.path == '.github/workflows/factory-ci.yml' &&
+        github.event.workflow_run.event == 'pull_request') &&
       (github.event_name != 'workflow_run' || github.event.action == 'completed' ||
-      (github.event.action == 'in_progress' && github.event.workflow_run.path == '.github/workflows/factory-deploy.yml')) }}
+      (github.event.action == 'in_progress' && github.event.workflow_run.path == '.github/workflows/factory-deploy.yml'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

@@ -5,12 +5,8 @@ const { output, runtimeContext } = require("./controller.cjs");
 const WORKFLOW_PATH = `.github/workflows/${c.LANES.app}`;
 const TIMER_STEP = "Check the pickup timer";
 const PICK_STEP = "Select eligible factory work";
-const WINDOW_MS = 10 * 60 * 1000;
-const OFFSET_MS = 3 * 60 * 1000;
-
-function windowStart(time) {
-  return Math.floor((time - OFFSET_MS) / WINDOW_MS) * WINDOW_MS + OFFSET_MS;
-}
+const { PICKUP_WINDOW_MS: WINDOW_MS } = c;
+const windowStart = c.pickupWindowStart;
 
 function ownerRun(run) {
   return (
@@ -140,4 +136,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { checkPickupTick, pickupCompleted, timerRun, timerTitle, TIMER_STEP };
+module.exports = { checkPickupTick, pickupCompleted, ownerRun, timerRun, timerTitle, TIMER_STEP };

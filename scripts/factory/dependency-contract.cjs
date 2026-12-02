@@ -23,6 +23,25 @@ const branch = (s) =>
   !s.split("/").some((x) => x === "." || x === "..");
 const alertKey = (ref) => /^agent\/dependency-alert-([a-f0-9]{64})$/.exec(ref || "")?.[1];
 const alertBranch = (key) => `agent/dependency-alert-${key}`;
+function holdLegacyDependency() {
+  throw Object.assign(Error("Dependency work requires a runner-time stage grant"), {
+    code: "HOLD_DEPENDENCY_STAGE_AUTHORITY",
+  });
+}
+
+function assertLegacyDependencyMode(env, vars = JSON.parse(env.FACTORY_VARIABLES || "{}")) {
+  if (env.FACTORY_LIFECYCLE_MODE === "runner-time" || vars.FACTORY_LIFECYCLE_MODE === "runner-time")
+    holdLegacyDependency();
+}
+
+async function assertLegacyDependencyLedger(api) {
+  const { LifecycleStore } = require("./lifecycle-store.cjs");
+  const snapshot = await new LifecycleStore(api).read();
+  if (!snapshot.legacy) holdLegacyDependency();
+  if (snapshot.state.stop)
+    throw Object.assign(Error("Factory stopped"), { code: "FACTORY_STOPPED" });
+}
+
 function contextOK(c) {
   return !!(
     c &&
@@ -477,6 +496,8 @@ module.exports = {
   criteria,
   branch,
   contextOK,
+  assertLegacyDependencyMode,
+  assertLegacyDependencyLedger,
   alertKey,
   alertBranch,
   prOK,

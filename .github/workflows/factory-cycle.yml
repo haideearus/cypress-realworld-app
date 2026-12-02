@@ -25,6 +25,8 @@ on:
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         required: true
+      FACTORY_ZERO_COST_POLICY:
+        required: false
       FACTORY_GITHUB_APP_PRIVATE_KEY:
         required: false
     outputs:
@@ -55,6 +57,7 @@ jobs:
       phase: code
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
   publish:
     needs: coding
     if: ${{ needs.coding.result == 'success' }}
@@ -114,6 +117,12 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
+      - name: Admit zero-cost factory work before CI or artifact side effects
+        uses: ./.github/actions/factory-control
+        with:
+          operation: validate_zero_cost
+          variables_json: ${{ toJSON(vars) }}
+          zero_cost_policy: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
       - id: control
         uses: ./.github/actions/factory-control
         with:
@@ -166,6 +175,7 @@ jobs:
       phase: review
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
   assess:
     needs: [coding, publish, ci, reserve_review, review]
     if: ${{ always() && !cancelled() }}

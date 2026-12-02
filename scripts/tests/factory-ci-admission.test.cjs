@@ -1,0 +1,233 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const c = require("../factory/lifecycle-contract.cjs");
+const policy = require("../factory/resource-policy.cjs");
+const fixture = require("./helpers/lifecycle-fixture.cjs");
+const { ROOT } = require("../factory/github.cjs");
+const workflowPath = ".github/workflows/factory-ci.yml";
+const workflowSha = "b".repeat(40);
+const head = "a".repeat(40);
+const grantId = "pr-ci";
+const runId = "50";
+const jobNames = ["app", "discovery_image", "verify"];
+const path = ROOT + "/actions/runs/50/attempts/2";
+const repository = { id: 100, full_name: "haideearus/cypress-realworld-app" };
+const provenance = {
+  workflowId: "42",
+  workflowSha,
+  runPath: workflowPath,
+  repositoryId: "100",
+  actorId: "900",
+  triggeringActorId: "901",
+  event: "pull_request",
+  pullRequest: 18,
+};
+const nativeRun = {
+  id: 50,
+  run_attempt: 2,
+  workflow_id: 42,
+  event: "pull_request",
+  head_sha: head,
+  head_branch: "agent/ticket",
+  path: workflowPath,
+  repository,
+  head_repository: repository,
+  actor: { id: 900 },
+  triggering_actor: { id: 901 },
+  status: "completed",
+  pull_requests: [
+    {
+      number: 18,
+      head: { sha: head, repo: { id: 100 } },
+      base: { ref: "main", repo: { id: 100 } },
+    },
+  ],
+};
+
+function setup(run = nativeRun, jobsOverride = {}, { apiError } = {}) {
+  const job = (key) => ({ key, timeoutMinutes: 1, cleanupMs: 1000, recordsTokens: false });
+  const root = policy.initializeRunnerBudget(fixture.lifecycle("issue:10"), {
+    version: 1,
+    kind: "ticket",
+    model: "claude-sonnet-5",
+    runtime: "factory-supervisor-sdk@0.3.322",
+    totalRunnerMs: 244000,
+    reviewReserveMs: 61000,
+    evidenceDigest: c.hash("fixture"),
+    jobs: {
+      code: [job("code")],
+      review: [job("review")],
+      merge: [job("merge")],
+      ci: jobNames.map(job),
+    },
+  });
+  const identity = { workflowPath, workflowSha, head, requestKey: grantId };
+  const { lifecycle: reserved } = policy.reserveStage({
+    lifecycle: root,
+    phase: "ci",
+    grantId,
+    identity,
+  });
+  const lifecycle = policy.bindRunnerGrant(reserved, grantId, {
+    ...identity,
+    runId,
+    runAttempt: 2,
+  });
+  const requests = [];
+  const jobs = jobNames.map((name, index) => ({
+    id: 500 + index,
+    run_id: 50,
+    run_attempt: 2,
+    head_sha: head,
+    name,
+    status: "completed",
+    conclusion: index === 1 ? "cancelled" : "success",
+    started_at: "2026-11-29T21:00:00.000Z",
+    completed_at: "2026-11-29T21:00:20.000Z",
+  }));
+  const api = {
+    async request(method, url) {
+      requests.push([method, url]);
+      assert.equal(method, "GET");
+      if (apiError) throw new Error("private transport diagnostic");
+      if (url === path) return structuredClone(run);
+      assert.equal(url, path + "/jobs?per_page=100");
+      return structuredClone({ total_count: jobs.length, jobs, ...jobsOverride });
+    },
+  };
+  const read = (overrides = {}) =>
+    require("../factory/ci-admission.cjs").readTerminalCI({
+      api,
+      lifecycle,
+      grantId,
+      provenance,
+      ...overrides,
+    });
+  return { lifecycle, jobs, requests, read };
+}
+
+test("reads the exact native attempt and settles overlapping and cancelled CI jobs", async () => {
+  const s = setup();
+  const read = await s.read();
+  assert.equal(read.ok, true);
+  assert.deepEqual(s.requests, [
+    ["GET", path],
+    ["GET", path + "/jobs?per_page=100"],
+  ]);
+  const result = policy.settleGrant({
+    lifecycle: s.lifecycle,
+    grantId,
+    terminalEvidence: read.evidence,
+  });
+  assert.equal(result.settled, true);
+  assert.equal(result.lifecycle.consumed.runnerMs, 60000);
+  assert.equal(result.lifecycle.reserved.runnerMs, 0);
+});
+
+test("dispatch, foreign runs, wrong actors and wrong PR or attempt cannot supply native proof", async () => {
+  for (const change of [
+    { event: "workflow_dispatch" },
+    { id: 51 },
+    { run_attempt: 1 },
+    { workflow_id: 43 },
+    { path: ".github/workflows/other.yml" },
+    { head_sha: "d".repeat(40) },
+    { repository: { ...repository, id: 101 } },
+    { head_repository: { ...repository, id: 101 } },
+    { actor: { id: 999 } },
+    { triggering_actor: { id: 999 } },
+    { pull_requests: [] },
+    { pull_requests: [{ ...nativeRun.pull_requests[0], number: 19 }] },
+    { status: "in_progress" },
+  ]) {
+    const s = setup({ ...nativeRun, ...change });
+    assert.equal((await s.read()).ok, false);
+    assert.equal(s.requests.length, 1);
+  }
+});
+
+test("an incomplete or changed roster cannot refund its reservation", async () => {
+  const { jobs } = setup();
+  for (const override of [
+    { total_count: 4 },
+    { jobs: jobs.slice(0, 2) },
+    { jobs: [...jobs.slice(0, 2), jobs[0]] },
+    { jobs: [...jobs.slice(0, 2), { ...jobs[2], run_attempt: 1 }] },
+    { jobs: [...jobs.slice(0, 2), { ...jobs[2], completed_at: null }] },
+    {
+      jobs: [...jobs.slice(0, 2), { ...jobs[2], conclusion: "skipped", runner_id: 12, steps: [] }],
+    },
+  ]) {
+    const s = setup(nativeRun, override);
+    assert.equal((await s.read()).ok, false);
+    assert.equal(s.lifecycle.reserved.runnerMs, 183000);
+  }
+});
+
+test("runner-free skipped evidence is explicit and a reordered roster keeps the same digest", async () => {
+  const { jobs } = setup();
+  const skipped = {
+    ...jobs[2],
+    conclusion: "skipped",
+    started_at: null,
+    completed_at: null,
+    runner_id: null,
+    steps: [],
+  };
+  const first = setup(nativeRun, { jobs: [jobs[0], jobs[1], skipped] });
+  const other = setup(nativeRun, { jobs: [skipped, jobs[1], jobs[0]] });
+  const read = await first.read();
+  assert.equal(read.ok, true);
+  assert.deepEqual(read, await other.read());
+  assert.equal(
+    policy.settleGrant({ lifecycle: first.lifecycle, grantId, terminalEvidence: read.evidence })
+      .lifecycle.consumed.runnerMs,
+    40000
+  );
+});
+
+test("the read fails closed on absent protected provenance and transport errors", async () => {
+  const s = setup();
+  assert.equal((await s.read({ provenance: { ...provenance, workflowSha: head } })).ok, false);
+  assert.equal(s.requests.length, 0);
+  const unavailable = setup(nativeRun, {}, { apiError: true });
+  const failed = await unavailable.read();
+  assert.deepEqual(failed, { ok: false, reason: "HOLD_CI_EVIDENCE_UNAVAILABLE" });
+});
+
+test("a later PR head cannot invalidate or substitute for an attempt's immutable execution SHA", async () => {
+  const moved = {
+    ...nativeRun,
+    pull_requests: [
+      {
+        ...nativeRun.pull_requests[0],
+        head: { ...nativeRun.pull_requests[0].head, sha: "f".repeat(40) },
+      },
+    ],
+  };
+  const original = await setup(nativeRun).read();
+  assert.equal(original.ok, true);
+  assert.deepEqual(await setup(moved).read(), original);
+  assert.equal((await setup({ ...moved, head_sha: "f".repeat(40) }).read()).ok, false);
+});
+
+test("observed GitHub skipped receipts may carry the same timestamp without a runner", async () => {
+  const { jobs } = setup();
+  const skipped = {
+    ...jobs[2],
+    conclusion: "skipped",
+    completed_at: jobs[2].started_at,
+    runner_id: null,
+    steps: [],
+  };
+  const safe = await setup(nativeRun, { jobs: [...jobs.slice(0, 2), skipped] }).read();
+  assert.equal(safe.ok, true);
+  assert.equal(safe.evidence.jobs.find(({ key }) => key === "verify").startedAt, null);
+  for (const bad of [
+    { ...skipped, completed_at: "2026-11-29T20:00:00.000Z" },
+    { ...skipped, started_at: "bad", completed_at: "bad" },
+    { ...skipped, runner_id: 123 },
+    { ...skipped, steps: [{ started_at: jobs[2].started_at }] },
+  ])
+    assert.equal((await setup(nativeRun, { jobs: [...jobs.slice(0, 2), bad] }).read()).ok, false);
+});

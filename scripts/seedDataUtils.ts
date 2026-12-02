@@ -152,12 +152,10 @@ export const getOtherRandomUser = curry(
   (seedUsers: User[], userId: User["id"]): User => flow(reject(["id", userId]), sample)(seedUsers)
 );
 
-export const randomContactsForUser = curry((seedUsers: User[], user: User) =>
-  uniqBy(
-    "id",
-    times(() => getOtherRandomUser(seedUsers, user.id), contactsPerUser * 3)
-  ).slice(0, contactsPerUser)
-);
+export const randomContactsForUser = curry((seedUsers: User[], user: User) => {
+  const peers = seedUsers.filter((candidate) => candidate.id !== user.id);
+  return sampleSize(contactsPerUser, uniqBy("id", peers));
+});
 export const generateRandomContactsForUser = (seedUsers: User[]) =>
   map((user: User) => ({
     userId: user.id,

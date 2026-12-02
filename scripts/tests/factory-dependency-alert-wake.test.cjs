@@ -410,3 +410,57 @@ test("the App CI wake accepts a wider proposal only with the exact receipt file 
   s.files.push({ filename: ".github/workflows/factory-ci.yml", status: "modified" });
   await assert.rejects(verifyAlertCI(s.api, s.pr, s.ci, config), /forbidden files/);
 });
+
+test("a migration or owner stop at the dependency wake write leaves the old receipt unbound", async (t) => {
+  const { emptyV3 } = require("../factory/lifecycle-contract.cjs");
+  const { emptyState, REPOSITORY } = require("../factory/policy.cjs");
+  const { SWITCHES } = require("../factory/stop-contract.cjs");
+  for (const [expected, durable] of [
+    ["HOLD_DEPENDENCY_STAGE_AUTHORITY", emptyV3()],
+    [
+      "FACTORY_STOPPED",
+      {
+        ...emptyState(REPOSITORY),
+        stop: {
+          actor: "haideearus",
+          at: "2026-11-29T00:00:00.000Z",
+          id: "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa",
+          reason: "Owner emergency stop",
+          previous: Object.fromEntries(SWITCHES.map((key) => [key, "true"])),
+        },
+      },
+    ],
+  ]) {
+    await t.test(expected, async () => {
+      const s = alertWake();
+      const sent = await handleWake(s);
+      const input = receiverInput(s, sent.receiptId);
+      const existing = structuredClone(s.store.state);
+      const writes = s.store.writes;
+      const update = s.store.update.bind(s.store);
+      s.store.update = (fn, options) =>
+        update(async (state) => {
+          const next = await fn(state);
+          await options?.beforeRef?.();
+          return next;
+        });
+      const original = s.api.request;
+      s.api.request = (method, path, body) => {
+        if (method === "GET" && path.endsWith("/git/ref/heads/factory/state"))
+          return Promise.resolve({ object: { sha } });
+        if (method === "GET" && path.includes("/contents/state.json?ref="))
+          return Promise.resolve({
+            type: "file",
+            encoding: "base64",
+            content: Buffer.from(JSON.stringify(durable)).toString("base64"),
+          });
+        return original(method, path, body);
+      };
+
+      await assert.rejects(() => verifyWake(input), { code: expected });
+      assert.deepEqual(s.store.state, existing);
+      assert.equal(s.store.writes, writes);
+      assert.equal(s.dispatches.length, 1);
+    });
+  }
+});

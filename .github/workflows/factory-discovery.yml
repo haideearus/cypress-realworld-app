@@ -1,4 +1,16 @@
 name: Proactive app discovery
+run-name: >-
+  ${{ (github.event_name == 'workflow_run' &&
+       github.repository == 'haideearus/cypress-realworld-app' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.repository.id == 1453935262 &&
+       github.event.workflow_run.head_repository.id == 1453935262 &&
+       ((github.event.workflow_run.workflow_id == 414781558 && github.event.workflow_run.event == 'push' &&
+         github.event.workflow_run.actor.id == 101267861 && github.event.workflow_run.actor.login == 'haideearus' &&
+         github.event.workflow_run.actor.type == 'User' && github.event.workflow_run.run_attempt >= 1 &&
+         github.event.workflow_run.display_title == 'Factory CI / first-main V3 bootstrap from fcca996'))) &&
+      format('Factory V3 bootstrap relay from fcca996 / {0}', github.event.workflow_run.id) ||
+      'Proactive app discovery' }}
 on:
   workflow_dispatch:
     inputs:
@@ -27,7 +39,20 @@ concurrency:
   cancel-in-progress: false
 jobs:
   select:
-    if: ${{ github.repository == 'haideearus/cypress-realworld-app' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && (github.event_name == 'workflow_dispatch' || (vars.FACTORY_DISCOVERY_ENABLED == 'true' && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') && (github.event_name != 'schedule' || github.event.schedule != '12 21 * * *' || vars.FACTORY_MAX_DISCOVERY_SWEEPS_PER_DAY == '3'))) }}
+    if: >-
+      ${{ !(github.event_name == 'workflow_run' &&
+              github.event.workflow_run.workflow_id == 414781558 &&
+              github.event.workflow_run.event == 'push' &&
+              github.event.workflow_run.head_branch == 'main' &&
+              github.repository == 'haideearus/cypress-realworld-app' &&
+              github.event.workflow_run.repository.id == 1453935262 &&
+              github.event.workflow_run.head_repository.id == 1453935262 &&
+              github.event.workflow_run.actor.id == 101267861 &&
+              github.event.workflow_run.actor.login == 'haideearus' &&
+              github.event.workflow_run.actor.type == 'User' &&
+              github.event.workflow_run.display_title == 'Factory CI / first-main V3 bootstrap from fcca996' &&
+              github.event.workflow_run.run_attempt >= 1) &&
+          (github.repository == 'haideearus/cypress-realworld-app' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && (github.event_name == 'workflow_dispatch' || (vars.FACTORY_DISCOVERY_ENABLED == 'true' && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') && (github.event_name != 'schedule' || github.event.schedule != '12 21 * * *' || vars.FACTORY_MAX_DISCOVERY_SWEEPS_PER_DAY == '3')))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency:
@@ -85,6 +110,15 @@ jobs:
           node-version: 22.20.0
       - name: Preserve trusted discovery helpers outside model access
         run: node -e "require('node:fs').cpSync('scripts/factory',process.env.RUNNER_TEMP+'/factory-control',{recursive:true})"
+      - name: Validate private zero-cost controls before preparation
+        id: cost_preflight
+        run: node "$RUNNER_TEMP/factory-control/cost-guard.cjs"
+        env:
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+          FACTORY_RUNNER_CLASS: github-standard-public
+          FACTORY_EXTERNAL_PICKUP_ENABLED: ${{ vars.FACTORY_EXTERNAL_PICKUP_ENABLED }}
+          FACTORY_CLAUDE_RUNTIME: anthropics/claude-code-action@4fa93a88de49bbef68b10eb15aabedf28ca0e1ed
       - name: Install the checksum-pinned scanner without model credentials
         run: node "$RUNNER_TEMP/factory-control/scanner-install.cjs"
       - name: Scan exact tracked source before container installation
@@ -96,6 +130,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           FACTORY_OPERATION: prepare
+      - name: Record disabled replacement runtime readiness without a model call
+        id: runtime_capability
+        run: node "$RUNNER_TEMP/factory-control/model-runtime.cjs" capability
+      - name: Recheck zero-cost controls at the model boundary
+        id: cost_boundary
+        run: node "$RUNNER_TEMP/factory-control/cost-guard.cjs"
+        env:
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+          FACTORY_RUNNER_CLASS: github-standard-public
+          FACTORY_EXTERNAL_PICKUP_ENABLED: ${{ vars.FACTORY_EXTERNAL_PICKUP_ENABLED }}
+          FACTORY_CLAUDE_RUNTIME: anthropics/claude-code-action@4fa93a88de49bbef68b10eb15aabedf28ca0e1ed
+          FACTORY_COST_CHECK_ARGS: "true"
+          FACTORY_MODEL_ARGS: ${{ steps.prepare.outputs.claudeArgs }}
       - name: Run the one reserved Claude discovery session
         id: model
         timeout-minutes: ${{ fromJSON(vars.FACTORY_RUN_TIMEOUT_MINUTES || '15') }}

@@ -58,6 +58,18 @@ async function prepareCandidate({ api, context, event, ciRunId }) {
       run.run_attempt > 0,
     "ci_not_eligible"
   );
+  const bootstrap = run.workflow_id === 414781558 &&
+    run.display_title === "Factory CI / first-main V3 bootstrap from fcca996";
+  const bootstrapRequested = context.eventName === "workflow_dispatch" &&
+    event.inputs?.bootstrap_release === "true";
+  requireThat(
+    bootstrapRequested === bootstrap && (!bootstrap || (
+      run.run_attempt === 1 && run.repository?.id === 1453935262 &&
+      run.head_repository?.id === 1453935262 && run.actor?.id === 101267861 &&
+      run.actor?.login === OWNER && run.actor?.type === "User"
+    )),
+    "bootstrap_release_mismatch"
+  );
   const jobs = await api.pages(
     `${ROOT}/actions/runs/${runId}/attempts/${run.run_attempt}/jobs`,
     "jobs"

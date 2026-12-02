@@ -1,0 +1,232 @@
+const c = require("./lifecycle-contract.cjs");
+const ix = require("./native-ci-index.cjs");
+const initial = require("./initial-review-check.cjs");
+const { ROOT } = require("./github.cjs");
+const { matchesRun, gateBlob } = require("./review-check-refresh.cjs");
+const { selectProfile } = require("./resource-policy.cjs");
+const { matchesPublishedPullAuthor } = require("./factory-pr-identity.cjs");
+const { publicRepository } = require("./stage-dispatch-contract.cjs");
+const { claimAndApproveWaitingJob, owner } = require("./protected-job-claim.cjs");
+
+const REPOSITORY_ID = "1453935262";
+const WORKFLOW_ID = 417149120;
+const ROLE = "review-status";
+const spec = Object.freeze({
+  job: "Factory review gate",
+  environment: "factory-pr-quota-review-status",
+  id: 29289116929,
+  ruleId: 74884479,
+});
+const hold = () => ({ status: 503, code: "HOLD_INITIAL_REVIEW_PROTECTION" });
+const waiting = (run) =>
+  run?.conclusion === null &&
+  ["requested", "queued", "pending", "waiting", "in_progress"].includes(run.status);
+
+async function protect(
+  {
+    store,
+    api,
+    runId,
+    role,
+    approveWaitingProtection,
+    requestApproval,
+    signal,
+    inspectOnly = false,
+  },
+  exactInitialRun
+) {
+  if (
+    role !== ROLE ||
+    !ix.numericId(runId) ||
+    typeof approveWaitingProtection !== "function" ||
+    typeof requestApproval !== "function"
+  )
+    return hold();
+  const runPath = `${ROOT}/actions/runs/${runId}`;
+  async function read(path) {
+    signal?.throwIfAborted();
+    if (!path.includes("per_page=")) return api.request("GET", path);
+    const page = await api.readPage(path);
+    if (page.link !== null) throw Error("Incomplete review evidence");
+    return page.value;
+  }
+  const reader = {
+    request: (method, path) => {
+      if (method !== "GET") throw Error("Expected read-only provider evidence");
+      return read(path);
+    },
+  };
+  async function observeBound() {
+    const [snapshot, latest, mode] = await Promise.all([
+      store.read(),
+      read(runPath),
+      read(ROOT + "/actions/variables/FACTORY_LIFECYCLE_MODE"),
+    ]);
+    if (
+      snapshot.legacy ||
+      snapshot.state.stopped ||
+      mode?.name !== "FACTORY_LIFECYCLE_MODE" ||
+      mode.value !== "runner-time" ||
+      !waiting(latest) ||
+      latest.run_attempt !== 1 ||
+      latest.event !== "pull_request" ||
+      latest.workflow_id !== WORKFLOW_ID ||
+      latest.path !== initial.WORKFLOW ||
+      !owner(latest.actor) ||
+      !owner(latest.triggering_actor)
+    )
+      return null;
+    const key = ix.routeKey({
+      event: latest.event,
+      head: latest.head_sha,
+      headBranch: latest.head_branch,
+    });
+    const route = snapshot.state.nativeCI?.[key];
+    if (
+      route?.initialReview?.workflowBlob !== initial.WORKFLOW_BLOB ||
+      route.target.repositoryId !== REPOSITORY_ID
+    )
+      return null;
+    const { lifecycle } = await store.load(route.lifecycleId, snapshot);
+    const selected = (store.selectRunnerProfile || selectProfile)("ticket");
+    const grantId = initial.grantIdFor(key);
+    const grant = lifecycle.runnerBudget?.grants[grantId];
+    if (
+      !selected?.ok ||
+      selected.digest !== lifecycle.policyId ||
+      lifecycle.kind !== "ticket" ||
+      lifecycle.legacy !== null ||
+      lifecycle.observationTrial ||
+      !["queued", "running", "waiting-ci"].includes(lifecycle.status) ||
+      !["code", "ci"].includes(lifecycle.phase) ||
+      lifecycle.head !== route.target.head ||
+      !initial.hasJobBounds(lifecycle) ||
+      route.initialReview.grantId !== grantId ||
+      grant?.phase !== "review-check" ||
+      grant.status !== "reserved" ||
+      grant.run !== null ||
+      c.json(grant.identity) !== c.json(initial.identityFor(route.target, key)) ||
+      Object.values(lifecycle.runnerBudget.grants).some((entry) => entry.status === "overrun")
+    )
+      return null;
+    const job = lifecycle.runnerBudget.profile.jobs["review-check"][0];
+    if (grant.runnerMs !== job.timeoutMinutes * 60000 + job.cleanupMs) return null;
+    const exact = await exactInitialRun(reader, route, key);
+    if (
+      exact?.identity.runId !== runId ||
+      !waiting(exact.raw) ||
+      !owner(exact.raw.actor) ||
+      !owner(exact.raw.triggering_actor) ||
+      !matchesRun(latest, exact.scope, exact.identity) ||
+      latest.display_title !== exact.raw.display_title
+    )
+      return null;
+    const { pullRequest, head, base, branch } = exact.scope;
+    const [main, pull] = await Promise.all([
+      read(ROOT + "/branches/main"),
+      read(ROOT + "/pulls/" + pullRequest),
+    ]);
+    const merge = pull?.merge_commit_sha;
+    if (
+      main?.name !== "main" ||
+      main.protected !== true ||
+      main.commit?.sha !== base ||
+      pull?.number !== pullRequest ||
+      pull.state !== "open" ||
+      pull.draft !== false ||
+      pull.merged !== false ||
+      pull.head?.ref !== branch ||
+      pull.head.sha !== head ||
+      pull.base?.ref !== "main" ||
+      pull.base.sha !== base ||
+      !publicRepository(pull.base.repo, REPOSITORY_ID) ||
+      !publicRepository(pull.head.repo, REPOSITORY_ID) ||
+      !matchesPublishedPullAuthor(pull, route, lifecycle) ||
+      !c.stringMatch(c.SHA, merge) ||
+      (await gateBlob(reader, merge)) !== initial.WORKFLOW_BLOB
+    )
+      return null;
+    return {
+      snapshot,
+      identity: {
+        ...exact.identity,
+        lifecycleId: lifecycle.id,
+        grantId,
+        phase: grant.phase,
+        policyId: lifecycle.policyId,
+        repositoryId: Number(REPOSITORY_ID),
+        workflowBlob: initial.WORKFLOW_BLOB,
+        base,
+        merge,
+        pull: pullRequest,
+        action: exact.action,
+        actorId: latest.actor.id,
+        pullAuthorId: pull.user.id,
+        environment: spec.environment,
+        environmentId: spec.id,
+        runnerMs: grant.runnerMs,
+      },
+    };
+  }
+  try {
+    const first = await observeBound();
+    if (!first) return hold();
+    const { identity } = first;
+    const scope = {
+      runId: Number(runId),
+      runPath,
+      runHead: identity.head,
+      isPr: true,
+      refSha: identity.merge,
+      environments: { [spec.environment]: spec.id },
+      roles: { [role]: { ...spec, runnerMs: identity.runnerMs } },
+    };
+    async function readWaitingJob() {
+      const roster = await read(runPath + "/attempts/1/jobs?per_page=100");
+      if (roster?.total_count !== 1 || !Array.isArray(roster.jobs) || roster.jobs.length !== 1)
+        return null;
+      const [job] = roster.jobs;
+      if (
+        !ix.positive(job?.id) ||
+        job.name !== spec.job ||
+        job.run_id !== Number(runId) ||
+        job.run_attempt !== 1 ||
+        job.head_sha !== identity.head ||
+        job.status !== "waiting" ||
+        job.conclusion !== null ||
+        job.completed_at !== null ||
+        ![0, null].includes(job.runner_id) ||
+        ![0, null].includes(job.runner_group_id) ||
+        !["", null].includes(job.runner_name) ||
+        !["", null].includes(job.runner_group_name) ||
+        !Array.isArray(job.steps) ||
+        job.steps.length ||
+        !Array.isArray(job.labels) ||
+        job.labels.length !== 1 ||
+        job.labels[0] !== "ubuntu-latest"
+      )
+        return null;
+      return { jobId: job.id };
+    }
+    return await claimAndApproveWaitingJob({
+      scope,
+      role,
+      spec,
+      identity,
+      runPath,
+      claimPath: initial.claimPathFor(identity.grantId),
+      observeBound,
+      store,
+      read,
+      signal,
+      readWaitingJob,
+      approveWaitingProtection,
+      requestApproval,
+      inspectOnly,
+    });
+  } catch {
+    return hold();
+  }
+}
+
+module.exports = { protect };

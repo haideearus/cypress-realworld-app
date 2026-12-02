@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const Module = require("node:module");
 const { spawnSync } = require("node:child_process");
@@ -20,13 +21,32 @@ function loadWorkflow() {
   );
   return yaml.load(fs.readFileSync(workflow, "utf8"));
 }
-function inlineStep(id) {
+test("the first native gate stays required and its reserved job binds the exact workflow bytes", () => {
+  const { WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
+  const gitBlob = spawnSync("git", ["-c", "core.autocrlf=input", "hash-object", workflow], {
+    cwd: root,
+    encoding: "utf8",
+  });
+  assert.equal(gitBlob.status, 0, gitBlob.stderr);
+  const gate = loadWorkflow().jobs.gate;
+  assert.equal(gitBlob.stdout.trim(), WORKFLOW_BLOB);
+  assert.equal(gate.name, "Factory review gate");
+  assert.equal(gate.if, undefined);
+  assert.equal(
+    gate.environment?.name,
+    "${{ github.run_attempt == 1 && 'factory-pr-quota-review-status' || 'factory-pr-quota-rerun-denied' }}"
+  );
+  assert.equal(gate["timeout-minutes"], 5);
+  assert.equal(gate.permissions.actions, "read");
+  assert.equal(gate.permissions.contents, "read");
+});
+function inlineStep(id, trustedRoot = root) {
   const flow = loadWorkflow();
   const source = flow.jobs.gate.steps.find((s) => s.id === id)?.run;
   assert.ok(source, `the workflow needs its ${id} step`);
   const match = source.match(/^node <<'NODE'\n([\s\S]+)\nNODE\s*$/);
   assert.ok(match, "the verifier must be the actual inline workflow entry");
-  const filename = path.join(root, ".factory-inline-gate.cjs");
+  const filename = path.join(trustedRoot, ".factory-inline-gate.cjs");
   const compiled = new Module(filename, module);
   compiled.filename = filename;
   compiled.paths = Module._nodeModulePaths(root);
@@ -116,7 +136,12 @@ test("required review status is a native pull-request job with trusted base code
   assert.ok(flow.on.pull_request.types.includes("labeled"));
   const job = flow.jobs.gate;
   assert.equal(job.name, "Factory review gate");
-  assert.deepEqual(job.permissions, { contents: "read", "pull-requests": "read" });
+  assert.deepEqual(job.permissions, {
+    actions: "read",
+    contents: "read",
+    "pull-requests": "read",
+    issues: "read",
+  });
   assert.equal(job["timeout-minutes"], 5);
   assert.equal(job.if, undefined, "the required job must not silently skip missing review proof");
   assert.notEqual(job["continue-on-error"], true);
@@ -174,6 +199,22 @@ test("the initially resolved verifier cannot pass after protected main moves", a
   const { env, api, fixture } = await setup();
   fixture.branchHeads.set("main", "b".repeat(40));
   await assert.rejects(verifier()(env, api), /trusted main changed/i);
+});
+
+test("the rollout PR can still use a genuine legacy review from the old protected checkout", async (t) => {
+  const trusted = fs.mkdtempSync(path.join(os.tmpdir(), "factory-trusted-main-"));
+  t.after(() => fs.rmSync(trusted, { recursive: true, force: true }));
+  const scripts = path.join(trusted, "scripts", "factory");
+  fs.mkdirSync(scripts, { recursive: true });
+  for (const name of ["policy.cjs", "github.cjs"]) {
+    const target = JSON.stringify(path.join(root, "scripts", "factory", name));
+    fs.writeFileSync(path.join(scripts, name), `module.exports = require(${target});\n`);
+  }
+  const pass = await setup();
+  const missing = await setup(false);
+  const { verify } = inlineStep("verify", trusted);
+  assert.equal((await verify(pass.env, pass.api)).ok, true);
+  await assert.rejects(verify(missing.env, missing.api), { code: "approval-missing" });
 });
 
 test("#299's fresh gate verifies its saved answer while the ledger retains #273's newer recovery", async () => {

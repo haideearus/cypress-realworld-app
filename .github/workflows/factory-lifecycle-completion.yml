@@ -1,0 +1,117 @@
+name: Factory lifecycle completion
+on:
+  workflow_run:
+    workflows: [Factory lifecycle stage]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  complete:
+    if: >-
+      ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+          github.event.repository.private == false &&
+          github.ref == 'refs/heads/main' &&
+          github.run_attempt == 1 &&
+          vars.FACTORY_LIFECYCLE_MODE == 'runner-time' &&
+          vars.FACTORY_METERED_COMPLETION != 'reserved' &&
+          github.event.workflow_run.event == 'workflow_dispatch' &&
+          github.event.workflow_run.run_attempt == 1 &&
+          startsWith(github.event.workflow_run.head_branch, 'factory-stage-') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: write
+      issues: read
+      pull-requests: read
+    outputs:
+      released: ${{ steps.terminal.outputs.released }}
+      lifecycleId: ${{ steps.terminal.outputs.lifecycleId }}
+      grantId: ${{ steps.terminal.outputs.grantId }}
+    steps:
+      - name: Check out only the protected controller revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/factory
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.20.0
+      - name: Reconcile the exact terminal stage
+        id: terminal
+        run: node scripts/factory/stage-completion-cli.cjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_LIFECYCLE_MODE: ${{ vars.FACTORY_LIFECYCLE_MODE }}
+  continue:
+    needs: complete
+    if: >-
+      ${{ needs.complete.outputs.released == 'true' &&
+          github.repository == 'haideearus/cypress-realworld-app' &&
+          github.event.repository.private == false &&
+          github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
+          github.event.workflow_run.repository.full_name == github.repository &&
+          github.event.workflow_run.head_repository.full_name == github.repository &&
+          vars.FACTORY_LIFECYCLE_MODE == 'runner-time' &&
+          vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' &&
+          vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+      issues: write
+      pull-requests: read
+    env:
+      FACTORY_LIFECYCLE_MODE: ${{ vars.FACTORY_LIFECYCLE_MODE }}
+      FACTORY_REPOSITORY_PRIVATE: ${{ github.event.repository.private && 'true' || 'false' }}
+      FACTORY_RUNNER_CLASS: github-standard-public
+      FACTORY_CLAUDE_RUNTIME: factory-supervisor-sdk@0.3.322
+      FACTORY_EXTERNAL_PICKUP_ENABLED: ${{ vars.FACTORY_EXTERNAL_PICKUP_ENABLED }}
+    steps:
+      - name: Check out only the protected controller revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/factory
+            .github/actions/factory-app-token
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.20.0
+      - name: Confirm zero-cost continuation settings
+        run: node scripts/factory/cost-guard.cjs
+        env:
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+      - id: app
+        timeout-minutes: 1
+        uses: ./.github/actions/factory-app-token
+        with:
+          client-id: ${{ vars.FACTORY_GITHUB_APP_CLIENT_ID }}
+          expected-slug: ${{ vars.FACTORY_GITHUB_APP_SLUG }}
+          private-key: ${{ secrets.FACTORY_GITHUB_APP_PRIVATE_KEY }}
+      - name: Select the next eligible metered stage
+        run: node scripts/factory/stage-pickup-cli.cjs
+        env:
+          FACTORY_SETTLED_STAGE_LIFECYCLE_ID: ${{ needs.complete.outputs.lifecycleId }}
+          FACTORY_SETTLED_STAGE_GRANT_ID: ${{ needs.complete.outputs.grantId }}
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_STAGE_PICKUP_TOKEN: ${{ steps.app.outputs.token }}
+          FACTORY_ENABLED: ${{ vars.FACTORY_ENABLED }}
+          FACTORY_AUTOMATION_ENABLED: ${{ vars.FACTORY_AUTOMATION_ENABLED }}
+          FACTORY_MAX_CONCURRENT_TICKETS: ${{ vars.FACTORY_MAX_CONCURRENT_TICKETS }}
+          FACTORY_ACTIVITY_ISSUE_NUMBER: ${{ vars.FACTORY_ACTIVITY_ISSUE_NUMBER }}
+          FACTORY_FEATURE_MODE: ${{ vars.FACTORY_FEATURE_MODE }}
+          FACTORY_FUNCTIONAL_DISCOVERY_ENABLED: ${{ vars.FACTORY_FUNCTIONAL_DISCOVERY_ENABLED }}
+          FACTORY_DEPENDENCY_ALERT_REPAIR_ENABLED: ${{ vars.FACTORY_DEPENDENCY_ALERT_REPAIR_ENABLED }}
+          FACTORY_GITHUB_APP_SLUG: ${{ vars.FACTORY_GITHUB_APP_SLUG }}
+          FACTORY_OBSERVATION_INTAKE_ENABLED: ${{ vars.FACTORY_OBSERVATION_INTAKE_ENABLED }}
+          FACTORY_OBSERVATION_GITHUB_REPOSITORY_ID: ${{ vars.FACTORY_OBSERVATION_GITHUB_REPOSITORY_ID }}
+          FACTORY_OBSERVATION_GITHUB_APP_ID: ${{ vars.FACTORY_OBSERVATION_GITHUB_APP_ID }}
+          FACTORY_OBSERVATION_GITHUB_BOT_ID: ${{ vars.FACTORY_OBSERVATION_GITHUB_BOT_ID }}
+          FACTORY_OBSERVATION_GITHUB_BOT_LOGIN: ${{ vars.FACTORY_OBSERVATION_GITHUB_BOT_LOGIN }}
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_OBSERVATION_READ_SECRET: ${{ vars.FACTORY_OBSERVATION_INTAKE_ENABLED == 'true' && secrets.FACTORY_OBSERVATION_READ_SECRET || '' }}

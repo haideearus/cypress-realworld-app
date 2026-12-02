@@ -1,8 +1,7 @@
 const slots = require("./active-tickets.cjs");
 const { randomUUID } = require("node:crypto");
-const { execFileSync } = require("node:child_process");
 const policy = require("./policy.cjs");
-const { GitHub, Ledger, ROOT } = require("./github.cjs");
+const { GitHub, Ledger, ROOT, localGitHubToken, authenticatedUser } = require("./github.cjs");
 const { SWITCHES, validateStop } = require("./stop-contract.cjs");
 const { hasContainment, inspectQuarantine, partitionRuns } = require("./quarantine.cjs");
 const AGENT_WORKFLOWS = Object.freeze(
@@ -351,6 +350,34 @@ async function resumeFactory({ api, actor, execute = false, ledger = new Ledger(
     quarantinedRuns: inventory.quarantined,
   };
 }
+async function ownerControl({
+  api,
+  actor,
+  execute = false,
+  resume = false,
+  clock = monotonic,
+  sleep = pause,
+  started = clock(),
+  store = new (require("./lifecycle-store.cjs").LifecycleStore)(api, { writeEnabled: execute }),
+}) {
+  owner(actor);
+  if (typeof execute !== "boolean" || typeof resume !== "boolean")
+    throw new Error("Invalid stop operation");
+  const snapshot = await store.read();
+  if (snapshot.legacy)
+    return (resume ? resumeFactory : stopFactory)({ api, actor, execute, clock, sleep, started });
+  return require("./stop-v3.cjs").controlV3({
+    api,
+    store,
+    snapshot,
+    execute,
+    resume,
+    clock,
+    sleep,
+    started,
+    activeWorkflows: AGENT_WORKFLOWS,
+  });
+}
 async function main(env = process.env, args = process.argv.slice(2)) {
   const started = monotonic();
   if (
@@ -358,34 +385,8 @@ async function main(env = process.env, args = process.argv.slice(2)) {
     new Set(args).size !== args.length
   )
     throw new Error("Usage: node scripts/factory/stop.cjs [--resume] [--execute]");
-  let token = env.GH_TOKEN || env.GITHUB_TOKEN;
-  if (!token) {
-    const reply = execFileSync(
-      "git",
-      ["-c", "credential.interactive=never", "credential", "fill"],
-      {
-        input: "protocol=https\nhost=github.com\n\n",
-        encoding: "utf8",
-        timeout: 6000,
-        stdio: "pipe",
-        env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" },
-      }
-    );
-    token = reply
-      .split("\n")
-      .find((line) => line.startsWith("password="))
-      ?.slice(9)
-      .trim();
-  }
-  if (!token) throw new Error("Existing owner GitHub authentication is required");
-  const headers = { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" };
-  const auth = await fetch("https://api.github.com/user", {
-    headers,
-    redirect: "error",
-    signal: AbortSignal.timeout(6000),
-  });
-  if (!auth.ok) throw new Error("Owner GitHub authentication failed");
-  const actor = (await auth.json()).login;
+  const token = localGitHubToken(env);
+  const actor = (await authenticatedUser(token)).login;
   owner(actor);
   const api = new GitHub({
     token,
@@ -398,14 +399,16 @@ async function main(env = process.env, args = process.argv.slice(2)) {
       });
     },
   });
-  const result = await (args.includes("--resume") ? resumeFactory : stopFactory)({
+  const result = await ownerControl({
     api,
     actor,
     execute: args.includes("--execute"),
+    resume: args.includes("--resume"),
     started,
   });
   console.log(JSON.stringify(result, null, 2));
-  if (result.stopped === false && !result.preview) process.exitCode = 1;
+  if (!result.preview && (result.stopped === false || result.resumed === false))
+    process.exitCode = 1;
   return result;
 }
 if (require.main === module)
@@ -415,4 +418,12 @@ if (require.main === module)
     );
     process.exitCode = 1;
   });
-module.exports = { AGENT_WORKFLOWS, stopFactory, resumeFactory, runs, settings, main };
+module.exports = {
+  AGENT_WORKFLOWS,
+  stopFactory,
+  resumeFactory,
+  ownerControl,
+  runs,
+  settings,
+  main,
+};

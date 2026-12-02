@@ -1,5 +1,16 @@
 name: Dependency maintenance
-run-name: ${{ github.event_name == 'workflow_run' && format('Dependency maintenance / refresh after CI {0}', github.event.workflow_run.id) || inputs.wake_id && format('Dependency maintenance / wake {0}', inputs.wake_id) || 'Dependency maintenance' }}
+run-name: >-
+  ${{ (github.event_name == 'workflow_run' &&
+       github.repository == 'haideearus/cypress-realworld-app' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.repository.id == 1453935262 &&
+       github.event.workflow_run.head_repository.id == 1453935262 &&
+       ((github.event.workflow_run.workflow_id == 414781558 && github.event.workflow_run.event == 'push' &&
+         github.event.workflow_run.actor.id == 101267861 && github.event.workflow_run.actor.login == 'haideearus' &&
+         github.event.workflow_run.actor.type == 'User' && github.event.workflow_run.run_attempt >= 1 &&
+         github.event.workflow_run.display_title == 'Factory CI / first-main V3 bootstrap from fcca996'))) &&
+      format('Factory V3 bootstrap relay from fcca996 / {0}', github.event.workflow_run.id) ||
+      github.event_name == 'workflow_run' && format('Dependency maintenance / refresh after CI {0}', github.event.workflow_run.id) || inputs.wake_id && format('Dependency maintenance / wake {0}', inputs.wake_id) || 'Dependency maintenance' }}
 on:
   schedule:
     - cron: "29 * * * *"
@@ -26,7 +37,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   preview:
-    if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.preview }}
+    if: ${{ vars.FACTORY_LIFECYCLE_MODE != 'runner-time' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.preview }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -51,7 +62,7 @@ jobs:
           parameters: "${{ toJSON(inputs) }}"
 
   select:
-    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.preview)) && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' }}
+    if: ${{ vars.FACTORY_LIFECYCLE_MODE != 'runner-time' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.preview)) && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -93,7 +104,7 @@ jobs:
 
   compatibility_refresh:
     needs: select
-    if: ${{ needs.select.outputs.ready == 'true' && needs.select.outputs.mode == 'compatibility-refresh' && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' }}
+    if: ${{ vars.FACTORY_LIFECYCLE_MODE != 'runner-time' && needs.select.outputs.ready == 'true' && needs.select.outputs.mode == 'compatibility-refresh' && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
@@ -127,7 +138,7 @@ jobs:
 
   compatibility_plan:
     needs: select
-    if: ${{ needs.select.outputs.ready == 'true' && needs.select.outputs.mode == 'review' && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' }}
+    if: ${{ vars.FACTORY_LIFECYCLE_MODE != 'runner-time' && needs.select.outputs.ready == 'true' && needs.select.outputs.mode == 'review' && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
@@ -161,7 +172,7 @@ jobs:
 
   compatibility_code:
     needs: [select, compatibility_plan]
-    if: ${{ needs.compatibility_plan.outputs.grantId != '' && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' }}
+    if: ${{ vars.FACTORY_LIFECYCLE_MODE != 'runner-time' && needs.compatibility_plan.outputs.grantId != '' && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' }}
     permissions:
       actions: read
       contents: read
@@ -176,10 +187,11 @@ jobs:
       phase: code
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
 
   compatibility_publish:
     needs: [select, compatibility_plan, compatibility_code]
-    if: ${{ needs.compatibility_code.result == 'success' && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' }}
+    if: ${{ vars.FACTORY_LIFECYCLE_MODE != 'runner-time' && needs.compatibility_code.result == 'success' && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
@@ -238,7 +250,7 @@ jobs:
   analysis:
     needs: [select, compatibility_refresh, compatibility_plan, compatibility_publish]
     if: >-
-      ${{ always() && !cancelled() &&
+      ${{ vars.FACTORY_LIFECYCLE_MODE != 'runner-time' && always() && !cancelled() &&
           ((needs.compatibility_plan.result == 'success' && (needs.compatibility_plan.outputs.grantId == '' || needs.compatibility_publish.result == 'success')) ||
            (needs.select.outputs.mode == 'compatibility-refresh' && needs.compatibility_refresh.result == 'success' &&
             needs.compatibility_refresh.outputs.ready == 'true' && needs.compatibility_refresh.outputs.ticket == needs.select.outputs.ticket &&
@@ -258,6 +270,12 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
+      - name: Admit zero-cost factory work before CI or artifact side effects
+        uses: ./.github/actions/factory-control
+        with:
+          operation: validate_zero_cost
+          variables_json: ${{ toJSON(vars) }}
+          zero_cost_policy: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22.20.0
@@ -283,7 +301,7 @@ jobs:
 
   ci:
     needs: [select, analysis]
-    if: ${{ always() && !cancelled() && needs.analysis.result == 'success' && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' }}
+    if: ${{ vars.FACTORY_LIFECYCLE_MODE != 'runner-time' && always() && !cancelled() && needs.analysis.result == 'success' && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     outputs:
@@ -302,6 +320,12 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
+      - name: Admit zero-cost factory work before CI or artifact side effects
+        uses: ./.github/actions/factory-control
+        with:
+          operation: validate_zero_cost
+          variables_json: ${{ toJSON(vars) }}
+          zero_cost_policy: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: dependency-analysis-${{ github.run_id }}-${{ github.run_attempt }}-${{ needs.select.outputs.ticket }}-${{ needs.analysis.outputs.head }}
@@ -322,7 +346,7 @@ jobs:
 
   evidence:
     needs: [select, analysis, ci]
-    if: ${{ always() && !cancelled() && needs.ci.result == 'success' && needs.ci.outputs.passed == 'true' && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' }}
+    if: ${{ vars.FACTORY_LIFECYCLE_MODE != 'runner-time' && always() && !cancelled() && needs.ci.result == 'success' && needs.ci.outputs.passed == 'true' && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
@@ -337,6 +361,12 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
+      - name: Admit zero-cost factory work before CI or artifact side effects
+        uses: ./.github/actions/factory-control
+        with:
+          operation: validate_zero_cost
+          variables_json: ${{ toJSON(vars) }}
+          zero_cost_policy: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22.20.0
@@ -364,7 +394,7 @@ jobs:
 
   reserve:
     needs: [select, analysis, evidence]
-    if: ${{ always() && !cancelled() && needs.evidence.result == 'success' && needs.evidence.outputs.ready == 'true' && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' }}
+    if: ${{ vars.FACTORY_LIFECYCLE_MODE != 'runner-time' && always() && !cancelled() && needs.evidence.result == 'success' && needs.evidence.outputs.ready == 'true' && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -398,7 +428,7 @@ jobs:
 
   review:
     needs: [select, reserve]
-    if: ${{ always() && !cancelled() && needs.reserve.result == 'success' && needs.reserve.outputs.grantId != '' && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' }}
+    if: ${{ vars.FACTORY_LIFECYCLE_MODE != 'runner-time' && always() && !cancelled() && needs.reserve.result == 'success' && needs.reserve.outputs.grantId != '' && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' }}
     permissions:
       actions: read
       contents: read
@@ -413,9 +443,10 @@ jobs:
       phase: review
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
   assess:
     needs: [select, reserve, review]
-    if: ${{ always() && !cancelled() && needs.review.result == 'success' && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' }}
+    if: ${{ vars.FACTORY_LIFECYCLE_MODE != 'runner-time' && always() && !cancelled() && needs.review.result == 'success' && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -450,7 +481,7 @@ jobs:
 
   premerge:
     needs: [select, assess]
-    if: ${{ always() && !cancelled() && needs.select.outputs.ready == 'true' && (needs.select.outputs.mode == 'merge' || needs.assess.outputs.reviewed == 'true') && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' && vars.FACTORY_AUTOMERGE_ENABLED == 'true' }}
+    if: ${{ vars.FACTORY_LIFECYCLE_MODE != 'runner-time' && always() && !cancelled() && needs.select.outputs.ready == 'true' && (needs.select.outputs.mode == 'merge' || needs.assess.outputs.reviewed == 'true') && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' && vars.FACTORY_AUTOMERGE_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     outputs:
@@ -466,6 +497,12 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
+      - name: Admit zero-cost factory work before CI or artifact side effects
+        uses: ./.github/actions/factory-control
+        with:
+          operation: validate_zero_cost
+          variables_json: ${{ toJSON(vars) }}
+          zero_cost_policy: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22.20.0
@@ -491,7 +528,7 @@ jobs:
 
   merge:
     needs: [select, premerge]
-    if: ${{ always() && !cancelled() && needs.select.outputs.ready == 'true' && (needs.select.outputs.mode == 'reconcile' || needs.premerge.result == 'success') && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' && vars.FACTORY_AUTOMERGE_ENABLED == 'true' }}
+    if: ${{ vars.FACTORY_LIFECYCLE_MODE != 'runner-time' && always() && !cancelled() && needs.select.outputs.ready == 'true' && (needs.select.outputs.mode == 'reconcile' || needs.premerge.result == 'success') && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' && vars.FACTORY_AUTOMERGE_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -578,7 +615,7 @@ jobs:
 
   track_after_merge:
     needs: [select, merge, finalize]
-    if: ${{ always() && !cancelled() && needs.merge.outputs.merged == 'true' && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' }}
+    if: ${{ vars.FACTORY_LIFECYCLE_MODE != 'runner-time' && always() && !cancelled() && needs.merge.outputs.merged == 'true' && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -610,7 +647,19 @@ jobs:
 
   refresh_after_main_ci:
     if: >-
-      ${{ github.event_name == 'workflow_run' && github.repository == 'haideearus/cypress-realworld-app' &&
+      ${{ !(github.event_name == 'workflow_run' &&
+              github.event.workflow_run.workflow_id == 414781558 &&
+              github.event.workflow_run.event == 'push' &&
+              github.event.workflow_run.head_branch == 'main' &&
+              github.repository == 'haideearus/cypress-realworld-app' &&
+              github.event.workflow_run.repository.id == 1453935262 &&
+              github.event.workflow_run.head_repository.id == 1453935262 &&
+              github.event.workflow_run.actor.id == 101267861 &&
+              github.event.workflow_run.actor.login == 'haideearus' &&
+              github.event.workflow_run.actor.type == 'User' &&
+              github.event.workflow_run.display_title == 'Factory CI / first-main V3 bootstrap from fcca996' &&
+              github.event.workflow_run.run_attempt >= 1) &&
+          (vars.FACTORY_LIFECYCLE_MODE != 'runner-time' && github.event_name == 'workflow_run' && github.repository == 'haideearus/cypress-realworld-app' &&
           github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
           vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' &&
           vars.FACTORY_EVENT_PICKUP_ENABLED == 'true' && github.triggering_actor == github.actor &&
@@ -621,7 +670,7 @@ jobs:
           github.event.workflow_run.run_attempt == 1 &&
           github.event.workflow_run.repository.full_name == github.repository &&
           github.event.workflow_run.head_repository.full_name == github.repository &&
-          github.event.workflow_run.head_sha == github.sha }}
+          github.event.workflow_run.head_sha == github.sha) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

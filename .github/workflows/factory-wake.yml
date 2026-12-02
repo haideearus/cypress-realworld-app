@@ -35,7 +35,37 @@ permissions:
   contents: read
 jobs:
   wake:
-    if: ${{ github.repository == 'haideearus/cypress-realworld-app' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && (github.event_name == 'workflow_dispatch' || vars.FACTORY_EVENT_PICKUP_ENABLED == 'true') }}
+    if: >-
+      ${{ !(github.event_name == 'workflow_run' &&
+              github.event.workflow_run.workflow_id == 414781558 &&
+              github.event.workflow_run.event == 'push' &&
+              github.event.workflow_run.head_branch == 'main' &&
+              github.repository == 'haideearus/cypress-realworld-app' &&
+              github.event.workflow_run.repository.id == 1453935262 &&
+              github.event.workflow_run.head_repository.id == 1453935262 &&
+              github.event.workflow_run.actor.id == 101267861 &&
+              github.event.workflow_run.actor.login == 'haideearus' &&
+              github.event.workflow_run.actor.type == 'User' &&
+              github.event.workflow_run.display_title == 'Factory CI / first-main V3 bootstrap from fcca996' &&
+              github.event.workflow_run.run_attempt >= 1) &&
+          !(github.event_name == 'workflow_run' &&
+            github.repository == 'haideearus/cypress-realworld-app' &&
+            github.event.workflow_run.head_branch == 'main' &&
+            github.event.workflow_run.repository.id == 1453935262 &&
+            github.event.workflow_run.head_repository.id == 1453935262 &&
+            ((github.event.workflow_run.event == 'workflow_run' && github.event.workflow_run.workflow_id == 419081821 &&
+              github.event.workflow_run.path == '.github/workflows/factory-dependencies.yml' &&
+              startsWith(github.event.workflow_run.display_title, 'Factory V3 bootstrap relay from fcca996 / ')) ||
+             (github.event.workflow_run.event == 'workflow_run' && github.event.workflow_run.workflow_id == 421725344 &&
+              github.event.workflow_run.path == '.github/workflows/factory-discovery.yml' &&
+              startsWith(github.event.workflow_run.display_title, 'Factory V3 bootstrap relay from fcca996 / ')) ||
+             (github.event.workflow_run.event == 'workflow_run' && github.event.workflow_run.workflow_id == 421847701 &&
+              github.event.workflow_run.path == '.github/workflows/factory-discovery-intake.yml' &&
+              startsWith(github.event.workflow_run.display_title, 'Factory V3 bootstrap relay from fcca996 / ')) ||
+             (github.event.workflow_run.event == 'workflow_run' && github.event.workflow_run.workflow_id == 423770240 &&
+              github.event.workflow_run.path == '.github/workflows/factory-functional-discovery.yml' &&
+              startsWith(github.event.workflow_run.display_title, 'Factory V3 bootstrap relay from fcca996 / ')))) &&
+          (github.repository == 'haideearus/cypress-realworld-app' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && (github.event_name == 'workflow_dispatch' || (vars.FACTORY_LIFECYCLE_MODE != 'runner-time' && vars.FACTORY_EVENT_PICKUP_ENABLED == 'true'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -57,3 +87,122 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           FACTORY_VARIABLES: ${{ toJSON(vars) }}
+  observation_intake:
+    if: >-
+      ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+          github.event.repository.private == false &&
+          github.repository_id == vars.FACTORY_OBSERVATION_GITHUB_REPOSITORY_ID &&
+          github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
+          vars.FACTORY_LIFECYCLE_MODE == 'runner-time' &&
+          vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' &&
+          vars.FACTORY_OBSERVATION_INTAKE_ENABLED == 'true' &&
+          (github.event_name == 'schedule' ||
+           (github.event_name == 'issues' && github.event.action == 'opened' &&
+            github.event.sender.login == vars.FACTORY_OBSERVATION_GITHUB_BOT_LOGIN &&
+            github.event.sender.id == vars.FACTORY_OBSERVATION_GITHUB_BOT_ID)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      reason: ${{ steps.intake.outputs.reason }}
+      issue: ${{ steps.intake.outputs.issue }}
+    permissions:
+      actions: read
+      contents: write
+      issues: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/factory
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.20.0
+      - name: Verify the exact app observation without a worker
+        id: intake
+        run: node scripts/factory/observation-intake.cjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_LIFECYCLE_MODE: ${{ vars.FACTORY_LIFECYCLE_MODE }}
+          FACTORY_REPOSITORY_PRIVATE: ${{ github.event.repository.private && 'true' || 'false' }}
+          FACTORY_RUNNER_CLASS: github-standard-public
+          FACTORY_CLAUDE_RUNTIME: factory-supervisor-sdk@0.3.322
+          FACTORY_EXTERNAL_PICKUP_ENABLED: ${{ vars.FACTORY_EXTERNAL_PICKUP_ENABLED }}
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_OBSERVATION_INTAKE_ENABLED: ${{ vars.FACTORY_OBSERVATION_INTAKE_ENABLED }}
+          FACTORY_OBSERVATION_GITHUB_APP_ID: ${{ vars.FACTORY_OBSERVATION_GITHUB_APP_ID }}
+          FACTORY_OBSERVATION_GITHUB_REPOSITORY_ID: ${{ vars.FACTORY_OBSERVATION_GITHUB_REPOSITORY_ID }}
+          FACTORY_OBSERVATION_GITHUB_BOT_LOGIN: ${{ vars.FACTORY_OBSERVATION_GITHUB_BOT_LOGIN }}
+          FACTORY_OBSERVATION_GITHUB_BOT_ID: ${{ vars.FACTORY_OBSERVATION_GITHUB_BOT_ID }}
+          FACTORY_OBSERVATION_READ_SECRET: ${{ secrets.FACTORY_OBSERVATION_READ_SECRET }}
+  observation_pickup:
+    needs: observation_intake
+    if: >-
+      ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+          github.event.repository.private == false &&
+          github.repository_id == vars.FACTORY_OBSERVATION_GITHUB_REPOSITORY_ID &&
+          github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
+          github.event_name == 'issues' && github.event.action == 'opened' &&
+          github.event.sender.login == vars.FACTORY_OBSERVATION_GITHUB_BOT_LOGIN &&
+          github.event.sender.id == vars.FACTORY_OBSERVATION_GITHUB_BOT_ID &&
+          needs.observation_intake.outputs.reason == 'OBSERVATION_VERIFIED' &&
+          needs.observation_intake.outputs.issue == format('{0}', github.event.issue.number) &&
+          vars.FACTORY_LIFECYCLE_MODE == 'runner-time' &&
+          vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' &&
+          vars.FACTORY_OBSERVATION_INTAKE_ENABLED == 'true' &&
+          vars.FACTORY_EVENT_PICKUP_ENABLED == 'true' &&
+          vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+      issues: read
+    env:
+      FACTORY_LIFECYCLE_MODE: ${{ vars.FACTORY_LIFECYCLE_MODE }}
+      FACTORY_REPOSITORY_PRIVATE: ${{ github.event.repository.private && 'true' || 'false' }}
+      FACTORY_RUNNER_CLASS: github-standard-public
+      FACTORY_CLAUDE_RUNTIME: factory-supervisor-sdk@0.3.322
+      FACTORY_EXTERNAL_PICKUP_ENABLED: ${{ vars.FACTORY_EXTERNAL_PICKUP_ENABLED }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/factory
+            .github/actions/factory-app-token
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.20.0
+      - name: Confirm zero-cost event pickup settings
+        run: node scripts/factory/cost-guard.cjs
+        env:
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+      - id: app
+        uses: ./.github/actions/factory-app-token
+        with:
+          client-id: ${{ vars.FACTORY_GITHUB_APP_CLIENT_ID }}
+          expected-slug: ${{ vars.FACTORY_GITHUB_APP_SLUG }}
+          private-key: ${{ secrets.FACTORY_GITHUB_APP_PRIVATE_KEY }}
+      - name: Pick up the verified observation when eligible
+        run: node scripts/factory/stage-pickup-cli.cjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_STAGE_PICKUP_TOKEN: ${{ steps.app.outputs.token }}
+          FACTORY_ENABLED: ${{ vars.FACTORY_ENABLED }}
+          FACTORY_AUTOMATION_ENABLED: ${{ vars.FACTORY_AUTOMATION_ENABLED }}
+          FACTORY_EVENT_PICKUP_ENABLED: ${{ vars.FACTORY_EVENT_PICKUP_ENABLED }}
+          FACTORY_MAX_CONCURRENT_TICKETS: ${{ vars.FACTORY_MAX_CONCURRENT_TICKETS }}
+          FACTORY_ACTIVITY_ISSUE_NUMBER: ${{ vars.FACTORY_ACTIVITY_ISSUE_NUMBER }}
+          FACTORY_FEATURE_MODE: ${{ vars.FACTORY_FEATURE_MODE }}
+          FACTORY_FUNCTIONAL_DISCOVERY_ENABLED: ${{ vars.FACTORY_FUNCTIONAL_DISCOVERY_ENABLED }}
+          FACTORY_DEPENDENCY_ALERT_REPAIR_ENABLED: ${{ vars.FACTORY_DEPENDENCY_ALERT_REPAIR_ENABLED }}
+          FACTORY_GITHUB_APP_SLUG: ${{ vars.FACTORY_GITHUB_APP_SLUG }}
+          FACTORY_OBSERVATION_INTAKE_ENABLED: ${{ vars.FACTORY_OBSERVATION_INTAKE_ENABLED }}
+          FACTORY_OBSERVATION_GITHUB_REPOSITORY_ID: ${{ vars.FACTORY_OBSERVATION_GITHUB_REPOSITORY_ID }}
+          FACTORY_OBSERVATION_GITHUB_APP_ID: ${{ vars.FACTORY_OBSERVATION_GITHUB_APP_ID }}
+          FACTORY_OBSERVATION_GITHUB_BOT_ID: ${{ vars.FACTORY_OBSERVATION_GITHUB_BOT_ID }}
+          FACTORY_OBSERVATION_GITHUB_BOT_LOGIN: ${{ vars.FACTORY_OBSERVATION_GITHUB_BOT_LOGIN }}
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_OBSERVATION_READ_SECRET: ${{ vars.FACTORY_OBSERVATION_INTAKE_ENABLED == 'true' && secrets.FACTORY_OBSERVATION_READ_SECRET || '' }}

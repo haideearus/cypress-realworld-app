@@ -4,6 +4,8 @@ const {
   registerWeeklyTransactions,
 } = require("./factory-functional-weekly-transactions.cjs");
 const { registerWeeklyAvatar } = require("./factory-functional-weekly-avatar.cjs");
+const { registerObservationChecks } = require("./factory-observation-browser-checks.cjs");
+const observationChecks = Cypress.expose("factoryObservationChecks") === true;
 const extended = Cypress.expose("factoryFunctionalExtended") === true;
 
 const user = { username: "Heath93", password: "s3cret" };
@@ -535,6 +537,7 @@ describe("functional discovery", () => {
   let rejectFirstSave;
   let sentDemoBank;
   beforeEach(() => {
+    if (observationChecks && Cypress.currentTest.title.startsWith("observation-")) return;
     if (extended && WEEKLY_CHECKS.includes(Cypress.currentTest.title)) return;
     const origin = new URL(Cypress.config("baseUrl")).origin;
     const checksOnboarding = Cypress.currentTest.title === onboarding;
@@ -624,6 +627,8 @@ describe("functional discovery", () => {
       }
     });
   });
+
+  if (observationChecks) registerObservationChecks(bankAccountRequest);
 
   it("sign-in", () => {
     cy.visit("/signin");

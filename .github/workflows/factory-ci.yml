@@ -1,5 +1,14 @@
 name: Factory CI
-run-name: ${{ format('Factory CI / {0}', inputs.factory_request_id || github.event.pull_request.number || github.ref_name) }}
+run-name: >-
+  ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.repository == 'haideearus/cypress-realworld-app' &&
+      github.repository_id == '1453935262' && toJSON(github.event.repository.private) == 'false' &&
+      github.actor == 'haideearus' && github.actor_id == '101267861' &&
+      github.run_attempt >= 1 && (github.run_attempt > 1 || github.triggering_actor == github.actor) &&
+      github.event.before == 'fcca996cafa06f5bc2876f348b7742877c98eb26' &&
+      github.event.after == github.sha && contains(github.event.head_commit.message, '[factory-bootstrap-ci]') &&
+      'Factory CI / first-main V3 bootstrap from fcca996' ||
+      format('Factory CI / {0}', inputs.factory_request_id || github.event.pull_request.number || github.ref_name) }}
 on:
   pull_request:
     branches: [main]
@@ -16,14 +25,139 @@ on:
 permissions:
   contents: read
 
+# The V3 App releases each job only against its own funded role. Ordinary
+# legacy factory repair branches also stay closed during the mode transition.
+env:
+  FACTORY_PROTECTED_CI: &protected-ci >-
+    ${{ (vars.FACTORY_LIFECYCLE_MODE != '' && vars.FACTORY_LIFECYCLE_MODE != 'legacy') ||
+        ((github.event_name == 'pull_request' && startsWith(github.head_ref, 'agent/factory-')) ||
+         (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/agent/factory-'))) ||
+        github.repository_id == '1453935262' &&
+        ((github.event_name == 'pull_request' &&
+          github.head_ref == 'factory-calibration/p12-queue-disabled-20261202' &&
+          github.event.pull_request.head.repo.id == 1453935262) ||
+         (github.event_name == 'workflow_dispatch' &&
+          github.ref == 'refs/heads/factory-calibration/p12-queue-disabled-20261202') ||
+         (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          (github.event.before == 'fcca996cafa06f5bc2876f348b7742877c98eb26' ||
+           contains(github.event.head_commit.message, '[factory-bootstrap-ci]')))) }}
+
 concurrency:
   group: factory-ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  app:
+  admission:
+    if: >-
+      ${{ vars.FACTORY_LIFECYCLE_MODE == 'runner-time' &&
+          github.repository == 'haideearus/cypress-realworld-app' &&
+          github.event.repository.private == false &&
+          (github.event_name == 'pull_request' || github.event_name == 'push') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 2
+    environment:
+      name: >-
+        ${{ (vars.FACTORY_LIFECYCLE_MODE != '' && vars.FACTORY_LIFECYCLE_MODE != 'legacy') &&
+            (vars.FACTORY_LIFECYCLE_MODE == 'runner-time' && github.run_attempt == 1 &&
+             github.repository_id == '1453935262' && github.event_name == 'pull_request' &&
+             github.base_ref == 'main' && github.event.pull_request.number > 0 &&
+             github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number) &&
+             github.event.pull_request.base.repo.id == 1453935262 &&
+             github.event.pull_request.head.repo.id == 1453935262 &&
+             toJSON(github.event.repository.private) == 'false' &&
+             'factory-pr-quota-ci-admission' || 'factory-pr-quota-rerun-denied') ||
+            github.repository_id == '1453935262' &&
+            (((github.event_name == 'pull_request' &&
+               github.head_ref == 'factory-calibration/p12-queue-disabled-20261202' &&
+               github.event.pull_request.head.repo.id == 1453935262) ||
+              (github.event_name == 'workflow_dispatch' &&
+               github.ref == 'refs/heads/factory-calibration/p12-queue-disabled-20261202')) &&
+              (github.run_attempt == 1 && 'factory-bootstrap-pr-admission' || 'factory-bootstrap-ci-rerun-denied') ||
+             (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+              (github.event.before == 'fcca996cafa06f5bc2876f348b7742877c98eb26' ||
+               contains(github.event.head_commit.message, '[factory-bootstrap-ci]'))) &&
+              (github.run_attempt == 1 && 'factory-bootstrap-main-admission' || 'factory-bootstrap-ci-rerun-denied')) ||
+            ((github.event_name == 'pull_request' && startsWith(github.head_ref, 'agent/factory-')) ||
+             (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/agent/factory-'))) &&
+            'factory-pr-quota-rerun-denied' || 'factory-bootstrap-ci-off' }}
+      deployment: *protected-ci
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      allowed: ${{ steps.gate.outputs.allowed }}
+      run_id: ${{ steps.gate.outputs.run_id }}
+      attempt: ${{ steps.gate.outputs.attempt }}
+    steps:
+      - name: Check out only the protected default branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: refs/heads/${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: scripts/factory
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.20.0
+      - name: Verify the live ledger before scheduling the heavy jobs
+        id: gate
+        run: node scripts/factory/ci-admission-cli.cjs gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+  app:
+    needs: admission
+    if: >-
+      ${{ !cancelled() && (vars.FACTORY_LIFECYCLE_MODE == '' || vars.FACTORY_LIFECYCLE_MODE == 'legacy' ||
+          (vars.FACTORY_LIFECYCLE_MODE == 'runner-time' && needs.admission.result == 'success' &&
+           needs.admission.outputs.allowed == 'true' &&
+           needs.admission.outputs.run_id == github.run_id &&
+           needs.admission.outputs.attempt == format('{0}', github.run_attempt))) }}
+    runs-on: ubuntu-latest
+    outputs:
+      completed_attempt: ${{ steps.complete.outputs.attempt }}
+    timeout-minutes: >-
+      ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+          github.repository_id == '1453935262' && toJSON(github.event.repository.private) == 'false' &&
+          (vars.FACTORY_LIFECYCLE_MODE == '' || vars.FACTORY_LIFECYCLE_MODE == 'legacy') &&
+          github.actor == 'haideearus' && github.actor_id == '101267861' &&
+          github.triggering_actor == github.actor && github.run_attempt == 1 &&
+          ((github.event_name == 'pull_request' && github.event.pull_request.number == 347 &&
+            github.ref == 'refs/pull/347/merge' && github.base_ref == 'main' &&
+            github.head_ref == 'factory-calibration/p12-queue-disabled-20261202' &&
+            github.event.pull_request.base.repo.id == 1453935262 &&
+            github.event.pull_request.head.repo.id == 1453935262 &&
+            github.event.pull_request.base.sha == 'fcca996cafa06f5bc2876f348b7742877c98eb26') ||
+           (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+            github.event.before == 'fcca996cafa06f5bc2876f348b7742877c98eb26' &&
+            github.event.after == github.sha &&
+            contains(github.event.head_commit.message, '[factory-bootstrap-ci]'))) && 15 || 30 }}
+    environment:
+      name: >-
+        ${{ (vars.FACTORY_LIFECYCLE_MODE != '' && vars.FACTORY_LIFECYCLE_MODE != 'legacy') &&
+            (vars.FACTORY_LIFECYCLE_MODE == 'runner-time' && github.run_attempt == 1 &&
+             github.repository_id == '1453935262' && github.event_name == 'pull_request' &&
+             github.base_ref == 'main' && github.event.pull_request.number > 0 &&
+             github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number) &&
+             github.event.pull_request.base.repo.id == 1453935262 &&
+             github.event.pull_request.head.repo.id == 1453935262 &&
+             toJSON(github.event.repository.private) == 'false' &&
+             'factory-pr-quota-ci-app' || 'factory-pr-quota-rerun-denied') ||
+            github.repository_id == '1453935262' &&
+            (((github.event_name == 'pull_request' &&
+               github.head_ref == 'factory-calibration/p12-queue-disabled-20261202' &&
+               github.event.pull_request.head.repo.id == 1453935262) ||
+              (github.event_name == 'workflow_dispatch' &&
+               github.ref == 'refs/heads/factory-calibration/p12-queue-disabled-20261202')) &&
+              (github.run_attempt == 1 && 'factory-bootstrap-pr-app' || 'factory-bootstrap-ci-rerun-denied') ||
+             (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+              (github.event.before == 'fcca996cafa06f5bc2876f348b7742877c98eb26' ||
+               contains(github.event.head_commit.message, '[factory-bootstrap-ci]'))) &&
+              (github.run_attempt == 1 && 'factory-bootstrap-main-app' || 'factory-bootstrap-ci-rerun-denied')) ||
+            ((github.event_name == 'pull_request' && startsWith(github.head_ref, 'agent/factory-')) ||
+             (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/agent/factory-'))) &&
+            'factory-pr-quota-rerun-denied' || 'factory-bootstrap-ci-off' }}
+      deployment: *protected-ci
     services:
       postgres:
         image: postgres:17.6
@@ -104,17 +238,71 @@ jobs:
             node scripts/factory/secret-scan.cjs file /tmp/factory-app.log
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: ${{ failure() && steps.failure_scan.outcome == 'success' }}
+        if: ${{ failure() && steps.failure_scan.outcome == 'success' && env.FACTORY_PROTECTED_CI != 'true' && (vars.FACTORY_LIFECYCLE_MODE == '' || vars.FACTORY_LIFECYCLE_MODE == 'legacy') }}
         with:
           name: test-failure-evidence
           retention-days: 7
           path: |
             cypress/screenshots
             /tmp/factory-app.log
+      - name: Mark the substantive checks complete for this attempt
+        id: complete
+        if: ${{ env.FACTORY_PROTECTED_CI == 'true' }}
+        run: printf 'attempt=%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   discovery_image:
+    needs: admission
+    if: >-
+      ${{ !cancelled() && (vars.FACTORY_LIFECYCLE_MODE == '' || vars.FACTORY_LIFECYCLE_MODE == 'legacy' ||
+          (vars.FACTORY_LIFECYCLE_MODE == 'runner-time' && needs.admission.result == 'success' &&
+           needs.admission.outputs.allowed == 'true' &&
+           needs.admission.outputs.run_id == github.run_id &&
+           needs.admission.outputs.attempt == format('{0}', github.run_attempt))) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    outputs:
+      completed_attempt: ${{ steps.complete.outputs.attempt }}
+    timeout-minutes: >-
+      ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+          github.repository_id == '1453935262' && toJSON(github.event.repository.private) == 'false' &&
+          (vars.FACTORY_LIFECYCLE_MODE == '' || vars.FACTORY_LIFECYCLE_MODE == 'legacy') &&
+          github.actor == 'haideearus' && github.actor_id == '101267861' &&
+          github.triggering_actor == github.actor && github.run_attempt == 1 &&
+          ((github.event_name == 'pull_request' && github.event.pull_request.number == 347 &&
+            github.ref == 'refs/pull/347/merge' && github.base_ref == 'main' &&
+            github.head_ref == 'factory-calibration/p12-queue-disabled-20261202' &&
+            github.event.pull_request.base.repo.id == 1453935262 &&
+            github.event.pull_request.head.repo.id == 1453935262 &&
+            github.event.pull_request.base.sha == 'fcca996cafa06f5bc2876f348b7742877c98eb26') ||
+           (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+            github.event.before == 'fcca996cafa06f5bc2876f348b7742877c98eb26' &&
+            github.event.after == github.sha &&
+            contains(github.event.head_commit.message, '[factory-bootstrap-ci]'))) && 17 || 25 }}
+    environment:
+      name: >-
+        ${{ (vars.FACTORY_LIFECYCLE_MODE != '' && vars.FACTORY_LIFECYCLE_MODE != 'legacy') &&
+            (vars.FACTORY_LIFECYCLE_MODE == 'runner-time' && github.run_attempt == 1 &&
+             github.repository_id == '1453935262' && github.event_name == 'pull_request' &&
+             github.base_ref == 'main' && github.event.pull_request.number > 0 &&
+             github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number) &&
+             github.event.pull_request.base.repo.id == 1453935262 &&
+             github.event.pull_request.head.repo.id == 1453935262 &&
+             toJSON(github.event.repository.private) == 'false' &&
+             'factory-pr-quota-ci-discovery' || 'factory-pr-quota-rerun-denied') ||
+            github.repository_id == '1453935262' &&
+            (((github.event_name == 'pull_request' &&
+               github.head_ref == 'factory-calibration/p12-queue-disabled-20261202' &&
+               github.event.pull_request.head.repo.id == 1453935262) ||
+              (github.event_name == 'workflow_dispatch' &&
+               github.ref == 'refs/heads/factory-calibration/p12-queue-disabled-20261202')) &&
+              (github.run_attempt == 1 && 'factory-bootstrap-pr-discovery' || 'factory-bootstrap-ci-rerun-denied') ||
+             (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+              (github.event.before == 'fcca996cafa06f5bc2876f348b7742877c98eb26' ||
+               contains(github.event.head_commit.message, '[factory-bootstrap-ci]'))) &&
+              (github.run_attempt == 1 && 'factory-bootstrap-main-discovery' || 'factory-bootstrap-ci-rerun-denied')) ||
+            ((github.event_name == 'pull_request' && startsWith(github.head_ref, 'agent/factory-')) ||
+             (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/agent/factory-'))) &&
+            'factory-pr-quota-rerun-denied' || 'factory-bootstrap-ci-off' }}
+      deployment: *protected-ci
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -131,18 +319,68 @@ jobs:
         run: node --test scripts/tests/factory-discovery-image.test.cjs
         env:
           FACTORY_DISCOVERY_IMAGE_TEST: "true"
+      - name: Mark the substantive checks complete for this attempt
+        id: complete
+        if: ${{ env.FACTORY_PROTECTED_CI == 'true' }}
+        run: printf 'attempt=%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   verify:
-    needs: [app, discovery_image]
+    needs: [admission, app, discovery_image]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
+    environment:
+      name: >-
+        ${{ (vars.FACTORY_LIFECYCLE_MODE != '' && vars.FACTORY_LIFECYCLE_MODE != 'legacy') &&
+            (vars.FACTORY_LIFECYCLE_MODE == 'runner-time' && github.run_attempt == 1 &&
+             github.repository_id == '1453935262' && github.event_name == 'pull_request' &&
+             github.base_ref == 'main' && github.event.pull_request.number > 0 &&
+             github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number) &&
+             github.event.pull_request.base.repo.id == 1453935262 &&
+             github.event.pull_request.head.repo.id == 1453935262 &&
+             toJSON(github.event.repository.private) == 'false' &&
+             'factory-pr-quota-ci-verify' || 'factory-pr-quota-rerun-denied') ||
+            github.repository_id == '1453935262' &&
+            (((github.event_name == 'pull_request' &&
+               github.head_ref == 'factory-calibration/p12-queue-disabled-20261202' &&
+               github.event.pull_request.head.repo.id == 1453935262) ||
+              (github.event_name == 'workflow_dispatch' &&
+               github.ref == 'refs/heads/factory-calibration/p12-queue-disabled-20261202')) &&
+              (github.run_attempt == 1 && 'factory-bootstrap-pr-verify' || 'factory-bootstrap-ci-rerun-denied') ||
+             (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+              (github.event.before == 'fcca996cafa06f5bc2876f348b7742877c98eb26' ||
+               contains(github.event.head_commit.message, '[factory-bootstrap-ci]'))) &&
+              (github.run_attempt == 1 && 'factory-bootstrap-main-verify' || 'factory-bootstrap-ci-rerun-denied')) ||
+            ((github.event_name == 'pull_request' && startsWith(github.head_ref, 'agent/factory-')) ||
+             (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/agent/factory-'))) &&
+            'factory-pr-quota-rerun-denied' || 'factory-bootstrap-ci-off' }}
+      deployment: *protected-ci
     permissions: {}
     steps:
       - name: Require both test jobs to pass
         env:
           APP_RESULT: ${{ needs.app.result }}
           DISCOVERY_IMAGE_RESULT: ${{ needs.discovery_image.result }}
+          FACTORY_LIFECYCLE_MODE: ${{ vars.FACTORY_LIFECYCLE_MODE }}
+          ADMISSION_RESULT: ${{ needs.admission.result }}
+          ADMISSION_ALLOWED: ${{ needs.admission.outputs.allowed }}
+          ADMISSION_RUN: ${{ needs.admission.outputs.run_id }}
+          ADMISSION_ATTEMPT: ${{ needs.admission.outputs.attempt }}
+          APP_ATTEMPT: ${{ needs.app.outputs.completed_attempt }}
+          IMAGE_ATTEMPT: ${{ needs.discovery_image.outputs.completed_attempt }}
         run: |
           printf 'App checks: %s\nDiscovery image: %s\n' "$APP_RESULT" "$DISCOVERY_IMAGE_RESULT"
           [[ "$APP_RESULT" == success && "$DISCOVERY_IMAGE_RESULT" == success ]]
+          if [[ "$FACTORY_PROTECTED_CI" == true ]]; then
+            [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$APP_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" &&
+               "$IMAGE_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]]
+          fi
+          case "$FACTORY_LIFECYCLE_MODE" in
+            ''|legacy) ;;
+            runner-time)
+              [[ "$ADMISSION_RESULT" == success && "$ADMISSION_ALLOWED" == true &&
+                 "$ADMISSION_RUN" == "$GITHUB_RUN_ID" && "$ADMISSION_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" &&
+                 "$APP_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" && "$IMAGE_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]]
+              ;;
+            *) exit 1 ;;
+          esac

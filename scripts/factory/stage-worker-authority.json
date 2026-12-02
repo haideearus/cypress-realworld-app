@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "records": [
+    {
+      "policyId": "94db07bb05f4166b84bcd5220abe3d40f0e845f80c2ec3d3585bbdc6c14b499e",
+      "phase": "triage",
+      "worker": {
+        "workflowId": "438552918",
+        "workflowBlob": "1114f2891e412795d62d50b2c7616d1eeb512ce7",
+        "repositoryId": "1453935262",
+        "actorId": "356310548",
+        "rulesetId": "28581194",
+        "jobs": [
+          {
+            "key": "stage",
+            "timeoutMinutes": 2,
+            "cleanupMs": 300999,
+            "recordsTokens": false
+          },
+          {
+            "key": "observe",
+            "timeoutMinutes": 2,
+            "cleanupMs": 300999,
+            "recordsTokens": false
+          }
+        ],
+        "outcomeJob": "observe"
+      }
+    }
+  ]
+}

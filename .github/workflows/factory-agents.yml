@@ -105,6 +105,7 @@ jobs:
       slot: cycle1
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
   preflight_review:
     if: ${{ inputs.operation == 'review' }}
     runs-on: ubuntu-latest
@@ -175,6 +176,7 @@ jobs:
       head: ${{ needs.admit_pr.outputs.head }}
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
   cycle2:
     needs: cycle1
     if: ${{ needs.cycle1.outputs.retry == 'true' && vars.FACTORY_ENABLED == 'true' }}
@@ -192,6 +194,7 @@ jobs:
       slot: cycle2
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
   cycle3:
     needs: cycle2
     if: ${{ needs.cycle2.outputs.retry == 'true' && vars.FACTORY_ENABLED == 'true' }}
@@ -209,6 +212,7 @@ jobs:
       slot: cycle3
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
   cycle4:
     needs: cycle3
     if: ${{ needs.cycle3.outputs.retry == 'true' && vars.FACTORY_ENABLED == 'true' }}
@@ -226,6 +230,7 @@ jobs:
       slot: cycle4
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
   cycle5:
     needs: cycle4
     if: ${{ needs.cycle4.outputs.retry == 'true' && vars.FACTORY_ENABLED == 'true' }}
@@ -243,3 +248,4 @@ jobs:
       slot: cycle5
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}

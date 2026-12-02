@@ -204,7 +204,7 @@
     "postinstall": "husky install && patch-package",
     "build:production": "node scripts/build-production.cjs",
     "start:production": "cross-env NODE_ENV=production node dist/server/backend/main.js",
-    "test:production": "node --test --test-concurrency=1 scripts/tests/environment.test.cjs scripts/tests/config.test.cjs scripts/tests/postgres-state.test.cjs scripts/tests/production-integration.test.cjs",
+    "test:production": "node --test --test-concurrency=1 scripts/tests/environment.test.cjs scripts/tests/config.test.cjs scripts/tests/postgres-state.test.cjs scripts/tests/production-integration.test.cjs scripts/tests/factory-observation-store.integration.cjs scripts/tests/factory-observation-publisher.integration.cjs",
     "test:production:browser": "node scripts/test-production-browser.cjs",
     "test:neon:services": "node --test scripts/tests/neon-avatars.test.cjs"
   },

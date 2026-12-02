@@ -145,7 +145,16 @@ test("third-party actions are immutable and model workflows contain no paid or p
             step.uses === "./.github/actions/factory-app-token"
           )
             assert.equal(secret[1], "FACTORY_GITHUB_APP_PRIVATE_KEY");
-          else assert.equal(secret[1], "CLAUDE_CODE_OAUTH_TOKEN");
+          else if (["cost_preflight", "cost_boundary"].includes(step.id)) {
+            assert.equal(secret[1], "FACTORY_ZERO_COST_POLICY");
+            assert.equal(step.env.CLAUDE_CODE_OAUTH_TOKEN, undefined);
+          } else if (
+            step.uses === "./.github/actions/factory-control" &&
+            step.with?.operation === "validate_zero_cost"
+          ) {
+            assert.equal(secret[1], "FACTORY_ZERO_COST_POLICY");
+            assert.equal(JSON.stringify(step).includes("CLAUDE_CODE_OAUTH_TOKEN"), false);
+          } else assert.equal(secret[1], "CLAUDE_CODE_OAUTH_TOKEN");
         }
       }
   }
@@ -175,9 +184,9 @@ test("CI dispatch correlation is exposed without holding the cancellation queue 
 });
 test("required CI waits for both isolated test jobs and fails closed", () => {
   const { jobs } = load("factory-ci.yml");
-  assert.deepEqual(jobs.verify.needs, ["app", "discovery_image"]);
-  assert.equal(jobs.app.needs, undefined);
-  assert.equal(jobs.discovery_image.needs, undefined);
+  assert.deepEqual(jobs.verify.needs, ["admission", "app", "discovery_image"]);
+  assert.equal(jobs.app.needs, "admission");
+  assert.equal(jobs.discovery_image.needs, "admission");
   assert.equal(jobs.verify.if, "${{ always() }}");
   assert.deepEqual(jobs.verify.permissions, {});
   assert.equal(jobs.verify["continue-on-error"], undefined);
@@ -185,14 +194,16 @@ test("required CI waits for both isolated test jobs and fails closed", () => {
   const [gate] = jobs.verify.steps;
   assert.equal(gate.if, undefined);
   assert.equal(gate["continue-on-error"], undefined);
-  assert.deepEqual(gate.env, {
-    APP_RESULT: "${{ needs.app.result }}",
-    DISCOVERY_IMAGE_RESULT: "${{ needs.discovery_image.result }}",
-  });
+  assert.equal(gate.env.APP_RESULT, "${{ needs.app.result }}");
+  assert.equal(gate.env.DISCOVERY_IMAGE_RESULT, "${{ needs.discovery_image.result }}");
+  assert.equal(gate.env.ADMISSION_ATTEMPT, "${{ needs.admission.outputs.attempt }}");
   assert.match(
     gate.run,
-    /\[\[ "\$APP_RESULT" == success && "\$DISCOVERY_IMAGE_RESULT" == success \]\]\s*$/
+    /\[\[ "\$APP_RESULT" == success && "\$DISCOVERY_IMAGE_RESULT" == success \]\]/
   );
+  assert.match(gate.run, /"\$ADMISSION_ATTEMPT" == "\$GITHUB_RUN_ATTEMPT"/);
+  assert.match(gate.run, /"\$APP_ATTEMPT" == "\$GITHUB_RUN_ATTEMPT"/);
+  assert.match(gate.run, /"\$IMAGE_ATTEMPT" == "\$GITHUB_RUN_ATTEMPT"/);
 
   const smoke = jobs.discovery_image.steps;
   const scanner = smoke.findIndex(
@@ -207,6 +218,135 @@ test("required CI waits for both isolated test jobs and fails closed", () => {
     false
   );
 });
+test("native CI selects a protected environment before every runner, including admission", () => {
+  const { runInNewContext } = require("node:vm");
+  const workflow = load("factory-ci.yml");
+  const branch = "factory-calibration/p12-queue-disabled-20261202";
+  const parent = "fcca996cafa06f5bc2876f348b7742877c98eb26";
+  const repo = "1453935262";
+  const pr = {
+    repository_id: repo,
+    event_name: "pull_request",
+    head_ref: branch,
+    ref: "refs/pull/345/merge",
+    event: { pull_request: { head: { repo: { id: Number(repo) } } } },
+    run_attempt: 1,
+  };
+  const main = {
+    repository_id: repo,
+    event_name: "push",
+    ref: "refs/heads/main",
+    event: { before: parent, head_commit: { message: "release" } },
+    run_attempt: 1,
+  };
+  const values = [
+    [pr, "pr"],
+    [{ ...pr, run_attempt: 2 }, "pr"],
+    [{ ...pr, head_ref: "unrelated" }, null],
+    [{ ...pr, event: { pull_request: { head: { repo: { id: 8 } } } } }, null],
+    [{ ...pr, repository_id: "8" }, null],
+    [{ ...pr, event_name: "workflow_dispatch", ref: "refs/heads/" + branch }, "pr"],
+    [{ ...pr, event_name: "workflow_dispatch", ref: "refs/heads/main" }, null],
+    [main, "main"],
+    [{ ...main, run_attempt: 2 }, "main"],
+    [{ ...main, event: { before: "8".repeat(40), head_commit: { message: "release" } } }, null],
+    [
+      {
+        ...main,
+        event: { before: "8".repeat(40), head_commit: { message: "[factory-bootstrap-ci]" } },
+      },
+      "main",
+    ],
+    [{ ...main, ref: "refs/heads/unrelated" }, null],
+  ];
+  const role = {
+    admission: "admission",
+    app: "app",
+    discovery_image: "discovery",
+    verify: "verify",
+  };
+  const evaluate = (input, github, mode) => {
+    assert.match(input, /^\$\{\{[\s\S]+\}\}$/);
+    return runInNewContext(input.slice(3, -2), {
+      github,
+      vars: { FACTORY_LIFECYCLE_MODE: mode },
+      startsWith: (text, prefix) => String(text ?? "").toLowerCase().startsWith(prefix.toLowerCase()),
+      toJSON: (value) => JSON.stringify(value ?? null),
+      format: (pattern, value) => pattern.replace("{0}", String(value)),
+      contains: (text, marker) =>
+        String(text ?? "")
+          .toLowerCase()
+          .includes(marker.toLowerCase()),
+    });
+  };
+  const publicRepo = { id: Number(repo), private: false };
+  const ticket = {
+    ...pr,
+    head_ref: "agent/factory-333",
+    base_ref: "main",
+    ref: "refs/pull/336/merge",
+    event: {
+      repository: publicRepo,
+      pull_request: { number: 336, head: { repo: publicRepo }, base: { repo: publicRepo } },
+    },
+  };
+  const denied = "factory-pr-quota-rerun-denied";
+  const withPr = (changes) => ({
+    ...ticket, event: { ...ticket.event, pull_request: { ...ticket.event.pull_request, ...changes } },
+  });
+  const normalRoutes = [
+    ["runner-time", ticket, true],
+    ["runner-time", { ...ticket, head_ref: "owner/topic" }, true],
+    ["runner-time", { ...ticket, head_ref: branch }, true],
+    ["runner-time", { ...ticket, run_attempt: 2 }, false],
+    ["runner-time", { ...ticket, repository_id: "8" }, false],
+    ["runner-time", { ...ticket, ref: "refs/pull/335/merge" }, false],
+    ["runner-time", { ...ticket, base_ref: "release" }, false],
+    ["runner-time", withPr({ head: { repo: { id: 8 } } }), false],
+    ["runner-time", withPr({ base: { repo: { id: 8 } } }), false],
+    ["runner-time", { ...ticket, event: { ...ticket.event, repository: { private: true } } }, false],
+    ["runner-time", { ...ticket, event: { ...ticket.event, repository: {} } }, false],
+    ["runner-time", { ...ticket, event_name: "workflow_dispatch", ref: "refs/heads/" + branch }, false],
+    ["runner-time", main, false],
+    ["runner-time", { ...main, event: { before: "a".repeat(40), head_commit: { message: "[factory-bootstrap-ci]" } } }, false],
+    ["unknown-mode", ticket, false],
+    ["unknown-mode", main, false],
+    ["legacy", ticket, false],
+    ["", ticket, false],
+    ["legacy", { ...ticket, event_name: "workflow_dispatch", ref: "refs/heads/agent/factory-333" }, false],
+  ];
+  assert.deepEqual(Object.keys(workflow.jobs), Object.keys(role));
+  for (const [key, job] of Object.entries(workflow.jobs)) {
+    assert.equal(job["runs-on"], "ubuntu-latest");
+    for (const [mode, github, allowed] of normalRoutes) {
+      const expected = allowed ? `factory-pr-quota-ci-${role[key]}` : denied;
+      assert.equal(evaluate(job.environment?.name, github, mode), expected, `${key} ${mode} ${github.ref}`);
+      assert.equal(evaluate(job.environment?.deployment, github, mode), true);
+    }
+    assert.equal(job.environment?.deployment, workflow.env?.FACTORY_PROTECTED_CI);
+    for (const [github, scope] of values) {
+      const expected = !scope
+        ? "factory-bootstrap-ci-off"
+        : github.run_attempt === 1
+          ? `factory-bootstrap-${scope}-${role[key]}`
+          : "factory-bootstrap-ci-rerun-denied";
+      for (const mode of ["", "legacy"]) {
+        assert.equal(evaluate(job.environment?.name, github, mode), expected);
+        assert.equal(evaluate(job.environment?.deployment, github, mode), Boolean(scope));
+      }
+    }
+  }
+  const upload = workflow.jobs.app.steps.find((step) =>
+    step.uses?.startsWith("actions/upload-artifact@")
+  );
+  assert.match(upload.if, /env\.FACTORY_PROTECTED_CI != 'true'/);
+  for (const key of ["app", "discovery_image"]) {
+    const marker = workflow.jobs[key].steps.find((step) => step.id === "complete");
+    assert.match(marker.if, /env\.FACTORY_PROTECTED_CI == 'true'/);
+  }
+  assert.equal(workflow.jobs.verify.if, "${{ always() }}");
+  assert.match(workflow.jobs.verify.steps[0].run, /"\$GITHUB_RUN_ATTEMPT" == 1/);
+});
 test("gate runs from trusted default-branch source without a model credential or PR checkout", () => {
   const flow = load("factory-review-gate.yml");
   assert.ok(flow.on.pull_request_target);
@@ -217,6 +357,15 @@ test("gate runs from trusted default-branch source without a model credential or
     if (step.uses?.startsWith("actions/checkout@"))
       assert.equal(step.with.ref, "${{ github.workflow_sha }}");
   }
+});
+test("runner-time mode skips only the optional legacy review evidence job", () => {
+  const legacy = load("factory-review-gate.yml");
+  assert.equal(legacy.name, "Factory independent review gate");
+  assert.deepEqual(Object.keys(legacy.on), ["pull_request_target", "workflow_dispatch"]);
+  assert.equal(legacy.jobs.gate.if, "${{ vars.FACTORY_LIFECYCLE_MODE != 'runner-time' }}");
+  const required = load("factory-review-status.yml").jobs.gate;
+  assert.equal(required.name, "Factory review gate");
+  assert.equal(required.if, undefined);
 });
 test("composite controller gets repository configuration through its declared input", () => {
   const file = fs.readFileSync(
@@ -397,7 +546,11 @@ test("dependency review needs a successfully scanned and uploaded public evidenc
   const evidence = jobs.evidence;
   assert.deepEqual(evidence.needs, ["select", "analysis", "ci"]);
   assert.match(evidence.if, /needs.ci.outputs.passed == 'true'/);
-  assert.doesNotMatch(JSON.stringify(evidence), /secrets\.|CLAUDE|ANTHROPIC|factory-ledger/);
+  const financial = evidence.steps.find((step) => step.with?.operation === "validate_zero_cost");
+  assert.equal(financial.with.zero_cost_policy, "${{ secrets.FACTORY_ZERO_COST_POLICY }}");
+  assert.doesNotMatch(JSON.stringify(financial), /CLAUDE|ANTHROPIC|factory-ledger/);
+  const nonfinancial = { ...evidence, steps: evidence.steps.filter((step) => step !== financial) };
+  assert.doesNotMatch(JSON.stringify(nonfinancial), /secrets\.|CLAUDE|ANTHROPIC|factory-ledger/);
   const operation = evidence.steps.findIndex((step) => step.with?.operation === "dep_evidence");
   const scan = evidence.steps.findIndex((step) =>
     step.run?.includes('secret-scan.cjs file "$RUNNER_TEMP/factory-dependencies/evidence.json"')

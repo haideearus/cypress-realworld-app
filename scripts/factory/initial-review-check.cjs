@@ -1,0 +1,222 @@
+const c = require("./lifecycle-contract.cjs");
+const resource = require("./resource-policy.cjs");
+const index = require("./native-ci-index.cjs");
+const { ROOT } = require("./github.cjs");
+const { publicRepository } = require("./stage-dispatch-contract.cjs");
+const { gateBlob, matchesRun, reviewJob } = require("./review-check-refresh.cjs");
+const { matchesPublishedPullAuthor } = require("./factory-pr-identity.cjs");
+
+const WORKFLOW = ".github/workflows/factory-review-status.yml";
+const WORKFLOW_BLOB = "cf263abffc203782477c34ff8447dfcb36c7b7b9";
+const PRE_PROTECTION_BLOB = "a24aaad3fea812d97b86d50c81604513e7d9f7e0";
+const proofs = new WeakMap();
+const hold = () => ({ ok: false, reason: "HOLD_NATIVE_INITIAL_REVIEW" });
+const read = (api, path) => api.request("GET", ROOT + path);
+const same = (left, right) => c.json(left) === c.json(right);
+const grantIdFor = (key) => "native-review-initial:" + key;
+const claimPathFor = (grantId) => `initial-review-protection/${c.hash(grantId)}.json`;
+const identityFor = (target, key) => ({
+  workflowPath: WORKFLOW,
+  workflowSha: target.workflowSha,
+  head: target.head,
+  requestKey: grantIdFor(key),
+});
+
+function hasJobBounds(lifecycle) {
+  const jobs = lifecycle.runnerBudget?.profile.jobs["review-check"];
+  return (
+    jobs?.length === 1 &&
+    jobs[0].key === "gate" &&
+    jobs[0].timeoutMinutes === 5 &&
+    jobs[0].cleanupMs >= index.CI_CLEANUP_MS &&
+    !jobs[0].recordsTokens
+  );
+}
+
+async function reserve({ api, lifecycle, target, key }) {
+  if (!hasJobBounds(lifecycle)) return { decision: hold() };
+  const blobs = await Promise.all([gateBlob(api, target.workflowSha), gateBlob(api, target.head)]);
+  if (blobs.some((blob) => blob !== WORKFLOW_BLOB)) return { decision: hold() };
+  const grantId = grantIdFor(key);
+  const reserved = resource.reserveStage({
+    lifecycle,
+    phase: "review-check",
+    grantId,
+    identity: identityFor(target, key),
+  });
+  return { ...reserved, initialReview: { grantId, workflowBlob: WORKFLOW_BLOB } };
+}
+
+function matchingPull(route, number) {
+  return (
+    index.positive(number) &&
+    [route.target.pullRequest, route.publicationPull, route.attempts[1]?.pullRequest].every(
+      (known) => known == null || known === number
+    )
+  );
+}
+
+async function exactInitialRun(api, route, key) {
+  const { target, initialReview } = route;
+  const [workflow, listing, baseBlob, headBlob] = await Promise.all([
+    read(api, "/actions/workflows/factory-review-status.yml"),
+    read(
+      api,
+      `/actions/workflows/factory-review-status.yml/runs?event=pull_request&head_sha=${target.head}&per_page=100`
+    ),
+    gateBlob(api, target.workflowSha),
+    gateBlob(api, target.head),
+  ]);
+  if (
+    !index.positive(workflow?.id) ||
+    workflow.path !== WORKFLOW ||
+    workflow.state !== "active" ||
+    baseBlob !== initialReview.workflowBlob ||
+    headBlob !== initialReview.workflowBlob ||
+    !Array.isArray(listing?.workflow_runs) ||
+    listing.total_count !== listing.workflow_runs.length
+  )
+    return null;
+  const action = target.pullRequest === null ? "opened" : "synchronize";
+  const displayTitle = (number) => `Factory review PR #${number} ${target.head} ${action}`;
+  const candidates = listing.workflow_runs.filter(
+    (run) =>
+      run?.head_sha === target.head &&
+      run.head_branch === target.headBranch &&
+      matchingPull(route, run.pull_requests?.[0]?.number) &&
+      run.display_title === displayTitle(run.pull_requests[0].number) &&
+      index.positive(run.id)
+  );
+  if (candidates.length !== 1) return null;
+  const runId = String(candidates[0].id);
+  const raw = await read(api, `/actions/runs/${runId}/attempts/1`);
+  const number = raw?.pull_requests?.[0]?.number;
+  if (!matchingPull(route, number) || !index.positive(raw.check_suite_id)) return null;
+  const scope = {
+    pullRequest: number,
+    head: target.head,
+    base: target.workflowSha,
+    branch: target.headBranch,
+    repositoryId: target.repositoryId,
+    publisherId: target.actorId,
+  };
+  const identity = {
+    ...identityFor(target, key),
+    runId,
+    runAttempt: 1,
+    workflowId: String(workflow.id),
+    checkSuiteId: String(raw.check_suite_id),
+  };
+  return raw.display_title === displayTitle(number) && matchesRun(raw, scope, identity)
+    ? { raw, scope, identity, action }
+    : null;
+}
+
+async function authorize({ api, store, pr, base, env }) {
+  try {
+    const snapshot = await store.read();
+    if (snapshot.legacy || snapshot.state.stopped || env.GITHUB_RUN_ATTEMPT !== "1") return hold();
+    const key = index.routeKey({
+      event: "pull_request",
+      head: pr.head.sha,
+      headBranch: pr.head.ref,
+    });
+    const route = snapshot.state.nativeCI?.[key];
+    if (!route?.initialReview || route.target.workflowSha !== base) return hold();
+    const { lifecycle } = await store.load(route.lifecycleId, snapshot);
+    const grant = lifecycle.runnerBudget?.grants[route.initialReview.grantId];
+    if (
+      lifecycle.head !== pr.head.sha ||
+      grant?.status !== "reserved" ||
+      grant.run !== null ||
+      !same(grant.identity, identityFor(route.target, key)) ||
+      pr.state !== "open" ||
+      pr.draft !== false ||
+      pr.base?.ref !== "main" ||
+      pr.base?.sha !== base ||
+      pr.head?.ref !== route.target.headBranch ||
+      !matchesPublishedPullAuthor(pr, route, lifecycle) ||
+      !publicRepository(pr.base?.repo, route.target.repositoryId) ||
+      !publicRepository(pr.head?.repo, route.target.repositoryId) ||
+      !c.stringMatch(c.SHA, env.GITHUB_WORKFLOW_SHA) ||
+      (await gateBlob(api, env.GITHUB_WORKFLOW_SHA)) !== route.initialReview.workflowBlob
+    )
+      return hold();
+    const exact = await exactInitialRun(api, route, key);
+    const main = await read(api, "/branches/main");
+    return exact?.identity.runId === env.GITHUB_RUN_ID &&
+      exact.scope.pullRequest === pr.number &&
+      exact.action === env.FACTORY_PR_ACTION &&
+      exact.raw.status === "in_progress" &&
+      main?.name === "main" &&
+      main.protected === true &&
+      main.commit?.sha === base &&
+      (await store.read()).ref === snapshot.ref
+      ? { ok: true }
+      : hold();
+  } catch {
+    return hold();
+  }
+}
+
+async function settle({ api, store, snapshot, key, route, lifecycle }) {
+  try {
+    const { grantId } = route.initialReview;
+    const grant = lifecycle.runnerBudget?.grants[grantId];
+    if (grant?.status !== "reserved" || grant.run !== null) return hold();
+    const exact = await exactInitialRun(api, route, key);
+    if (exact?.raw.status !== "completed") return hold();
+    const job = await reviewJob(api, exact.scope, exact.identity, exact.raw.conclusion);
+    if (!job) return hold();
+    if (route.initialReview.workflowBlob !== PRE_PROTECTION_BLOB) {
+      try {
+        const receipt = await store.readJson(claimPathFor(grantId), snapshot.ref);
+        if (
+          receipt.version !== 1 ||
+          receipt.grantId !== grantId ||
+          receipt.lifecycleId !== lifecycle.id ||
+          receipt.policyId !== lifecycle.policyId ||
+          receipt.workflowBlob !== route.initialReview.workflowBlob ||
+          String(receipt.jobId) !== job.jobId ||
+          receipt.pull !== exact.scope.pullRequest ||
+          Object.entries(exact.identity).some(([field, value]) => receipt[field] !== value)
+        )
+          return hold();
+      } catch (error) {
+        // A provider-cancelled waiting job can terminate before an allocation claim exists.
+        if (error?.status !== 404 || job.evidence.jobs[0].runnerless !== true) return hold();
+      }
+    }
+    const proof = Object.freeze({});
+    proofs.set(proof, {
+      store,
+      expectedRef: snapshot.ref,
+      lifecycleId: lifecycle.id,
+      key,
+      grantId,
+      evidence: job.evidence,
+    });
+    return await store.settleInitialReviewCheck(proof);
+  } catch {
+    return hold();
+  }
+}
+
+module.exports = {
+  WORKFLOW,
+  WORKFLOW_BLOB,
+  grantIdFor,
+  claimPathFor,
+  identityFor,
+  hasJobBounds,
+  reserve,
+  authorize,
+  approveWaitingInitialReview(input) {
+    return require("./initial-review-protection.cjs").protect(input, exactInitialRun);
+  },
+  settle,
+  readSettlementProof: (proof, store) => {
+    const accepted = proofs.get(proof);
+    return accepted?.store === store ? accepted : null;
+  },
+};
