@@ -43,6 +43,11 @@ jobs:
       (github.event.action == 'in_progress' && github.event.workflow_run.path == '.github/workflows/factory-deploy.yml')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    environment:
+      name: >-
+        ${{ github.run_attempt == 1 &&
+            (github.event_name != 'workflow_run' || github.event.workflow_run.run_attempt == 1) &&
+            'factory-pr-quota-ci-activity' || 'factory-pr-quota-rerun-denied' }}
     permissions:
       contents: write
       actions: read

@@ -24,6 +24,8 @@ jobs:
   app:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    environment:
+      name: ${{ github.run_attempt == 1 && 'factory-pr-quota-ci-app' || 'factory-pr-quota-rerun-denied' }}
     services:
       postgres:
         image: postgres:17.6
@@ -115,6 +117,8 @@ jobs:
   discovery_image:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    environment:
+      name: ${{ github.run_attempt == 1 && 'factory-pr-quota-ci-discovery' || 'factory-pr-quota-rerun-denied' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -137,6 +141,8 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
+    environment:
+      name: ${{ github.run_attempt == 1 && 'factory-pr-quota-ci-verify' || 'factory-pr-quota-rerun-denied' }}
     permissions: {}
     steps:
       - name: Require both test jobs to pass

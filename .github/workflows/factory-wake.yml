@@ -38,6 +38,11 @@ jobs:
     if: ${{ github.repository == 'haideearus/cypress-realworld-app' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && (github.event_name == 'workflow_dispatch' || vars.FACTORY_EVENT_PICKUP_ENABLED == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    environment:
+      name: >-
+        ${{ github.run_attempt == 1 &&
+            (github.event_name != 'workflow_run' || github.event.workflow_run.run_attempt == 1) &&
+            'factory-pr-quota-ci-wake' || 'factory-pr-quota-rerun-denied' }}
     permissions:
       contents: write
       actions: write
