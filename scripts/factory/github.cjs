@@ -121,7 +121,15 @@ class GitHub {
     await this.sleep(wait);
     return true;
   }
-  async request(method, path, body, { pollCache, retryQuota = true } = {}) {
+  readPage(path) {
+    return this.request("GET", path, undefined, { includePaginationLink: true });
+  }
+  async request(
+    method,
+    path,
+    body,
+    { pollCache, retryQuota = true, includePaginationLink = false } = {}
+  ) {
     const repositoryRead = path === ROOT && method === "GET" && body === undefined;
     if (
       (!repositoryRead && !path.startsWith(ROOT + "/")) ||
@@ -139,6 +147,7 @@ class GitHub {
       pollCache &&
       (method !== "GET" ||
         body !== undefined ||
+        includePaginationLink ||
         !/^\/actions\/runs\/[1-9]\d*$/.test(path.slice(ROOT.length)))
     )
       throw Error("Conditional reads are only supported for polling an Actions run");
@@ -193,7 +202,7 @@ class GitHub {
       }
       const value = response.status === 204 ? null : await response.json();
       if (pollCache) Object.assign(pollCache, { path, etag: response.headers.get("etag"), value });
-      return value;
+      return includePaginationLink ? { value, link: response.headers.get("link") } : value;
     }
   }
   async readJobLog(jobId) {

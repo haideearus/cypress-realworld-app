@@ -89,6 +89,12 @@ async function setup({ stopped = true, worker = false, deployment = true } = {})
   ];
   const api = {
     authenticatedUser: async () => owner,
+    async readPage(endpoint) {
+      return {
+        value: await api.request("GET", endpoint),
+        link: data.links?.get(endpoint) ?? null,
+      };
+    },
     async request(method, endpoint, body) {
       assert.equal(method, "GET");
       assert.equal(body, undefined);
@@ -181,6 +187,96 @@ test("the read-only inventory proves the exact stopped refs, terminal worker and
   assert.equal(deployment.sideEffect, "not-started");
   assert.equal(deployment.runId, "200");
   assert.equal(inventoryGate(s.state, s.ref, result.inventory), null);
+});
+
+const productionList = ROOT + "/deployments?environment=production&per_page=100&page=";
+const productionStatusList = ROOT + "/deployments/601/statuses?per_page=100&page=";
+const workflowRunList = ROOT + "/actions/workflows/8/runs?per_page=100&page=";
+const pagination = (endpoint, relation = "next") =>
+  "<https://api.github.com" +
+  endpoint.replace(ROOT, "/repositories/1453935262") +
+  '>; rel="' +
+  relation +
+  '"';
+
+test("the GitHub production census follows a short linked page and observes an unsettled row", async () => {
+  const s = await setup();
+  s.data.links = new Map([[productionList + 1, pagination(productionList + 2)]]);
+  s.data.extra = new Map([
+    [productionList + 2, [{ ...s.data.production[0], id: 604 }]],
+    [
+      ROOT + "/deployments/604/statuses?per_page=100&page=1",
+      [{ id: 605, state: "pending", environment: "production", created_at: finish }],
+    ],
+  ]);
+  const held = await s.collect();
+  assert.ok(held.holds.includes("LEGACY_DEPLOY_UNSETTLED"), JSON.stringify(held));
+  assert.ok(s.reads.includes(productionList + 2));
+  assert.equal(held.inventory, null);
+});
+
+test("cutover requires the full structured list even if GitHub splits it into short pages", async () => {
+  const s = await setupCutover();
+  s.data.deploymentRunsPage = { total_count: 2, workflow_runs: [s.anchor] };
+  s.data.links = new Map([
+    [
+      workflowRunList + 1,
+      pagination(workflowRunList + 2) + ", " + pagination(workflowRunList + 2, "last"),
+    ],
+    [workflowRunList + 2, pagination(workflowRunList + 1, "prev")],
+  ]);
+  s.data.extra.set(workflowRunList + 2, { total_count: 2, workflow_runs: [s.older] });
+  const settled = await s.runCutover();
+  assert.equal(settled.ok, true, JSON.stringify(settled));
+  assert.equal(s.reads.filter((endpoint) => endpoint === workflowRunList + 2).length, 2);
+  s.data.extra.get(workflowRunList + 2).total_count = 3;
+  assert.ok((await s.runCutover()).holds.includes("LEGACY_DEPLOY_UNSETTLED"));
+});
+
+test("a linked production page still closes the stable switch and branch fence", async () => {
+  const s = await setup();
+  const past = { id: 603, state: "pending", environment: "production", created_at: start };
+  s.data.links = new Map([[productionStatusList + 1, pagination(productionStatusList + 2)]]);
+  s.data.extra = new Map([[productionStatusList + 2, [past]]]);
+  s.data.beforeRequest = (url) => {
+    if (url === productionStatusList + 2) s.data.switchesUpdated = finish;
+  };
+  const result = await s.collect();
+  assert.ok(result.holds.includes("LEGACY_FREEZE_CHANGED"), JSON.stringify(result));
+  assert.equal(result.inventory, null);
+});
+
+test("foreign, modified, repeated and over-budget pagination links hold before any second request", async () => {
+  const normal = pagination(productionList + 2);
+  for (const link of [
+    normal.replace("https://api.github.com", "https://example.test"),
+    normal.replace("1453935262", "1453935263"),
+    normal.replace("/deployments?", "/actions/runs?"),
+    normal.replace("environment=production", "environment=staging"),
+    normal.replace("&page=2", "&page=2&page=2"),
+    normal.replace("&page=2", "&page=3"),
+    normal + ", " + normal,
+    normal + ", " + pagination(productionList + 11, "last"),
+  ]) {
+    const s = await setup();
+    s.data.links = new Map([[productionList + 1, link]]);
+    const result = await s.collect();
+    assert.ok(result.holds.includes("LEGACY_DEPLOY_UNSETTLED"), JSON.stringify(result));
+    assert.equal(
+      s.reads.some((url) => url.startsWith(productionList) && url !== productionList + 1),
+      false
+    );
+  }
+});
+
+test("an exact one-page attempt roster holds if GitHub links to additional jobs", async () => {
+  const s = await setup();
+  const jobs = ROOT + "/actions/runs/200/attempts/1/jobs?per_page=100";
+  s.data.links = new Map([[jobs, pagination(jobs + "&page=2")]]);
+  const held = await s.collect();
+  assert.ok(held.holds.includes("LEGACY_DEPLOY_UNSETTLED"), JSON.stringify(held));
+  assert.equal(held.inventory, null);
+  assert.equal(s.reads.includes(jobs + "&page=2"), false);
 });
 
 test("stopped and frozen controls are separate and a foreign owner holds before collection", async () => {

@@ -80,17 +80,66 @@ async function batch(items, visit) {
   return found;
 }
 
+function nextPage(link, path, page, code) {
+  if (link === null) return false;
+  if (typeof link !== "string" || !link || link.length > 4096) fail(code);
+  const expected = new URL(ROOT + path, "https://api.github.com");
+  const numericPath = "/repositories/" + REPO_ID + expected.pathname.slice(ROOT.length);
+  const pages = new Map();
+  for (const field of link.split(",")) {
+    const match =
+      /^\s*<(https:\/\/api\.github\.com\/[^<>\s]+)>\s*;\s*rel="(next|prev|first|last)"\s*$/i.exec(
+        field
+      );
+    if (!match) fail(code);
+    const target = new URL(match[1]);
+    const relation = match[2].toLowerCase();
+    const targetPage = target.searchParams.get("page");
+    const number = Number(targetPage);
+    if (
+      target.origin !== expected.origin ||
+      target.username ||
+      target.password ||
+      target.hash ||
+      ![expected.pathname, numericPath].includes(target.pathname) ||
+      !/^[1-9]\d*$/.test(targetPage ?? "") ||
+      !positive(number) ||
+      number > MAX_PAGES ||
+      pages.has(relation)
+    )
+      fail(code);
+    const query = new URLSearchParams(expected.search);
+    query.set("per_page", String(PAGE_SIZE));
+    query.set("page", String(number));
+    query.sort();
+    target.searchParams.sort();
+    if (query.toString() !== target.searchParams.toString()) fail(code);
+    pages.set(relation, number);
+  }
+  const next = pages.get("next");
+  const last = pages.get("last");
+  if (
+    (next !== undefined && next !== page + 1) ||
+    (last !== undefined && (last < page || last > page !== (next !== undefined))) ||
+    (pages.has("prev") && pages.get("prev") !== page - 1) ||
+    (pages.has("first") && pages.get("first") !== 1)
+  )
+    fail(code);
+  return next !== undefined;
+}
+
 async function pages(api, path, key, code) {
   const all = [];
   const seen = new Set();
   let total = null;
   for (let page = 1; page <= MAX_PAGES; page++) {
-    const raw = await read(
-      api,
-      path + (path.includes("?") ? "&" : "?") + "per_page=" + PAGE_SIZE + "&page=" + page
-    );
+    const endpoint =
+      ROOT + path + (path.includes("?") ? "&" : "?") + "per_page=" + PAGE_SIZE + "&page=" + page;
+    const { value: raw, link } = await api.readPage(endpoint);
+    const more = nextPage(link, path, page, code);
     const items = key ? raw?.[key] : raw;
-    if (!Array.isArray(items) || items.length > PAGE_SIZE) fail(code);
+    if (!Array.isArray(items) || items.length > PAGE_SIZE || (!items.length && (more || page > 1)))
+      fail(code);
     if (key) {
       if (
         !Number.isSafeInteger(raw.total_count) ||
@@ -106,10 +155,8 @@ async function pages(api, path, key, code) {
       seen.add(item.id);
       all.push(item);
     }
-    if (items.length < PAGE_SIZE || all.length === total) {
-      if (key && all.length !== total) fail(code);
-      return all;
-    }
+    if (key && (more ? all.length >= total : all.length !== total)) fail(code);
+    if (!more) return all;
   }
   fail(code);
 }
@@ -182,11 +229,13 @@ function checkedAttempt(run, id, attempt) {
 
 async function attemptEvidence(api, id, attempt, code) {
   const endpoint = "/actions/runs/" + id + "/attempts/" + attempt;
-  const [run, roster] = await Promise.all([
+  const jobsPath = endpoint + "/jobs";
+  const [run, { value: roster, link }] = await Promise.all([
     read(api, endpoint),
-    read(api, endpoint + "/jobs?per_page=100"),
+    api.readPage(ROOT + jobsPath + "?per_page=" + PAGE_SIZE),
   ]);
   if (
+    nextPage(link, jobsPath, 1, code) ||
     !checkedAttempt(run, id, attempt) ||
     !Array.isArray(roster?.jobs) ||
     !roster.jobs.length ||
@@ -733,6 +782,7 @@ async function main(args = process.argv.slice(2), env = process.env) {
   });
   const api = {
     authenticatedUser: () => github.authenticatedUser(),
+    readPage: (path) => github.readPage(path),
     request(method, path, body) {
       if (method !== "GET" || body !== undefined) fail("LEGACY_INVENTORY_IS_READ_ONLY");
       return github.request(method, path);
