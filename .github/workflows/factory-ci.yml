@@ -1,5 +1,14 @@
 name: Factory CI
-run-name: ${{ format('Factory CI / {0}', inputs.factory_request_id || github.event.pull_request.number || github.ref_name) }}
+run-name: >-
+  ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.repository == 'haideearus/cypress-realworld-app' &&
+      github.repository_id == '1453935262' && toJSON(github.event.repository.private) == 'false' &&
+      github.actor == 'haideearus' && github.actor_id == '101267861' &&
+      github.run_attempt >= 1 && (github.run_attempt > 1 || github.triggering_actor == github.actor) &&
+      github.event.before == 'fcca996cafa06f5bc2876f348b7742877c98eb26' &&
+      github.event.after == github.sha && contains(github.event.head_commit.message, '[factory-bootstrap-ci]') &&
+      'Factory CI / first-main V3 bootstrap from fcca996' ||
+      format('Factory CI / {0}', inputs.factory_request_id || github.event.pull_request.number || github.ref_name) }}
 on:
   pull_request:
     branches: [main]

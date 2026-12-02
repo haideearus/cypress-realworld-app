@@ -1,1 +1,42 @@
-{ "version": 1, "profiles": [] }
+{
+  "version": 1,
+  "profiles": [
+    {
+      "digest": "94db07bb05f4166b84bcd5220abe3d40f0e845f80c2ec3d3585bbdc6c14b499e",
+      "profile": {
+        "version": 1,
+        "kind": "ticket",
+        "scope": "observation-trial",
+        "model": "claude-sonnet-5",
+        "runtime": "factory-supervisor-sdk@0.3.322",
+        "totalRunnerMs": 1262997,
+        "reviewReserveMs": 0,
+        "evidenceDigest": "c066ac6e4acf0e7dab73cdc131739daf0288b1e4ed44b7a2a03b7db0b4f22800",
+        "jobs": {
+          "triage": [
+            {
+              "key": "stage",
+              "timeoutMinutes": 2,
+              "cleanupMs": 300999,
+              "recordsTokens": false
+            },
+            {
+              "key": "observe",
+              "timeoutMinutes": 2,
+              "cleanupMs": 300999,
+              "recordsTokens": false
+            }
+          ],
+          "completion": [
+            {
+              "key": "complete",
+              "timeoutMinutes": 2,
+              "cleanupMs": 300999,
+              "recordsTokens": false
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
