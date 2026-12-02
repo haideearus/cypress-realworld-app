@@ -1,117 +1,83 @@
-name: Saved CI independent review recovery
+name: Factory isolated bot identity probe
+run-name: Factory bot identity probe ${{ inputs.phase }} ${{ inputs.nonce }}
 on:
   workflow_dispatch:
     inputs:
-      preview:
-        description: Check issue 112 and PR 113 without reserving a review or calling Claude
-        type: boolean
+      phase:
+        type: choice
         required: true
-        default: true
-      updated_ci_run:
-        description: Passing Factory CI run ID if PR 113 was updated with a merge from main
+        options: [parent, waiting]
+      expected_sha:
         type: string
-        required: false
-permissions:
-  contents: read
-concurrency:
-  group: factory-saved-ci-review-112
-  cancel-in-progress: false
+        required: true
+      nonce:
+        type: string
+        required: true
+
+permissions: {}
+
 jobs:
-  preview:
-    if: ${{ inputs.preview && github.ref == 'refs/heads/main' && github.actor == 'haideearus' && github.run_attempt == '1' }}
+  parent:
+    if: >-
+      ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+          github.event.repository.private == false &&
+          github.ref == 'refs/heads/factory-calibration/trial-bot-identity' &&
+          github.run_attempt == 1 && github.event_name == 'workflow_dispatch' &&
+          github.workflow_sha == inputs.expected_sha && github.sha == inputs.expected_sha &&
+          github.actor == 'haideearus' && github.actor == github.triggering_actor &&
+          inputs.phase == 'parent' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: read
-      issues: read
-      pull-requests: read
+    timeout-minutes: 1
+    environment:
+      name: factory-calibration-bot-probe-parent
+      deployment: true
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Mint a repository-scoped Actions token
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510
         with:
-          ref: ${{ github.workflow_sha }}
-          persist-credentials: false
-      - uses: ./.github/actions/factory-control
-        with:
-          operation: saved_ci_review
-          variables_json: ${{ toJSON(vars) }}
-          parameters: ${{ toJSON(inputs) }}
-  reserve:
-    if: ${{ !inputs.preview && github.ref == 'refs/heads/main' && github.actor == 'haideearus' && github.run_attempt == '1' && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMERGE_ENABLED == 'false' }}
+          client-id: ${{ vars.FACTORY_GITHUB_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_GITHUB_APP_PRIVATE_KEY }}
+          owner: haideearus
+          repositories: cypress-realworld-app
+          permission-actions: write
+          skip-token-revoke: false
+      - name: Dispatch the held provider sample
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PROBE_APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          PROBE_SHA: ${{ inputs.expected_sha }}
+          PROBE_NONCE: ${{ inputs.nonce }}
+        run: |
+          set -euo pipefail
+          test "$PROBE_APP_SLUG" = haideearus-software-factory
+          dispatch_body=$(node -e '
+            const { PROBE_SHA, PROBE_NONCE } = process.env;
+            if (!/^[a-f0-9]{40}$/.test(PROBE_SHA) || !/^[a-zA-Z0-9_-]{20,64}$/.test(PROBE_NONCE)) process.exit(1);
+            process.stdout.write(JSON.stringify({
+              ref: "factory-calibration/trial-bot-identity",
+              inputs: { phase: "waiting", expected_sha: PROBE_SHA, nonce: PROBE_NONCE }
+            }));
+          ')
+          printf '%s' "$dispatch_body" |
+            gh api --method POST repos/haideearus/cypress-realworld-app/actions/workflows/factory-review-recovery.yml/dispatches --input - --silent
+
+  waiting:
+    if: >-
+      ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+          github.event.repository.private == false &&
+          github.ref == 'refs/heads/factory-calibration/trial-bot-identity' &&
+          github.run_attempt == 1 && github.event_name == 'workflow_dispatch' &&
+          github.workflow_sha == inputs.expected_sha && github.sha == inputs.expected_sha &&
+          github.actor_id == '356310548' &&
+          github.actor == 'haideearus-software-factory[bot]' && github.actor == github.triggering_actor &&
+          inputs.phase == 'waiting' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    concurrency:
-      group: factory-ledger
-      cancel-in-progress: false
-      queue: max
-    permissions:
-      contents: write
-      actions: read
-      issues: read
-      pull-requests: read
-    outputs:
-      ready: ${{ steps.control.outputs.ready }}
-      grantId: ${{ steps.control.outputs.grantId }}
-      head: ${{ steps.control.outputs.head }}
+    timeout-minutes: 1
+    environment:
+      name: factory-calibration-bot-probe-hold
+      deployment: true
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          ref: ${{ github.workflow_sha }}
-          persist-credentials: false
-      - id: control
-        uses: ./.github/actions/factory-control
-        with:
-          operation: saved_ci_review
-          variables_json: ${{ toJSON(vars) }}
-          parameters: ${{ toJSON(inputs) }}
-  review:
-    needs: reserve
-    if: ${{ needs.reserve.outputs.ready == 'true' }}
-    permissions:
-      actions: read
-      contents: read
-      issues: read
-      pull-requests: read
-    uses: ./.github/workflows/factory-model.yml
-    with:
-      ticket: "112"
-      grantId: ${{ needs.reserve.outputs.grantId }}
-      head: ${{ needs.reserve.outputs.head }}
-      slot: review_recovery
-      phase: review
-    secrets:
-      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-  assess:
-    needs: [reserve, review]
-    if: ${{ always() && !cancelled() && needs.reserve.outputs.ready == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    concurrency:
-      group: factory-ledger
-      cancel-in-progress: false
-      queue: max
-    permissions:
-      contents: write
-      actions: read
-      checks: write
-      issues: read
-      pull-requests: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          ref: ${{ github.workflow_sha }}
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        if: ${{ needs.review.result == 'success' }}
-        with:
-          name: review-${{ needs.reserve.outputs.grantId }}
-          path: ${{ runner.temp }}/factory-review
-      - uses: ./.github/actions/factory-control
-        with:
-          operation: assess_saved_ci_review
-          variables_json: ${{ toJSON(vars) }}
-          bundle_path: ${{ runner.temp }}/factory-review/bundle.json
-          parameters: >-
-            {"grantId":${{ toJSON(needs.reserve.outputs.grantId) }},
-            "updated_ci_run":${{ toJSON(inputs.updated_ci_run) }},
-            "reviewResult":${{ toJSON(needs.review.result) }}}
+      - name: Detect unintended approval
+        run: exit 1
