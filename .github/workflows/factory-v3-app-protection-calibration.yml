@@ -1,0 +1,42 @@
+name: Factory v3 automatic protection calibration 20261202
+
+on:
+  push:
+    branches: [factory-calibration/v3-app-protection-20261202]
+
+permissions: {}
+
+jobs:
+  funded:
+    name: Calibration funded approval
+    if: >-
+      ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+          github.repository_id == '1453935262' && github.event.repository.private == false &&
+          github.ref == 'refs/heads/factory-calibration/v3-app-protection-20261202' &&
+          github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '0000000000000000000000000000000000000000' &&
+          github.event.after == github.sha && github.actor == 'haideearus' &&
+          github.actor == github.triggering_actor && github.event.sender.id == 101267861 &&
+          github.run_attempt == 1 }}
+    environment: factory-app-quota-funded-20261202
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: echo 'The calibration protection App approved the reserved job.'
+
+  unfunded:
+    name: Calibration unfunded rejection
+    if: >-
+      ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+          github.repository_id == '1453935262' && github.event.repository.private == false &&
+          github.ref == 'refs/heads/factory-calibration/v3-app-protection-20261202' &&
+          github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '0000000000000000000000000000000000000000' &&
+          github.event.after == github.sha && github.actor == 'haideearus' &&
+          github.actor == github.triggering_actor && github.event.sender.id == 101267861 &&
+          github.run_attempt == 1 }}
+    environment: factory-app-quota-unfunded-20261202
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: exit 63
