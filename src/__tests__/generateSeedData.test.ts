@@ -5,6 +5,7 @@ import {
   createFakeLike,
   createFakeUser,
   createSeedNotifications,
+  randomContactsForUser,
   userbaseSize,
   contactsPerUser,
   totalTransactions,
@@ -66,6 +67,25 @@ describe("Seed Database", () => {
   it("should contain a list of bank transfers", () => {
     expect(database).toHaveProperty("banktransfers");
     expect(database.banktransfers.length).toBeLessThanOrEqual(totalBankTransfers);
+  });
+});
+
+describe("Seed contacts", () => {
+  const owner = createFakeUser();
+
+  it("returns no contacts when the owner is the only user", () => {
+    expect(randomContactsForUser([owner], owner)).toEqual([]);
+  });
+
+  it("counts each eligible user once and caps the result at the available peers", () => {
+    const peers = Array.from({ length: contactsPerUser + 1 }, () => createFakeUser());
+    for (const available of [peers.slice(0, 1), peers]) {
+      const roster = [owner, ...available, ...available, owner];
+      const selected = randomContactsForUser(roster, owner).map((user) => user.id);
+      expect(selected).toHaveLength(Math.min(contactsPerUser, available.length));
+      expect(new Set(selected).size).toBe(selected.length);
+      expect(available.map((user) => user.id)).toEqual(expect.arrayContaining(selected));
+    }
   });
 });
 
