@@ -1,0 +1,26 @@
+name: Factory v3 pre-allocation protection calibration 20261202
+
+on:
+  push:
+    branches: [factory-calibration/v3-protection-20261202]
+
+permissions: {}
+
+jobs:
+  blocked:
+    name: Calibration denied while waiting for environment review
+    if: >-
+      ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+          github.repository_id == '1453935262' && github.event.repository.private == false &&
+          github.ref == 'refs/heads/factory-calibration/v3-protection-20261202' &&
+          github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '0000000000000000000000000000000000000000' &&
+          github.event.after == github.sha && github.actor == 'haideearus' &&
+          github.actor == github.triggering_actor && github.event.sender.id == 101267861 &&
+          github.run_attempt == 1 }}
+    environment: factory-ci-quota-calibration-20261202
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - name: Record unexpected runner allocation
+        run: exit 63
