@@ -1,0 +1,79 @@
+name: Factory v3 hosted runner calibration 20261202
+
+on:
+  push:
+    branches: [factory-calibration/v3-runner-20261202]
+
+permissions: {}
+
+jobs:
+  setup:
+    if: >-
+      ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+          github.repository_id == '1453935262' &&
+          github.event.repository.private == false &&
+          github.ref == 'refs/heads/factory-calibration/v3-runner-20261202' &&
+          github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '0000000000000000000000000000000000000000' &&
+          github.event.after == github.sha &&
+          github.actor == 'haideearus' && github.actor == github.triggering_actor &&
+          github.event.sender.id == 101267861 && github.run_attempt == 1 }}
+    name: Calibration tooling and gate fixture
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    outputs:
+      allow_heavy: ${{ steps.fixture.outputs.allow_heavy }}
+    steps:
+      - name: Check out sparse immutable calibration revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/factory
+      - name: Set up the factory Node version
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.20.0
+      - name: Record synthetic admission result
+        id: fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(node -p 'process.version')" == 'v22.20.0' ]]
+          printf 'allow_heavy=false\n' >> "$GITHUB_OUTPUT"
+          printf 'CALIBRATION_FIXTURE sha=%s node=%s utc=%s\n' \
+            "$GITHUB_SHA" "$(node -p 'process.version')" "$(date -u +%FT%T.%3NZ)"
+
+  denied:
+    name: Calibration fixture denied before allocation
+    needs: setup
+    if: ${{ needs.setup.outputs.allow_heavy == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - name: Fail if the deny fixture allocated a runner
+        run: exit 63
+
+  timeout:
+    name: Calibration one-minute hosted timeout
+    needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - name: Observe the hosted timeout signal
+        shell: bash
+        run: |
+          set -euo pipefail
+          mark() { printf 'CALIBRATION_%s utc=%s\n' "$1" "$(date -u +%FT%T.%3NZ)"; }
+          mark STEP_START
+          sleep 125 &
+          sleeper=$!
+          trap 'kill "$sleeper" 2>/dev/null || true' EXIT
+          trap 'mark SIGINT; exit 130' INT
+          trap 'mark SIGTERM; exit 143' TERM
+          wait "$sleeper"
+          mark SELF_EXIT
+          exit 64
