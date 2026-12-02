@@ -7075,13 +7075,15 @@ function observationTrialProfile(withCompletion) {
 test("an installed observation trial quota cannot replace or widen an ordinary ticket quota", (t) => {
   const registry = require("../factory/resource-profiles.json").profiles;
   const scoped = observationTrialProfile(true);
-  registry.push(
+  const saved = registry.splice(
+    0,
+    registry.length,
     ...[profile, scoped].map((installed) => ({
       profile: installed,
       digest: c.hash(installed),
     }))
   );
-  t.after(() => registry.splice(-2));
+  t.after(() => registry.splice(0, registry.length, ...saved));
   assert.equal(r.selectProfile("ticket").digest, c.hash(profile));
   assert.equal(r.selectProfile("ticket", "observation-trial").digest, c.hash(scoped));
   assert.throws(() => r.initializeRunnerBudget(f.lifecycle("issue:31"), scoped), /initialize/);
