@@ -1,0 +1,17 @@
+name: Registration only 261202 stage v3
+on:
+  push:
+    branches:
+      - factory-calibration/v3-register-workers-20261202
+permissions: {}
+jobs:
+  registration:
+    if: ${{ false }}
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    environment:
+      name: factory-ticket-trial-stage
+      deployment: true
+    steps:
+      - run: exit 1
