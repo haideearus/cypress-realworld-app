@@ -14790,6 +14790,29 @@
       },
       "status": "intent",
       "commentId": null
+    },
+    "3a5413a44e418147d2ab5d578b29cafc2f305251eff628f3663a32eb9880717c": {
+      "event": {
+        "id": "3a5413a44e418147d2ab5d578b29cafc2f305251eff628f3663a32eb9880717c",
+        "producer": {
+          "runId": "46848171834",
+          "runAttempt": 1,
+          "workflow": "factory-discovery-intake.yml",
+          "workflowSha": "fcca996cafa06f5bc2876f348b7742877c98eb26",
+          "phase": "finding-replay",
+          "actor": "haideearus"
+        },
+        "kind": "discovery",
+        "state": "skipped",
+        "subject": 46848171834,
+        "head": "fcca996cafa06f5bc2876f348b7742877c98eb26",
+        "summary": "Current-main sandbox replay job observed. This is not production or live-monitor coverage.",
+        "links": [
+          "https://github.com/haideearus/cypress-realworld-app/actions/runs/46848171834"
+        ]
+      },
+      "status": "intent",
+      "commentId": null
     }
   },
   "lastMonitor": {
