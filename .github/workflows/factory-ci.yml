@@ -16,6 +16,21 @@ on:
 permissions:
   contents: read
 
+# The old event remains gated on a rerun, including after the one-time setup
+# is retired. A rerun uses a protected environment that the App never approves
+# because GitHub's callback targets a run and environment, without an attempt.
+env:
+  FACTORY_BOOTSTRAP_CI: &bootstrap-ci >-
+    ${{ github.repository_id == '1453935262' &&
+        ((github.event_name == 'pull_request' &&
+          github.head_ref == 'factory-calibration/p12-queue-disabled-20261202' &&
+          github.event.pull_request.head.repo.id == 1453935262) ||
+         (github.event_name == 'workflow_dispatch' &&
+          github.ref == 'refs/heads/factory-calibration/p12-queue-disabled-20261202') ||
+         (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          (github.event.before == 'fcca996cafa06f5bc2876f348b7742877c98eb26' ||
+           contains(github.event.head_commit.message, '[factory-bootstrap-ci]')))) }}
+
 concurrency:
   group: factory-ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -29,6 +44,21 @@ jobs:
           (github.event_name == 'pull_request' || github.event_name == 'push') }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
+    environment:
+      name: >-
+        ${{ github.repository_id == '1453935262' &&
+            (((github.event_name == 'pull_request' &&
+               github.head_ref == 'factory-calibration/p12-queue-disabled-20261202' &&
+               github.event.pull_request.head.repo.id == 1453935262) ||
+              (github.event_name == 'workflow_dispatch' &&
+               github.ref == 'refs/heads/factory-calibration/p12-queue-disabled-20261202')) &&
+              (github.run_attempt == 1 && 'factory-bootstrap-pr-admission' || 'factory-bootstrap-ci-rerun-denied') ||
+             (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+              (github.event.before == 'fcca996cafa06f5bc2876f348b7742877c98eb26' ||
+               contains(github.event.head_commit.message, '[factory-bootstrap-ci]'))) &&
+              (github.run_attempt == 1 && 'factory-bootstrap-main-admission' || 'factory-bootstrap-ci-rerun-denied')) ||
+            'factory-bootstrap-ci-off' }}
+      deployment: *bootstrap-ci
     permissions:
       actions: read
       contents: read
@@ -65,6 +95,21 @@ jobs:
     outputs:
       completed_attempt: ${{ steps.complete.outputs.attempt }}
     timeout-minutes: 30
+    environment:
+      name: >-
+        ${{ github.repository_id == '1453935262' &&
+            (((github.event_name == 'pull_request' &&
+               github.head_ref == 'factory-calibration/p12-queue-disabled-20261202' &&
+               github.event.pull_request.head.repo.id == 1453935262) ||
+              (github.event_name == 'workflow_dispatch' &&
+               github.ref == 'refs/heads/factory-calibration/p12-queue-disabled-20261202')) &&
+              (github.run_attempt == 1 && 'factory-bootstrap-pr-app' || 'factory-bootstrap-ci-rerun-denied') ||
+             (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+              (github.event.before == 'fcca996cafa06f5bc2876f348b7742877c98eb26' ||
+               contains(github.event.head_commit.message, '[factory-bootstrap-ci]'))) &&
+              (github.run_attempt == 1 && 'factory-bootstrap-main-app' || 'factory-bootstrap-ci-rerun-denied')) ||
+            'factory-bootstrap-ci-off' }}
+      deployment: *bootstrap-ci
     services:
       postgres:
         image: postgres:17.6
@@ -145,7 +190,7 @@ jobs:
             node scripts/factory/secret-scan.cjs file /tmp/factory-app.log
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: ${{ failure() && steps.failure_scan.outcome == 'success' && (vars.FACTORY_LIFECYCLE_MODE == '' || vars.FACTORY_LIFECYCLE_MODE == 'legacy') }}
+        if: ${{ failure() && steps.failure_scan.outcome == 'success' && env.FACTORY_BOOTSTRAP_CI != 'true' && (vars.FACTORY_LIFECYCLE_MODE == '' || vars.FACTORY_LIFECYCLE_MODE == 'legacy') }}
         with:
           name: test-failure-evidence
           retention-days: 7
@@ -154,7 +199,7 @@ jobs:
             /tmp/factory-app.log
       - name: Mark the substantive checks complete for this attempt
         id: complete
-        if: ${{ vars.FACTORY_LIFECYCLE_MODE == 'runner-time' }}
+        if: ${{ vars.FACTORY_LIFECYCLE_MODE == 'runner-time' || env.FACTORY_BOOTSTRAP_CI == 'true' }}
         run: printf 'attempt=%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   discovery_image:
@@ -169,6 +214,21 @@ jobs:
     outputs:
       completed_attempt: ${{ steps.complete.outputs.attempt }}
     timeout-minutes: 25
+    environment:
+      name: >-
+        ${{ github.repository_id == '1453935262' &&
+            (((github.event_name == 'pull_request' &&
+               github.head_ref == 'factory-calibration/p12-queue-disabled-20261202' &&
+               github.event.pull_request.head.repo.id == 1453935262) ||
+              (github.event_name == 'workflow_dispatch' &&
+               github.ref == 'refs/heads/factory-calibration/p12-queue-disabled-20261202')) &&
+              (github.run_attempt == 1 && 'factory-bootstrap-pr-discovery' || 'factory-bootstrap-ci-rerun-denied') ||
+             (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+              (github.event.before == 'fcca996cafa06f5bc2876f348b7742877c98eb26' ||
+               contains(github.event.head_commit.message, '[factory-bootstrap-ci]'))) &&
+              (github.run_attempt == 1 && 'factory-bootstrap-main-discovery' || 'factory-bootstrap-ci-rerun-denied')) ||
+            'factory-bootstrap-ci-off' }}
+      deployment: *bootstrap-ci
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -187,7 +247,7 @@ jobs:
           FACTORY_DISCOVERY_IMAGE_TEST: "true"
       - name: Mark the substantive checks complete for this attempt
         id: complete
-        if: ${{ vars.FACTORY_LIFECYCLE_MODE == 'runner-time' }}
+        if: ${{ vars.FACTORY_LIFECYCLE_MODE == 'runner-time' || env.FACTORY_BOOTSTRAP_CI == 'true' }}
         run: printf 'attempt=%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   verify:
@@ -195,6 +255,21 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
+    environment:
+      name: >-
+        ${{ github.repository_id == '1453935262' &&
+            (((github.event_name == 'pull_request' &&
+               github.head_ref == 'factory-calibration/p12-queue-disabled-20261202' &&
+               github.event.pull_request.head.repo.id == 1453935262) ||
+              (github.event_name == 'workflow_dispatch' &&
+               github.ref == 'refs/heads/factory-calibration/p12-queue-disabled-20261202')) &&
+              (github.run_attempt == 1 && 'factory-bootstrap-pr-verify' || 'factory-bootstrap-ci-rerun-denied') ||
+             (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+              (github.event.before == 'fcca996cafa06f5bc2876f348b7742877c98eb26' ||
+               contains(github.event.head_commit.message, '[factory-bootstrap-ci]'))) &&
+              (github.run_attempt == 1 && 'factory-bootstrap-main-verify' || 'factory-bootstrap-ci-rerun-denied')) ||
+            'factory-bootstrap-ci-off' }}
+      deployment: *bootstrap-ci
     permissions: {}
     steps:
       - name: Require both test jobs to pass
@@ -211,6 +286,10 @@ jobs:
         run: |
           printf 'App checks: %s\nDiscovery image: %s\n' "$APP_RESULT" "$DISCOVERY_IMAGE_RESULT"
           [[ "$APP_RESULT" == success && "$DISCOVERY_IMAGE_RESULT" == success ]]
+          if [[ "$FACTORY_BOOTSTRAP_CI" == true ]]; then
+            [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$APP_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" &&
+               "$IMAGE_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]]
+          fi
           case "$FACTORY_LIFECYCLE_MODE" in
             ''|legacy) ;;
             runner-time)

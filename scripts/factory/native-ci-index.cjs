@@ -2,7 +2,7 @@ const c = require("./lifecycle-contract.cjs");
 
 const CI_WORKFLOW = ".github/workflows/factory-ci.yml";
 // Bind the checked job bounds and runner classes to these exact workflow bytes.
-const CI_WORKFLOW_BLOB = "3960bbc83f1a920407b291e6f8a6ca0c5cec2d6e";
+const CI_WORKFLOW_BLOB = "09d140249339c9eb4b731c9ce5560366b60e9a80";
 // GitHub enforces cancellation five minutes after it starts. Include timestamp precision.
 const CI_CLEANUP_MS = 300000 + 999;
 const CI_TIMEOUTS = Object.freeze({ admission: 2, app: 30, discovery_image: 25, verify: 2 });

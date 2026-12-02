@@ -218,6 +218,88 @@ test("required CI waits for both isolated test jobs and fails closed", () => {
     false
   );
 });
+test("bootstrap CI protects every runner using immutable PR and first-main events", () => {
+  const { runInNewContext } = require("node:vm");
+  const workflow = load("factory-ci.yml");
+  const branch = "factory-calibration/p12-queue-disabled-20261202";
+  const parent = "fcca996cafa06f5bc2876f348b7742877c98eb26";
+  const repo = "1453935262";
+  const pr = {
+    repository_id: repo,
+    event_name: "pull_request",
+    head_ref: branch,
+    ref: "refs/pull/345/merge",
+    event: { pull_request: { head: { repo: { id: Number(repo) } } } },
+    run_attempt: 1,
+  };
+  const main = {
+    repository_id: repo,
+    event_name: "push",
+    ref: "refs/heads/main",
+    event: { before: parent, head_commit: { message: "release" } },
+    run_attempt: 1,
+  };
+  const values = [
+    [pr, "pr"],
+    [{ ...pr, run_attempt: 2 }, "pr"],
+    [{ ...pr, head_ref: "unrelated" }, null],
+    [{ ...pr, event: { pull_request: { head: { repo: { id: 8 } } } } }, null],
+    [{ ...pr, repository_id: "8" }, null],
+    [{ ...pr, event_name: "workflow_dispatch", ref: "refs/heads/" + branch }, "pr"],
+    [{ ...pr, event_name: "workflow_dispatch", ref: "refs/heads/main" }, null],
+    [main, "main"],
+    [{ ...main, run_attempt: 2 }, "main"],
+    [{ ...main, event: { before: "8".repeat(40), head_commit: { message: "release" } } }, null],
+    [
+      {
+        ...main,
+        event: { before: "8".repeat(40), head_commit: { message: "[factory-bootstrap-ci]" } },
+      },
+      "main",
+    ],
+    [{ ...main, ref: "refs/heads/unrelated" }, null],
+  ];
+  const role = {
+    admission: "admission",
+    app: "app",
+    discovery_image: "discovery",
+    verify: "verify",
+  };
+  const evaluate = (input, github) => {
+    assert.match(input, /^\$\{\{[\s\S]+\}\}$/);
+    return runInNewContext(input.slice(3, -2), {
+      github,
+      contains: (text, marker) =>
+        String(text ?? "")
+          .toLowerCase()
+          .includes(marker.toLowerCase()),
+    });
+  };
+  assert.deepEqual(Object.keys(workflow.jobs), Object.keys(role));
+  for (const [key, job] of Object.entries(workflow.jobs)) {
+    assert.equal(job["runs-on"], "ubuntu-latest");
+    assert.equal(job.environment?.deployment, workflow.env?.FACTORY_BOOTSTRAP_CI);
+    for (const [github, scope] of values) {
+      const expected = !scope
+        ? "factory-bootstrap-ci-off"
+        : github.run_attempt === 1
+          ? `factory-bootstrap-${scope}-${role[key]}`
+          : "factory-bootstrap-ci-rerun-denied";
+      assert.equal(evaluate(job.environment?.name, github), expected);
+      assert.equal(evaluate(job.environment?.deployment, github), Boolean(scope));
+    }
+  }
+  const upload = workflow.jobs.app.steps.find((step) =>
+    step.uses?.startsWith("actions/upload-artifact@")
+  );
+  assert.match(upload.if, /env\.FACTORY_BOOTSTRAP_CI != 'true'/);
+  for (const key of ["app", "discovery_image"]) {
+    const marker = workflow.jobs[key].steps.find((step) => step.id === "complete");
+    assert.match(marker.if, /env\.FACTORY_BOOTSTRAP_CI == 'true'/);
+  }
+  assert.equal(workflow.jobs.verify.if, "${{ always() }}");
+  assert.match(workflow.jobs.verify.steps[0].run, /"\$GITHUB_RUN_ATTEMPT" == 1/);
+});
 test("gate runs from trusted default-branch source without a model credential or PR checkout", () => {
   const flow = load("factory-review-gate.yml");
   assert.ok(flow.on.pull_request_target);

@@ -585,7 +585,10 @@ test("the actual workflow puts both heavy jobs and the required success behind a
   const gate = jobs.find((block) => block.startsWith("  admission:"));
   assert.match(gate, /permissions:[\s\S]*actions: read/);
   assert.match(gate, /repository\.default_branch/);
-  assert.doesNotMatch(gate, /(?:pull_request\.head|head_sha|secrets\.)/);
+  // The runner environment may match PR metadata before assignment. Its
+  // checker must still use only protected main and never read PR-controlled source.
+  const gateSteps = gate.slice(gate.indexOf("\n    steps:\n"));
+  assert.doesNotMatch(gateSteps, /(?:pull_request\.head|head_sha|secrets\.)/);
   const verify = jobs.find((block) => block.startsWith("  verify:"));
   assert.match(verify, /needs: \[admission, app, discovery_image\]/);
   assert.match(verify, /needs\.app\.outputs\.completed_attempt/);
