@@ -9096,7 +9096,7 @@
         },
         "event": "workflow_run"
       },
-      "status": "intent",
+      "status": "sent",
       "receiver": null,
       "at": "2026-12-03T01:49:47.820Z"
     }
