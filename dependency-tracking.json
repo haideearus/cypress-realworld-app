@@ -500,8 +500,8 @@
     },
     "349": {
       "branch": "dependabot/npm_and_yarn/terser-5.51.4",
-      "issue": null,
-      "status": "intent"
+      "issue": 351,
+      "status": "open"
     }
   }
 }
