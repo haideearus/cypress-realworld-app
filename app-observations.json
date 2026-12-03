@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "records": {
+    "b52ebc0d4bb3d31d03344296669b66de629120623b98436b0bf78ddee3944dd4": {
+      "scope": {
+        "issue": 355,
+        "id": "03136b87-4f9c-4e8c-8cb8-36db29c276c5",
+        "fingerprint": "b52ebc0d4bb3d31d03344296669b66de629120623b98436b0bf78ddee3944dd4",
+        "routeKey": "transaction-feed",
+        "category": "server-error",
+        "firstRelease": "3b8852aa0fae772a786eff752e5e9284afa1750a",
+        "firstObservedAt": "2026-12-03T13:55:11.491Z",
+        "appId": 6038916,
+        "botLogin": "haide-factory-observations[bot]",
+        "botId": 364331943
+      },
+      "status": "pending-receipt",
+      "verification": null
+    }
+  }
+}
