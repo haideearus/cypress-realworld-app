@@ -5,6 +5,7 @@ const f = require("./helpers/lifecycle-fixture.cjs");
 const { cost } = require("./helpers/runtime-fixture.cjs");
 const { ROOT } = require("../factory/github.cjs");
 const { REPOSITORY, pickupWindowStart, PICKUP_WINDOW_MS } = require("../factory/wake-contract.cjs");
+const { selectProfile } = require("../factory/resource-policy.cjs");
 const {
   createSupervisionFunding,
   loadMeter,
@@ -30,13 +31,13 @@ const profile = (runnerMs) => ({
 });
 
 async function setup({ maximum = 1300000, installed = true, dispatchLost = false,
-  repositoryId = repo.id, initiallyStopped = false } = {}) {
+  repositoryId = repo.id, initiallyStopped = false, profileFor } = {}) {
   const clock = { now: Date.parse("2026-12-02T10:04:00.000Z") };
   const view = { posts: 0, repo: { ...repo, id: repositoryId }, attempts: [], environmentReads: 0,
     environmentSafe: true, normalCostChecks: 0 };
   const chosen = profile(maximum);
-  const selection = { ok: true, profile: chosen, digest: c.hash(chosen) };
-  const s = await f.setup({ now: () => clock.now, selectRunnerProfile: () => selection });
+  const selection = () => profileFor ? profileFor() : { ok: true, profile: chosen, digest: c.hash(chosen) };
+  const s = await f.setup({ now: () => clock.now, selectRunnerProfile: selection });
   const initial = await s.store.read();
   if (!initiallyStopped) await s.store.save({ ...initial.state, stopped: false }, {}, initial.ref);
   const stop = async () => {
@@ -128,7 +129,7 @@ async function setup({ maximum = 1300000, installed = true, dispatchLost = false
     authorityFor: () =>
       installed
         ? {
-            policyId: selection.digest,
+            policyId: selection().digest,
             workflowId: "31",
             workflowBlob: blob,
             repositoryId: String(repositoryId),
@@ -151,6 +152,81 @@ async function setup({ maximum = 1300000, installed = true, dispatchLost = false
   };
   return { ...s, view, launch, controller, clock, params, stop };
 }
+
+async function admitFixturePickup(s) {
+  const input = s.params();
+  const first = await s.launch();
+  assert.equal(first.ok, true, first.reason);
+  const run = s.view.attempts.at(-1);
+  run.status = "in_progress";
+  const started = await s.controller.admit({ ...input, raw: run, nonce: run.inputs.supervision_nonce });
+  assert.equal(started.ok, true, started.reason);
+  return { input, run };
+}
+
+test("the installed trial allowance funds the smoke and five distinct full pickups while retaining prior use", async () => {
+  const old = require("../factory/supervision-authority.json").records.find(
+    (record) => record.policyId === "78adbe92ba9d39bea1947f4e3f13d2dd77781154747c7d4b26fc70934bfbb63b"
+  );
+  assert.ok(old, "Old installed sponsorship identity remains available");
+  const installed = selectProfile("supervision");
+  assert.ok(installed.ok);
+  const previousProfile = {
+    ...installed.profile,
+    totalRunnerMs: 600999,
+    evidenceDigest: "8675431c67749e172d1f691cbdf26d95f0384ff756e4dd4c7dfa207994d64ed4",
+  };
+  assert.equal(c.hash(previousProfile), old.policyId);
+  let selected = { ok: true, profile: previousProfile, digest: old.policyId };
+  const s = await setup({ profileFor: () => selected });
+  s.clock.now = Date.parse("2026-11-29T18:04:00.000Z");
+  const historical = await admitFixturePickup(s);
+  historical.run.status = "completed";
+  s.clock.now += PICKUP_WINDOW_MS;
+  assert.equal((await s.controller.settle(historical.input)).ok, true);
+  const previous = await s.store.read();
+  const priorMeter = await loadMeter(s.store, previous, historical.input.tick);
+  const priorGrant = await loadWindow(s.store, previous, historical.input.tick);
+  assert.equal(priorMeter.consumedMs, 4000);
+  assert.equal((await s.launch()).reason, "RUN_RESOURCES_EXHAUSTED",
+    "The one-run weekly setup blocks a second pickup after positive settlement");
+  assert.equal(s.view.posts, 1);
+
+  selected = installed;
+  if (selected.digest !== old.policyId) {
+    assert.equal((await s.launch()).reason, "HOLD_POLICY_NOT_SELECTED", "Do not replace an existing weekly meter");
+    assert.equal(s.view.posts, 1);
+  }
+  s.clock.now = Date.parse("2026-12-02T10:04:00.000Z");
+  s.view.durationMs = 600999;
+  let last;
+  for (let count = 0; count < 6; count++) {
+    const active = await admitFixturePickup(s);
+    const reserved = await loadMeter(s.store, await s.store.read(), active.input.tick);
+    assert.equal(reserved.committedMs, 600999);
+    assert.equal(reserved.consumedMs, count * 600999);
+    const live = await loadWindow(s.store, await s.store.read(), active.input.tick);
+    assert.equal(live.grant.runnerMs, 600999);
+    assert.equal(live.lifecycle.policyId, selected.digest);
+    active.run.status = "completed";
+    s.clock.now += PICKUP_WINDOW_MS * 2;
+    assert.equal((await s.controller.settle(active.input)).ok, true);
+    assert.equal((await s.controller.settle(active.input)).ok, true, "Terminal replay is idempotent");
+    last = await loadMeter(s.store, await s.store.read(), active.input.tick);
+    assert.equal(last.consumedMs, (count + 1) * 600999);
+    assert.equal(last.committedMs, 0);
+  }
+  assert.equal(last.approvedMs, 3605994);
+  assert.equal((await s.launch()).reason, "RUN_RESOURCES_EXHAUSTED");
+  assert.equal(s.view.posts, 7, "One historical dispatch and six funded trial dispatches");
+  const snapshot = await s.store.read();
+  assert.deepEqual(await loadMeter(s.store, snapshot, historical.input.tick), priorMeter);
+  assert.deepEqual(await loadWindow(s.store, snapshot, historical.input.tick), priorGrant);
+  const authority = require("../factory/supervision-authority.json").records.find(
+    (record) => record.policyId === selected.digest
+  );
+  assert.deepEqual(authority, { ...old, policyId: selected.digest });
+});
 
 test("one funded shared pickup per window uses its weekly allowance before dispatch", async () => {
   const s = await setup({ maximum: 700000 });
