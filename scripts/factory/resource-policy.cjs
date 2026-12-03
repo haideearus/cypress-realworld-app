@@ -40,6 +40,7 @@ const sum = (values) => {
 const emptyVector = (runnerMs) => ({ ...c.zero(), runnerMs });
 function validateProfile(profile) {
   const observationTrial = profile?.scope === OBSERVATION_TRIAL_SCOPE;
+  const firstMain = Object.hasOwn(profile ?? {}, "firstMainReserveMs");
   if (
     !c.exact(profile, [
       "version",
@@ -51,6 +52,7 @@ function validateProfile(profile) {
       "evidenceDigest",
       "jobs",
       ...(observationTrial ? ["scope"] : []),
+      ...(firstMain ? ["firstMainReserveMs"] : []),
     ]) ||
     profile.version !== 1 ||
     !KINDS.includes(profile.kind) ||
@@ -60,6 +62,10 @@ function validateProfile(profile) {
     profile.totalRunnerMs === 0 ||
     !ms(profile.reviewReserveMs) ||
     profile.reviewReserveMs > profile.totalRunnerMs ||
+    (firstMain &&
+      (profile.kind !== "ticket" || observationTrial || !ms(profile.firstMainReserveMs) ||
+        profile.firstMainReserveMs === 0 ||
+        profile.firstMainReserveMs > profile.totalRunnerMs - profile.reviewReserveMs)) ||
     !digest(profile.evidenceDigest) ||
     !c.record(profile.jobs) ||
     !Object.keys(profile.jobs).length
@@ -118,11 +124,16 @@ function validateProfile(profile) {
     (!profile.jobs.review || profile.reviewReserveMs < sum(profile.jobs.review.map(bounds)))
   )
     c.fail("Independent review must be fully reserved");
+  // The release can hand off to a manual Render deploy after first-main CI.
+  // GitHub deployment and live verification budgets must be supplied together.
+  const manualRelease = profile.kind === "release" && c.exact(profile.jobs, ["ci"]);
+  if (manualRelease && sum(profile.jobs.ci.map(bounds)) !== profile.totalRunnerMs)
+    c.fail("Manual releases fund only their exact CI allowance");
   const required = {
     ticket: ["code", "ci", "review", "merge"],
     plan: ["plan"],
     discovery: ["discover"],
-    release: ["ci", "deployment", "verify-live"],
+    release: manualRelease ? ["ci"] : ["ci", "deployment", "verify-live"],
     supervision: ["triage"],
   }[profile.kind];
   if (
@@ -130,7 +141,8 @@ function validateProfile(profile) {
     Object.entries(profile.jobs).some(
       ([phase, jobs]) =>
         phase !== "review" &&
-        sum(jobs.map(bounds)) > profile.totalRunnerMs - profile.reviewReserveMs
+        sum(jobs.map(bounds)) >
+          profile.totalRunnerMs - profile.reviewReserveMs - (profile.firstMainReserveMs ?? 0)
     )
   )
     c.fail("Runner quota profile cannot admit its required stages");
@@ -295,7 +307,10 @@ function validateBudget(root) {
   if (
     reserved !== root.reserved.runnerMs ||
     consumed !== root.consumed.runnerMs ||
-    reviewSpent + root.reviewReserve.runnerMs !== profile.reviewReserveMs
+    reviewSpent + root.reviewReserve.runnerMs !== profile.reviewReserveMs ||
+    (profile.firstMainReserveMs !== undefined &&
+      sum([reserved, consumed, root.reviewReserve.runnerMs, profile.firstMainReserveMs]) >
+        profile.totalRunnerMs)
   )
     c.fail("Invalid runner balance");
 }
@@ -303,7 +318,7 @@ function stageRunnerMs(lifecycle, phase) {
   const jobs = lifecycle.runnerBudget?.profile.jobs[phase];
   return jobs ? sum(jobs.map(bounds)) : Infinity;
 }
-function available(lifecycle, phase) {
+function available(lifecycle, phase, { includeFirstMain = false } = {}) {
   c.validateLifecycle(lifecycle);
   if (
     !lifecycle.runnerBudget ||
@@ -314,6 +329,7 @@ function available(lifecycle, phase) {
     lifecycle.approved.runnerMs -
     lifecycle.consumed.runnerMs -
     lifecycle.reserved.runnerMs -
+    (includeFirstMain && phase === "merge" ? 0 : (lifecycle.runnerBudget.profile.firstMainReserveMs ?? 0)) -
     (phase === "review" ? 0 : lifecycle.reviewReserve.runnerMs)
   );
 }
@@ -450,7 +466,8 @@ function summarizeTokenEvents(grant, totals) {
   for (const [key, event] of events) {
     if (
       !digest(key) ||
-      !c.exact(event, ["digest", "jobId", "sessionId", "kind", "complete", "values"]) ||
+      !c.exact(event, ["digest", "jobId", "sessionId", "kind", "complete", "values",
+        ...(Object.hasOwn(event ?? {}, "reportedComplete") ? ["reportedComplete"] : [])]) ||
       !digest(event.digest) ||
       !digest(event.sessionId) ||
       !grant.terminalModelJobIds.includes(event.jobId) ||
@@ -460,7 +477,8 @@ function summarizeTokenEvents(grant, totals) {
       Object.entries(event.values).some(
         ([name, value]) => !TOKEN_KEYS.includes(name) || !ms(value)
       ) ||
-      (event.complete &&
+      (Object.hasOwn(event, "reportedComplete") && (event.reportedComplete !== true || event.complete)) ||
+      ((event.complete || event.reportedComplete) &&
         (event.kind !== "final" || !TOKEN_KEYS.every((name) => Object.hasOwn(event.values, name))))
     )
       c.fail("Invalid token observation journal");
@@ -480,6 +498,16 @@ function summarizeTokenEvents(grant, totals) {
   )
     return "reported";
   return events.length ? "incomplete" : "none";
+}
+
+// The SDK may account for every reported model while excluding its own helpers.
+// Keep that gap visible in tokenCoverage. Runner time still caps all processes.
+function hasReportedModelUsage(grant) {
+  if (grant?.status !== "settled" || !grant.terminalModelJobIds?.length) return false;
+  const reported = new Set(Object.values(grant.tokenEvents).filter((event) =>
+    event.kind === "final" && (event.complete === true || event.reportedComplete === true)
+  ).map((event) => event.jobId));
+  return grant.terminalModelJobIds.every((jobId) => reported.has(jobId));
 }
 const tokenReceiptFields = [
   "eventId",
@@ -568,6 +596,7 @@ function recordTokenReceipts({ lifecycle, grantId, receipts }) {
       sessionId: receipt.sessionId,
       kind: receipt.kind,
       complete: receipt.complete,
+      ...(receipt.reportedComplete && !receipt.complete ? { reportedComplete: true } : {}),
       values: structuredClone(receipt.values),
     };
     for (const [key, value] of Object.entries(receipt.values))
@@ -732,4 +761,5 @@ module.exports = {
   measureTerminalJob,
   assertTokenReceipt,
   recordTokenReceipts,
+  hasReportedModelUsage,
 };

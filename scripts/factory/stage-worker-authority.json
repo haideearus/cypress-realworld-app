@@ -26,6 +26,110 @@
         ],
         "outcomeJob": "observe"
       }
+    },
+    {
+      "policyId": "bf323cd2965fe13b72ebb3060c2c1f82a78f1b24e092f5f9b0b26627181f7721",
+      "phase": "triage",
+      "worker": {
+        "workflowId": "438552918",
+        "workflowBlob": "8b9f0035540779b8a60005a7986ca8d591bb18b0",
+        "repositoryId": "1453935262",
+        "actorId": "356310548",
+        "rulesetId": "28581194",
+        "jobs": [
+          {
+            "key": "stage",
+            "timeoutMinutes": 15,
+            "cleanupMs": 300999,
+            "recordsTokens": false
+          },
+          {
+            "key": "observe",
+            "timeoutMinutes": 8,
+            "cleanupMs": 300999,
+            "recordsTokens": false
+          }
+        ],
+        "outcomeJob": "observe"
+      }
+    },
+    {
+      "policyId": "bf323cd2965fe13b72ebb3060c2c1f82a78f1b24e092f5f9b0b26627181f7721",
+      "phase": "code",
+      "worker": {
+        "workflowId": "438552918",
+        "workflowBlob": "8b9f0035540779b8a60005a7986ca8d591bb18b0",
+        "repositoryId": "1453935262",
+        "actorId": "356310548",
+        "rulesetId": "28581194",
+        "jobs": [
+          {
+            "key": "stage",
+            "timeoutMinutes": 15,
+            "cleanupMs": 300999,
+            "recordsTokens": true
+          },
+          {
+            "key": "observe",
+            "timeoutMinutes": 8,
+            "cleanupMs": 300999,
+            "recordsTokens": false
+          }
+        ],
+        "outcomeJob": "observe"
+      }
+    },
+    {
+      "policyId": "bf323cd2965fe13b72ebb3060c2c1f82a78f1b24e092f5f9b0b26627181f7721",
+      "phase": "review",
+      "worker": {
+        "workflowId": "438552918",
+        "workflowBlob": "8b9f0035540779b8a60005a7986ca8d591bb18b0",
+        "repositoryId": "1453935262",
+        "actorId": "356310548",
+        "rulesetId": "28581194",
+        "jobs": [
+          {
+            "key": "stage",
+            "timeoutMinutes": 15,
+            "cleanupMs": 300999,
+            "recordsTokens": true
+          },
+          {
+            "key": "observe",
+            "timeoutMinutes": 8,
+            "cleanupMs": 300999,
+            "recordsTokens": false
+          }
+        ],
+        "outcomeJob": "observe"
+      }
+    },
+    {
+      "policyId": "bf323cd2965fe13b72ebb3060c2c1f82a78f1b24e092f5f9b0b26627181f7721",
+      "phase": "merge",
+      "worker": {
+        "workflowId": "438552918",
+        "workflowBlob": "8b9f0035540779b8a60005a7986ca8d591bb18b0",
+        "repositoryId": "1453935262",
+        "actorId": "356310548",
+        "rulesetId": "28581194",
+        "jobs": [
+          {
+            "key": "stage",
+            "timeoutMinutes": 15,
+            "cleanupMs": 300999,
+            "recordsTokens": false
+          },
+          {
+            "key": "observe",
+            "timeoutMinutes": 8,
+            "cleanupMs": 300999,
+            "recordsTokens": false
+          }
+        ],
+        "outcomeJob": "observe"
+      }
     }
   ]
 }

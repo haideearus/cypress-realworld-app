@@ -7,21 +7,30 @@ const { approveWaitingProtection } = require("./pr-protection-poll.cjs");
 const { createQuotaApprovalGitHub } = require("./offrunner-github.cjs");
 const { approveTrialJob, trialRoles } = require("./trial-protection.cjs");
 const {
-  approveFundedSupervisionProtection, inspectFundedSupervisionProtection,
-  parseFundedSupervisionBinding, supervisionProtectionEnvironment,
+  approveFundedSupervisionProtection,
+  inspectFundedSupervisionProtection,
+  parseFundedSupervisionBinding,
+  supervisionProtectionEnvironment,
 } = require("./supervision-protection.cjs");
-const { assertObservationTrialCost, readObservationTrialCostReceipt } = require("./observation-trial-cost.cjs");
+const {
+  assertObservationTrialCost,
+  readObservationTrialCostReceipt,
+} = require("./observation-trial-cost.cjs");
 const { readObservationTrialPolicy } = require("./observation-trial-policy.cjs");
 const { readLiveRelease } = require("./deploy-render.cjs");
 const { REPOSITORY } = require("./policy.cjs");
 const { immutableStageTag } = require("./stage-transport.cjs");
 const { trialRulesetId } = require("./trial-tag-ruleset.cjs");
 const { owner } = require("./protected-job-claim.cjs");
+const { assertZeroCostConfig } = require("./cost-guard.cjs");
 
 const hold = (code) => ({ status: 503, code });
 const supervisionRole = "supervision-pickup";
 const supported = (role) =>
-  Object.hasOwn(roles, role) || Object.hasOwn(trialRoles, role) || role === "review-status" || role === supervisionRole;
+  Object.hasOwn(roles, role) ||
+  Object.hasOwn(trialRoles, role) ||
+  role === "review-status" ||
+  role === supervisionRole;
 
 function observationTrialGate({ api, env, verifyRelease, verifyTag = false }) {
   const trial = readObservationTrialPolicy(env);
@@ -31,10 +40,17 @@ function observationTrialGate({ api, env, verifyRelease, verifyTag = false }) {
     if (trialPolicyDigest !== undefined && trialPolicyDigest !== trial.digest) return null;
     try {
       assertObservationTrialCost({
-        env: { ...env, GITHUB_REPOSITORY: REPOSITORY, GITHUB_WORKFLOW_SHA: head,
-          FACTORY_REPOSITORY_PRIVATE: "false", FACTORY_LIFECYCLE_MODE: "runner-time",
-          FACTORY_RUNNER_CLASS: "github-standard-public" },
-        controllerSha: head, receipt, now,
+        env: {
+          ...env,
+          GITHUB_REPOSITORY: REPOSITORY,
+          GITHUB_WORKFLOW_SHA: head,
+          FACTORY_REPOSITORY_PRIVATE: "false",
+          FACTORY_LIFECYCLE_MODE: "runner-time",
+          FACTORY_RUNNER_CLASS: "github-standard-public",
+        },
+        controllerSha: head,
+        receipt,
+        now,
       });
       return Math.min(Date.parse(trial.expiresAt), Date.parse(receipt.validUntil));
     } catch {
@@ -52,7 +68,9 @@ function observationTrialGate({ api, env, verifyRelease, verifyTag = false }) {
       const externalName = "FACTORY_EXTERNAL_PICKUP_ENABLED";
       const [configured, external, release, ownerTag] = await Promise.all([
         readVariable(trialName),
-        readVariable(externalName).catch((error) => { if (error?.status !== 404) throw error; }),
+        readVariable(externalName).catch((error) => {
+          if (error?.status !== 404) throw error;
+        }),
         verifyRelease(),
         verifyTag
           ? immutableStageTag(api, trial.controllerSha, trialRulesetId, {
@@ -61,10 +79,71 @@ function observationTrialGate({ api, env, verifyRelease, verifyTag = false }) {
             })
           : true,
       ]);
-      if (configured?.name !== trialName || (external &&
-        (external.name !== externalName || !["", "false"].includes(external.value)))) return false;
+      if (
+        configured?.name !== trialName ||
+        (external && (external.name !== externalName || !["", "false"].includes(external.value)))
+      )
+        return false;
       const actual = readObservationTrialPolicy({ [trialName]: configured.value });
       return ownerTag && actual?.digest === trial.digest && release === trial.releaseSha;
+    },
+  };
+}
+
+function ordinaryCostDeadline(env, now) {
+  try {
+    const policy = env.FACTORY_ZERO_COST_POLICY;
+    if (typeof policy !== "string" || policy.length > 24000 || env.CLAUDE_CODE_OAUTH_TOKEN)
+      return null;
+    const services = JSON.parse(policy);
+    assertZeroCostConfig({
+      env: {
+        ...env,
+        GITHUB_REPOSITORY: REPOSITORY,
+        FACTORY_CLAUDE_RUNTIME: "factory-supervisor-sdk@0.3.322",
+        FACTORY_REPOSITORY_PRIVATE: "false",
+        FACTORY_RUNNER_CLASS: "github-standard-public",
+      },
+      services,
+      requiresModel: false,
+      now,
+    });
+    return Date.parse(services.validUntil);
+  } catch {
+    return null;
+  }
+}
+
+function ordinarySupervisionGate({ api, env }) {
+  if (readObservationTrialPolicy(env) !== undefined) return null;
+  return {
+    current: (_funded, now) => ordinaryCostDeadline(env, now) !== null,
+    async verify() {
+      const readVariable = async (name) => {
+        try {
+          const value = await api.request("GET", `${ROOT}/actions/variables/${name}`);
+          return value?.name === name ? value.value : null;
+        } catch (error) {
+          if (error?.status === 404) return "";
+          throw error;
+        }
+      };
+      const [pin, broad, enabled, automatic, scoped] = await Promise.all([
+        readVariable("FACTORY_ORDINARY_PILOT_ISSUE"),
+        readVariable("FACTORY_ORDINARY_PICKUP_ENABLED"),
+        readVariable("FACTORY_ENABLED"),
+        readVariable("FACTORY_AUTOMATION_ENABLED"),
+        readVariable("FACTORY_OBSERVATION_TRIAL_POLICY"),
+      ]);
+      return (
+        enabled === "true" &&
+        automatic === "true" &&
+        scoped === "" &&
+        require("./ordinary-admission.cjs").ordinaryScope({
+          FACTORY_ORDINARY_PILOT_ISSUE: pin,
+          FACTORY_ORDINARY_PICKUP_ENABLED: broad,
+        }) !== null
+      );
     },
   };
 }
@@ -116,7 +195,9 @@ async function decideProtection({
     const input = { api, store, runId, binding, signal };
     if (inspectOnly) return inspectFundedSupervisionProtection(input);
     try {
-      const trialGate = observationTrialGate({ api, env, verifyRelease, verifyTag: true });
+      const trialGate =
+        observationTrialGate({ api, env, verifyRelease, verifyTag: true }) ??
+        ordinarySupervisionGate({ api, env });
       if (!trialGate) return hold("HOLD_COST_CONFIGURATION");
       return approveFundedSupervisionProtection({ ...input, trialGate, openApproval });
     } catch (error) {
@@ -136,7 +217,8 @@ async function decideProtection({
     } catch {
       return hold("HOLD_COST_CONFIGURATION");
     }
-    if (!trialGate) return hold("HOLD_COST_CONFIGURATION");
+    if (!trialGate && !ordinaryCostDeadline(env, store.now()))
+      return hold("HOLD_COST_CONFIGURATION");
   }
   let sendApproval;
   return decide({
@@ -147,6 +229,8 @@ async function decideProtection({
     signal,
     inspectOnly,
     trialGate,
+    ordinaryCostDeadline: (now) => ordinaryCostDeadline(env, now),
+    checkMainCost: (now) => ordinaryCostDeadline(env, now) !== null,
     approveWaitingProtection(args) {
       return approveWaitingProtection({
         ...args,

@@ -18,7 +18,11 @@ test("each V3 job always requires its own quota environment before runner alloca
       deployment: true,
     });
     assert.equal(job["runs-on"], "ubuntu-latest");
-    assert.equal(job["timeout-minutes"], 2);
+    const ordinary = { stage: 15, observe: 8 }[role];
+    assert.equal(
+      job["timeout-minutes"],
+      ordinary ? "${{ vars.FACTORY_OBSERVATION_TRIAL_POLICY != '' && 2 || " + ordinary + " }}" : 2
+    );
     for (const expression of [
       "github.repository_id == '1453935262'",
       "github.event.repository.private == false",
@@ -54,6 +58,10 @@ test("an active trial isolates the model review steps while keeping their ordina
 
   assert.match(setup.if, /steps\.review_admission\.outputs\.reviewAdmitted == 'true'/);
   assert.match(model.if, /steps\.review_admission\.outputs\.reviewAdmitted == 'true'/);
+  assert.match(find(stage, "code_admission").if, /vars\.FACTORY_OBSERVATION_TRIAL_POLICY == ''/);
+  assert.match(find(stage, "code").if, /steps\.code_admission\.outputs\.codeAdmitted == 'true'/);
+  assert.match(find(stage, "merge_admission").if, /vars\.FACTORY_OBSERVATION_TRIAL_POLICY == ''/);
+  assert.match(find(stage, "merge_token").if, /steps\.merge_admission\.outputs\.mergeAdmitted == 'true'/);
   assert.equal(model.env.CLAUDE_CODE_OAUTH_TOKEN, "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}");
   assert.match(reviewWitness.if, /needs\.stage\.outputs\.review_admitted == 'true'/);
   assert.equal(find(stage, "triage").run, "node scripts/factory/stage-child.cjs stage");
@@ -66,7 +74,7 @@ test("completion can still settle the exact reserved run after the trial setting
   assert.match(complete.if, /vars\.FACTORY_METERED_COMPLETION == 'reserved'/);
   assert.match(complete.if, /github\.actor_id == vars\.FACTORY_METERED_COMPLETION_ACTOR_ID/);
   assert.match(complete.if, /github\.actor == github\.triggering_actor/);
-  const runner = complete.steps.find((step) => step.run);
+  const runner = complete.steps.find((step) => step.name === "Settle the exact terminal stage");
   assert.equal(runner.run, "node scripts/factory/metered-completion-cli.cjs");
   assert.doesNotMatch(
     JSON.stringify(complete),

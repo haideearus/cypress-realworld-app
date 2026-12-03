@@ -74,6 +74,28 @@ function editablePath(root, target, policy) {
   }
   return true;
 }
+function readableCodingPath(root, target) {
+  if (typeof target !== "string" || !target || /^[~$]/.test(target) || /[\0\r\n]/.test(target))
+    return false;
+  const resolved = path.resolve(root, target);
+  const relative = path.relative(root, resolved);
+  if (path.isAbsolute(relative) || relative === ".." || relative.startsWith(".." + path.sep))
+    return false;
+  if (
+    relative
+      .split(path.sep)
+      .some(
+        (part, index) =>
+          part.startsWith(".") &&
+          !(index === 0 && [".factory-input", ".factory-output"].includes(part))
+      )
+  )
+    return false;
+  for (let cursor = resolved; cursor !== root; cursor = path.dirname(cursor)) {
+    if (fs.existsSync(cursor) && fs.lstatSync(cursor).isSymbolicLink()) return false;
+  }
+  return true;
+}
 function allowedRules(policy) {
   return policy.tools.flatMap((tool) =>
     ["Edit", "Write"].includes(tool)
@@ -81,4 +103,11 @@ function allowedRules(policy) {
       : [tool]
   );
 }
-module.exports = { FILE_TOOLS, validateToolPolicy, allowsRelative, editablePath, allowedRules };
+module.exports = {
+  FILE_TOOLS,
+  validateToolPolicy,
+  allowsRelative,
+  editablePath,
+  readableCodingPath,
+  allowedRules,
+};

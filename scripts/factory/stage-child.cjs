@@ -111,7 +111,10 @@ async function main(mode, env = process.env) {
   let event, services;
   try {
     event = readJson(env.GITHUB_EVENT_PATH, 2000000);
-    if (Object.hasOwn(env, "FACTORY_OBSERVATION_TRIAL_COST_RECEIPT") && env.FACTORY_OBSERVATION_TRIAL_POLICY) {
+    if (
+      Object.hasOwn(env, "FACTORY_OBSERVATION_TRIAL_COST_RECEIPT") &&
+      env.FACTORY_OBSERVATION_TRIAL_POLICY
+    ) {
       if (!["stage", "observe"].includes(mode)) throw Error("Invalid trial job");
     } else {
       const policy = env.FACTORY_ZERO_COST_POLICY;
@@ -150,6 +153,31 @@ async function main(mode, env = process.env) {
         );
       }
     }
+    return result;
+  }
+  if (["code-evidence", "code", "observe-code"].includes(mode)) {
+    const { runTicketCode, encodeCodeReceipt } = require("./stage-ticket-code.cjs");
+    const result = await runTicketCode({ ...args, prior: env.FACTORY_PRIOR_ORDINARY_CODE });
+    if (result.ok) {
+      if (mode === "code-evidence") output({ codeAdmitted: true }, env);
+      if (mode === "code") output({ codePacket: JSON.stringify(result.packet) }, env);
+      if (mode === "observe-code") {
+        console.log(encodeCodeReceipt(result.receipt));
+        output({ outcome: "passed" }, env);
+      }
+    }
+    return result;
+  }
+  if (["merge-evidence", "merge", "observe-merge"].includes(mode)) {
+    const { runMergeStage } = require("./stage-ticket-merge.cjs");
+    let writer;
+    if (mode === "merge" && env.FACTORY_TICKET_EFFECT_TOKEN) {
+      const effectApi = new GitHub({ token: env.FACTORY_TICKET_EFFECT_TOKEN });
+      writer = { api: effectApi, store: new LifecycleStore(effectApi, { writeEnabled: true }) };
+    }
+    const result = await runMergeStage({ ...args, writer });
+    if (result.ok && mode === "merge-evidence") output({ mergeAdmitted: true }, env);
+    if (result.ok && mode === "observe-merge") output({ outcome: result.outcome }, env);
     return result;
   }
   if (["dependency-review", "observe-dependency-review"].includes(mode)) {

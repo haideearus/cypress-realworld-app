@@ -5,6 +5,8 @@ const { ROOT } = require("./github.cjs");
 const { matchesRun, gateBlob } = require("./review-check-refresh.cjs");
 const { selectProfile } = require("./resource-policy.cjs");
 const { matchesPublishedPullAuthor } = require("./factory-pr-identity.cjs");
+const { FACTORY_APP, FACTORY_APP_ID } = require("./discovery-contract.cjs");
+const { factoryDeploymentScope } = require("./main-ci-protection.cjs");
 const { publicRepository } = require("./stage-dispatch-contract.cjs");
 const { claimAndApproveWaitingJob, owner } = require("./protected-job-claim.cjs");
 
@@ -21,6 +23,10 @@ const hold = () => ({ status: 503, code: "HOLD_INITIAL_REVIEW_PROTECTION" });
 const waiting = (run) =>
   run?.conclusion === null &&
   ["requested", "queued", "pending", "waiting", "in_progress"].includes(run.status);
+const actorMatches = (actor, id) =>
+  String(actor?.id) === id &&
+  (owner(actor) ||
+    (actor.id === FACTORY_APP_ID && actor.login === FACTORY_APP && actor.type === "Bot"));
 
 async function protect(
   {
@@ -30,6 +36,7 @@ async function protect(
     role,
     approveWaitingProtection,
     requestApproval,
+    checkMainCost,
     signal,
     inspectOnly = false,
   },
@@ -39,7 +46,8 @@ async function protect(
     role !== ROLE ||
     !ix.numericId(runId) ||
     typeof approveWaitingProtection !== "function" ||
-    typeof requestApproval !== "function"
+    typeof requestApproval !== "function" ||
+    typeof checkMainCost !== "function"
   )
     return hold();
   const runPath = `${ROOT}/actions/runs/${runId}`;
@@ -55,6 +63,10 @@ async function protect(
       if (method !== "GET") throw Error("Expected read-only provider evidence");
       return read(path);
     },
+    pages(path, key) {
+      signal?.throwIfAborted();
+      return api.pages(path, key);
+    },
   };
   async function observeBound() {
     const [snapshot, latest, mode] = await Promise.all([
@@ -65,6 +77,9 @@ async function protect(
     if (
       snapshot.legacy ||
       snapshot.state.stopped ||
+      Object.keys(snapshot.state.activeTickets).length ||
+      snapshot.state.stageIntent ||
+      snapshot.state.meteredCompletion ||
       mode?.name !== "FACTORY_LIFECYCLE_MODE" ||
       mode.value !== "runner-time" ||
       !waiting(latest) ||
@@ -72,8 +87,7 @@ async function protect(
       latest.event !== "pull_request" ||
       latest.workflow_id !== WORKFLOW_ID ||
       latest.path !== initial.WORKFLOW ||
-      !owner(latest.actor) ||
-      !owner(latest.triggering_actor)
+      !checkMainCost(store.now())
     )
       return null;
     const key = ix.routeKey({
@@ -84,7 +98,9 @@ async function protect(
     const route = snapshot.state.nativeCI?.[key];
     if (
       route?.initialReview?.workflowBlob !== initial.WORKFLOW_BLOB ||
-      route.target.repositoryId !== REPOSITORY_ID
+      route.target.repositoryId !== REPOSITORY_ID ||
+      !actorMatches(latest.actor, route.target.actorId) ||
+      !actorMatches(latest.triggering_actor, route.target.actorId)
     )
       return null;
     const { lifecycle } = await store.load(route.lifecycleId, snapshot);
@@ -97,8 +113,9 @@ async function protect(
       lifecycle.kind !== "ticket" ||
       lifecycle.legacy !== null ||
       lifecycle.observationTrial ||
-      !["queued", "running", "waiting-ci"].includes(lifecycle.status) ||
-      !["code", "ci"].includes(lifecycle.phase) ||
+      lifecycle.dependencyOrigin ||
+      lifecycle.status !== "queued" ||
+      lifecycle.phase !== "merge" ||
       lifecycle.head !== route.target.head ||
       !initial.hasJobBounds(lifecycle) ||
       route.initialReview.grantId !== grantId ||
@@ -115,8 +132,8 @@ async function protect(
     if (
       exact?.identity.runId !== runId ||
       !waiting(exact.raw) ||
-      !owner(exact.raw.actor) ||
-      !owner(exact.raw.triggering_actor) ||
+      !actorMatches(exact.raw.actor, route.target.actorId) ||
+      !actorMatches(exact.raw.triggering_actor, route.target.actorId) ||
       !matchesRun(latest, exact.scope, exact.identity) ||
       latest.display_title !== exact.raw.display_title
     )
@@ -146,6 +163,15 @@ async function protect(
       (await gateBlob(reader, merge)) !== initial.WORKFLOW_BLOB
     )
       return null;
+    // Keep the first required check waiting until the authenticated review exists.
+    // A rerun of this workflow is intentionally protected by a deny-only environment.
+    const review = await require("./normal-review-gate.cjs").verifyNormalPRReview({
+      api: reader,
+      store,
+      context: { number: pullRequest, head, base },
+    });
+    if (!review.ok || (await store.read()).ref !== snapshot.ref || !checkMainCost(store.now()))
+      return null;
     return {
       snapshot,
       identity: {
@@ -172,6 +198,9 @@ async function protect(
     const first = await observeBound();
     if (!first) return hold();
     const { identity } = first;
+    const appDeployment =
+      identity.actorId === FACTORY_APP_ID ? factoryDeploymentScope() : undefined;
+    if (identity.actorId === FACTORY_APP_ID && !appDeployment) return hold();
     const scope = {
       runId: Number(runId),
       runPath,
@@ -180,6 +209,7 @@ async function protect(
       refSha: identity.merge,
       environments: { [spec.environment]: spec.id },
       roles: { [role]: { ...spec, runnerMs: identity.runnerMs } },
+      ...appDeployment,
     };
     async function readWaitingJob() {
       const roster = await read(runPath + "/attempts/1/jobs?per_page=100");
@@ -221,8 +251,12 @@ async function protect(
       signal,
       readWaitingJob,
       approveWaitingProtection,
-      requestApproval,
       inspectOnly,
+      matchesDeploymentCreator: (person) => actorMatches(person, String(identity.actorId)),
+      requestApproval(path, body) {
+        if (!checkMainCost(store.now())) throw Error("Review gate billing evidence expired");
+        return requestApproval(path, body);
+      },
     });
   } catch {
     return hold();

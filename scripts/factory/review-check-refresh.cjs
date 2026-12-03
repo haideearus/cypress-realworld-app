@@ -355,6 +355,7 @@ function createReviewCheckRefresh({
         const found = await readContext({ api, store, number });
         if (
           !found ||
+          found.scope.workflowBlob === require("./initial-review-check.cjs").WORKFLOW_BLOB ||
           Object.keys(found.snapshot.state.activeTickets).length ||
           found.snapshot.state.stageIntent
         )
@@ -455,7 +456,13 @@ function createReviewCheckRefresh({
       return hold();
     try {
       const found = await readContext({ api, store, number });
-      if (!found || found.scope.base !== base || found.scope.head !== head) return hold();
+      if (
+        !found ||
+        found.scope.workflowBlob === require("./initial-review-check.cjs").WORKFLOW_BLOB ||
+        found.scope.base !== base ||
+        found.scope.head !== head
+      )
+        return hold();
       const { lifecycle, scope, snapshot } = found;
       const matching = Object.entries(lifecycle.runnerBudget?.grants ?? {}).filter(
         ([, grant]) =>
@@ -546,6 +553,16 @@ function gateRunId(latest, head) {
     : null;
 }
 
+function exactLatestSuccess(latest, head, { checkId, jobId, runId, checkSuiteId }) {
+  return (
+    latest?.id === Number(checkId) &&
+    latest.conclusion === "success" &&
+    gateRunId(latest, head) === runId &&
+    latest.check_suite?.id === Number(checkSuiteId) &&
+    latest.details_url === `https://github.com/${REPOSITORY}/actions/runs/${runId}/job/${jobId}`
+  );
+}
+
 async function superviseReviewCheck({
   store,
   api,
@@ -613,6 +630,7 @@ async function superviseReviewCheck({
         lifecycle.phase === "merge" &&
         lifecycle.status === "queued" &&
         !Object.keys(lifecycle.runnerBudget.grants).some((id) => outstandingGrants.has(id)) &&
+        route.initialReview?.workflowBlob !== initial.WORKFLOW_BLOB &&
         positive(number) &&
         !pendingCandidate
       ) {
@@ -645,10 +663,28 @@ async function meteredGatePassed({ store, api, lifecycle }) {
       head: lifecycle.head,
       headBranch: `agent/factory-${lifecycle.issue}`,
     });
-    const number = snapshot.state.nativeCI?.[key]?.attempts?.[1]?.pullRequest;
+    const route = snapshot.state.nativeCI?.[key];
+    const number = route?.attempts?.[1]?.pullRequest;
     const current = await readContext({ api, store, number });
     if (!current || current.snapshot.ref !== snapshot.ref || current.lifecycle.id !== lifecycle.id)
       return false;
+    const initial = require("./initial-review-check.cjs");
+    if (current.scope.workflowBlob === initial.WORKFLOW_BLOB) {
+      if (route.initialReview?.workflowBlob !== initial.WORKFLOW_BLOB) return false;
+      const check = await initial.readPassedCheck({
+        api,
+        store,
+        snapshot,
+        key,
+        route,
+        lifecycle,
+      });
+      return Boolean(
+        check &&
+          exactLatestSuccess(await latestGate(api, lifecycle.head), lifecycle.head, check) &&
+          (await store.read()).ref === snapshot.ref
+      );
+    }
     for (const [id, grant] of Object.entries(lifecycle.runnerBudget.grants)) {
       if (grant.phase !== "review-check" || grant.status !== "settled") continue;
       const expected = await readReservation(store, snapshot, lifecycle, id);
@@ -675,7 +711,11 @@ async function meteredGatePassed({ store, api, lifecycle }) {
       if (
         verified.settled &&
         verified.replayed &&
-        (await latestGate(api, lifecycle.head))?.id === Number(job.checkId) &&
+        exactLatestSuccess(await latestGate(api, lifecycle.head), lifecycle.head, {
+          ...expected.prior,
+          checkId: job.checkId,
+          jobId: job.jobId,
+        }) &&
         (await store.read()).ref === snapshot.ref
       )
         return true;

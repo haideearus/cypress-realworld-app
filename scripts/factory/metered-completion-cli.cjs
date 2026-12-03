@@ -1,6 +1,6 @@
 const { GitHub } = require("./github.cjs");
 const { LifecycleStore } = require("./lifecycle-store.cjs");
-const { readJson } = require("./controller.cjs");
+const { Controller, readJson, output } = require("./controller.cjs");
 const { assertSubscriptionEnv, assertZeroCostConfig } = require("./cost-guard.cjs");
 const { runReceiver } = require("./metered-completion.cjs");
 
@@ -19,7 +19,30 @@ async function main(env = process.env) {
   const { inputs } = readJson(env.GITHUB_EVENT_PATH, 2000000);
   const api = new GitHub({ token: env.GITHUB_TOKEN, retryReads: true });
   const store = new LifecycleStore(api, { writeEnabled: true });
-  return runReceiver({ store, api, env, inputs, authorizeOrdinary });
+  const effectAdmission = env.FACTORY_COMPLETION_OPERATION === "admit-code-publication";
+  const codePublisher =
+    !effectAdmission &&
+    env.FACTORY_TICKET_EFFECT_TOKEN &&
+    new Controller(
+      new GitHub({ token: env.FACTORY_TICKET_EFFECT_TOKEN }),
+      {
+        enabled: env.FACTORY_ENABLED === "true",
+        automatic: env.FACTORY_AUTOMATION_ENABLED === "true",
+        appSlug: env.FACTORY_GITHUB_APP_SLUG,
+      },
+      {}
+    );
+  const result = await runReceiver({
+    store,
+    api,
+    env,
+    inputs,
+    authorizeOrdinary,
+    effectAdmission,
+    codePublisher,
+  });
+  if (effectAdmission && result.ok) output({ codePublicationAdmitted: true }, env);
+  return result;
 }
 
 if (require.main === module)

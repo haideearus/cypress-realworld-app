@@ -22,6 +22,7 @@ const {
 const { productionIncident } = require("./feature-priority.cjs");
 const functionalFinding = require("./functional-finding.cjs");
 const observationRepair = require("./observation-repair.cjs");
+const ordinary = require("./ordinary-admission.cjs");
 const {
   observationTrialWindowOpen,
   readObservationTrialPolicy,
@@ -174,6 +175,7 @@ async function verifyPickupSource({ store, api, env, inputs, trigger, event }) {
   }
 
   const proof = Object.freeze({});
+  const ordinaryScope = !opening && ordinary.ordinaryScope(env);
   pickupSources.set(proof, {
     store,
     api,
@@ -181,6 +183,12 @@ async function verifyPickupSource({ store, api, env, inputs, trigger, event }) {
       window,
       source: trigger === "workflow_run" ? "completion" : funded ? "timer" : trigger,
       ...(funded ? { funded: true } : {}),
+      ...(ordinaryScope
+        ? {
+            ordinaryScope,
+            activityIssue: Number(env.FACTORY_ACTIVITY_ISSUE_NUMBER) || null,
+          }
+        : {}),
       runId,
       workflowSha: raw.head_sha,
       repositoryId: repoId,
@@ -210,7 +218,15 @@ async function readCurrentIssue(api, issueNumber) {
   }
 }
 
-async function currentTicketIssueReason(api, store, lifecycle, env, services, observationFetch) {
+async function currentTicketIssueReason(
+  api,
+  store,
+  lifecycle,
+  env,
+  services,
+  observationFetch,
+  ordinaryOwner = false
+) {
   if (lifecycle.observationOrigin) {
     const verified = await observationRepair
       .verifySource({
@@ -225,6 +241,8 @@ async function currentTicketIssueReason(api, store, lifecycle, env, services, ob
     return verified ? null : "SOURCE_EVIDENCE_UNAVAILABLE";
   }
   const issue = await readCurrentIssue(api, lifecycle.issue);
+  if (ordinaryOwner && !ordinary.ownerIssue(issue, Number(env.FACTORY_ACTIVITY_ISSUE_NUMBER)))
+    return "SOURCE_EVIDENCE_CHANGED";
   if (
     issue?.number !== lifecycle.issue ||
     !["open", "closed"].includes(issue.state) ||
@@ -347,13 +365,26 @@ async function sendUnarmed({
     (env.FACTORY_FUNCTIONAL_DISCOVERY_ENABLED !== "true" || (await productionIncident(api)))
   )
     return reconcileUnsentStage({ store, snapshot, reason: "SOURCE_EVIDENCE_UNAVAILABLE" });
+  const managed = ordinary.isAdmitted(snapshot, lifecycle.issue);
+  const ordinaryPilot =
+    env.FACTORY_ORDINARY_PILOT_ISSUE &&
+    !lifecycle.featureOrigin &&
+    !lifecycle.functionalOrigin &&
+    !lifecycle.observationOrigin &&
+    !lifecycle.dependencyOrigin;
+  if (
+    (managed || ordinaryPilot) &&
+    !ordinary.scopeAllows(ordinary.ordinaryScope(env), lifecycle.issue)
+  )
+    return reconcileUnsentStage({ store, snapshot, reason: "SOURCE_EVIDENCE_UNAVAILABLE" });
   const reason = await currentTicketIssueReason(
     api,
     store,
     lifecycle,
     env,
     services,
-    observationFetch
+    observationFetch,
+    managed
   );
   if (reason) return reconcileUnsentStage({ store, snapshot, reason });
   return transport.dispatch({
@@ -715,6 +746,7 @@ async function pickup({
       });
       if (!claimed.ok) return claimed;
       if (
+        ordinary.isAdmitted(view, lifecycle.issue) ||
         lifecycle.featureOrigin ||
         lifecycle.functionalOrigin ||
         lifecycle.observationOrigin ||
@@ -782,7 +814,14 @@ async function pickup({
       const eligible = rows.filter((issue) => eligibleOwnerIssue(issue, activity)).sort(order);
       for (const issue of eligible) {
         const id = snapshot.state.sources["issue:" + issue.number];
-        if (!id) continue;
+        if (!id) {
+          const sent = await ordinary.pickupOrdinary({ store, api, proof, snapshot, issue, claim });
+          if (sent) return sent;
+          continue;
+        }
+        const scoped =
+          Boolean(env.FACTORY_ORDINARY_PILOT_ISSUE) || ordinary.isAdmitted(snapshot, issue.number);
+        if (scoped && !ordinary.scopeAllows(ordinary.ordinaryScope(env), issue.number)) continue;
         const { lifecycle } = await store.load(id, snapshot);
         if (!matchesOwnerIssue(issue, lifecycle, env)) continue;
         const sent = await claim(lifecycle, snapshot);
@@ -1005,6 +1044,8 @@ async function pickup({
         "PAID_PATH_FORBIDDEN",
         "HOLD_FEATURE_ADMISSION",
         "HOLD_FUNCTIONAL_SOURCE",
+        "HOLD_ORDINARY_ADMISSION",
+        "CURRENT_MAIN_CI_REQUIRED",
         "HOLD_OBSERVATION_REPAIR",
         "HOLD_DEPENDENCY_SOURCE",
         "HOLD_CI_PROVENANCE",

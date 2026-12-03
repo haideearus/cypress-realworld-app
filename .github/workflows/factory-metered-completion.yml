@@ -44,18 +44,40 @@ jobs:
       FACTORY_REPOSITORY_PRIVATE: ${{ github.event.repository.private && 'true' || 'false' }}
       FACTORY_RUNNER_CLASS: github-standard-public
       FACTORY_CLAUDE_RUNTIME: factory-supervisor-sdk@0.3.322
+      FACTORY_ENABLED: ${{ vars.FACTORY_ENABLED }}
+      FACTORY_AUTOMATION_ENABLED: ${{ vars.FACTORY_AUTOMATION_ENABLED }}
+      FACTORY_GITHUB_APP_SLUG: ${{ vars.FACTORY_GITHUB_APP_SLUG }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
-          sparse-checkout: scripts/factory
+          sparse-checkout: |
+            scripts/factory
+            .github/actions/factory-app-token
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22.20.0
+      - name: Authenticate terminal coding evidence before obtaining write credentials
+        if: vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true'
+        id: effect_admission
+        continue-on-error: true
+        run: node scripts/factory/metered-completion-cli.cjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_COMPLETION_OPERATION: admit-code-publication
+      - id: effect_token
+        if: steps.effect_admission.outputs.codePublicationAdmitted == 'true'
+        uses: ./.github/actions/factory-app-token
+        with:
+          client-id: ${{ vars.FACTORY_GITHUB_APP_CLIENT_ID }}
+          expected-slug: ${{ vars.FACTORY_GITHUB_APP_SLUG }}
+          private-key: ${{ secrets.FACTORY_GITHUB_APP_PRIVATE_KEY }}
       - name: Settle the exact terminal stage
         run: node scripts/factory/metered-completion-cli.cjs
         env:
           GITHUB_TOKEN: ${{ github.token }}
           FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
           FACTORY_OBSERVATION_TRIAL_COST_RECEIPT: ${{ secrets.FACTORY_OBSERVATION_TRIAL_COST_RECEIPT }}
+          FACTORY_TICKET_EFFECT_TOKEN: ${{ steps.effect_token.outputs.token }}

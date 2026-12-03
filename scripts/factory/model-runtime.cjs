@@ -473,7 +473,13 @@ function createRuntime({
             mcpTools.includes(name) ||
             (toolPolicy.tools.includes(name) &&
               (!["Edit", "Write"].includes(name) ||
-                roles.editablePath(root, input?.file_path, toolPolicy)))
+                roles.editablePath(root, input?.file_path, toolPolicy)) &&
+              (role !== "code" ||
+                !["Read", "Glob", "Grep"].includes(name) ||
+                roles.readableCodingPath(
+                  root,
+                  name === "Read" ? input?.file_path : (input?.path ?? ".")
+                )))
               ? { behavior: "allow" }
               : { behavior: "deny", message: "Tool outside trusted role policy" },
         },
@@ -618,15 +624,26 @@ function createRuntime({
   }
   return { runIncludedStage };
 }
-function capabilityStatus() {
+function capabilityStatus(lookup = authority.installedRoleCapability) {
+  const proofs = ["code", "review"].map((role) => {
+    try {
+      const proof = lookup(role);
+      validateCapability(proof, role);
+      return proof;
+    } catch {
+      return null;
+    }
+  });
+  const verified = proofs.every(Boolean);
   return {
     version: 2,
     runtime: RUNTIME,
-    verified: false,
-    reason: "HOLD_RUNTIME_CAPABILITY",
-    helperCoverage: "unknown",
+    verified,
+    reason: verified ? "READY" : "HOLD_RUNTIME_CAPABILITY",
+    roles: { code: Boolean(proofs[0]), review: Boolean(proofs[1]) },
+    helperCoverage: verified && proofs.every((proof) => proof.helperCoverage === "complete") ? "complete" : "unknown",
     enforcement: "runner-time",
-    cleanupReserveMs: null,
+    cleanupReserveMs: verified ? Math.max(...proofs.map((proof) => proof.cleanupReserveMs)) : null,
     modelCalls: 0,
   };
 }
@@ -640,7 +657,7 @@ function main(env = process.env, args = process.argv.slice(2)) {
   if (env.GITHUB_OUTPUT)
     fs.appendFileSync(
       env.GITHUB_OUTPUT,
-      "runtimeVerified=false\nruntimeReason=HOLD_RUNTIME_CAPABILITY\n"
+      `runtimeVerified=${status.verified}\nruntimeReason=${status.reason}\n`
     );
   console.log(JSON.stringify(status));
   return status;

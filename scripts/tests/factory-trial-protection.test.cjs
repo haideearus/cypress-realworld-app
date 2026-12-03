@@ -19,9 +19,15 @@ const repo = { id: 1453935262, full_name: "haideearus/cypress-realworld-app", pr
 const bot = { id: 356310548, login: "haideearus-software-factory[bot]", type: "Bot" };
 const date = "2026-12-02T10:00:00.000Z";
 const costDeadline = Date.parse("2026-12-02T10:01:00.000Z");
-const trialPolicy = JSON.stringify({ version: 1, repositoryId: String(repo.id), controllerSha: head,
-  releaseSha: head, fingerprints: ["1".repeat(64), "2".repeat(64)],
-  startsAt: date, expiresAt: "2026-12-02T10:02:00.000Z" });
+const trialPolicy = JSON.stringify({
+  version: 1,
+  repositoryId: String(repo.id),
+  controllerSha: head,
+  releaseSha: head,
+  fingerprints: ["1".repeat(64), "2".repeat(64)],
+  startsAt: date,
+  expiresAt: "2026-12-02T10:02:00.000Z",
+});
 const grantId = "trial-triage";
 const completionId = companionId(grantId);
 const lifecycleId = "lc-" + "c".repeat(64);
@@ -176,7 +182,10 @@ function fixture(role) {
       ref: "refs/tags/" + tag,
       object: { type: "commit", sha: head },
     },
-    [ROOT + "/rulesets/" + trialRulesetId]: { ...structuredClone(trialRulesetRevision), bypass_actors: [] },
+    [ROOT + "/rulesets/" + trialRulesetId]: {
+      ...structuredClone(trialRulesetRevision),
+      bypass_actors: [],
+    },
     [ROOT + "/actions/variables/FACTORY_LIFECYCLE_MODE"]: {
       name: "FACTORY_LIFECYCLE_MODE",
       value: "runner-time",
@@ -257,16 +266,21 @@ function fixture(role) {
     verifyTrialChild: async () => behavior.verified,
     trialGate: {
       deadlineFor: ({ head: sha, trialPolicyDigest }, now) =>
-        sha === head && trialPolicyDigest === parseObservationTrialPolicy(trialPolicy).digest && now < costDeadline
+        sha === head &&
+        trialPolicyDigest === parseObservationTrialPolicy(trialPolicy).digest &&
+        now < costDeadline
           ? costDeadline
           : null,
       verify: async () => behavior.verified,
     },
     readTerminal: async () => ({ ok: behavior.terminal, evidence: behavior.terminal ? {} : null }),
-    readCompletionArm: async () => behavior.witness ? {
-      trialPolicyDigest: parseObservationTrialPolicy(trialPolicy).digest,
-      deadlineAt: "2026-12-02T10:01:00.000Z",
-    } : null,
+    readCompletionArm: async () =>
+      behavior.witness
+        ? {
+            trialPolicyDigest: parseObservationTrialPolicy(trialPolicy).digest,
+            deadlineAt: "2026-12-02T10:01:00.000Z",
+          }
+        : null,
   };
   return {
     input,
@@ -303,6 +317,47 @@ for (const role of ["trial-stage", "trial-observe", "trial-complete"]) {
   });
 }
 
+test("the ordinary trial gate approves only the exact pinned issue before the zero-cost deadline", async () => {
+  const makeOrdinary = () => {
+    const f = fixture("trial-stage");
+    const { lifecycle, endpoints } = f;
+    delete lifecycle.observationTrial;
+    Object.assign(lifecycle, { sourceKey: "issue:44", issue: 44, legacy: null });
+    const { profile } = lifecycle.runnerBudget;
+    delete profile.scope;
+    profile.firstMainReserveMs = 4743996;
+    lifecycle.policyId = c.hash(profile);
+    f.snapshot.state.mutations = { ["ordinary-admit:" + c.hash("issue:44")]: true };
+    f.input.store.selectRunnerProfile = () => ({ ok: true, profile, digest: lifecycle.policyId });
+    for (const [name, value] of Object.entries({
+      FACTORY_ORDINARY_PILOT_ISSUE: "44",
+      FACTORY_ORDINARY_PICKUP_ENABLED: "false",
+      FACTORY_ENABLED: "true",
+      FACTORY_AUTOMATION_ENABLED: "true",
+      FACTORY_AUTOMERGE_ENABLED: "true",
+      FACTORY_OBSERVATION_TRIAL_POLICY: "",
+    }))
+      endpoints[ROOT + "/actions/variables/" + name] = { name, value };
+    f.input.ordinaryCostDeadline = (time) => (time < costDeadline ? costDeadline : null);
+    return f;
+  };
+  const f = makeOrdinary();
+  assert.deepEqual(await trialCandidates(f.input.store, f.snapshot), [
+    { runId: "91", roles: ["trial-stage", "trial-observe"] },
+  ]);
+  assert.equal((await approveTrialJob({ ...f.input, inspectOnly: true })).code, "READY");
+  assert.equal((await approveTrialJob(f.input)).code, "APPROVED");
+  assert.equal(f.posts.length, 1);
+  const changed = makeOrdinary();
+  changed.endpoints[ROOT + "/actions/variables/FACTORY_ORDINARY_PILOT_ISSUE"].value = "45";
+  assert.equal((await approveTrialJob(changed.input)).code, "HOLD_TRIAL_RESERVATION");
+  assert.equal(changed.posts.length, 0);
+  const expired = makeOrdinary();
+  expired.behavior.now = costDeadline;
+  assert.equal((await approveTrialJob(expired.input)).code, "HOLD_TRIAL_RESERVATION");
+  assert.equal(expired.posts.length, 0);
+});
+
 for (const role of ["trial-stage", "trial-observe"]) {
   test(role + " needs a current cost receipt before opening the approval credential", async () => {
     for (const missing of [false, true]) {
@@ -310,14 +365,15 @@ for (const role of ["trial-stage", "trial-observe"]) {
       if (missing) delete f.input.trialGate;
       else f.behavior.now = costDeadline;
       let opened = 0;
-      f.input.approveWaitingProtection = (input) => approveWaitingProtection({
-        ...input,
-        async claim(proof) {
-          if (!(await input.claimAvailable(proof))) return false;
-          opened++;
-          return input.claim(proof);
-        },
-      });
+      f.input.approveWaitingProtection = (input) =>
+        approveWaitingProtection({
+          ...input,
+          async claim(proof) {
+            if (!(await input.claimAvailable(proof))) return false;
+            opened++;
+            return input.claim(proof);
+          },
+        });
       assert.equal((await approveTrialJob(f.input)).code, "HOLD_TRIAL_RESERVATION");
       assert.equal(opened, 0);
       assert.equal(f.claimed.size, 0);
@@ -338,28 +394,32 @@ for (const role of ["trial-stage", "trial-observe"]) {
     assert.equal(f.posts.length, 0);
   });
 
-  test(role + " does not open the approval credential if claim availability crosses the deadline", async () => {
-    const f = fixture(role);
-    const readJson = f.input.store.readJson;
-    f.input.store.readJson = async (...args) => {
-      try {
-        return await readJson(...args);
-      } catch (error) {
-        if (error.status === 404) f.behavior.now = costDeadline;
-        throw error;
-      }
-    };
-    f.input.approveWaitingProtection = (input) => approveWaitingProtection({
-      ...input,
-      async claim(proof) {
-        if (!(await input.claimAvailable(proof))) return false;
-        assert.fail("App credential must remain untouched after the cost cutoff");
-      },
-    });
-    assert.equal((await approveTrialJob(f.input)).code, "HOLD_RESERVATION");
-    assert.equal(f.claimed.size, 0);
-    assert.equal(f.posts.length, 0);
-  });
+  test(
+    role + " does not open the approval credential if claim availability crosses the deadline",
+    async () => {
+      const f = fixture(role);
+      const readJson = f.input.store.readJson;
+      f.input.store.readJson = async (...args) => {
+        try {
+          return await readJson(...args);
+        } catch (error) {
+          if (error.status === 404) f.behavior.now = costDeadline;
+          throw error;
+        }
+      };
+      f.input.approveWaitingProtection = (input) =>
+        approveWaitingProtection({
+          ...input,
+          async claim(proof) {
+            if (!(await input.claimAvailable(proof))) return false;
+            assert.fail("App credential must remain untouched after the cost cutoff");
+          },
+        });
+      assert.equal((await approveTrialJob(f.input)).code, "HOLD_RESERVATION");
+      assert.equal(f.claimed.size, 0);
+      assert.equal(f.posts.length, 0);
+    }
+  );
 }
 
 test("the operator requires its scoped cost setting for trial stage and observe approvals", async () => {

@@ -31,7 +31,9 @@ env:
   FACTORY_PROTECTED_CI: &protected-ci >-
     ${{ (vars.FACTORY_LIFECYCLE_MODE != '' && vars.FACTORY_LIFECYCLE_MODE != 'legacy') ||
         ((github.event_name == 'pull_request' && startsWith(github.head_ref, 'agent/factory-')) ||
-         (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/agent/factory-'))) ||
+         (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/agent/factory-')) ||
+         (github.repository_id == '1453935262' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' && github.actor_id == '356310548')) ||
         github.repository_id == '1453935262' &&
         ((github.event_name == 'pull_request' &&
           github.head_ref == 'factory-calibration/p12-queue-disabled-20261202' &&
@@ -58,14 +60,18 @@ jobs:
     environment:
       name: >-
         ${{ (vars.FACTORY_LIFECYCLE_MODE != '' && vars.FACTORY_LIFECYCLE_MODE != 'legacy') &&
-            (vars.FACTORY_LIFECYCLE_MODE == 'runner-time' && github.run_attempt == 1 &&
-             github.repository_id == '1453935262' && github.event_name == 'pull_request' &&
-             github.base_ref == 'main' && github.event.pull_request.number > 0 &&
-             github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number) &&
-             github.event.pull_request.base.repo.id == 1453935262 &&
-             github.event.pull_request.head.repo.id == 1453935262 &&
-             toJSON(github.event.repository.private) == 'false' &&
-             'factory-pr-quota-ci-admission' || 'factory-pr-quota-rerun-denied') ||
+             (vars.FACTORY_LIFECYCLE_MODE == 'runner-time' && github.run_attempt == 1 &&
+              github.repository_id == '1453935262' &&
+              toJSON(github.event.repository.private) == 'false' &&
+              ((github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.number > 0 &&
+                github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number) &&
+                github.event.pull_request.base.repo.id == 1453935262 &&
+                github.event.pull_request.head.repo.id == 1453935262) ||
+               (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+                github.actor == 'haideearus-software-factory[bot]' && github.actor_id == '356310548' &&
+                github.triggering_actor == github.actor && github.event.after == github.sha &&
+                toJSON(github.event.forced) == 'false')) &&
+              'factory-pr-quota-ci-admission' || 'factory-pr-quota-rerun-denied') ||
             github.repository_id == '1453935262' &&
             (((github.event_name == 'pull_request' &&
                github.head_ref == 'factory-calibration/p12-queue-disabled-20261202' &&
@@ -73,12 +79,14 @@ jobs:
               (github.event_name == 'workflow_dispatch' &&
                github.ref == 'refs/heads/factory-calibration/p12-queue-disabled-20261202')) &&
               (github.run_attempt == 1 && 'factory-bootstrap-pr-admission' || 'factory-bootstrap-ci-rerun-denied') ||
-             (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+             (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor_id != '356310548' &&
               (github.event.before == 'fcca996cafa06f5bc2876f348b7742877c98eb26' ||
                contains(github.event.head_commit.message, '[factory-bootstrap-ci]'))) &&
               (github.run_attempt == 1 && 'factory-bootstrap-main-admission' || 'factory-bootstrap-ci-rerun-denied')) ||
             ((github.event_name == 'pull_request' && startsWith(github.head_ref, 'agent/factory-')) ||
-             (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/agent/factory-'))) &&
+             (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/agent/factory-')) ||
+             (github.repository_id == '1453935262' && github.event_name == 'push' &&
+              github.ref == 'refs/heads/main' && github.actor_id == '356310548')) &&
             'factory-pr-quota-rerun-denied' || 'factory-bootstrap-ci-off' }}
       deployment: *protected-ci
     permissions:
@@ -135,14 +143,18 @@ jobs:
     environment:
       name: >-
         ${{ (vars.FACTORY_LIFECYCLE_MODE != '' && vars.FACTORY_LIFECYCLE_MODE != 'legacy') &&
-            (vars.FACTORY_LIFECYCLE_MODE == 'runner-time' && github.run_attempt == 1 &&
-             github.repository_id == '1453935262' && github.event_name == 'pull_request' &&
-             github.base_ref == 'main' && github.event.pull_request.number > 0 &&
-             github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number) &&
-             github.event.pull_request.base.repo.id == 1453935262 &&
-             github.event.pull_request.head.repo.id == 1453935262 &&
-             toJSON(github.event.repository.private) == 'false' &&
-             'factory-pr-quota-ci-app' || 'factory-pr-quota-rerun-denied') ||
+             (vars.FACTORY_LIFECYCLE_MODE == 'runner-time' && github.run_attempt == 1 &&
+              github.repository_id == '1453935262' &&
+              toJSON(github.event.repository.private) == 'false' &&
+              ((github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.number > 0 &&
+                github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number) &&
+                github.event.pull_request.base.repo.id == 1453935262 &&
+                github.event.pull_request.head.repo.id == 1453935262) ||
+               (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+                github.actor == 'haideearus-software-factory[bot]' && github.actor_id == '356310548' &&
+                github.triggering_actor == github.actor && github.event.after == github.sha &&
+                toJSON(github.event.forced) == 'false')) &&
+              'factory-pr-quota-ci-app' || 'factory-pr-quota-rerun-denied') ||
             github.repository_id == '1453935262' &&
             (((github.event_name == 'pull_request' &&
                github.head_ref == 'factory-calibration/p12-queue-disabled-20261202' &&
@@ -150,12 +162,14 @@ jobs:
               (github.event_name == 'workflow_dispatch' &&
                github.ref == 'refs/heads/factory-calibration/p12-queue-disabled-20261202')) &&
               (github.run_attempt == 1 && 'factory-bootstrap-pr-app' || 'factory-bootstrap-ci-rerun-denied') ||
-             (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+             (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor_id != '356310548' &&
               (github.event.before == 'fcca996cafa06f5bc2876f348b7742877c98eb26' ||
                contains(github.event.head_commit.message, '[factory-bootstrap-ci]'))) &&
               (github.run_attempt == 1 && 'factory-bootstrap-main-app' || 'factory-bootstrap-ci-rerun-denied')) ||
             ((github.event_name == 'pull_request' && startsWith(github.head_ref, 'agent/factory-')) ||
-             (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/agent/factory-'))) &&
+             (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/agent/factory-')) ||
+             (github.repository_id == '1453935262' && github.event_name == 'push' &&
+              github.ref == 'refs/heads/main' && github.actor_id == '356310548')) &&
             'factory-pr-quota-rerun-denied' || 'factory-bootstrap-ci-off' }}
       deployment: *protected-ci
     services:
@@ -280,14 +294,18 @@ jobs:
     environment:
       name: >-
         ${{ (vars.FACTORY_LIFECYCLE_MODE != '' && vars.FACTORY_LIFECYCLE_MODE != 'legacy') &&
-            (vars.FACTORY_LIFECYCLE_MODE == 'runner-time' && github.run_attempt == 1 &&
-             github.repository_id == '1453935262' && github.event_name == 'pull_request' &&
-             github.base_ref == 'main' && github.event.pull_request.number > 0 &&
-             github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number) &&
-             github.event.pull_request.base.repo.id == 1453935262 &&
-             github.event.pull_request.head.repo.id == 1453935262 &&
-             toJSON(github.event.repository.private) == 'false' &&
-             'factory-pr-quota-ci-discovery' || 'factory-pr-quota-rerun-denied') ||
+              (vars.FACTORY_LIFECYCLE_MODE == 'runner-time' && github.run_attempt == 1 &&
+               github.repository_id == '1453935262' &&
+               toJSON(github.event.repository.private) == 'false' &&
+               ((github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.number > 0 &&
+                 github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number) &&
+                 github.event.pull_request.base.repo.id == 1453935262 &&
+                 github.event.pull_request.head.repo.id == 1453935262) ||
+                (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+                 github.actor == 'haideearus-software-factory[bot]' && github.actor_id == '356310548' &&
+                 github.triggering_actor == github.actor && github.event.after == github.sha &&
+                 toJSON(github.event.forced) == 'false')) &&
+               'factory-pr-quota-ci-discovery' || 'factory-pr-quota-rerun-denied') ||
             github.repository_id == '1453935262' &&
             (((github.event_name == 'pull_request' &&
                github.head_ref == 'factory-calibration/p12-queue-disabled-20261202' &&
@@ -295,12 +313,14 @@ jobs:
               (github.event_name == 'workflow_dispatch' &&
                github.ref == 'refs/heads/factory-calibration/p12-queue-disabled-20261202')) &&
               (github.run_attempt == 1 && 'factory-bootstrap-pr-discovery' || 'factory-bootstrap-ci-rerun-denied') ||
-             (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+             (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor_id != '356310548' &&
               (github.event.before == 'fcca996cafa06f5bc2876f348b7742877c98eb26' ||
                contains(github.event.head_commit.message, '[factory-bootstrap-ci]'))) &&
               (github.run_attempt == 1 && 'factory-bootstrap-main-discovery' || 'factory-bootstrap-ci-rerun-denied')) ||
             ((github.event_name == 'pull_request' && startsWith(github.head_ref, 'agent/factory-')) ||
-             (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/agent/factory-'))) &&
+             (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/agent/factory-')) ||
+             (github.repository_id == '1453935262' && github.event_name == 'push' &&
+              github.ref == 'refs/heads/main' && github.actor_id == '356310548')) &&
             'factory-pr-quota-rerun-denied' || 'factory-bootstrap-ci-off' }}
       deployment: *protected-ci
     steps:
@@ -332,14 +352,18 @@ jobs:
     environment:
       name: >-
         ${{ (vars.FACTORY_LIFECYCLE_MODE != '' && vars.FACTORY_LIFECYCLE_MODE != 'legacy') &&
-            (vars.FACTORY_LIFECYCLE_MODE == 'runner-time' && github.run_attempt == 1 &&
-             github.repository_id == '1453935262' && github.event_name == 'pull_request' &&
-             github.base_ref == 'main' && github.event.pull_request.number > 0 &&
-             github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number) &&
-             github.event.pull_request.base.repo.id == 1453935262 &&
-             github.event.pull_request.head.repo.id == 1453935262 &&
-             toJSON(github.event.repository.private) == 'false' &&
-             'factory-pr-quota-ci-verify' || 'factory-pr-quota-rerun-denied') ||
+              (vars.FACTORY_LIFECYCLE_MODE == 'runner-time' && github.run_attempt == 1 &&
+               github.repository_id == '1453935262' &&
+               toJSON(github.event.repository.private) == 'false' &&
+               ((github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.number > 0 &&
+                 github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number) &&
+                 github.event.pull_request.base.repo.id == 1453935262 &&
+                 github.event.pull_request.head.repo.id == 1453935262) ||
+                (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+                 github.actor == 'haideearus-software-factory[bot]' && github.actor_id == '356310548' &&
+                 github.triggering_actor == github.actor && github.event.after == github.sha &&
+                 toJSON(github.event.forced) == 'false')) &&
+               'factory-pr-quota-ci-verify' || 'factory-pr-quota-rerun-denied') ||
             github.repository_id == '1453935262' &&
             (((github.event_name == 'pull_request' &&
                github.head_ref == 'factory-calibration/p12-queue-disabled-20261202' &&
@@ -347,12 +371,14 @@ jobs:
               (github.event_name == 'workflow_dispatch' &&
                github.ref == 'refs/heads/factory-calibration/p12-queue-disabled-20261202')) &&
               (github.run_attempt == 1 && 'factory-bootstrap-pr-verify' || 'factory-bootstrap-ci-rerun-denied') ||
-             (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+             (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor_id != '356310548' &&
               (github.event.before == 'fcca996cafa06f5bc2876f348b7742877c98eb26' ||
                contains(github.event.head_commit.message, '[factory-bootstrap-ci]'))) &&
               (github.run_attempt == 1 && 'factory-bootstrap-main-verify' || 'factory-bootstrap-ci-rerun-denied')) ||
             ((github.event_name == 'pull_request' && startsWith(github.head_ref, 'agent/factory-')) ||
-             (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/agent/factory-'))) &&
+             (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/agent/factory-')) ||
+             (github.repository_id == '1453935262' && github.event_name == 'push' &&
+              github.ref == 'refs/heads/main' && github.actor_id == '356310548')) &&
             'factory-pr-quota-rerun-denied' || 'factory-bootstrap-ci-off' }}
       deployment: *protected-ci
     permissions: {}

@@ -40,6 +40,11 @@ const weeklyReceiptProofs = new WeakMap();
 const functionalReceiptProofs = new WeakMap();
 const dependencyReviewProofs = new WeakMap();
 const normalReviewProofs = new WeakMap();
+const codeProofs = new WeakMap();
+function readCodeProof(proof, store) {
+  const entry = codeProofs.get(proof);
+  return entry?.store === store ? structuredClone(entry.data) : null;
+}
 function readNormalReviewProof(proof, store) {
   const entry = normalReviewProofs.get(proof);
   return entry?.store === store ? { ...structuredClone(entry.data), api: entry.api } : null;
@@ -184,7 +189,7 @@ function installedWorker(
   registry = require("./stage-worker-authority.json")
 ) {
   if (registry.version !== 1 || !Array.isArray(registry.records)) return null;
-  if (!["triage", "plan", "discover", "review"].includes(grant.phase)) return null;
+  if (!["triage", "plan", "discover", "code", "review", "merge"].includes(grant.phase)) return null;
   const matches = registry.records.filter(
     (record) =>
       c.exact(record, ["policyId", "phase", "worker"]) &&
@@ -209,12 +214,29 @@ function installedWorker(
       ? worker
       : null;
   }
+  if (["code", "merge"].includes(grant.phase)) {
+    return require("./stage-ticket-code.cjs").ordinaryWorker(lifecycle) &&
+      worker?.outcomeJob === "observe" &&
+      fitsAuthorizedWorkflow(worker, grant, lifecycle) &&
+      worker.jobs.length === 2 &&
+      ["stage", "observe"].every((key) =>
+        worker.jobs.some(
+          (job) =>
+            job.key === key && job.recordsTokens === (key === "stage" && grant.phase === "code")
+        )
+      )
+      ? worker
+      : null;
+  }
   return worker?.outcomeJob === "observe" &&
-    Array.isArray(worker.jobs) &&
+    fitsAuthorizedWorkflow(worker, grant, lifecycle) &&
     worker.jobs.length === 2 &&
     ["stage", "observe"].every((key) =>
       worker.jobs.some(
-        (job) => job?.key === key && job.timeoutMinutes === 2 && job.recordsTokens === false
+        (job) =>
+          job?.key === key &&
+          (!lifecycle.observationTrial || job.timeoutMinutes === 2) &&
+          job.recordsTokens === false
       )
     )
     ? worker
@@ -299,13 +321,23 @@ async function currentRepositoryMatches(api, repositoryId) {
 }
 
 function observationTrialTagPolicy(lifecycle) {
-  if (lifecycle?.kind !== "ticket" || lifecycle.runnerBudget?.profile?.scope !== "observation-trial")
+  if (
+    lifecycle?.kind !== "ticket" ||
+    lifecycle.runnerBudget?.profile?.scope !== "observation-trial"
+  )
     return null;
   const policy = parseObservationTrialPolicy(lifecycle.observationTrial);
-  return policy?.repositoryId === "1453935262" && policy.controllerSha === lifecycle.head ? policy : null;
+  return policy?.repositoryId === "1453935262" && policy.controllerSha === lifecycle.head
+    ? policy
+    : null;
 }
 
-async function immutableStageTag(api, workflowSha, rulesetId, { trialPolicy, requireReviewedOwner = false } = {}) {
+async function immutableStageTag(
+  api,
+  workflowSha,
+  rulesetId,
+  { trialPolicy, ordinary = false, requireReviewedOwner = false } = {}
+) {
   const tag = stageTag(workflowSha);
   const ref = "refs/tags/" + tag;
   const [pointer, protection] = await Promise.all([
@@ -333,6 +365,9 @@ async function immutableStageTag(api, workflowSha, rulesetId, { trialPolicy, req
   const listsBypass = Object.hasOwn(protection, "bypass_actors");
   if (listsBypass && (!Array.isArray(protection.bypass_actors) || protection.bypass_actors.length))
     return false;
+  if (ordinary)
+    return listsBypass || (!requireReviewedOwner && rulesetId === trialRulesetId &&
+      matchesTrialTagRuleset(protection));
   if (!trialPolicy && !requireReviewedOwner) return listsBypass;
   // Only protected trial callers may use this owner-reviewed record when GitHub
   // omits the list. The off-runner quota gate still requires the live full list.
@@ -412,9 +447,10 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
         per_page: "100",
       });
       const route = "/actions/workflows/" + intent.dispatch.workflowId + "/runs?" + query;
-      const { value: result, link } = typeof api.readPage === "function"
-        ? await api.readPage(ROOT + route)
-        : { value: await read(api, route), link: null };
+      const { value: result, link } =
+        typeof api.readPage === "function"
+          ? await api.readPage(ROOT + route)
+          : { value: await read(api, route), link: null };
       // The bounded list is a discovery hint. Only an exact attempt can authorize action.
       if (
         link !== null ||
@@ -476,6 +512,12 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       if (grant.phase !== lifecycle.phase || !fitsAuthorizedWorkflow(worker, grant, lifecycle))
         return hold("HOLD_STAGE_WORKFLOW_AUTHORITY");
       if (
+        grant.phase === "code" &&
+        require("./stage-ticket-code.cjs").ordinaryWorker(lifecycle) &&
+        !require("./runtime-authority.cjs").installedRoleCapability("code")
+      )
+        return hold("HOLD_RUNTIME_CAPABILITY");
+      if (
         env.FACTORY_METERED_COMPLETION === "reserved" ||
         lifecycle.runnerBudget.profile.jobs.completion
       ) {
@@ -510,6 +552,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
         !(await currentMainMatches(api, workflowSha)) ||
         !(await immutableStageTag(api, workflowSha, worker.rulesetId, {
           trialPolicy: observationTrialTagPolicy(lifecycle),
+          ordinary: require("./stage-ticket-code.cjs").ordinaryWorker(lifecycle),
         }))
       )
         return hold("HOLD_STAGE_WORKFLOW_PROVENANCE");
@@ -678,6 +721,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
           : currentMainMatches(api, workflowSha),
         immutableStageTag(api, workflowSha, worker.rulesetId, {
           trialPolicy: observationTrialTagPolicy(lifecycle),
+          ordinary: require("./stage-ticket-code.cjs").ordinaryWorker(lifecycle),
         }),
         currentRepositoryMatches(api, worker.repositoryId),
       ]);
@@ -980,6 +1024,11 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
         )
       )
         return hold("HOLD_STAGE_WORKFLOW_AUTHORITY");
+      const ordinary =
+        ["code", "merge"].includes(grant.phase) &&
+        require("./stage-ticket-code.cjs").ordinaryWorker(lifecycle);
+      if (ordinary && !(await readWorkerBlob(api, grant.run, marker)))
+        return hold("HOLD_STAGE_WORKFLOW_PROVENANCE");
       const raw = await read(api, attemptPath(owner.runId));
       if (raw?.status !== "in_progress" || !matchesStageRun(raw, grant.run, marker))
         return hold("HOLD_STAGE_RUN_PROVENANCE");
@@ -1084,6 +1133,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
         ...(dependencyCI ? { dependencyCI } : {}),
         ...(normalCI ? { normalCI } : {}),
         ...(lifecycle.phase === "plan" ||
+        ordinary ||
         isFunctionalLifecycle(lifecycle) ||
         lifecycle.dependencyOrigin ||
         normalCI
@@ -1268,6 +1318,26 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       const normalResult = normalWorker
         ? await readAuthenticatedNormalReview({ api, lifecycle, grant, evidence, witness, worker })
         : null;
+      let codeResult;
+      const codeStage =
+        includeOutcome &&
+        lifecycle.phase === "code" &&
+        verifiedWorker &&
+        require("./stage-ticket-code.cjs").ordinaryWorker(lifecycle);
+      if (codeStage && witness?.outcome === "passed") {
+        try {
+          const observer = jobs.find(({ key }) => key === worker.outcomeJob);
+          codeResult = require("./stage-ticket-code.cjs").readCodeReceipt({
+            lifecycle,
+            grant,
+            evidence,
+            witness,
+            log: await api.readJobLog(observer.jobId),
+          });
+        } catch {
+          // Keep the terminal timing available if the authenticated result is delayed.
+        }
+      }
       const ownership = boundStageFingerprint(snapshot, owner.lifecycleId);
       const fresh = await store.read();
       if (
@@ -1277,6 +1347,16 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       )
         return hold("HOLD_STAGE_CHANGED");
       if (!includeOutcome) return { ok: true, evidence };
+      let codeProof;
+      if (codeResult) {
+        codeProof = Object.freeze({});
+        codeProofs.set(codeProof, {
+          store,
+          data: { ref: fresh.ref, owner, evidence, result: codeResult },
+        });
+      }
+      if (codeStage && witness?.outcome === "passed" && !codeProof)
+        return { ...hold("HOLD_ORDINARY_CODE_RESULT"), evidence, ref: fresh.ref };
       const knownFailure = witness?.outcome === "failed" && !witness.dependencyQuota;
       if (pendingId && !dependencyResult && !(reviewWorker && knownFailure))
         return hold("DEPENDENCY_REVIEW_RECEIPT_PENDING");
@@ -1380,6 +1460,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
             evidence,
             ref: fresh.ref,
             ...(witness || trialFailure),
+            ...(codeProof ? { codeProof } : {}),
             weeklyProof,
             weeklyResultReason,
             ...(functional ? { functionalResultReason: "HOLD_FUNCTIONAL_RESULT" } : {}),
@@ -1419,9 +1500,13 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       const planner = phase === "plan" && lifecycle.kind === "plan";
       const dependency = require("./dependency-stage.cjs").isDependencyReview(lifecycle);
       const normal = isNormalReview(lifecycle);
-      const usesModel = planner || dependency || normal;
+      const coding =
+        phase === "code" && require("./stage-ticket-code.cjs").ordinaryWorker(lifecycle);
+      const merging =
+        phase === "merge" && require("./stage-ticket-code.cjs").ordinaryWorker(lifecycle);
+      const usesModel = planner || dependency || normal || coding;
       if (
-        (!usesModel && phase !== "triage" && !isFunctionalLifecycle(lifecycle)) ||
+        (!usesModel && !merging && phase !== "triage" && !isFunctionalLifecycle(lifecycle)) ||
         grant?.phase !== phase
       )
         return hold("HOLD_STAGE_RECOVERY_POLICY");
@@ -1470,7 +1555,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
         return hold("HOLD_STAGE_WORKFLOW_AUTHORITY");
       }
       let tokens, quotaResult, pendingQuota;
-      if (dependency || normal || (planner && planResult !== undefined)) {
+      if (coding || dependency || normal || (planner && planResult !== undefined)) {
         const witness = readOutcomeWitness({
           rawJob: observed.roster.jobs.find(({ name }) => name === worker.outcomeJob),
           jobs: observed.evidence.jobs,
@@ -1486,11 +1571,28 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
           worker,
           witness,
         };
-        const result = dependency
-          ? await readAuthenticatedDependencyReview(resultInput)
-          : normal
-            ? await readAuthenticatedNormalReview(resultInput)
-            : await readVerifiedWeeklyResult({ ...resultInput, candidate: planResult });
+        const result = coding
+          ? await (async () => {
+              try {
+                const observer = observed.evidence.jobs.find(
+                  ({ key }) => key === worker.outcomeJob
+                );
+                return (
+                  observer &&
+                  require("./stage-ticket-code.cjs").readCodeReceipt({
+                    ...resultInput,
+                    log: await api.readJobLog(observer.jobId),
+                  })
+                );
+              } catch {
+                return null;
+              }
+            })()
+          : dependency
+            ? await readAuthenticatedDependencyReview(resultInput)
+            : normal
+              ? await readAuthenticatedNormalReview(resultInput)
+              : await readVerifiedWeeklyResult({ ...resultInput, candidate: planResult });
         if (result) tokens = { receipts: result.receipts, resultDigest: c.hash(result) };
         if (dependency && witness?.dependencyQuota) {
           quotaResult = result;
@@ -1561,6 +1663,7 @@ module.exports = {
   readFunctionalReceiptProof,
   readDependencyReviewProof,
   readNormalReviewProof,
+  readCodeProof,
   readUnsentWeeklyDispatch,
   immutableStageTag,
   observationTrialTagPolicy,

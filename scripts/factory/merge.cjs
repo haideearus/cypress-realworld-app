@@ -6,6 +6,7 @@ const { Ledger, ROOT } = require("./github.cjs");
 const { validPath } = require("./artifacts.cjs");
 const { verifyMonitorIssue } = require("./monitor-origin.cjs");
 const { ConfirmationUnavailable, readMergePR, mergeReceipt } = require("./merge-confirmation.cjs");
+const { isFactoryPullForIssue } = require("./factory-pr-identity.cjs");
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const PENDING_CHECK_STATUSES = new Set([
@@ -728,8 +729,8 @@ class AutomaticMerger {
     });
     return result.ok;
   }
-  async mergeLifecycle({ store, lifecycleId, pullRequest, repositoryId, actorId }) {
-    this.authorize();
+  async mergeLifecycle({ store, lifecycleId, pullRequest, repositoryId, actorId, stage }) {
+    if (!stage) this.authorize();
     if (!this.enabled()) return { ok: false, reason: "HOLD_CI_MERGE_OWNER" };
     const c = require("./lifecycle-contract.cjs");
     const sideEffects = require("./native-ci-effects.cjs");
@@ -742,12 +743,26 @@ class AutomaticMerger {
       lifecycle.phase !== "merge" ||
       lifecycle.status !== "running" ||
       owner?.runId !== this.context.runId ||
-      owner.runAttempt !== this.context.runAttempt
+      owner.runAttempt !== this.context.runAttempt ||
+      (stage &&
+        (owner.grantId !== stage.grantId ||
+          owner.dispatch?.actorId !== actorId ||
+          owner.dispatch?.repositoryId !== repositoryId ||
+          !(await stage.reauthorize())))
     )
       return { ok: false, reason: "HOLD_CI_MERGE_OWNER" };
     if (!(await this.controller.matchesAcceptedLifecycleTicket(store, lifecycle)))
       return { ok: false, reason: "HOLD_CI_ISSUE_CHANGED" };
-    const ci = await this.controller.ciLifecycle({ store, lifecycleId, pullRequest });
+    const ci = stage
+      ? await require("./ci-admission.cjs").currentPullCI({
+          store,
+          api: this.api,
+          lifecycleId,
+          pullRequest,
+          head: lifecycle.head,
+          branch: this.branchFor(lifecycle.issue),
+        })
+      : await this.controller.ciLifecycle({ store, lifecycleId, pullRequest });
     if (!ci.ok) return ci;
     const ticket = lifecycle.issue;
     const t = {
@@ -761,7 +776,7 @@ class AutomaticMerger {
       pr.state !== "open" ||
       pr.mergeable !== true ||
       pr.mergeable_state !== "clean" ||
-      !(await this.checks(ticket, t)).passed
+      (stage ? !isFactoryPullForIssue(pr, ticket) : !(await this.checks(ticket, t)).passed)
     )
       return { ok: false, reason: "HOLD_CI_REQUIRED_CHECKS" };
     if (!(await this.verifyLifecycleReview(store, lifecycle, pullRequest, pr.base?.sha)))
@@ -777,20 +792,17 @@ class AutomaticMerger {
       owner,
     });
     if (!allocation.ok) return allocation;
+    const freshEffect = () =>
+      sideEffects.freshEffect({ store, lifecycleId, owner, head: lifecycle.head, pullRequest });
     let submitted = false;
     try {
       const currentMain = await sideEffects.mainHead(this.api);
       if (
         currentMain !== allocation.base ||
         !(await this.controller.matchesAcceptedLifecycleTicket(store, lifecycle)) ||
-        !(await sideEffects.freshEffect({
-          store,
-          lifecycleId,
-          owner,
-          head: lifecycle.head,
-          pullRequest,
-        })) ||
-        !(await this.verifyLifecycleReview(store, lifecycle, pullRequest, currentMain))
+        (!stage && !(await freshEffect())) ||
+        !(await this.verifyLifecycleReview(store, lifecycle, pullRequest, currentMain)) ||
+        (stage && (!(await stage.reauthorize()) || !(await freshEffect())))
       ) {
         await sideEffects.resolveSquash({
           store,
@@ -802,10 +814,14 @@ class AutomaticMerger {
         return { ok: false, reason: "HOLD_CI_MERGE_UNSENT" };
       }
       submitted = true;
-      const merged = await this.api.request("PUT", ROOT + "/pulls/" + pullRequest + "/merge", {
-        sha: lifecycle.head,
-        merge_method: "squash",
-      });
+      const merged = await (stage?.api ?? this.api).request(
+        "PUT",
+        ROOT + "/pulls/" + pullRequest + "/merge",
+        {
+          sha: lifecycle.head,
+          merge_method: "squash",
+        }
+      );
       if (merged?.merged === false) {
         await sideEffects.resolveSquash({
           store,

@@ -159,6 +159,63 @@ async function authorize({ api, store, pr, base, env }) {
   }
 }
 
+async function matchesClaim({ store, snapshot, route, lifecycle, exact, job }) {
+  if (route.initialReview.workflowBlob === PRE_PROTECTION_BLOB) return true;
+  const { grantId } = route.initialReview;
+  try {
+    const receipt = await store.readJson(claimPathFor(grantId), snapshot.ref);
+    return (
+      receipt.version === 1 &&
+      receipt.grantId === grantId &&
+      receipt.lifecycleId === lifecycle.id &&
+      receipt.policyId === lifecycle.policyId &&
+      receipt.workflowBlob === route.initialReview.workflowBlob &&
+      String(receipt.jobId) === job.jobId &&
+      receipt.pull === exact.scope.pullRequest &&
+      Object.entries(exact.identity).every(([field, value]) => receipt[field] === value)
+    );
+  } catch (error) {
+    // A provider-cancelled waiting job can terminate before an allocation claim exists.
+    return error?.status === 404 && job.evidence.jobs[0].runnerless === true;
+  }
+}
+
+async function readPassedCheck({ api, store, snapshot, key, route, lifecycle }) {
+  const { grantId, workflowBlob } = route.initialReview;
+  const grant = lifecycle.runnerBudget?.grants[grantId];
+  if (
+    workflowBlob !== WORKFLOW_BLOB ||
+    grant?.phase !== "review-check" ||
+    grant.status !== "settled" ||
+    grant.run?.runAttempt !== 1 ||
+    !same(grant.identity, identityFor(route.target, key))
+  )
+    return null;
+  const exact = await exactInitialRun(api, route, key);
+  if (
+    exact?.identity.runId !== grant.run.runId ||
+    exact.raw.status !== "completed" ||
+    exact.raw.conclusion !== "success"
+  )
+    return null;
+  const job = await reviewJob(api, exact.scope, exact.identity, "success");
+  if (!job || !(await matchesClaim({ store, snapshot, route, lifecycle, exact, job }))) return null;
+  const verified = resource.settleGrant({ lifecycle, grantId, terminalEvidence: job.evidence });
+  const current = await read(api, `/actions/runs/${grant.run.runId}`);
+  return verified.settled &&
+    verified.replayed &&
+    matchesRun(current, exact.scope, exact.identity) &&
+    current.status === "completed" &&
+    current.conclusion === "success"
+    ? {
+        checkId: job.checkId,
+        jobId: job.jobId,
+        runId: exact.identity.runId,
+        checkSuiteId: exact.identity.checkSuiteId,
+      }
+    : null;
+}
+
 async function settle({ api, store, snapshot, key, route, lifecycle }) {
   try {
     const { grantId } = route.initialReview;
@@ -167,26 +224,8 @@ async function settle({ api, store, snapshot, key, route, lifecycle }) {
     const exact = await exactInitialRun(api, route, key);
     if (exact?.raw.status !== "completed") return hold();
     const job = await reviewJob(api, exact.scope, exact.identity, exact.raw.conclusion);
-    if (!job) return hold();
-    if (route.initialReview.workflowBlob !== PRE_PROTECTION_BLOB) {
-      try {
-        const receipt = await store.readJson(claimPathFor(grantId), snapshot.ref);
-        if (
-          receipt.version !== 1 ||
-          receipt.grantId !== grantId ||
-          receipt.lifecycleId !== lifecycle.id ||
-          receipt.policyId !== lifecycle.policyId ||
-          receipt.workflowBlob !== route.initialReview.workflowBlob ||
-          String(receipt.jobId) !== job.jobId ||
-          receipt.pull !== exact.scope.pullRequest ||
-          Object.entries(exact.identity).some(([field, value]) => receipt[field] !== value)
-        )
-          return hold();
-      } catch (error) {
-        // A provider-cancelled waiting job can terminate before an allocation claim exists.
-        if (error?.status !== 404 || job.evidence.jobs[0].runnerless !== true) return hold();
-      }
-    }
+    if (!job || !(await matchesClaim({ store, snapshot, route, lifecycle, exact, job })))
+      return hold();
     const proof = Object.freeze({});
     proofs.set(proof, {
       store,
@@ -211,6 +250,7 @@ module.exports = {
   hasJobBounds,
   reserve,
   authorize,
+  readPassedCheck,
   approveWaitingInitialReview(input) {
     return require("./initial-review-protection.cjs").protect(input, exactInitialRun);
   },
