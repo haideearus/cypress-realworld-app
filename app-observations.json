@@ -19,6 +19,22 @@
         "release": "a919283a5bd6974663110b14f1f33574a9fdeaf6",
         "serverObservedAt": "2026-12-03T17:03:05.745Z"
       }
+    },
+    "d7d244ff6e097d484026aed14f3adc6cbbb3727868cb84d08c454316cc3da162": {
+      "scope": {
+        "issue": 357,
+        "id": "d9a8a304-0757-49be-a866-4f24b7545a91",
+        "fingerprint": "d7d244ff6e097d484026aed14f3adc6cbbb3727868cb84d08c454316cc3da162",
+        "routeKey": "notifications",
+        "category": "server-error",
+        "firstRelease": "a919283a5bd6974663110b14f1f33574a9fdeaf6",
+        "firstObservedAt": "2026-12-03T17:10:02.978Z",
+        "appId": 6038916,
+        "botLogin": "haide-factory-observations[bot]",
+        "botId": 364331943
+      },
+      "status": "pending-receipt",
+      "verification": null
     }
   }
 }
