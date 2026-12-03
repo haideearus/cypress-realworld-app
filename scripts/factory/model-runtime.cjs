@@ -6,6 +6,7 @@ const fs = require("node:fs"),
 const c = require("./lifecycle-contract.cjs"),
   authority = require("./runtime-authority.cjs"),
   roles = require("./role-policy.cjs");
+const { pilotGrantMatches } = require("./pilot-runtime-scope.cjs");
 const { secretLike } = require("./artifacts.cjs"),
   { scanFiles } = require("./secret-scan.cjs"),
   { assertZeroCostConfig } = require("./cost-guard.cjs"),
@@ -79,6 +80,34 @@ function validateCapability(value, role) {
     (role && !value.roles.includes(role))
   )
     c.fail("HOLD_RUNTIME_CAPABILITY", "HOLD_RUNTIME_CAPABILITY");
+}
+function verifyPilotLaunch(capability, role, grant, env, cost, now) {
+  if (!pilotGrantMatches(capability, role, grant, env, cost.policyDigest, now))
+    c.fail("HOLD_RUNTIME_CAPABILITY", "HOLD_RUNTIME_CAPABILITY");
+  const { issue, criteriaHash, policyId } = capability.scope;
+  const installed = authority.installedPilotCapability(role, {
+    issue,
+    criteriaHash,
+    policyId,
+    now,
+  });
+  if (!installed || c.json(installed) !== c.json(capability))
+    c.fail("HOLD_RUNTIME_CAPABILITY", "HOLD_RUNTIME_CAPABILITY");
+}
+function reservePilotLaunchWitness(env, grant) {
+  try {
+    const root = env.RUNNER_TEMP || "";
+    if (!path.isAbsolute(root) || !fs.lstatSync(root).isDirectory()) return false;
+    const { runId, runAttempt, jobId, workflowSha } = grant.identity;
+    const key = c.hash([grant.lifecycleId, grant.id, runId, runAttempt, jobId, workflowSha]);
+    fs.writeFileSync(path.join(root, "factory-first-pass-launch-" + key), "", {
+      flag: "wx",
+      mode: 0o600,
+    });
+    return true;
+  } catch (error) {
+    return error?.code === "EEXIST" ? "used" : false;
+  }
 }
 function validateGrant(value, role, toolPolicy) {
   if (
@@ -229,6 +258,7 @@ function createRuntime({
       initialCost,
       initialEnv,
       initialServices,
+      firstPass,
       role,
       prompt,
       planWeek,
@@ -244,6 +274,9 @@ function createRuntime({
       grant = structuredClone(request.grant);
       toolPolicy = structuredClone(request.toolPolicy);
       cap = structuredClone(capability);
+      firstPass = cap?.version === 3;
+      if (firstPass && (request.checkpoint != null || codeRecovery !== undefined))
+        return held("CHECKPOINT_UNTRUSTED");
       initialEnv = Object.freeze({ ...env });
       initialServices = structuredClone(services);
       if (initialEnv.FACTORY_CLAUDE_RUNTIME !== RUNTIME) return held("HOLD_RUNTIME_CAPABILITY");
@@ -253,9 +286,14 @@ function createRuntime({
         requiresModel: true,
         now: now(),
       });
-      validateCapability(cap, role);
+      if (!firstPass) validateCapability(cap, role);
       roles.validateToolPolicy(role, toolPolicy);
       validateGrant(grant, role, toolPolicy);
+      if (firstPass) {
+        verifyPilotLaunch(cap, role, grant, initialEnv, initialCost, now());
+        if (typeof authorizeLaunch !== "function" || !Number.isSafeInteger(runnerDeadlineAt))
+          return held("HOLD_STAGE_LAUNCH");
+      }
       if (role === "plan") {
         const reason = planScopeReason(grant, planWeek, now());
         if (reason) return held(reason);
@@ -264,8 +302,7 @@ function createRuntime({
         return held("HOLD_GRANT_IDENTITY");
       if (cap.cleanupReserveMs >= grant.reserved.runnerMs) return held("HOLD_INFLIGHT_RESERVATION");
       // No inline boolean or injected evidence digest can unlock the real SDK.
-      // The shipped installed registry is empty; runner containment has yet to be verified.
-      if ((production || !query) && !authority.verifyInstalledCapability(cap))
+      if (!firstPass && (production || !query) && !authority.verifyInstalledCapability(cap))
         return held("HOLD_RUNTIME_CAPABILITY");
       if (
         typeof prompt !== "string" ||
@@ -386,6 +423,8 @@ function createRuntime({
           return held(
             /^[A-Z_]{1,60}$/.test(permission?.reason) ? permission.reason : "HOLD_STAGE_LAUNCH"
           );
+        if (firstPass && permission.policyDigest !== initialCost.policyDigest)
+          return held("HOLD_COST_CONFIGURATION");
       }
       configurationDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "factory-model-config-"));
       fs.mkdirSync(path.join(configurationDirectory, ".claude"), { mode: 0o700 });
@@ -409,9 +448,15 @@ function createRuntime({
         boundaryCost.policyDigest !== initialCost.policyDigest
       )
         return held("HOLD_COST_CONFIGURATION");
-      validateCapability(cap, role);
+      if (firstPass) {
+        try {
+          verifyPilotLaunch(cap, role, grant, launchEnv, boundaryCost, now());
+        } catch {
+          return held("HOLD_RUNTIME_CAPABILITY");
+        }
+      } else validateCapability(cap, role);
       validateGrant(grant, role, toolPolicy);
-      if ((production || !query) && !authority.verifyInstalledCapability(cap))
+      if (!firstPass && (production || !query) && !authority.verifyInstalledCapability(cap))
         return held("HOLD_RUNTIME_CAPABILITY");
       checkTime();
       if (stopReason) return outcome(stopReason);
@@ -429,6 +474,21 @@ function createRuntime({
       }
       checkTime();
       if (stopReason) return outcome(stopReason);
+      if (firstPass) {
+        const witness = reservePilotLaunchWitness(launchEnv, grant);
+        if (witness !== true)
+          return held(
+            witness === "used"
+              ? "HOLD_FIRST_PASS_LAUNCH_ALREADY_USED"
+              : "HOLD_FIRST_PASS_LAUNCH_WITNESS"
+          );
+        checkTime();
+        if (stopReason) return outcome(stopReason);
+        const launchTime = now();
+        if (launchTime >= Date.parse(cap.scope.expiresAt)) return held("HOLD_RUNTIME_CAPABILITY");
+        if (launchTime >= Date.parse(launchServices.validUntil))
+          return held("HOLD_COST_CONFIGURATION");
+      }
       invocation = execute({
         prompt,
         checkpoint: null,
@@ -503,6 +563,7 @@ function createRuntime({
         }
         if (event.type === "system" && event.subtype === "api_retry") {
           stop(event.error_status === 429 ? "QUOTA_RESET_UNKNOWN" : "SDK_RETRY_PENDING");
+          if (firstPass && event.error_status === 429) return held("HOLD_FIRST_PASS_PROVIDER_WAIT");
           return event.error_status === 429
             ? providerWaitOutcome({
                 grant,
@@ -527,6 +588,10 @@ function createRuntime({
             return held("PAID_PATH_FORBIDDEN");
           }
           if (info?.status === "rejected") {
+            if (firstPass) {
+              stop("HOLD_FIRST_PASS_PROVIDER_WAIT");
+              return held("HOLD_FIRST_PASS_PROVIDER_WAIT");
+            }
             const observed = now();
             const scope = c.PROVIDER_SCOPES.includes(info.rateLimitType)
               ? info.rateLimitType
@@ -641,7 +706,10 @@ function capabilityStatus(lookup = authority.installedRoleCapability) {
     verified,
     reason: verified ? "READY" : "HOLD_RUNTIME_CAPABILITY",
     roles: { code: Boolean(proofs[0]), review: Boolean(proofs[1]) },
-    helperCoverage: verified && proofs.every((proof) => proof.helperCoverage === "complete") ? "complete" : "unknown",
+    helperCoverage:
+      verified && proofs.every((proof) => proof.helperCoverage === "complete")
+        ? "complete"
+        : "unknown",
     enforcement: "runner-time",
     cleanupReserveMs: verified ? Math.max(...proofs.map((proof) => proof.cleanupReserveMs)) : null,
     modelCalls: 0,

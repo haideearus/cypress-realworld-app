@@ -1,0 +1,124 @@
+const c = require("./lifecycle-contract.cjs");
+const { REPOSITORY } = require("./policy.cjs");
+const { STAGE_WORKFLOW, numericId } = require("./stage-dispatch-contract.cjs");
+
+const kind = "ordinary-first-pass-pilot";
+const runtime = "factory-supervisor-sdk@0.3.322";
+const sha = (value) => c.stringMatch(c.SHA, value);
+const digest = (value) => c.stringMatch(c.DIGEST, value);
+const ms = (value) => Number.isSafeInteger(value) && value >= 0;
+const utc = (value) =>
+  typeof value === "string" &&
+  Number.isFinite(Date.parse(value)) &&
+  new Date(value).toISOString() === value;
+
+function exactPilot(proof, role, { issue, criteriaHash, policyId, now }) {
+  if (
+    !["code", "review"].includes(role) ||
+    !c.exact(proof, [
+      "version",
+      "kind",
+      "runtime",
+      "verified",
+      "helperCoverage",
+      "cleanupReserveMs",
+      "controllerVersion",
+      "sdkLockDigest",
+      "roles",
+      "scope",
+      "hostedEvidence",
+    ]) ||
+    proof.version !== 3 ||
+    proof.kind !== kind ||
+    proof.runtime !== runtime ||
+    proof.verified !== true ||
+    proof.helperCoverage !== "unknown" ||
+    !digest(proof.controllerVersion) ||
+    !digest(proof.sdkLockDigest) ||
+    !ms(proof.cleanupReserveMs) ||
+    proof.cleanupReserveMs === 0 ||
+    c.json(proof.roles) !== c.json(["code", "review"]) ||
+    !Number.isSafeInteger(issue) ||
+    issue < 1 ||
+    !Number.isFinite(now)
+  )
+    return false;
+  const { scope, hostedEvidence: hosted } = proof;
+  return (
+    c.exact(scope, ["issue", "criteriaHash", "policyId", "expiresAt"]) &&
+    scope.issue === issue &&
+    digest(criteriaHash) &&
+    scope.criteriaHash === criteriaHash &&
+    digest(policyId) &&
+    scope.policyId === policyId &&
+    utc(scope.expiresAt) &&
+    c.exact(hosted, [
+      "repositoryId",
+      "workflowId",
+      "runId",
+      "jobId",
+      "environmentId",
+      "protectionRuleId",
+      "runAttempt",
+      "checkout",
+      "workflowBlob",
+      "observedAt",
+      "terminalDigest",
+      "costPolicyDigest",
+      "normalCloseMs",
+      "abortProcessExitMs",
+    ]) &&
+    hosted.repositoryId === "1453935262" &&
+    hosted.runAttempt === 1 &&
+    [
+      hosted.workflowId,
+      hosted.runId,
+      hosted.jobId,
+      hosted.environmentId,
+      hosted.protectionRuleId,
+    ].every(numericId) &&
+    sha(hosted.checkout) &&
+    sha(hosted.workflowBlob) &&
+    digest(hosted.terminalDigest) &&
+    digest(hosted.costPolicyDigest) &&
+    utc(hosted.observedAt) &&
+    Date.parse(hosted.observedAt) <= now &&
+    now < Date.parse(scope.expiresAt) &&
+    [hosted.normalCloseMs, hosted.abortProcessExitMs].every(ms) &&
+    hosted.abortProcessExitMs > 0 &&
+    Math.max(hosted.normalCloseMs, hosted.abortProcessExitMs) <= proof.cleanupReserveMs
+  );
+}
+
+function pilotGrantMatches(proof, role, grant, env, policyDigest, now) {
+  const { issue } = proof.scope ?? {};
+  const { runId, runAttempt, workflowPath, workflowSha } = grant.identity;
+  const ref = `refs/tags/factory-stage-${workflowSha}`;
+  return (
+    exactPilot(proof, role, {
+      issue,
+      criteriaHash: grant.acceptanceDigest,
+      policyId: grant.policyId,
+      now,
+    }) &&
+    proof.hostedEvidence.costPolicyDigest === policyDigest &&
+    grant.lifecycleId === `lc-${c.hash("issue:" + issue)}` &&
+    grant.role === role &&
+    (role !== "code" || grant.head === workflowSha) &&
+    workflowPath === STAGE_WORKFLOW &&
+    runAttempt === 1 &&
+    env.FACTORY_LIFECYCLE_MODE === "runner-time" &&
+    env.FACTORY_ORDINARY_PILOT_ISSUE === String(issue) &&
+    [undefined, "", "false"].includes(env.FACTORY_ORDINARY_PICKUP_ENABLED) &&
+    env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
+    env.GITHUB_JOB === "stage" &&
+    env.GITHUB_RUN_ATTEMPT === "1" &&
+    env.GITHUB_RUN_ID === runId &&
+    env.GITHUB_ACTOR_ID === "356310548" &&
+    env.GITHUB_WORKFLOW_SHA === workflowSha &&
+    env.GITHUB_REF === ref &&
+    env.GITHUB_WORKFLOW_REF === `${REPOSITORY}/${STAGE_WORKFLOW}@${ref}`
+  );
+}
+
+module.exports = { exactPilot, pilotGrantMatches };

@@ -128,6 +128,19 @@ async function runDependencyReviewStage({
     const grant = lifecycle.runnerBudget?.grants[allowed.grantId];
     const run = grant?.run;
     if (Boolean(lifecycle.dependencyOrigin) === normal || !run) return blocked("EVIDENCE");
+    const pilot = (state) =>
+      normal &&
+      require("./pilot-stage.cjs").firstPassStage({
+        checkpoint: "bound",
+        state,
+        lifecycle,
+        grant,
+        env,
+        controllerSha: run.workflowSha,
+        now: now(),
+      });
+    const currentCapability = () =>
+      runtimeOptions?.capability ?? installedRoleCapability("review") ?? pilot(snapshot.state);
     const readJob = (permission) => identifyStageJobs(api, run, permission, jobKey, now());
     const job = await readJob(allowed);
     if (!job) return hold("HOLD_STAGE_JOB_PROVENANCE");
@@ -172,8 +185,7 @@ async function runDependencyReviewStage({
       };
     };
     if (evidenceOnly) {
-      if (normal && !(runtimeOptions?.capability ?? installedRoleCapability("review")))
-        return hold("HOLD_RUNTIME_CAPABILITY");
+      if (normal && !currentCapability()) return hold("HOLD_RUNTIME_CAPABILITY");
       const checked = await refresh();
       return checked.ok ? { ok: true, receipt: identity } : checked;
     }
@@ -237,7 +249,7 @@ async function runDependencyReviewStage({
       }
     }
 
-    const capability = runtimeOptions?.capability ?? installedRoleCapability("review");
+    const capability = currentCapability();
     if (!capability) return hold("HOLD_RUNTIME_CAPABILITY");
     let source;
     try {
@@ -318,9 +330,15 @@ async function runDependencyReviewStage({
         now,
         async authorizeLaunch() {
           const authorized = await refresh();
-          return authorized.ok && authorized.policyDigest !== consent.policyDigest
-            ? hold("HOLD_COST_CONFIGURATION")
-            : authorized;
+          if (!authorized.ok) return authorized;
+          if (authorized.policyDigest !== consent.policyDigest)
+            return hold("HOLD_COST_CONFIGURATION");
+          if (capability.version === 3) {
+            const fresh = await store.read();
+            if (c.json(pilot(fresh.state)) !== c.json(capability))
+              return hold("HOLD_RUNTIME_CAPABILITY");
+          }
+          return authorized;
         },
         async onStructuredOutput(output) {
           try {

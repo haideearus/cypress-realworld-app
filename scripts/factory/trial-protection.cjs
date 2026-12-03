@@ -180,6 +180,7 @@ async function approveTrialJob({
     if (!scopedTrial && !ordinary(store, snapshot, lifecycle)) return null;
     const policy = scopedTrial ? parseObservationTrialPolicy(lifecycle.observationTrial) : null;
     let approvalDeadlineMs;
+    let ordinaryScopeEnv;
     if (scopedTrial) {
       if (
         !observationTrialWindowOpen(policy, store.now()) ||
@@ -215,12 +216,13 @@ async function approveTrialJob({
         )
       )
         return null;
-      if (
-        !completing &&
-        ["code", "review"].includes(lifecycle.phase) &&
-        !require("./runtime-authority.cjs").installedRoleCapability(lifecycle.phase)
-      )
-        return null;
+      ordinaryScopeEnv = {
+        FACTORY_ORDINARY_PILOT_ISSUE: pin,
+        FACTORY_ORDINARY_PICKUP_ENABLED: broad,
+        FACTORY_ENABLED: enabled,
+        FACTORY_AUTOMATION_ENABLED: automatic,
+        FACTORY_OBSERVATION_TRIAL_POLICY: scoped,
+      };
     }
     const { grants, profile } = lifecycle.runnerBudget;
     const stage = grants[owner.grantId];
@@ -294,6 +296,22 @@ async function approveTrialJob({
       (!completing && main.commit?.sha !== run.workflowSha && !merged) ||
       !publicRepository(repository, REPO_ID) ||
       ![latest, attempt].every(match)
+    )
+      return null;
+    if (
+      ordinaryScopeEnv &&
+      role === "trial-stage" &&
+      ["code", "review"].includes(lifecycle.phase) &&
+      !require("./runtime-authority.cjs").installedRoleCapability(lifecycle.phase) &&
+      !require("./pilot-stage.cjs").firstPassStage({
+        checkpoint: "bound",
+        state: snapshot.state,
+        lifecycle,
+        grant: stage,
+        env: { ...ordinaryScopeEnv, FACTORY_LIFECYCLE_MODE: mode },
+        controllerSha: run.workflowSha,
+        now: store.now(),
+      })
     )
       return null;
     if (completing) {

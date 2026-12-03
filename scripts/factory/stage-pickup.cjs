@@ -295,6 +295,12 @@ async function sendUnarmed({
   const { stageIntent: intent } = snapshot.state;
   if (intent.dispatch) return hold("HOLD_STAGE_DISPATCH_UNCONFIRMED");
   const { lifecycle } = await store.load(intent.lifecycleId, snapshot);
+  if (
+    env.FACTORY_ORDINARY_PILOT_ISSUE &&
+    (!ordinary.isAdmitted(snapshot, lifecycle.issue) ||
+      !ordinary.scopeAllows(ordinary.ordinaryScope(env), lifecycle.issue))
+  )
+    return reconcileUnsentStage({ store, snapshot, reason: "SOURCE_EVIDENCE_UNAVAILABLE" });
   const grant = lifecycle.runnerBudget?.grants[intent.grantId];
   if (!grant || grant.status !== "reserved" || grant.run !== null)
     return hold("HOLD_STAGE_CHANGED");
@@ -620,6 +626,15 @@ async function pickup({
   if (!pickupContext(env, trigger)) return hold("HOLD_STAGE_PICKUP_PROVENANCE");
   const trial = readObservationTrialPolicy(env);
   if (trial === null) return hold("HOLD_OBSERVATION_TRIAL");
+  const pinnedPilot = Boolean(env.FACTORY_ORDINARY_PILOT_ISSUE);
+  const pilotIssue = pinnedPilot ? ordinary.ordinaryScope(env) : null;
+  if (
+    pinnedPilot &&
+    (!Number.isSafeInteger(pilotIssue) ||
+      trial ||
+      ![undefined, "", "false"].includes(env.FACTORY_ORDINARY_PICKUP_ENABLED))
+  )
+    return hold("HOLD_ORDINARY_ADMISSION");
   try {
     assertPickupCost({ env, services, now: now() });
     let snapshot = await store.read();
@@ -771,6 +786,8 @@ async function pickup({
       return transport.dispatch({ store, api, grantId, env, services });
     };
 
+    if (pinnedPilot && eventSource) return hold("HOLD_ORDINARY_ADMISSION");
+
     if (trial) {
       if (
         !observationTrialWindowOpen(trial, store.now()) ||
@@ -813,19 +830,24 @@ async function pickup({
         Date.parse(left.created_at) - Date.parse(right.created_at) || left.number - right.number;
       const eligible = rows.filter((issue) => eligibleOwnerIssue(issue, activity)).sort(order);
       for (const issue of eligible) {
+        if (pinnedPilot && issue.number !== pilotIssue) continue;
         const id = snapshot.state.sources["issue:" + issue.number];
         if (!id) {
           const sent = await ordinary.pickupOrdinary({ store, api, proof, snapshot, issue, claim });
           if (sent) return sent;
           continue;
         }
-        const scoped =
-          Boolean(env.FACTORY_ORDINARY_PILOT_ISSUE) || ordinary.isAdmitted(snapshot, issue.number);
+        const scoped = ordinary.isAdmitted(snapshot, issue.number);
+        if (pinnedPilot && !scoped) continue;
         if (scoped && !ordinary.scopeAllows(ordinary.ordinaryScope(env), issue.number)) continue;
         const { lifecycle } = await store.load(id, snapshot);
         if (!matchesOwnerIssue(issue, lifecycle, env)) continue;
         const sent = await claim(lifecycle, snapshot);
         if (sent) return sent;
+      }
+      if (pinnedPilot) {
+        if (rows.length < 100) return hold(providerPause || "HOLD_ORDINARY_ADMISSION");
+        continue;
       }
       if (env.FACTORY_FEATURE_MODE === "live")
         featureCandidates.push(

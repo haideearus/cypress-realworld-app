@@ -512,9 +512,20 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       if (grant.phase !== lifecycle.phase || !fitsAuthorizedWorkflow(worker, grant, lifecycle))
         return hold("HOLD_STAGE_WORKFLOW_AUTHORITY");
       if (
-        grant.phase === "code" &&
+        ["code", "review"].includes(grant.phase) &&
         require("./stage-ticket-code.cjs").ordinaryWorker(lifecycle) &&
-        !require("./runtime-authority.cjs").installedRoleCapability("code")
+        !require("./runtime-authority.cjs").installedRoleCapability(grant.phase) &&
+        !require("./pilot-stage.cjs").firstPassStage({
+          checkpoint: lifecycle.runnerBudget.grants[grant.identity.requestKey]
+            ? "armed"
+            : "preview",
+          lifecycle,
+          state,
+          grant,
+          env,
+          controllerSha: grant.identity.workflowSha,
+          now: now(),
+        })
       )
         return hold("HOLD_RUNTIME_CAPABILITY");
       if (
