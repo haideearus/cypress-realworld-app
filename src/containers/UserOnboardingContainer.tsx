@@ -19,7 +19,6 @@ import {
   ServiceMap,
   TypegenDisabled,
 } from "xstate";
-import { isEmpty } from "lodash/fp";
 import { useActor, useMachine } from "@xstate/react";
 
 import { userOnboardingMachine } from "../machines/userOnboardingMachine";
@@ -67,8 +66,8 @@ const UserOnboardingContainer: React.FC<Props> = ({ authService, bankAccountsSer
   }, [awaitingBankAccountSave, bankAccountsState, sendUserOnboarding]);
 
   const noBankAccounts =
-    bankAccountsState?.matches("success.withoutData") &&
-    isEmpty(bankAccountsState?.context?.results);
+    bankAccountsState.matches("success") &&
+    !bankAccountsState.context.results?.some((account) => account.isDeleted !== true);
 
   const dialogIsOpen =
     (userOnboardingState.matches("stepTwo") && !noBankAccounts) ||
