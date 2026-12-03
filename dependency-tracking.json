@@ -497,6 +497,11 @@
       "branch": "dependabot/npm_and_yarn/cross-spawn-7.1.2",
       "issue": 346,
       "status": "open"
+    },
+    "349": {
+      "branch": "dependabot/npm_and_yarn/terser-5.51.4",
+      "issue": null,
+      "status": "intent"
     }
   }
 }
