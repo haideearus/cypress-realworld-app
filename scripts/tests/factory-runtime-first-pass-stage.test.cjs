@@ -1,0 +1,140 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const from = (name) => require("../factory/" + name + ".cjs");
+const c = from("lifecycle-contract"),
+  meter = from("metered-completion-contract");
+const r = from("resource-policy"),
+  ordinary = from("ordinary-admission");
+const stage = from("stage-dispatch-contract").STAGE_WORKFLOW;
+const proof = Object.freeze({ testFixture: true });
+const controller = "a".repeat(40),
+  candidate = "b".repeat(40);
+const make = () =>
+  from("pilot-stage").createPilotStageScope({
+    contract: c,
+    resources: r,
+    meter,
+    ordinary,
+    stageWorkflow: stage,
+    ordinaryWorker: from("stage-ticket-code").ordinaryWorker,
+    installedPilotCapability: (role, scope) =>
+      ["code", "review"].includes(role) && scope.issue === 123 ? proof : null,
+  });
+function fixture(phase, checkpoint) {
+  const profile = r.selectProfile("ticket").profile;
+  const sourceKey = "issue:123",
+    id = "lc-" + c.hash(sourceKey);
+  const lifecycle = {
+    kind: "ticket",
+    id,
+    issue: 123,
+    sourceKey,
+    phase,
+    status: "queued",
+    criteriaHash: "c".repeat(64),
+    policyId: c.hash(profile),
+    head: phase === "code" ? controller : candidate,
+    runnerBudget: { profile, grants: {} },
+  };
+  const state = {
+    stopped: false,
+    activeTickets: {},
+    sources: { [sourceKey]: id },
+    stageIntent: null,
+    meteredCompletion: null,
+    mutations: { ["ordinary-admit:" + c.hash(sourceKey)]: {} },
+  };
+  const grantId = "pickup:" + "d".repeat(64);
+  const identity = {
+    workflowPath: stage,
+    workflowSha: controller,
+    head: lifecycle.head,
+    requestKey: grantId,
+  };
+  const grant = {
+    identity,
+    phase,
+    status: "reserved",
+    run: null,
+    runnerMs: r.stageRunnerMs(lifecycle, phase),
+  };
+  const env = {
+    FACTORY_ORDINARY_PILOT_ISSUE: "123",
+    FACTORY_ORDINARY_PICKUP_ENABLED: "false",
+    FACTORY_LIFECYCLE_MODE: "runner-time",
+    FACTORY_ENABLED: "true",
+    FACTORY_AUTOMATION_ENABLED: "true",
+  };
+  if (checkpoint !== "preview") {
+    lifecycle.runnerBudget.grants[grantId] = grant;
+    const companion = meter.companionId(grantId);
+    state.meteredCompletion = {
+      lifecycleId: id,
+      stageGrantId: grantId,
+      grantId: companion,
+    };
+    lifecycle.runnerBudget.grants[companion] = {
+      phase: "completion",
+      status: "reserved",
+      identity: meter.receiverIdentity(identity),
+      runnerMs: r.stageRunnerMs(lifecycle, "completion"),
+    };
+    state.stageIntent = { lifecycleId: id, grantId, phase };
+    if (checkpoint === "bound") {
+      state.stageIntent = null;
+      lifecycle.status = "running";
+      grant.run = { ...identity, runId: "12345", runAttempt: 1 };
+      state.activeTickets[id] = {
+        lifecycleId: id,
+        grantId,
+        runId: "12345",
+        runAttempt: 1,
+      };
+    }
+  }
+  return {
+    env,
+    state,
+    lifecycle,
+    grant,
+    checkpoint,
+    controllerSha: controller,
+    now: 1,
+  };
+}
+test("first pass selects the unique scoped authority at preview, reservation and bound attempt for each phase", () => {
+  const select = make();
+  for (const phase of ["code", "review"])
+    for (const point of ["preview", "armed", "bound"])
+      assert.equal(select(fixture(phase, point)), proof);
+});
+test("wide activation, changed owner, quota, earlier same-phase grant, altered binding or companion each hold", () => {
+  const select = make();
+  for (const change of [
+    (x) => (x.env.FACTORY_ORDINARY_PICKUP_ENABLED = "true"),
+    (x) => (x.env.FACTORY_ORDINARY_PILOT_ISSUE = "124"),
+    (x) => (x.state.stopped = true),
+    (x) => (x.state.providerBlocks = { owner: { resetAt: null } }),
+    (x) => (x.state.activeTickets.extra = {}),
+    (x) => (x.state.mutations = {}),
+    (x) =>
+      (x.lifecycle.runnerBudget.grants.predecessor = {
+        phase: "code",
+        status: "unsent",
+      }),
+    (x) => (x.grant.run.runAttempt = 2),
+    (x) => (x.state.meteredCompletion = null),
+    (x) => (x.controllerSha = candidate),
+    (x) => (x.lifecycle.criteriaHash = "bad"),
+    (x) => (x.state.activeTickets[x.lifecycle.id].grantId = "other"),
+  ]) {
+    const input = fixture("code", "bound");
+    change(input);
+    assert.equal(select(input), null);
+  }
+});
+test("the store deletes a released companion index before the next stage preview", () => {
+  const input = fixture("review", "preview");
+  delete input.state.meteredCompletion;
+  assert.equal(make()(input), proof);
+});

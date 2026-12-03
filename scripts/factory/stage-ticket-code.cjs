@@ -228,6 +228,16 @@ async function runTicketCode({
     if (!job) return hold("HOLD_STAGE_JOB_PROVENANCE");
     const identity = codeIdentity(lifecycle, grant, job.jobId);
     const cost = assertZeroCostConfig({ env, services, requiresModel: usesModel, now: now() });
+    const pilot = (state) =>
+      require("./pilot-stage.cjs").firstPassStage({
+        checkpoint: "bound",
+        state,
+        lifecycle,
+        grant,
+        env,
+        controllerSha: run.workflowSha,
+        now: now(),
+      });
     const refresh = async () => {
       const current = await authorize();
       if (!current.ok) return current;
@@ -268,7 +278,7 @@ async function runTicketCode({
         now: now(),
       });
       return currentCost.policyDigest === cost.policyDigest
-        ? { ok: true, issue }
+        ? { ok: true, issue, policyDigest: currentCost.policyDigest }
         : hold("HOLD_COST_CONFIGURATION");
     };
     const ready = await refresh();
@@ -301,7 +311,8 @@ async function runTicketCode({
       return { ok: true, receipt };
     }
 
-    const capability = runtimeOptions?.capability ?? installedRoleCapability("code");
+    const capability =
+      runtimeOptions?.capability ?? installedRoleCapability("code") ?? pilot(snapshot.state);
     if (!capability) return hold("HOLD_RUNTIME_CAPABILITY");
     if (!usesModel) return { ok: true };
     const runnerDeadlineAt =
@@ -345,7 +356,21 @@ async function runTicketCode({
           if (receiptBytes <= maxPacketBytes) receipts.push(receipt);
         },
       },
-      { ...runtimeOptions, capability, env, services, now, authorizeLaunch: refresh }
+      {
+        ...runtimeOptions,
+        capability,
+        env,
+        services,
+        now,
+        async authorizeLaunch() {
+          const current = await refresh();
+          if (!current.ok || capability.version !== 3) return current;
+          const fresh = await store.read();
+          return c.json(pilot(fresh.state)) === c.json(capability)
+            ? current
+            : hold("HOLD_RUNTIME_CAPABILITY");
+        },
+      }
     );
     if (result.status !== "completed") return hold(result.reason || "HOLD_ORDINARY_CODE_RESULT");
     const bundle = collectCode({ cwd, grantId: run.requestKey, head });

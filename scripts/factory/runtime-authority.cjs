@@ -2,6 +2,7 @@ const fs = require("node:fs"),
   path = require("node:path"),
   { createHash } = require("node:crypto");
 const CAPABILITY_FILE = "runtime-capabilities.json";
+const { exactPilot } = require("./pilot-runtime-scope.cjs");
 const canonical = (value) =>
   Array.isArray(value)
     ? value.map(canonical)
@@ -73,12 +74,31 @@ function installedRoleCapability(role) {
   if (registry.version !== 1 || !Array.isArray(registry.records)) return null;
   const installed = registry.records.filter(
     ({ proof, digest }) =>
-      Array.isArray(proof?.roles) &&
+      proof?.version === 2 &&
+      Array.isArray(proof.roles) &&
       proof.roles.includes(role) &&
       hash(proof) === digest &&
       verifyInstalledCapability(proof)
   );
   return installed.length === 1 ? structuredClone(installed[0].proof) : null;
+}
+
+function installedPilotCapability(role, scope) {
+  if (!scope) return null;
+  try {
+    const file = path.join(__dirname, CAPABILITY_FILE);
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1000000) return null;
+    const registry = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (registry.version !== 1 || !Array.isArray(registry.records)) return null;
+    const matches = registry.records.filter(
+      ({ proof, digest }) =>
+        exactPilot(proof, role, scope) && hash(proof) === digest && verifyInstalledCapability(proof)
+    );
+    return matches.length === 1 ? structuredClone(matches[0].proof) : null;
+  } catch {
+    return null;
+  }
 }
 
 module.exports = {
@@ -87,4 +107,5 @@ module.exports = {
   sdkLockDigest,
   verifyInstalledCapability,
   installedRoleCapability,
+  installedPilotCapability,
 };

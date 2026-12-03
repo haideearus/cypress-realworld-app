@@ -3121,6 +3121,20 @@ test("ordinary admission fails closed when disabled or when issue or tested-head
   }
 });
 
+test("a pinned issue cannot fall back to another queue lane or enable general pickup", async () => {
+  const s = await setup();
+  s.env.FACTORY_ORDINARY_PILOT_ISSUE = "13";
+  s.env.FACTORY_FEATURE_MODE = "live";
+  s.env.FACTORY_FUNCTIONAL_DISCOVERY_ENABLED = "true";
+  s.state.rows = [issue(10), issue(13)];
+  s.state.issueChanges[13] = { labels: [] };
+  assert.equal((await s.pickup()).reason, "HOLD_ORDINARY_ADMISSION");
+  s.env.FACTORY_ORDINARY_PICKUP_ENABLED = "true";
+  s.advance();
+  assert.equal((await s.pickup()).reason, "HOLD_ORDINARY_ADMISSION");
+  assert.deepEqual(s.state.posts, []);
+});
+
 test("ordinary admission rechecks removed readiness at the final ref move and rejects a fabricated pickup proof", async () => {
   const s = await setup();
   const owner = { login: OWNER, id: OWNER_ID, type: "User" };
