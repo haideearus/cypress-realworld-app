@@ -39,15 +39,15 @@
       }
     },
     {
-      "digest": "78adbe92ba9d39bea1947f4e3f13d2dd77781154747c7d4b26fc70934bfbb63b",
+      "digest": "c53ab976d037ee92c4c2eb5c31cc926da156c326a8f074623d334d53bf97d2e3",
       "profile": {
         "version": 1,
         "kind": "supervision",
         "model": "claude-sonnet-5",
         "runtime": "factory-supervisor-sdk@0.3.322",
-        "totalRunnerMs": 600999,
+        "totalRunnerMs": 3605994,
         "reviewReserveMs": 0,
-        "evidenceDigest": "8675431c67749e172d1f691cbdf26d95f0384ff756e4dd4c7dfa207994d64ed4",
+        "evidenceDigest": "3cc82050dcd6c622e5e638ee4fc73f8d64ee83fac10034201efa56eeb4a30bd8",
         "jobs": {
           "triage": [
             {
