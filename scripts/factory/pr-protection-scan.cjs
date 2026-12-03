@@ -1,6 +1,6 @@
 const { setTimeout: delay } = require("node:timers/promises");
 const { ROOT } = require("./github.cjs");
-const { routeKey, positive } = require("./native-ci-index.cjs");
+const { routeKey, positive, numericId, runnerGrantId } = require("./native-ci-index.cjs");
 const { trialCandidates, trialRoles } = require("./trial-protection.cjs");
 
 const workflows = new Map([
@@ -92,6 +92,19 @@ async function scanOnce({ store, api, decide, signal }) {
     const discovery = hasRoutes
       ? await findCandidates(api, routes, signal)
       : { found: [], incomplete: false };
+    for (const [key, route] of Object.entries(routes)) {
+      const current =
+        route.target.event === "push" && route.target.headBranch === "main" && route.attempts?.[1];
+      if (!numericId(current?.runId)) continue;
+      const { lifecycle } = await store.load(route.lifecycleId, snapshot);
+      const grant = lifecycle.runnerBudget?.grants?.[runnerGrantId(key, 1)];
+      if (
+        grant?.status === "reserved" &&
+        grant.run?.runId === current.runId &&
+        grant.run.runAttempt === 1
+      )
+        discovery.found.set(current.runId, workflows.get(414781558).roles);
+    }
     let incomplete = discovery.incomplete;
     const candidates = [...trials.map(({ runId, roles }) => [runId, roles]), ...discovery.found];
     for (const [runId, roles] of candidates) {

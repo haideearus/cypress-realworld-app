@@ -331,11 +331,11 @@ async function initialCheck({
   return { ...s, api, checker, env, run, job, check, listing, key: ix.routeKey(targetForPull) };
 }
 
-async function protectedInitial() {
+async function protectedInitial({ publisher = owner } = {}) {
   const repository = { ...repo, id: 1453935262 };
   const s = await initialCheck({
-    pullRequest: pull.number,
-    publisher: owner,
+    pullRequest: publisher === owner ? pull.number : null,
+    publisher,
     repository,
     workflowId: 417149120,
   });
@@ -366,6 +366,8 @@ async function protectedInitial() {
   const api = {
     async request(method, path) {
       if (path === ROOT + "/actions/runs/80") return s.run;
+      if (path.startsWith(`${ROOT}/commits/${candidate}/check-runs?`))
+        return { total_count: 1, check_runs: [s.check] };
       if (path === ROOT + "/actions/variables/FACTORY_LIFECYCLE_MODE") return mode;
       if (path === ROOT + "/environments/" + environment) return env;
       if (path === ROOT + "/environments/" + environment + "/deployment_protection_rules")
@@ -376,7 +378,7 @@ async function protectedInitial() {
       return { value: await this.request("GET", path), link: null };
     },
   };
-  const deployment = { id: 91, sha: prior, environment, creator: owner };
+  const deployment = { id: 91, sha: prior, environment, creator: publisher };
   const afterClaim = { run() {} };
   async function bridge({
     role,
@@ -390,6 +392,13 @@ async function protectedInitial() {
   }) {
     assert.equal(role, "review-status");
     assert.equal(scope.roles[role].runnerMs, 600999);
+    if (publisher === factoryAuthor) {
+      assert.equal(scope.creators?.deployment(factoryAuthor), true);
+      assert.equal(scope.creators?.deployment(owner), false);
+      assert.equal(scope.creators?.status(factoryAuthor), true);
+      assert.equal(scope.matchesDeploymentApp(null), true);
+      assert.equal(scope.matchesDeploymentApp({ id: 900 }), false);
+    }
     async function observe() {
       if (!(await readWaitingJob())) return null;
       const observed = await verify({ deployment, statusId: 92 });
@@ -415,14 +424,69 @@ async function protectedInitial() {
       runId: "80",
       role: "review-status",
       approveWaitingProtection: bridge,
+      checkMainCost: () => true,
       requestApproval: async (path, body) => sent.push([path, body]),
       ...overrides,
     });
   return { ...s, api, sent, mode, env, rule, afterClaim, protect };
 }
 
-test("the pre-runner initial review spends its funded grant once", async () => {
+test("the funded first required review stays runnerless before independent review completes", async () => {
   const s = await protectedInitial();
+  const before = (await s.store.read()).ref;
+  assert.equal((await s.protect({ inspectOnly: true })).status, 503);
+  assert.equal((await s.protect()).status, 503);
+  assert.equal(s.sent.length, 0);
+  assert.equal((await s.store.read()).ref, before);
+});
+
+async function reviewedInitial(t, options) {
+  const s = await protectedInitial(options);
+  await s.store.mutateLifecycle(
+    { expectedRef: (await s.store.read()).ref, id: s.initial.id, mutationId: "fixture-reviewed" },
+    ({ lifecycle }) => {
+      const grantId = "fixture-independent-review";
+      const review = r.reserveStage({
+        lifecycle,
+        phase: "review",
+        grantId,
+        identity: {
+          workflowPath: ".github/workflows/factory-lifecycle-stage.yml",
+          workflowSha: base,
+          head: candidate,
+          requestKey: grantId,
+        },
+      });
+      assert.equal(review.decision.ok, true);
+      return {
+        lifecycle: { ...review.lifecycle, phase: "merge", status: "queued" },
+        activeTickets: {},
+      };
+    }
+  );
+  const snapshot = await s.store.read();
+  const route = snapshot.state.nativeCI[s.key];
+  route.attempts[1] = {
+    runId: "79",
+    workflowId: "414781558",
+    triggeringActorId: route.target.actorId,
+    pullRequest: pull.number,
+  };
+  await s.store.save(snapshot.state, {}, snapshot.ref);
+  s.review = { approved: true };
+  t.mock.method(
+    require("../factory/normal-review-gate.cjs"),
+    "verifyNormalPRReview",
+    async ({ context }) => {
+      assert.deepEqual(context, { number: pull.number, head: candidate, base });
+      return { ok: s.review.approved };
+    }
+  );
+  return s;
+}
+
+test("the pre-runner initial review spends its funded grant once", async (t) => {
+  const s = await reviewedInitial(t);
   const before = (await s.store.read()).ref;
   assert.equal((await s.protect({ inspectOnly: true })).status, 200);
   assert.equal((await s.store.read()).ref, before);
@@ -433,8 +497,36 @@ test("the pre-runner initial review spends its funded grant once", async () => {
   assert.equal(s.sent.length, 1);
 });
 
-test("a stale or unfunded review cannot start a runner", async () => {
-  const s = await protectedInitial();
+test("an App-published PR releases the original required check after its independent review", async (t) => {
+  const s = await reviewedInitial(t, { publisher: factoryAuthor });
+  const before = (await s.store.read()).ref;
+  s.review.approved = false;
+  assert.equal((await s.protect()).status, 503);
+  assert.equal((await s.store.read()).ref, before);
+  s.review.approved = true;
+  s.run.triggering_actor = owner;
+  assert.equal((await s.protect()).status, 503);
+  s.run.triggering_actor = factoryAuthor;
+  assert.equal((await s.protect({ checkMainCost: () => false })).status, 503);
+  assert.equal((await s.protect()).status, 204);
+  assert.equal((await s.protect()).status, 503);
+  assert.equal(s.sent.length, 1);
+});
+
+test("another active ticket keeps the funded required gate runnerless", async (t) => {
+  const s = await reviewedInitial(t, { publisher: factoryAuthor });
+  const read = s.store.read.bind(s.store);
+  t.mock.method(s.store, "read", async () => {
+    const snapshot = await read();
+    snapshot.state.activeTickets["another-ticket"] = { runId: "54" };
+    return snapshot;
+  });
+  assert.equal((await s.protect({ inspectOnly: true })).status, 503);
+  assert.equal(s.sent.length, 0);
+});
+
+test("a stale or unfunded review cannot start a runner", async (t) => {
+  const s = await reviewedInitial(t);
   for (const [object, key, wrong] of [
     [s.run, "run_attempt", 2],
     [s.run, "display_title", s.run.display_title.replace("synchronize", "labeled")],
@@ -462,8 +554,8 @@ test("a stale or unfunded review cannot start a runner", async () => {
   assert.equal(s.sent.length, 0);
 });
 
-test("two simultaneous requests cannot send identical Git protection claims twice", async () => {
-  const s = await protectedInitial();
+test("two simultaneous requests cannot send identical Git protection claims twice", async (t) => {
+  const s = await reviewedInitial(t);
   const save = s.store.save.bind(s.store);
   const bothArrived = Promise.withResolvers();
   let firstWrite;
@@ -484,8 +576,8 @@ test("two simultaneous requests cannot send identical Git protection claims twic
   assert.equal(s.sent.length, 1);
 });
 
-test("stopping the ticket after review claim prevents the callback", async () => {
-  const s = await protectedInitial();
+test("stopping the ticket after review claim prevents the callback", async (t) => {
+  const s = await reviewedInitial(t);
   s.afterClaim.run = async () => {
     const snapshot = await s.store.read();
     await s.store.save({ ...snapshot.state, stopped: true }, {}, snapshot.ref);
@@ -552,8 +644,8 @@ for (const pullRequest of [null, pull.number]) {
   });
 }
 
-test("the supervisor settles the exact failed initial review once and releases unused runner time", async () => {
-  const s = await protectedInitial();
+test("the supervisor settles the exact failed initial review once and releases unused runner time", async (t) => {
+  const s = await reviewedInitial(t);
   assert.equal((await s.protect()).status, 204);
   Object.assign(s.run, { status: "completed", conclusion: "failure" });
   Object.assign(s.job, {
@@ -591,6 +683,43 @@ test("the supervisor settles the exact failed initial review once and releases u
   assert.equal((await s.store.read()).ref, current.ref);
 });
 
+test("a settled attempt-one provider check is sufficient for ordinary merge without a rerun", async (t) => {
+  const s = await reviewedInitial(t, { publisher: factoryAuthor });
+  assert.equal((await s.protect()).status, 204);
+  Object.assign(s.run, { status: "completed", conclusion: "success" });
+  Object.assign(s.job, {
+    status: "completed",
+    conclusion: "success",
+    runner_id: 97,
+    completed_at: "2026-11-29T04:00:03Z",
+    steps: [{ name: "Verify exact-head review with current trusted main", conclusion: "success" }],
+  });
+  s.check.conclusion = "success";
+  const {
+    superviseReviewCheck,
+    meteredGatePassed,
+  } = require("../factory/review-check-refresh.cjs");
+  assert.deepEqual(await superviseReviewCheck({ store: s.store, api: s.api }), {
+    ok: true,
+    reason: "INITIAL_REVIEW_SETTLED",
+  });
+  const { lifecycle } = await s.store.load(s.initial.id);
+  assert.equal(await meteredGatePassed({ store: s.store, api: s.api, lifecycle }), true);
+  const request = s.api.request.bind(s.api);
+  const checkListing = { ...s.check, status: "in_progress", conclusion: null };
+  t.mock.method(s.api, "request", (method, path) =>
+    path.startsWith(`${ROOT}/commits/${candidate}/check-runs?`)
+      ? Promise.resolve({ total_count: 1, check_runs: [checkListing] })
+      : request(method, path)
+  );
+  assert.equal(await meteredGatePassed({ store: s.store, api: s.api, lifecycle }), false);
+  Object.assign(checkListing, { status: "completed", conclusion: "success", app: { id: 501 } });
+  assert.equal(await meteredGatePassed({ store: s.store, api: s.api, lifecycle }), false);
+  checkListing.app = s.check.app;
+  s.run.run_attempt = 2;
+  assert.equal(await meteredGatePassed({ store: s.store, api: s.api, lifecycle }), false);
+});
+
 test("candidate head and its CI reserve are durable before a publisher acquires its one-write claim", async () => {
   const s = await setup(reviewProfile);
   s.data.reviewBlob = require("../factory/initial-review-check.cjs").WORKFLOW_BLOB;
@@ -618,6 +747,86 @@ test("candidate head and its CI reserve are durable before a publisher acquires 
     s.initial.id
   );
   assert.equal((await load().claimPublicationCI(args)).ok, false);
+});
+
+test("the ordinary App cannot submit a squash unless its exact ticket already funds first-main", async () => {
+  const { FACTORY_APP_ID } = require("../factory/discovery-contract.cjs");
+  const actorId = String(FACTORY_APP_ID);
+  const firstMain = checks.reduce(
+    (sum, item) => sum + item.timeoutMinutes * 60000 + item.cleanupMs,
+    0
+  );
+  for (const reserve of [undefined, firstMain - 1, firstMain]) {
+    const profile = {
+      ...ticketProfile,
+      ...(reserve === undefined ? {} : { firstMainReserveMs: reserve }),
+    };
+    const s = await setup(profile);
+    const grantId = "merge-now";
+    const identity = {
+      workflowPath: ".github/workflows/factory-lifecycle-stage.yml",
+      workflowSha: base,
+      head: candidate,
+      requestKey: grantId,
+    };
+    const run = { ...identity, runId: "712", runAttempt: 1 };
+    const controlled = r.initializeRunnerBudget(
+      { ...f.lifecycle("issue:10", s.initial.criteriaHash), phase: "merge", head: candidate },
+      profile
+    );
+    const lifecycle = {
+      ...r.bindRunnerGrant(
+        r.reserveStage({ lifecycle: controlled, phase: "merge", grantId, identity }).lifecycle,
+        grantId,
+        run
+      ),
+      status: "running",
+    };
+    const owner = {
+      lifecycleId: lifecycle.id,
+      grantId,
+      runId: run.runId,
+      runAttempt: run.runAttempt,
+      dispatch: { actorId, repositoryId: "100" },
+    };
+    const snapshot = {
+      ref: base,
+      state: { stopped: false, activeTickets: { [lifecycle.id]: owner } },
+    };
+    let written;
+    const store = {
+      selectRunnerProfile: select,
+      read: async () => snapshot,
+      load: async () => ({ lifecycle }),
+      async mutateLifecycle(input, mutate) {
+        assert.equal(input.expectedRef, snapshot.ref);
+        const { nativeMerges } = mutate(snapshot);
+        ix.assertMergeUpdate({}, nativeMerges, lifecycle, owner);
+        written = nativeMerges["18"];
+        return { ref: snapshot.ref, replayed: false };
+      },
+    };
+    const result = await load().claimSquashCI({
+      store,
+      api: s.api,
+      lifecycleId: lifecycle.id,
+      pullRequest: 18,
+      head: candidate,
+      actorId,
+      repositoryId: "100",
+      owner,
+    });
+    if (reserve === firstMain) {
+      assert.equal(result.ok, true, result.reason);
+      assert.equal(written.ticketPolicyId, lifecycle.policyId);
+      assert.equal(written.mergeGrantId, grantId);
+      assert.equal(written.runnerMs, firstMain);
+      assert.equal(ix.protectedMergeOrigin(lifecycle, written), true);
+    } else {
+      assert.deepEqual(result, { ok: false, reason: "RUN_RESOURCES_EXHAUSTED" });
+      assert.equal(written, undefined);
+    }
+  }
 });
 
 test("merge release reserve exists before submission and materializes only the exact verified squash SHA", async () => {

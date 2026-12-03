@@ -1,6 +1,31 @@
 const test = require("node:test"),
   assert = require("node:assert/strict");
 const f = require("./helpers/runtime-fixture.cjs");
+
+test("the runtime status reports qualified ticket roles and rejects stale or partial evidence", () => {
+  const { capabilityStatus } = require("../factory/model-runtime.cjs");
+  assert.equal(capabilityStatus(() => null).verified, false);
+
+  const qualified = f.capability({ roles: ["code", "review"] });
+  assert.deepEqual(capabilityStatus(() => qualified), {
+    version: 2,
+    runtime: qualified.runtime,
+    verified: true,
+    reason: "READY",
+    roles: { code: true, review: true },
+    helperCoverage: qualified.helperCoverage,
+    enforcement: "runner-time",
+    cleanupReserveMs: qualified.cleanupReserveMs,
+    modelCalls: 0,
+  });
+
+  const codeOnly = f.capability({ roles: ["code"] });
+  assert.deepEqual(capabilityStatus(() => codeOnly).roles, { code: true, review: false });
+  assert.equal(capabilityStatus(() => codeOnly).reason, "HOLD_RUNTIME_CAPABILITY");
+  assert.equal(capabilityStatus(() => ({ ...qualified, controllerVersion: "0".repeat(64) })).verified, false);
+  assert.equal(capabilityStatus(() => ({ ...qualified, resetSignalVerified: false })).verified, false);
+});
+
 function setup(options = {}) {
   let calls = 0,
     last;
@@ -385,7 +410,7 @@ function setupRuntime(options) {
   return setup(options);
 }
 
-test("capability status is an explicit model-free hold in every model lane", () => {
+test("the model-free capability command reflects the installed ticket runtime", () => {
   const fs = require("node:fs"),
     path = require("node:path"),
     { spawnSync } = require("node:child_process");
@@ -400,8 +425,7 @@ test("capability status is an explicit model-free hold in every model lane", () 
   );
   assert.equal(result.status, 0);
   const status = JSON.parse(result.stdout);
-  assert.equal(status.verified, false);
-  assert.equal(status.reason, "HOLD_RUNTIME_CAPABILITY");
+  assert.deepEqual(status, require("../factory/model-runtime.cjs").capabilityStatus());
   assert.equal(status.modelCalls, 0);
   for (const name of [
     "factory-model.yml",

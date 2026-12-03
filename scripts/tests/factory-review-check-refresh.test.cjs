@@ -214,7 +214,7 @@ test("model-free required check time is reserved and settles on the same ticket"
   );
 });
 
-async function exerciseRefresh(outcome) {
+async function exerciseRefresh(outcome, { protectedWorkflow = false } = {}) {
   const f = require("./helpers/lifecycle-fixture.cjs");
   const { routeKey, CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
   const {
@@ -336,6 +336,8 @@ async function exerciseRefresh(outcome) {
     { code: "HOLD_NATIVE_REVIEW_REFRESH" }
   );
   const metadata = snapshots({ conclusion: outcome });
+  if (protectedWorkflow)
+    metadata.workflowBlob = require("../factory/initial-review-check.cjs").WORKFLOW_BLOB;
   const reads = fixtureApi(metadata);
   let posts = 0;
   const api = {
@@ -369,6 +371,13 @@ async function exerciseRefresh(outcome) {
   const supervisor = () =>
     superviseReviewCheck({ api, store, env, allowRequests: true, driver: refresh });
   const sent = await supervisor();
+  if (protectedWorkflow) {
+    assert.equal(posts, 0);
+    assert.equal(sent.ok, false);
+    assert.equal((await refresh.request(request)).ok, false);
+    assert.equal((await store.read()).ref, active.ref);
+    return;
+  }
   assert.equal(sent.reason, "REVIEW_REFRESH_DELIVERY_UNCERTAIN");
   assert.equal((await refresh.request(request)).ok, false);
   assert.equal(posts, 1);
@@ -406,6 +415,9 @@ test("a lost rerun response retains one reservation, authenticates the gate, and
 test("a green native gate can be refreshed once and only its metered attempt is accepted", () =>
   exerciseRefresh("success"));
 
+test("the currently protected workflow never reserves or dispatches a deny-only rerun", () =>
+  exerciseRefresh("failure", { protectedWorkflow: true }));
+
 function fixtureApi(metadata) {
   const { run, job, check } = metadata;
   return {
@@ -423,7 +435,8 @@ function fixtureApi(metadata) {
         const check_runs = [check, ...(metadata.newerCheck ? [metadata.newerCheck] : [])];
         return { total_count: check_runs.length, check_runs };
       }
-      if (local.startsWith("/contents/" + path + "?ref=")) return { type: "file", path, sha: blob };
+      if (local.startsWith("/contents/" + path + "?ref="))
+        return { type: "file", path, sha: metadata.workflowBlob ?? blob };
       assert.fail(`unexpected ${local}`);
     },
   };

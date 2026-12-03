@@ -1690,17 +1690,28 @@ test("owner synchronization advances only the funded publication of the existing
   const worker = s.create();
   const { owner } = await worker.dispatch(s.inputs);
   s.state.terminal = true;
-  const finish = () => require("../factory/stage-completion.cjs").completeOwnedStage({
-    ...s.inputs, owner, transport: worker,
-  });
+  const finish = () =>
+    require("../factory/stage-completion.cjs").completeOwnedStage({
+      ...s.inputs,
+      owner,
+      transport: worker,
+    });
   assert.equal((await finish()).reason, "HOLD_STAGE_PUBLICATION_EVIDENCE");
   s.state.publicationHead = "e".repeat(40);
   const result = await require("../factory/native-ci-effects.cjs").claimPublicationCI({
-    ...s.inputs, lifecycleId: s.ticket.id, expectedHead: s.ticket.head, owner,
+    ...s.inputs,
+    lifecycleId: s.ticket.id,
+    expectedHead: s.ticket.head,
+    owner,
     target: {
-      event: "pull_request", head: s.state.publicationHead, headBranch: "agent/factory-10",
-      pullRequest: 33, repositoryId: String(repo.id), actorId: "101267861",
-      workflowSha: hostHead, workflowBlob: native.CI_WORKFLOW_BLOB,
+      event: "pull_request",
+      head: s.state.publicationHead,
+      headBranch: "agent/factory-10",
+      pullRequest: 33,
+      repositoryId: String(repo.id),
+      actorId: "101267861",
+      workflowSha: hostHead,
+      workflowBlob: native.CI_WORKFLOW_BLOB,
     },
   });
   assert.equal(result.ok, true, result.reason);
@@ -1865,7 +1876,7 @@ test("a durable stop during publication recovery prevents release", async () => 
   assert.deepEqual(snapshot.state.activeTickets[s.ticket.id], owner);
 });
 
-async function exerciseNormalReview(completeUsage) {
+async function exerciseNormalReview(completeUsage, completeHelperUsage = true) {
   const { s, candidate, finish } = await lostPublication();
   assert.equal((await finish()).status, "waiting-ci");
   const key = native.routeKey({
@@ -2027,7 +2038,7 @@ async function exerciseNormalReview(completeUsage) {
     accounting: "delta",
     duplicate: false,
     reportedComplete: true,
-    complete: true,
+    complete: completeHelperUsage,
     values,
     delta: values,
   };
@@ -2054,6 +2065,8 @@ async function exerciseNormalReview(completeUsage) {
   assert.equal(done.ok, true, done.reason);
   assert.equal(done.lifecycle.phase, completeUsage ? "merge" : "review");
   assert.equal(done.lifecycle.consumed.inputTokens, completeUsage ? 19 : 0);
+  if (completeUsage && !completeHelperUsage)
+    assert.equal(done.lifecycle.runnerBudget.grants[reviewGrantId].tokenCoverage, "incomplete");
   assert.ok(done.lifecycle.consumed.runnerMs > running.consumed.runnerMs);
   if (!completeUsage) assert.equal(done.reason, "NORMAL_REVIEW_RESULT_UNAVAILABLE");
   assert.deepEqual((await s.store.read()).state.activeTickets, {});
@@ -2086,6 +2099,9 @@ async function exerciseNormalReview(completeUsage) {
 
 test("recovered publication advances exact native CI through protected review settlement and its gate", () =>
   exerciseNormalReview(true));
+
+test("ordinary review can pass with complete provider totals and unknown helper usage", () =>
+  exerciseNormalReview(true, false));
 
 test("a review with unavailable token evidence settles runner time, releases the slot and holds the gate", () =>
   exerciseNormalReview(false));
@@ -3284,7 +3300,7 @@ test("only a child matching the exact pending dispatch can wait briefly for bind
   assert.equal(waits, 1);
 });
 
-test("the stage definition has two bounded jobs and sets OAuth only after trusted review admission", () => {
+test("the stage definition bounds both jobs and supplies OAuth only to admitted coding or review", () => {
   const fs = require("node:fs");
   const { load } = require("js-yaml");
   const flow = load(fs.readFileSync(workflowPath, "utf8"));
@@ -3300,12 +3316,18 @@ test("the stage definition has two bounded jobs and sets OAuth only after truste
   assert.deepEqual(flow.permissions, {});
   for (const [key, job] of Object.entries(flow.jobs)) {
     assert.equal(job["runs-on"], "ubuntu-latest");
-    assert.equal(job["timeout-minutes"], 2);
+    assert.equal(
+      job["timeout-minutes"],
+      "${{ vars.FACTORY_OBSERVATION_TRIAL_POLICY != '' && 2 || " +
+        (key === "stage" ? 15 : 8) +
+        " }}"
+    );
     assert.match(job.if, /github\.run_attempt == 1/);
     assert.match(job.if, /github\.event\.repository\.private == false/);
     assert.match(job.if, /github\.workflow_sha == inputs\.controller_sha/);
     assert.deepEqual(job.permissions, {
       actions: "read",
+      ...(key === "stage" ? { checks: "read" } : {}),
       contents: "read",
       issues: "read",
       "pull-requests": "read",
@@ -3330,6 +3352,20 @@ test("the stage definition has two bounded jobs and sets OAuth only after truste
     "vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' && steps.review_admission.outputs.reviewAdmitted == 'true'"
   );
   assert.match(JSON.stringify(review), /CLAUDE_CODE_OAUTH_TOKEN/);
+  const code = flow.jobs.stage.steps.find(({ id }) => id === "code");
+  assert.equal(code.if, "steps.code_admission.outputs.codeAdmitted == 'true'");
+  assert.match(JSON.stringify(code), /CLAUDE_CODE_OAUTH_TOKEN/);
+  assert.doesNotMatch(
+    JSON.stringify(code),
+    /FACTORY_TICKET_EFFECT_TOKEN|FACTORY_GITHUB_APP_PRIVATE_KEY/
+  );
+  assert.deepEqual(
+    flow.jobs.stage.steps
+      .filter((step) => step.env?.CLAUDE_CODE_OAUTH_TOKEN)
+      .map((step) => step.id),
+    ["review", "code"]
+  );
+  assert.doesNotMatch(JSON.stringify(flow), /upload-artifact|download-artifact/);
   assert.doesNotMatch(
     JSON.stringify(flow.jobs.observe),
     /CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY/
@@ -3378,12 +3414,15 @@ test("the protected trial uses only shared pickup and read-only children for adm
     );
     assert.deepEqual(job.permissions, {
       actions: "read",
+      ...(mode === "stage" ? { checks: "read" } : {}),
       contents: "read",
       issues: "read",
       "pull-requests": "read",
     });
     assert.deepEqual(
-      Object.keys(worker.env).filter((key) => worker.env[key].includes("secrets.")).sort(),
+      Object.keys(worker.env)
+        .filter((key) => worker.env[key].includes("secrets."))
+        .sort(),
       ["FACTORY_OBSERVATION_TRIAL_COST_RECEIPT", "FACTORY_ZERO_COST_POLICY"]
     );
   }
@@ -7111,10 +7150,12 @@ test("an installed observation trial quota cannot replace or widen an ordinary t
   assert.throws(() => r.validateProfile(unfundedPair), /model-free/);
 });
 
-async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = false, {
-  missedIssue = false,
-  expireDuringCompletionProof = false,
-} = {}) {
+async function exerciseMeteredObservationTrial(
+  t,
+  receiverVerdict,
+  stopped = false,
+  { missedIssue = false, expireDuringCompletionProof = false } = {}
+) {
   const repositoryId = repo.id;
   const workerRepositoryId = control.repositoryId;
   const workerRulesetId = control.rulesetId;
@@ -7126,7 +7167,9 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
   repo.id = 1453935262;
   control.repositoryId = String(repo.id);
   control.rulesetId = trialRulesetId;
-  const f = await observationQueueFixture(missedIssue ? { status: "missing", listPublished: true } : {});
+  const f = await observationQueueFixture(
+    missedIssue ? { status: "missing", listPublished: true } : {}
+  );
   const store = f.s.store;
   const scoped = r.selectProfile("ticket", "observation-trial").profile;
   const supervision = require("../factory/supervision-funding.cjs");
@@ -7173,7 +7216,11 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
   };
   const registry = require("../factory/metered-completion-authority.json").records;
   const savedAuthority = [...registry];
-  registry.splice(0, registry.length, ...savedAuthority.filter((row) => row.policyId !== authority.policyId));
+  registry.splice(
+    0,
+    registry.length,
+    ...savedAuthority.filter((row) => row.policyId !== authority.policyId)
+  );
   registry.push(authority);
   t.after(() => registry.splice(0, registry.length, ...savedAuthority));
   const original = f.api.request.bind(f.api);
@@ -7264,15 +7311,20 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
       receiverComplete = true;
       return null;
     }
-    if (method === "GET" && ["/actions/runs/47", "/actions/runs/47/attempts/1"].some(
-      (suffix) => path === ROOT + suffix
-    ))
+    if (
+      method === "GET" &&
+      ["/actions/runs/47", "/actions/runs/47/attempts/1"].some((suffix) => path === ROOT + suffix)
+    )
       return {
         id: receiverRun,
         run_attempt: path.endsWith("/47") && receiverLaterAttempt ? 2 : 1,
         workflow_id: 31,
         path: WORKFLOW,
-        status: receiverComplete ? "completed" : receiverVerdict === "cancelled" ? "waiting" : "in_progress",
+        status: receiverComplete
+          ? "completed"
+          : receiverVerdict === "cancelled"
+            ? "waiting"
+            : "in_progress",
         event: "workflow_dispatch",
         head_branch: tag,
         head_sha: hostHead,
@@ -7284,27 +7336,29 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
         created_at: receiverCreatedAt,
       };
     if (method === "GET" && path === ROOT + "/actions/runs/47/attempts/1/jobs?per_page=100")
-      return receiverMissingRoster ? { total_count: 0, jobs: [] } : {
-        total_count: 1,
-        jobs: [
-          {
-            id: 470,
-            run_id: receiverRun,
-            run_attempt: 1,
-            head_sha: hostHead,
-            name: "complete",
-            status: "completed",
-            conclusion: receiverVerdict,
-            runner_id: receiverVerdict === "cancelled" ? null : 3,
-            runner_name: receiverVerdict === "cancelled" ? null : "GitHub Actions 3",
-            runner_group_id: receiverVerdict === "cancelled" ? null : 3,
-            runner_group_name: receiverVerdict === "cancelled" ? null : "GitHub Actions",
-            started_at: new Date(Date.parse(receiverCreatedAt) + 1000).toISOString(),
-            completed_at: new Date(Date.parse(receiverCreatedAt) + 4000).toISOString(),
-            steps: [],
-          },
-        ],
-      };
+      return receiverMissingRoster
+        ? { total_count: 0, jobs: [] }
+        : {
+            total_count: 1,
+            jobs: [
+              {
+                id: 470,
+                run_id: receiverRun,
+                run_attempt: 1,
+                head_sha: hostHead,
+                name: "complete",
+                status: "completed",
+                conclusion: receiverVerdict,
+                runner_id: receiverVerdict === "cancelled" ? null : 3,
+                runner_name: receiverVerdict === "cancelled" ? null : "GitHub Actions 3",
+                runner_group_id: receiverVerdict === "cancelled" ? null : 3,
+                runner_group_name: receiverVerdict === "cancelled" ? null : "GitHub Actions",
+                started_at: new Date(Date.parse(receiverCreatedAt) + 1000).toISOString(),
+                completed_at: new Date(Date.parse(receiverCreatedAt) + 4000).toISOString(),
+                steps: [],
+              },
+            ],
+          };
     return original(method, path, body);
   };
   f.api.readPage = async (path) => ({ value: await f.api.request("GET", path), link: null });
@@ -7318,15 +7372,26 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
     FACTORY_MAX_CONCURRENT_TICKETS: "1",
   };
   const pickupSettings = (settings) => {
-    const policy = require("../factory/observation-trial-policy.cjs").readObservationTrialPolicy(settings);
+    const policy = require("../factory/observation-trial-policy.cjs").readObservationTrialPolicy(
+      settings
+    );
     const receipt = {
-      version: 1, scope: "model-free-observation-queue-trial",
-      repository: repo.full_name, repositoryId: repo.id, owner: "haideearus", ownerId: 101267861,
-      verifiedAt: new Date(now - 1000).toISOString(), validUntil: policy.expiresAt,
-      proofDigest: c.hash("fixture owner billing evidence"), trialPolicyDigest: policy.digest,
+      version: 1,
+      scope: "model-free-observation-queue-trial",
+      repository: repo.full_name,
+      repositoryId: repo.id,
+      owner: "haideearus",
+      ownerId: 101267861,
+      verifiedAt: new Date(now - 1000).toISOString(),
+      validUntil: policy.expiresAt,
+      proofDigest: c.hash("fixture owner billing evidence"),
+      trialPolicyDigest: policy.digest,
       resourcePolicyDigest: c.hash(scoped),
-      controls: { github: { actionsBudgetUsd: 0, stopUsage: true, runner: "github-standard-public" },
-        render: { workspacePlan: "hobby", servicePlan: "free", paidOverages: false }, neon: { plan: "free" } },
+      controls: {
+        github: { actionsBudgetUsd: 0, stopUsage: true, runner: "github-standard-public" },
+        render: { workspacePlan: "hobby", servicePlan: "free", paidOverages: false },
+        neon: { plan: "free" },
+      },
     };
     return { ...settings, FACTORY_OBSERVATION_TRIAL_COST_RECEIPT: JSON.stringify(receipt) };
   };
@@ -7337,9 +7402,19 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
     const tick = require("../factory/wake-contract.cjs").pickupWindowStart(store.now());
     const requested = await supervision
       .createSupervisionFunding({ verifyEnvironment: async () => true })
-      .request({ ...core, env: { ...checkedSettings, FACTORY_SUPERVISION_PROTECTION_BINDING: JSON.stringify({
-        id: 501, ruleId: 502, branchPolicyId: 503, workflowBlob: sponsorAuthority.workflowBlob,
-      }) }, tick });
+      .request({
+        ...core,
+        env: {
+          ...checkedSettings,
+          FACTORY_SUPERVISION_PROTECTION_BINDING: JSON.stringify({
+            id: 501,
+            ruleId: 502,
+            branchPolicyId: 503,
+            workflowBlob: sponsorAuthority.workflowBlob,
+          }),
+        },
+        tick,
+      });
     assert.equal(requested.ok, true, requested.reason);
     return require("../factory/stage-pickup.cjs").pickupStage({
       ...core,
@@ -7424,10 +7499,8 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
     )
   );
   f.s.state.runOverrides = { status: "in_progress" };
-  const {
-    FACTORY_OBSERVATION_TRIAL_POLICY,
-    FACTORY_OBSERVATION_TRIAL_COST_RECEIPT,
-  } = pickupSettings(installedSettings);
+  const { FACTORY_OBSERVATION_TRIAL_POLICY, FACTORY_OBSERVATION_TRIAL_COST_RECEIPT } =
+    pickupSettings(installedSettings);
   const triage = (mode, prior) =>
     require("../factory/stage-child.cjs").runTriage({
       ...f.s.inputs,
@@ -7491,7 +7564,9 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
         resume: false,
         started: f.s.clock.value,
         clock: () => f.s.clock.value,
-        sleep: async (ms) => { f.s.clock.value += ms; },
+        sleep: async (ms) => {
+          f.s.clock.value += ms;
+        },
         activeWorkflows: [],
         stageTransport: f.adapter,
         ...overrides,
@@ -7504,7 +7579,9 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
     receiverWrongWorkflow = false;
     receiverLaterAttempt = true;
     const laterAttempt = await stop(await store.read(), {
-      sleep: async () => { f.s.clock.value += 55000; },
+      sleep: async () => {
+        f.s.clock.value += 55000;
+      },
     });
     assert.equal(laterAttempt.stopped, false);
     assert.deepEqual(laterAttempt.pendingRunIds, [47]);
@@ -7565,7 +7642,10 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
     }
     f.s.clock.value += 10 * 60000;
     const recovered = await completion.reconcileTrialCompletion({
-      store, api: f.api, transport: f.adapter, trial: completionTrial,
+      store,
+      api: f.api,
+      transport: f.adapter,
+      trial: completionTrial,
     });
     assert.equal(recovered.ok, true, recovered.reason);
     assert.deepEqual((await store.read()).state.activeTickets, {});

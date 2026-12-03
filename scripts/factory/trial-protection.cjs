@@ -7,15 +7,23 @@ const {
   publicRepository,
 } = require("./stage-dispatch-contract.cjs");
 const { companionId, receiverIdentity, hasBounds } = require("./metered-completion-contract.cjs");
-const { matchesRun, preflightCompletion, selectedAuthority, readTrialCompletionArm } = require("./metered-completion.cjs");
+const {
+  matchesRun,
+  preflightCompletion,
+  selectedAuthority,
+  readTrialCompletionArm,
+} = require("./metered-completion.cjs");
 const {
   installedWorker,
   immutableStageTag,
   createStageTransport,
 } = require("./stage-transport.cjs");
 const { verifyTrialChild } = require("./observation-repair.cjs");
-const { parseObservationTrialPolicy, observationTrialWindowOpen } = require("./observation-trial-policy.cjs");
-const { stageRunnerMs } = require("./resource-policy.cjs");
+const {
+  parseObservationTrialPolicy,
+  observationTrialWindowOpen,
+} = require("./observation-trial-policy.cjs");
+const { stageRunnerMs, selectProfile } = require("./resource-policy.cjs");
 const { claimAndApproveWaitingJob } = require("./protected-job-claim.cjs");
 const installedWitness = require("./trial-provider-witness.json");
 
@@ -61,6 +69,23 @@ const trial = (lifecycle) =>
   lifecycle.runnerBudget?.profile?.scope === "observation-trial" &&
   c.hash(lifecycle.runnerBudget.profile) === lifecycle.policyId &&
   hasBounds(lifecycle);
+function ordinary(store, snapshot, lifecycle) {
+  if (
+    !require("./stage-ticket-code.cjs").ordinaryWorker(lifecycle) ||
+    !["triage", "code", "review", "merge"].includes(lifecycle.phase) ||
+    lifecycle.status !== "running" ||
+    !hasBounds(lifecycle) ||
+    !require("./ordinary-admission.cjs").isAdmitted(snapshot, lifecycle.issue)
+  )
+    return false;
+  const selected = (store.selectRunnerProfile || selectProfile)("ticket");
+  return (
+    selected?.ok === true &&
+    selected.digest === lifecycle.policyId &&
+    c.hash(lifecycle.runnerBudget.profile) === lifecycle.policyId &&
+    !Object.values(lifecycle.runnerBudget.grants).some(({ status }) => status === "overrun")
+  );
+}
 
 async function trialCandidates(store, snapshot) {
   const candidates = [];
@@ -68,7 +93,7 @@ async function trialCandidates(store, snapshot) {
   const [owner] = Object.values(snapshot.state.activeTickets ?? {});
   if (!owner?.dispatch || owner.runAttempt !== 1) return candidates;
   const { lifecycle } = await store.load(owner.lifecycleId, snapshot);
-  if (!trial(lifecycle)) return candidates;
+  if (!trial(lifecycle) && !ordinary(store, snapshot, lifecycle)) return candidates;
   candidates.push({ runId: owner.runId, roles: ["trial-stage", "trial-observe"] });
   const entry = snapshot.state.meteredCompletion;
   const run =
@@ -95,6 +120,7 @@ async function approveTrialJob({
   readTerminal = (input) => createStageTransport().readTerminal(input),
   readCompletionArm = readTrialCompletionArm,
   trialGate,
+  ordinaryCostDeadline,
 }) {
   const spec = Object.hasOwn(trialRoles, role) && trialRoles[role];
   if (
@@ -134,9 +160,14 @@ async function approveTrialJob({
     if (page.link !== null) throw Error("Incomplete trial protection evidence");
     return page.value;
   };
-  async function variable(name) {
-    const row = await read(ROOT + "/actions/variables/" + name);
-    return row?.name === name ? row.value : null;
+  async function variable(name, optional = false) {
+    try {
+      const row = await read(ROOT + "/actions/variables/" + name);
+      return row?.name === name ? row.value : null;
+    } catch (error) {
+      if (optional && error?.status === 404) return "";
+      throw error;
+    }
   }
   async function observeBound() {
     const snapshot = await store.read();
@@ -145,11 +176,52 @@ async function approveTrialJob({
     if (owner?.runAttempt !== 1 || !owner.dispatch || owner.dispatch.actorId !== String(bot.id))
       return null;
     const { lifecycle } = await store.load(owner.lifecycleId, snapshot);
-    if (!trial(lifecycle)) return null;
-    const policy = parseObservationTrialPolicy(lifecycle.observationTrial);
-    if (!observationTrialWindowOpen(policy, store.now()) || policy.controllerSha !== lifecycle.head ||
-      policy.repositoryId !== REPO_ID) return null;
-    let approvalDeadlineMs = Date.parse(policy.expiresAt);
+    const scopedTrial = trial(lifecycle);
+    if (!scopedTrial && !ordinary(store, snapshot, lifecycle)) return null;
+    const policy = scopedTrial ? parseObservationTrialPolicy(lifecycle.observationTrial) : null;
+    let approvalDeadlineMs;
+    if (scopedTrial) {
+      if (
+        !observationTrialWindowOpen(policy, store.now()) ||
+        policy.controllerSha !== lifecycle.head ||
+        policy.repositoryId !== REPO_ID
+      )
+        return null;
+      approvalDeadlineMs = Date.parse(policy.expiresAt);
+    } else {
+      approvalDeadlineMs = ordinaryCostDeadline?.(store.now());
+      if (!Number.isSafeInteger(approvalDeadlineMs) || store.now() >= approvalDeadlineMs)
+        return null;
+      const [pin, broad, enabled, automatic, automerge, scoped] = await Promise.all([
+        variable("FACTORY_ORDINARY_PILOT_ISSUE", true),
+        variable("FACTORY_ORDINARY_PICKUP_ENABLED", true),
+        variable("FACTORY_ENABLED"),
+        variable("FACTORY_AUTOMATION_ENABLED"),
+        variable("FACTORY_AUTOMERGE_ENABLED", true),
+        variable("FACTORY_OBSERVATION_TRIAL_POLICY", true),
+      ]);
+      const { ordinaryScope, scopeAllows } = require("./ordinary-admission.cjs");
+      if (
+        enabled !== "true" ||
+        automatic !== "true" ||
+        scoped !== "" ||
+        (lifecycle.phase === "merge" && automerge !== "true") ||
+        !scopeAllows(
+          ordinaryScope({
+            FACTORY_ORDINARY_PILOT_ISSUE: pin,
+            FACTORY_ORDINARY_PICKUP_ENABLED: broad,
+          }),
+          lifecycle.issue
+        )
+      )
+        return null;
+      if (
+        !completing &&
+        ["code", "review"].includes(lifecycle.phase) &&
+        !require("./runtime-authority.cjs").installedRoleCapability(lifecycle.phase)
+      )
+        return null;
+    }
     const { grants, profile } = lifecycle.runnerBudget;
     const stage = grants[owner.grantId];
     const entry = snapshot.state.meteredCompletion;
@@ -160,19 +232,19 @@ async function approveTrialJob({
       grants[entry.grantId];
     if (
       stage?.status !== "reserved" ||
-      stage.phase !== "triage" ||
+      stage.phase !== lifecycle.phase ||
       stage.run?.runId !== owner.runId ||
       stage.run.runAttempt !== 1 ||
       stage.run.workflowPath !== STAGE_WORKFLOW ||
-      stage.run.head !== lifecycle.head ||
-      stage.run.workflowSha !== lifecycle.head ||
+      stage.run.head !== stage.identity.head ||
+      (scopedTrial && stage.run.workflowSha !== lifecycle.head) ||
       stage.identity.requestKey !== owner.grantId ||
       !companion ||
       companion.status !== "reserved" ||
       companion.phase !== "completion" ||
       !same(companion.identity, receiverIdentity(stage.identity)) ||
       companion.runnerMs !== stageRunnerMs(lifecycle, "completion") ||
-      stage.runnerMs !== stageRunnerMs(lifecycle, "triage")
+      stage.runnerMs !== stageRunnerMs(lifecycle, lifecycle.phase)
     )
       return null;
     const grantId = completing ? entry.grantId : owner.grantId;
@@ -197,6 +269,18 @@ async function approveTrialJob({
       read(runPath),
       read(runPath + "/attempts/1"),
     ]);
+    const merged =
+      !scopedTrial &&
+      lifecycle.phase === "merge" &&
+      role === "trial-observe" &&
+      Object.values(snapshot.state.nativeMerges || {}).some(
+        (intent) =>
+          intent.ticketId === lifecycle.id &&
+          intent.mergeGrantId === owner.grantId &&
+          intent.resolution === null &&
+          intent.releaseSha === main?.commit?.sha &&
+          c.stringMatch(c.SHA, intent.releaseSha)
+      );
     const match = (raw) =>
       waiting.has(raw?.status) &&
       raw.conclusion === null &&
@@ -207,7 +291,7 @@ async function approveTrialJob({
       mode !== "runner-time" ||
       main?.name !== "main" ||
       main.protected !== true ||
-      (!completing && main.commit?.sha !== run.workflowSha) ||
+      (!completing && main.commit?.sha !== run.workflowSha && !merged) ||
       !publicRepository(repository, REPO_ID) ||
       ![latest, attempt].every(match)
     )
@@ -217,21 +301,30 @@ async function approveTrialJob({
         variable("FACTORY_METERED_COMPLETION"),
         variable("FACTORY_METERED_COMPLETION_ACTOR_ID"),
         readTerminal({ store, api, owner }),
-        readCompletionArm({ store, snapshot, entry, lifecycle }),
-        variable("FACTORY_OBSERVATION_TRIAL_POLICY"),
+        scopedTrial ? readCompletionArm({ store, snapshot, entry, lifecycle }) : null,
+        scopedTrial ? variable("FACTORY_OBSERVATION_TRIAL_POLICY") : "",
       ]);
-      const deadline = Date.parse(arm?.deadlineAt);
-      if (!terminal.ok || !terminal.evidence || arm?.trialPolicyDigest !== policy.digest ||
-        parseObservationTrialPolicy(currentPolicy)?.digest !== policy.digest || !Number.isSafeInteger(deadline) ||
-        deadline > approvalDeadlineMs || store.now() >= deadline) return null;
-      approvalDeadlineMs = deadline;
+      if (!terminal.ok || !terminal.evidence) return null;
+      if (scopedTrial) {
+        const deadline = Date.parse(arm?.deadlineAt);
+        if (
+          arm?.trialPolicyDigest !== policy.digest ||
+          parseObservationTrialPolicy(currentPolicy)?.digest !== policy.digest ||
+          !Number.isSafeInteger(deadline) ||
+          deadline > approvalDeadlineMs ||
+          store.now() >= deadline
+        )
+          return null;
+        approvalDeadlineMs = deadline;
+      }
       const preflight = await preflightCompletion({
         api,
         lifecycle,
         identity: grant.identity,
         authorityFor: completionFor,
         worker: { actorId: marker.actorId, repositoryId: marker.repositoryId },
-        requireReviewedOwner: true,
+        allowTrialRuleset: true,
+        requireReviewedOwner: scopedTrial,
         env: {
           FACTORY_METERED_COMPLETION: completionMode,
           FACTORY_METERED_COMPLETION_ACTOR_ID: actorId,
@@ -248,16 +341,22 @@ async function approveTrialJob({
         return null;
     } else {
       const now = store.now();
-      const deadline = trialGate?.deadlineFor({ head: lifecycle.head, trialPolicyDigest: policy.digest }, now);
-      if (!Number.isSafeInteger(deadline) || deadline <= now || deadline > approvalDeadlineMs) return null;
-      approvalDeadlineMs = deadline;
+      if (scopedTrial) {
+        const deadline = trialGate?.deadlineFor(
+          { head: lifecycle.head, trialPolicyDigest: policy.digest },
+          now
+        );
+        if (!Number.isSafeInteger(deadline) || deadline <= now || deadline > approvalDeadlineMs)
+          return null;
+        approvalDeadlineMs = deadline;
+      }
       const worker = workerFor({ lifecycle, grant });
       if (
         !worker ||
         !["workflowId", "workflowBlob", "repositoryId", "actorId"].every(
           (key) => worker[key] === marker[key]
         ) ||
-        !same(worker.jobs, profile.jobs.triage)
+        !same(worker.jobs, profile.jobs[lifecycle.phase])
       )
         return null;
       const [workflow, file, immutable, currentPolicy] = await Promise.all([
@@ -265,9 +364,9 @@ async function approveTrialJob({
         read(ROOT + "/contents/" + run.workflowPath + "?ref=" + run.workflowSha),
         immutableStageTag(api, run.workflowSha, worker.rulesetId, {
           trialPolicy: policy,
-          requireReviewedOwner: true,
+          requireReviewedOwner: scopedTrial,
         }),
-        variable("FACTORY_OBSERVATION_TRIAL_POLICY"),
+        scopedTrial ? variable("FACTORY_OBSERVATION_TRIAL_POLICY") : "",
       ]);
       if (
         workflow?.id !== Number(marker.workflowId) ||
@@ -277,18 +376,23 @@ async function approveTrialJob({
         file.path !== run.workflowPath ||
         file.sha !== marker.workflowBlob ||
         !immutable ||
-        !(await trialGate.verify()) ||
-        !(await checkTrial({
-          api,
-          lifecycle,
-          now: () => store.now(),
-          env: { GITHUB_WORKFLOW_SHA: run.workflowSha, FACTORY_OBSERVATION_TRIAL_POLICY: currentPolicy },
-        }))
+        (scopedTrial &&
+          (!(await trialGate.verify()) ||
+            !(await checkTrial({
+              api,
+              lifecycle,
+              now: () => store.now(),
+              env: {
+                GITHUB_WORKFLOW_SHA: run.workflowSha,
+                FACTORY_OBSERVATION_TRIAL_POLICY: currentPolicy,
+              },
+            }))))
       )
         return null;
     }
     const job = profile.jobs[grant.phase].find(({ key }) => key === spec.job);
-    if (!job || job.recordsTokens || store.now() >= approvalDeadlineMs) return null;
+    if (!job || (scopedTrial && job.recordsTokens) || store.now() >= approvalDeadlineMs)
+      return null;
     return {
       snapshot,
       identity: {
@@ -308,6 +412,7 @@ async function approveTrialJob({
         environmentId: spec.id,
         runnerMs: job.timeoutMinutes * 60000 + job.cleanupMs,
         approvalDeadlineMs,
+        ...(scopedTrial ? {} : { ordinary: true }),
       },
     };
   }
@@ -316,7 +421,9 @@ async function approveTrialJob({
     const first = await observeBound();
     if (!first) return hold("HOLD_TRIAL_RESERVATION");
     const { identity } = first;
-    const approvalWindowOpen = () => store.now() < identity.approvalDeadlineMs;
+    const approvalWindowOpen = () =>
+      store.now() < identity.approvalDeadlineMs &&
+      (!identity.ordinary || ordinaryCostDeadline?.(store.now()) === identity.approvalDeadlineMs);
     const siblings = completing ? ["trial-complete"] : ["trial-stage", "trial-observe"];
     const expectedJobs = siblings.map((key) => trialRoles[key].job);
     const scope = {

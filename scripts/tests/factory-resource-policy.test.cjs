@@ -165,8 +165,21 @@ test("suspicious timing evidence cannot refund a reservation or start new work a
   );
 });
 
-test("installed production profiles default to a typed hold", () => {
-  assert.equal(get().selectProfile("ticket").reason, "HOLD_POLICY_NOT_SELECTED");
+test("the CI-only release allowance cannot fund a hosted deployment or live check", () => {
+  const { buildTicketRunnerCandidate } = require("../factory/ticket-runner-candidate.cjs");
+  const plan = buildTicketRunnerCandidate({ stageTimeoutMinutes: 15, observeTimeoutMinutes: 8, evidenceDigest: digest });
+  const profile = {
+    version: 1, kind: "release", model: plan.profile.model, runtime: plan.profile.runtime,
+    totalRunnerMs: plan.releaseFirstMainMs, reviewReserveMs: 0, evidenceDigest: digest,
+    jobs: { ci: plan.profile.jobs.ci },
+  };
+  const release = get().initializeRunnerBudget({
+    ...fixtures.lifecycle("release:" + sha), kind: "release", issue: null, phase: "ci",
+  }, profile);
+  assert.equal(reserve(release, "ci", "release-ci").decision.ok, true);
+  assert.equal(reserve(release, "deployment", "release-deploy").decision.ok, false);
+  assert.equal(reserve(release, "verify-live", "release-live").decision.ok, false);
+  assert.equal(get().selectProfile("ticket", "unreviewed-test-scope").reason, "HOLD_POLICY_NOT_SELECTED");
 });
 
 test("retry gets a new grant against the same remaining allowance after a quota pause", () => {

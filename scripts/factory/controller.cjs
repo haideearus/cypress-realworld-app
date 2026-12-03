@@ -499,14 +499,28 @@ class Controller {
     pullRequest = null,
     repositoryId,
     actorId,
+    codeProof,
   }) {
-    this.authorize();
     const { CI_WORKFLOW_BLOB, numericId, positive } = require("./native-ci-index.cjs");
     const effects = require("./native-ci-effects.cjs");
+    const v3 = codeProof && require("./stage-transport.cjs").readCodeProof(codeProof, store);
+    const { FACTORY_APP, FACTORY_APP_ID } = require("./discovery-contract.cjs");
+    const { json } = require("./lifecycle-contract.cjs");
+    if (!v3) this.authorize();
     if (
       !this.config.enabled ||
       !this.config.automatic ||
-      !policy.isAutomaticContext(this.context) ||
+      (codeProof && !v3) ||
+      (!v3 && !policy.isAutomaticContext(this.context)) ||
+      (v3 &&
+        (actorId !== String(FACTORY_APP_ID) ||
+          this.config.appSlug + "[bot]" !== FACTORY_APP ||
+          lifecycleId !== v3.owner.lifecycleId ||
+          codeGrantId !== v3.owner.grantId ||
+          repositoryId !== v3.owner.dispatch.repositoryId ||
+          actorId !== v3.owner.dispatch.actorId ||
+          pullRequest !== null ||
+          json(bundle) !== json(v3.result.bundle))) ||
       !numericId(repositoryId) ||
       !numericId(actorId) ||
       (pullRequest !== null && !positive(pullRequest))
@@ -522,10 +536,18 @@ class Controller {
       lifecycle.phase !== "code" ||
       lifecycle.status !== "running" ||
       owner?.grantId !== codeGrantId ||
-      owner.runId !== this.context.runId ||
-      owner.runAttempt !== this.context.runAttempt ||
+      (v3
+        ? json(owner) !== json(v3.owner)
+        : owner.runId !== this.context.runId || owner.runAttempt !== this.context.runAttempt) ||
       grant?.phase !== "code" ||
       grant.status !== "settled" ||
+      (v3 &&
+        (!require("./resource-policy.cjs").hasReportedModelUsage(grant) ||
+          !require("./resource-policy.cjs").settleGrant({
+            lifecycle,
+            grantId: codeGrantId,
+            terminalEvidence: v3.evidence,
+          }).settled)) ||
       grant.identity.head !== lifecycle.head ||
       bundle?.kind !== "code" ||
       bundle.grantId !== codeGrantId ||
@@ -536,8 +558,22 @@ class Controller {
       secretLike(bundle.evidence)
     )
       return { ok: false, reason: "HOLD_CI_PUBLICATION" };
-    if (!(await this.matchesAcceptedLifecycleTicket(store, lifecycle)))
-      return { ok: false, reason: "HOLD_CI_ISSUE_CHANGED" };
+    const accepted = async () => {
+      if (!v3) return this.matchesAcceptedLifecycleTicket(store, lifecycle);
+      const issue = await this.issue(lifecycle.issue);
+      return (
+        (await require("./feature-origin.cjs").acceptedTicketIssue({
+          api: this.api,
+          store,
+          lifecycle,
+          issue,
+          readyOwner: true,
+        })) &&
+        !(await drillIssueReason(this.api, issue)) &&
+        (await effects.mainHead(this.api)) === lifecycle.head
+      );
+    };
+    if (!(await accepted())) return { ok: false, reason: "HOLD_CI_ISSUE_CHANGED" };
     validateChanges(bundle.files);
     const branch = "agent/factory-" + lifecycle.issue;
     const publisher = this.config.appSlug + "[bot]";
@@ -571,6 +607,7 @@ class Controller {
         return { ok: false, reason: "HOLD_CI_PUBLICATION_BRANCH" };
     }
     const base = await effects.mainHead(this.api);
+    if (v3 && base !== lifecycle.head) return { ok: false, reason: "HOLD_ORDINARY_CODE_SOURCE" };
     const candidate = await createCandidateCommit(
       this.api,
       lifecycle.head,
@@ -608,7 +645,7 @@ class Controller {
         }),
       });
     try {
-      if (!(await this.matchesAcceptedLifecycleTicket(store, lifecycle)) || !(await stillOwned()))
+      if (!(await accepted()) || !(await stillOwned()))
         return { ok: false, reason: "HOLD_CI_PUBLICATION_PENDING" };
       if (existing) {
         await this.api.request("PATCH", ROOT + "/git/refs/heads/" + branch, {
@@ -621,7 +658,8 @@ class Controller {
         ref: "refs/heads/" + branch,
         sha: candidate.sha,
       });
-      if (!(await stillOwned())) return { ok: false, reason: "HOLD_CI_PUBLICATION_PENDING" };
+      if ((v3 && !(await accepted())) || !(await stillOwned()))
+        return { ok: false, reason: "HOLD_CI_PUBLICATION_PENDING" };
       const pr = await this.api.request("POST", ROOT + "/pulls", {
         head: branch,
         base: "main",

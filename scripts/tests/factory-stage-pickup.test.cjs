@@ -3066,3 +3066,103 @@ test("a lost acknowledgment for a saved arm marker unwinds a review before the w
   assert.equal(snapshot.state.stageIntent ?? null, null);
   assert.equal(lifecycle.reviewReserve.runnerMs, 122000);
 });
+
+test("ordinary pilot creates and claims only its exact fresh owner issue at the tested head", async () => {
+  const s = await setup();
+  const owner = { login: OWNER, id: OWNER_ID, type: "User" };
+  s.env.FACTORY_ORDINARY_PILOT_ISSUE = "13";
+  s.env.FACTORY_ACTIVITY_ISSUE_NUMBER = "1";
+  s.state.rows = [issue(10), issue(13, { user: owner })];
+  s.state.issueChanges[13] = { user: owner };
+  s.store.selectRunnerProfile = () => ({ ok: true, digest: c.hash(profile), profile });
+  const result = await s.pickup();
+  assert.equal(result.ok, true, result.reason);
+  const snapshot = await s.store.read();
+  const id = "lc-" + c.hash("issue:13");
+  assert.equal(snapshot.state.sources["issue:13"], id);
+  const { lifecycle } = await s.store.load(id, snapshot);
+  assert.equal(lifecycle.head, host);
+  assert.equal(lifecycle.criteriaHash, criteriaHash(issue(13)));
+  assert.equal(s.state.posts.length, 1);
+  assert.equal(s.state.posts[0].lifecycleId, id);
+
+  // The fake dispatcher leaves the stage unsent. Removing the pilot must close it before any POST.
+  delete s.env.FACTORY_ORDINARY_PILOT_ISSUE;
+  s.advance();
+  await s.pickup();
+  assert.equal(s.state.posts.length, 1);
+  assert.equal((await s.store.read()).state.stageIntent, null);
+});
+
+test("ordinary admission fails closed when disabled or when issue or tested-head evidence changes", async () => {
+  for (const reason of [
+    "off",
+    "edited",
+    "wrong-owner-id",
+    "no-ci",
+    "forged-source",
+    "worker-unavailable",
+  ]) {
+    const s = await setup();
+    const owner = { login: OWNER, id: OWNER_ID, type: "User" };
+    if (reason !== "off") s.env.FACTORY_ORDINARY_PILOT_ISSUE = "13";
+    s.env.FACTORY_ACTIVITY_ISSUE_NUMBER = "1";
+    s.state.rows = [issue(13, { user: owner })];
+    s.state.issueChanges[13] = { user: reason === "wrong-owner-id" ? { ...owner, id: 37 } : owner };
+    if (reason === "edited") s.state.issueChanges[13].body = "Changed acceptance criteria";
+    if (reason === "no-ci") s.state.ciPassed = false;
+    if (reason === "forged-source") s.env.GITHUB_WORKFLOW_REF = "untrusted";
+    if (reason === "worker-unavailable")
+      s.state.outcome = { ok: false, reason: "HOLD_STAGE_WORKFLOW_AUTHORITY" };
+    s.store.selectRunnerProfile = () => ({ ok: true, digest: c.hash(profile), profile });
+    await s.pickup();
+    assert.equal((await s.store.read()).state.sources["issue:13"], undefined, reason);
+    assert.deepEqual(s.state.posts, [], reason);
+  }
+});
+
+test("ordinary admission rechecks removed readiness at the final ref move and rejects a fabricated pickup proof", async () => {
+  const s = await setup();
+  const owner = { login: OWNER, id: OWNER_ID, type: "User" };
+  s.env.FACTORY_ORDINARY_PICKUP_ENABLED = "true";
+  s.env.FACTORY_ACTIVITY_ISSUE_NUMBER = "1";
+  s.state.rows = [issue(13, { user: owner })];
+  s.state.issueChanges[13] = { user: owner };
+  s.store.selectRunnerProfile = () => ({ ok: true, digest: c.hash(profile), profile });
+  const original = s.store.save.bind(s.store);
+  let changed = false;
+  s.store.save = (state, ...args) => {
+    if (state.sources["issue:13"]) {
+      changed = true;
+      s.state.issueChanges[13].labels = [];
+    }
+    return original(state, ...args);
+  };
+  assert.equal((await s.pickup()).reason, "HOLD_ORDINARY_ADMISSION");
+  assert.ok(changed);
+  const snapshot = await s.store.read();
+  assert.equal(snapshot.state.sources["issue:13"], undefined);
+  assert.deepEqual(s.state.posts, []);
+  await assert.rejects(
+    () =>
+      s.store.admit({
+        expectedRef: snapshot.ref,
+        mutationId: "ordinary-admit:" + c.hash("issue:13"),
+        lifecycle: root(13),
+        ordinaryPickup: { proof: {}, api: s.api },
+      }),
+    (error) => error.code === "HOLD_ORDINARY_ADMISSION"
+  );
+});
+
+test("an unsent prior ordinary root cannot consume a new one-ticket pilot", async () => {
+  const s = await setup();
+  s.state.rows = [issue(11)];
+  assert.equal((await s.pickup()).ok, true);
+  assert.equal(s.state.posts.length, 1);
+  s.env.FACTORY_ORDINARY_PILOT_ISSUE = "13";
+  s.advance();
+  await s.pickup();
+  assert.equal(s.state.posts.length, 1);
+  assert.equal((await s.store.read()).state.stageIntent, null);
+});

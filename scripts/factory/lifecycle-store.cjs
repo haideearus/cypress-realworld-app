@@ -531,6 +531,7 @@ class LifecycleStore {
       return {
         ref: await this.save(state, files, snapshot.ref, {
           beforeRef:
+            extras.checkOrdinaryAdmission ??
             extras.checkWeeklyPlan ??
             extras.checkFeatureAdmission ??
             extras.checkFunctionalAdmission ??
@@ -636,6 +637,7 @@ class LifecycleStore {
     functionalPickup,
     functionalRepair,
     observationRepair,
+    ordinaryPickup,
   }) {
     if (Object.hasOwn(lifecycle ?? {}, "codeCheckpoint")) c.fail("Cannot admit a code checkpoint");
     if (Object.hasOwn(lifecycle ?? {}, "stageFailure")) c.fail("Cannot admit a stage failure");
@@ -652,6 +654,32 @@ class LifecycleStore {
     const snapshot = await this.read();
     if (snapshot.legacy) c.fail("Lifecycle schema migration is required");
     const existingId = snapshot.state.sources[lifecycle.sourceKey];
+    let checkOrdinaryAdmission;
+    if (ordinaryPickup !== undefined || mutationId.startsWith("ordinary-admit:")) {
+      if (
+        relatedRoots.length ||
+        [
+          weeklyPickup,
+          featurePickup,
+          functionalPickup,
+          functionalRepair,
+          observationRepair,
+          lifecycle.featureOrigin,
+          lifecycle.functionalOrigin,
+          lifecycle.observationOrigin,
+          lifecycle.observationTrial,
+        ].some((value) => value !== undefined)
+      )
+        c.fail("Mixed ordinary admission scope", "HOLD_ORDINARY_ADMISSION");
+      checkOrdinaryAdmission = require("./ordinary-admission.cjs").admissionCheck({
+        store: this,
+        snapshot,
+        ordinaryPickup,
+        lifecycle,
+        mutationId,
+      });
+      await checkOrdinaryAdmission();
+    }
     if (weeklyPickup !== undefined) {
       if (!c.exact(weeklyPickup, ["proof", "api"]) || !weeklyPickup.api)
         c.fail("Weekly admission requires protected pickup evidence");
@@ -960,6 +988,7 @@ class LifecycleStore {
       intentDigest,
       amendmentRequired: resolved.amendmentRequired,
       weeklyPickup,
+      checkOrdinaryAdmission,
       checkFeatureAdmission,
       checkFunctionalAdmission,
       checkFunctionalRepair,
@@ -2052,7 +2081,7 @@ class LifecycleStore {
         })
       : terminal.lifecycle;
     const summary =
-      result && metered.runnerBudget.grants[owner.grantId].tokenCoverage === "reported"
+      result && resource.hasReportedModelUsage(metered.runnerBudget.grants[owner.grantId])
         ? require("./normal-review-evidence.cjs").normalReviewSummary(result)
         : null;
     const stale = "HOLD_NORMAL_REVIEW_EVIDENCE";

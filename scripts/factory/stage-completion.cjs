@@ -65,6 +65,38 @@ async function recordStageTiming({ store, owner, evidence, expectedRef }) {
   return hold(settlement.reason || "HOLD_STAGE_TERMINAL");
 }
 
+async function recordCodeUsage({ store, owner, observed, snapshot }) {
+  const proof = require("./stage-transport.cjs").readCodeProof(observed.codeProof, store);
+  if (
+    !proof ||
+    proof.ref !== observed.ref ||
+    !same(proof.owner, owner) ||
+    !same(proof.evidence, observed.evidence)
+  )
+    return hold("HOLD_ORDINARY_CODE_RESULT");
+  const { lifecycle } = await store.load(owner.lifecycleId, snapshot);
+  const metered = resource.recordTokenReceipts({
+    lifecycle,
+    grantId: owner.grantId,
+    receipts: proof.result.receipts,
+  });
+  if (!resource.hasReportedModelUsage(metered.runnerBudget.grants[owner.grantId]))
+    return hold("HOLD_ORDINARY_CODE_USAGE");
+  if (same(lifecycle, metered)) return { ok: true, snapshot, lifecycle, proof };
+  const saved = await store.mutateLifecycle(
+    {
+      expectedRef: snapshot.ref,
+      id: lifecycle.id,
+      mutationId: "stage-code-tokens:" + c.hash(owner.grantId),
+    },
+    () => ({ lifecycle: metered })
+  );
+  const current = await store.read();
+  return !saved.replayed && current.ref === saved.ref && !current.state.stopped
+    ? { ok: true, snapshot: current, lifecycle: metered, proof }
+    : hold("HOLD_STAGE_CHANGED");
+}
+
 async function verifyPublication({ api, store, state, lifecycle, grant, owner, observed }) {
   const recovery = observed.outcome === "failed";
   const reason = recovery ? "SIDE_EFFECT_UNCERTAIN" : "HOLD_STAGE_PUBLICATION_EVIDENCE";
@@ -349,6 +381,7 @@ async function completeOnce({
   providerOutcome,
   checkpointProof,
   planResult,
+  codePublisher,
 }) {
   try {
     const observed = await transport.readOutcome({ store, api, owner, planResult });
@@ -378,7 +411,7 @@ async function completeOnce({
       expectedRef: observed.ref,
     });
     if (!timing.ok) return timing;
-    const snapshot = await store.read();
+    let snapshot = await store.read();
     if (snapshot.state.stopped) return hold("FACTORY_STOPPED");
     if (!observed.ok) return hold(observed.reason);
     if (resultReason) return hold(resultReason);
@@ -387,7 +420,33 @@ async function completeOnce({
       !same(snapshot.state.activeTickets[owner.lifecycleId], owner)
     )
       return hold("HOLD_STAGE_CHANGED");
-    const { lifecycle } = await store.load(owner.lifecycleId, snapshot);
+    let { lifecycle } = await store.load(owner.lifecycleId, snapshot);
+    if (lifecycle.phase === "code" && observed.codeProof) {
+      const metered = await recordCodeUsage({ store, owner, observed, snapshot });
+      if (!metered.ok) return metered;
+      ({ snapshot, lifecycle } = metered);
+      if (lifecycle.head === metered.proof.result.bundle.base) {
+        if (!codePublisher) return hold("HOLD_ORDINARY_CODE_PUBLISHER");
+        const published = await codePublisher.publishLifecycle({
+          store,
+          lifecycleId: lifecycle.id,
+          codeGrantId: owner.grantId,
+          bundle: metered.proof.result.bundle,
+          repositoryId: owner.dispatch.repositoryId,
+          actorId: owner.dispatch.actorId,
+          codeProof: observed.codeProof,
+        });
+        if (!published.ok) return published;
+        snapshot = await store.read();
+        if (
+          snapshot.legacy ||
+          snapshot.state.stopped ||
+          !same(snapshot.state.activeTickets[owner.lifecycleId], owner)
+        )
+          return hold("HOLD_STAGE_CHANGED");
+        ({ lifecycle } = await store.load(owner.lifecycleId, snapshot));
+      }
+    }
     const grant = lifecycle.runnerBudget.grants[owner.grantId];
     const effect = await effectEvidence({
       api,
@@ -502,10 +561,20 @@ async function completeOwnedStage({
   providerOutcome,
   checkpointProof,
   planResult,
+  codePublisher,
 }) {
   // A competing ledger write can invalidate this CAS while the same worker is
   // terminal. Read the same owner and evidence again within this invocation.
-  const input = { store, api, owner, transport, providerOutcome, checkpointProof, planResult };
+  const input = {
+    store,
+    api,
+    owner,
+    transport,
+    providerOutcome,
+    checkpointProof,
+    planResult,
+    codePublisher,
+  };
   for (let attempt = 0; attempt < 2; attempt++) {
     const result = await completeOnce(input);
     if (result.reason !== "HOLD_STAGE_CHANGED") return result;

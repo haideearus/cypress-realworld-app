@@ -225,7 +225,13 @@ test("the installed trial allowance funds the smoke and five distinct full picku
   const authority = require("../factory/supervision-authority.json").records.find(
     (record) => record.policyId === selected.digest
   );
-  assert.deepEqual(authority, { ...old, policyId: selected.digest });
+  const workflow = require("node:fs").readFileSync(
+    require("node:path").resolve(__dirname, "../../.github/workflows/factory-funded-supervision.yml"),
+    "utf8"
+  ).replace(/\r\n/g, "\n");
+  const workflowBlob = require("node:crypto").createHash("sha1")
+    .update(`blob ${Buffer.byteLength(workflow)}\0`).update(workflow).digest("hex");
+  assert.deepEqual(authority, { ...old, policyId: selected.digest, workflowBlob });
 });
 
 test("one funded shared pickup per window uses its weekly allowance before dispatch", async () => {

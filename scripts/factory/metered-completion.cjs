@@ -124,7 +124,8 @@ const validAuthority = (record, lifecycle) =>
   [record.workflowId, record.repositoryId, record.actorId, record.rulesetId].every(numericId) &&
   c.stringMatch(c.SHA, record.workflowBlob);
 
-const trialTagOptions = (lifecycle) => ({ trialPolicy: observationTrialTagPolicy(lifecycle) });
+const trialTagOptions = (lifecycle) => ({ trialPolicy: observationTrialTagPolicy(lifecycle),
+  ordinary: require("./stage-ticket-code.cjs").ordinaryWorker(lifecycle) });
 
 async function workerWorkflow(api, sha, authority, requireActive) {
   const [workflow, file] = await Promise.all([
@@ -321,7 +322,7 @@ async function stoppedTrialCompletion({ api, store, snapshot, recover = false })
   }
 }
 
-function settleStageOwner({ store, api, transport, owner, lifecycle, stopped }) {
+function settleStageOwner({ store, api, transport, owner, lifecycle, stopped, codePublisher }) {
   if (stopped) {
     const stage = lifecycle.runnerBudget.grants[owner.grantId];
     return require("./lifecycle-recovery.cjs").reconcileStoppedStage({
@@ -333,7 +334,7 @@ function settleStageOwner({ store, api, transport, owner, lifecycle, stopped }) 
       repositoryId: owner.dispatch.repositoryId,
     });
   }
-  return require("./stage-completion.cjs").completeOwnedStage({ store, api, owner, transport });
+  return require("./stage-completion.cjs").completeOwnedStage({ store, api, owner, transport, codePublisher });
 }
 
 // Reconcile only the explicitly scoped trial. This path can record a proven
@@ -618,7 +619,16 @@ async function superviseCompletion({
   }
 }
 
-async function runReceiver({ store, api, env, inputs, authorizeOrdinary, transport = createStageTransport() }) {
+async function runReceiver({
+  store,
+  api,
+  env,
+  inputs,
+  authorizeOrdinary,
+  codePublisher,
+  effectAdmission = false,
+  transport = createStageTransport(),
+}) {
   try {
     const sha = inputs?.controller_sha;
     const tag = `refs/tags/${stageTag(sha)}`;
@@ -683,6 +693,31 @@ async function runReceiver({ store, api, env, inputs, authorizeOrdinary, transpo
             readObservationTrialCostReceipt(env)))
         return hold("HOLD_COMPLETION_TRIAL_ARM_WITNESS");
     } else authorizeOrdinary?.();
+    const ordinaryCode =
+      lifecycle.phase === "code" && require("./stage-ticket-code.cjs").ordinaryWorker(lifecycle);
+    if (effectAdmission) {
+      if (
+        snapshot.state.stopped ||
+        !ordinaryCode ||
+        env.FACTORY_ENABLED !== "true" ||
+        env.FACTORY_AUTOMATION_ENABLED !== "true" ||
+        env.CLAUDE_CODE_OAUTH_TOKEN
+      )
+        return hold("HOLD_ORDINARY_CODE_PUBLISHER");
+      const authority = selectedAuthority(lifecycle);
+      if (
+        !validAuthority(authority, lifecycle) ||
+        !["workflowId", "repositoryId", "actorId", "workflowBlob"].every(
+          (key) => authority[key] === entry.dispatch[key]
+        ) ||
+        !(await workerAuthority(api, sha, authority, trialTagOptions(lifecycle)))
+      )
+        return hold("HOLD_COMPLETION_WORKFLOW_AUTHORITY");
+      const observed = await transport.readOutcome({ store, api, owner });
+      if (!require("./stage-transport.cjs").readCodeProof(observed.codeProof, store))
+        return hold(observed.reason || "HOLD_ORDINARY_CODE_RESULT");
+      return { ok: true };
+    }
     if (!grant.run) {
       await authorizeTransition(store, snapshot, "bind", {
         run: { ...grant.identity, runId: env.GITHUB_RUN_ID, runAttempt: 1 },
@@ -703,6 +738,7 @@ async function runReceiver({ store, api, env, inputs, authorizeOrdinary, transpo
       owner,
       lifecycle: current,
       stopped: fresh.state.stopped,
+      codePublisher: ordinaryCode ? codePublisher : undefined,
     });
   } catch {
     return hold("HOLD_COMPLETION_EVIDENCE");

@@ -24,6 +24,11 @@ env:
   FACTORY_REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
   FACTORY_RUNNER_CLASS: github-standard-public
   FACTORY_EXTERNAL_PICKUP_ENABLED: ${{ vars.FACTORY_EXTERNAL_PICKUP_ENABLED }}
+  FACTORY_ENABLED: ${{ vars.FACTORY_ENABLED }}
+  FACTORY_AUTOMATION_ENABLED: ${{ vars.FACTORY_AUTOMATION_ENABLED }}
+  FACTORY_AUTOMERGE_ENABLED: ${{ vars.FACTORY_AUTOMERGE_ENABLED }}
+  FACTORY_ACTIVITY_ISSUE_NUMBER: ${{ vars.FACTORY_ACTIVITY_ISSUE_NUMBER }}
+  FACTORY_GITHUB_APP_SLUG: ${{ vars.FACTORY_GITHUB_APP_SLUG }}
 
 jobs:
   stage:
@@ -40,12 +45,13 @@ jobs:
             github.actor == 'haideearus-software-factory[bot]' &&
             github.actor == github.triggering_actor)) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: ${{ vars.FACTORY_OBSERVATION_TRIAL_POLICY != '' && 2 || 15 }}
     environment:
       name: factory-ticket-trial-stage
       deployment: true
     permissions:
       actions: read
+      checks: read
       contents: read
       issues: read
       pull-requests: read
@@ -53,6 +59,9 @@ jobs:
       outcome: ${{ steps.triage.outputs.outcome }}
       review_admitted: ${{ steps.review_admission.outputs.reviewAdmitted }}
       review_packet: ${{ steps.review.outputs.reviewPacket }}
+      code_admitted: ${{ steps.code_admission.outputs.codeAdmitted }}
+      code_packet: ${{ steps.code.outputs.codePacket }}
+      merge_admitted: ${{ steps.merge_admission.outputs.mergeAdmitted }}
     steps:
       - name: Check out only the protected controller revision
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -65,6 +74,7 @@ jobs:
             src
             backend
             cypress/tests
+            .github/actions/factory-app-token
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22.20.0
@@ -89,8 +99,51 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      - name: Authenticate the ordinary coding grant without model credentials
+        if: vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' && steps.review_admission.outputs.reviewAdmitted != 'true'
+        id: code_admission
+        continue-on-error: true
+        run: node scripts/factory/stage-child.cjs code-evidence
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+      - name: Install protected coding tools without model credentials
+        if: steps.code_admission.outputs.codeAdmitted == 'true'
+        run: |
+          node scripts/factory/scanner-install.cjs
+          npm ci --prefix scripts/factory/runtime-tools --ignore-scripts --no-audit --fund=false
+      - name: Produce the ordinary repair from the admitted base
+        if: steps.code_admission.outputs.codeAdmitted == 'true'
+        id: code
+        run: node scripts/factory/stage-child.cjs code
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      - name: Authenticate the ordinary merge without write credentials
+        if: vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' && steps.review_admission.outputs.reviewAdmitted != 'true' && steps.code_admission.outputs.codeAdmitted != 'true'
+        id: merge_admission
+        continue-on-error: true
+        run: node scripts/factory/stage-child.cjs merge-evidence
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+      - id: merge_token
+        if: steps.merge_admission.outputs.mergeAdmitted == 'true'
+        uses: ./.github/actions/factory-app-token
+        with:
+          client-id: ${{ vars.FACTORY_GITHUB_APP_CLIENT_ID }}
+          expected-slug: ${{ vars.FACTORY_GITHUB_APP_SLUG }}
+          private-key: ${{ secrets.FACTORY_GITHUB_APP_PRIVATE_KEY }}
+      - name: Merge the independently reviewed exact PR through protection
+        if: steps.merge_admission.outputs.mergeAdmitted == 'true'
+        run: node scripts/factory/stage-child.cjs merge
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_TICKET_EFFECT_TOKEN: ${{ steps.merge_token.outputs.token }}
       - name: Check the admitted issue
-        if: steps.review_admission.outputs.reviewAdmitted != 'true'
+        if: steps.review_admission.outputs.reviewAdmitted != 'true' && steps.code_admission.outputs.codeAdmitted != 'true' && steps.merge_admission.outputs.mergeAdmitted != 'true'
         id: triage
         run: node scripts/factory/stage-child.cjs stage
         env:
@@ -115,7 +168,7 @@ jobs:
             github.actor == 'haideearus-software-factory[bot]' &&
             github.actor == github.triggering_actor)) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: ${{ vars.FACTORY_OBSERVATION_TRIAL_POLICY != '' && 2 || 8 }}
     environment:
       name: factory-ticket-trial-observe
       deployment: true
@@ -135,7 +188,7 @@ jobs:
         with:
           node-version: 22.20.0
       - name: Independently check the admitted issue
-        if: needs.stage.outputs.review_admitted != 'true'
+        if: needs.stage.outputs.review_admitted != 'true' && needs.stage.outputs.code_admitted != 'true' && needs.stage.outputs.merge_admitted != 'true'
         id: triage_witness
         run: node scripts/factory/stage-child.cjs observe
         env:
@@ -152,12 +205,30 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
           FACTORY_PRIOR_NORMAL_REVIEW: ${{ needs.stage.outputs.review_packet }}
+      - name: Install the protected scanner for the coding observer
+        if: needs.stage.outputs.code_admitted == 'true'
+        run: node scripts/factory/scanner-install.cjs
+      - name: Observe and screen the exact repair without model credentials
+        if: needs.stage.outputs.code_admitted == 'true'
+        id: code_witness
+        run: node scripts/factory/stage-child.cjs observe-code
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_PRIOR_ORDINARY_CODE: ${{ needs.stage.outputs.code_packet }}
+      - name: Observe the protected squash and first-main reservation
+        if: needs.stage.outputs.merge_admitted == 'true'
+        id: merge_witness
+        run: node scripts/factory/stage-child.cjs observe-merge
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
       - name: Factory result passed
-        if: steps.triage_witness.outputs.outcome == 'passed' || steps.review_witness.outputs.outcome == 'passed'
+        if: steps.triage_witness.outputs.outcome == 'passed' || steps.review_witness.outputs.outcome == 'passed' || steps.code_witness.outputs.outcome == 'passed' || steps.merge_witness.outputs.outcome == 'passed'
         run: "true"
       - name: Factory result rework
         if: steps.review_witness.outputs.outcome == 'rework'
         run: "true"
       - name: Factory result failed
-        if: steps.triage_witness.outputs.outcome == 'failed' || steps.review_witness.outputs.outcome == 'failed'
+        if: steps.triage_witness.outputs.outcome == 'failed' || steps.review_witness.outputs.outcome == 'failed' || steps.merge_witness.outputs.outcome == 'failed'
         run: "true"

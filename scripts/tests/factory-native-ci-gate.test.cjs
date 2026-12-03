@@ -615,6 +615,37 @@ test("the actual workflow puts both heavy jobs and the required success behind a
     event: { repository: ownerRepository, before: bootstrapBase, after: head,
       head_commit: { message: "Stage P12 disabled queue trial [factory-bootstrap-ci]" } },
   };
+  const factoryPush = {
+    ...bootstrapPush, actor: "haideearus-software-factory[bot]", actor_id: "356310548",
+    triggering_actor: "haideearus-software-factory[bot]",
+    event: { ...bootstrapPush.event, before: "a".repeat(40), forced: false, head_commit: { message: "Ordinary repair" } },
+  };
+  const factoryPR = {
+    ...bootstrapPR, actor: factoryPush.actor, actor_id: factoryPush.actor_id,
+    triggering_actor: factoryPush.actor, head_ref: "agent/factory-51", ref: "refs/pull/41/merge",
+    event: { ...bootstrapPR.event, pull_request: { ...bootstrapPR.event.pull_request, number: 41 } },
+  };
+  const evaluateEnvironment = (value, github, mode) => runInNewContext(value.slice(3, -2), {
+    github, vars: { FACTORY_LIFECYCLE_MODE: mode }, toJSON: JSON.stringify,
+    format: (text, arg) => text.replace("{0}", arg),
+    startsWith: (text, prefix) => String(text).startsWith(prefix),
+    contains: (text, marker) => String(text).toLowerCase().includes(marker.toLowerCase()),
+  });
+  assert.equal(evaluateEnvironment(definition.env.FACTORY_PROTECTED_CI, factoryPush, "legacy"), true);
+  assert.equal(evaluateEnvironment(definition.env.FACTORY_PROTECTED_CI, factoryPR, "legacy"), true);
+  for (const [name, role] of Object.entries({
+    admission: "admission", app: "app", discovery_image: "discovery", verify: "verify",
+  })) {
+    const value = definition.jobs[name].environment.name;
+    assert.equal(evaluateEnvironment(value, factoryPush, "runner-time"), "factory-pr-quota-ci-" + role);
+    assert.equal(evaluateEnvironment(value, factoryPush, "legacy"), "factory-pr-quota-rerun-denied");
+    assert.equal(evaluateEnvironment(value, factoryPR, "runner-time"), "factory-pr-quota-ci-" + role);
+    for (const mode of ["", "legacy"])
+      assert.equal(evaluateEnvironment(value, factoryPR, mode), "factory-pr-quota-rerun-denied");
+    const marked = { ...factoryPush, event: bootstrapPush.event };
+    assert.equal(evaluateEnvironment(value, marked, "legacy"), "factory-pr-quota-rerun-denied");
+    assert.equal(evaluateEnvironment(value, { ...factoryPush, run_attempt: 2 }, "runner-time"), "factory-pr-quota-rerun-denied");
+  }
   const scopedTimeouts = { app: 15, discovery_image: 17 };
   for (const [name, timeout] of Object.entries(CI_TIMEOUTS)) {
     const job = jobs.find((block) => block.startsWith("  " + name + ":"));

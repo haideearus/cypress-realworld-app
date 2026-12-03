@@ -1,0 +1,140 @@
+const c = require("./lifecycle-contract.cjs");
+const { ROOT } = require("./github.cjs");
+const { REPOSITORY } = require("./policy.cjs");
+const { selectProfile } = require("./resource-policy.cjs");
+const ix = require("./native-ci-index.cjs");
+const witness = require("./trial-provider-witness.json");
+
+const actorId = 356310548;
+const workflowId = 414781558;
+const repositoryId = 1453935262;
+const pending = new Set(["requested", "queued", "pending", "waiting", "in_progress"]);
+const factoryBot = (value) => value?.id === actorId &&
+  value.login === "haideearus-software-factory[bot]" && value.type === "Bot";
+const publicRepository = (value) => value?.id === repositoryId &&
+  value.full_name === REPOSITORY && value.private === false;
+const configuration = {
+  FACTORY_LIFECYCLE_MODE: "runner-time",
+  FACTORY_NATIVE_CI_RECEIVER: "offrunner-reserved",
+  FACTORY_NATIVE_CI_SETTLEMENT: "supervised",
+  FACTORY_METERED_COMPLETION: "reserved",
+};
+async function offRunnerCISettingsMatch(read, { issue, firstMain = false }) {
+  const variables = Object.entries({
+    ...configuration,
+    FACTORY_ENABLED: "true",
+    FACTORY_AUTOMATION_ENABLED: "true",
+    ...(firstMain ? { FACTORY_DEPLOYMENT_HOLD: "true" } : {}),
+  });
+  const setting = (name) => read(ROOT + "/actions/variables/" + name);
+  const optional = async (name) => {
+    try {
+      const row = await setting(name);
+      return row?.name === name && typeof row.value === "string" ? row.value : null;
+    } catch (error) {
+      if (error?.status === 404) return "";
+      throw error;
+    }
+  };
+  const [settings, pin, enabled] = await Promise.all([
+    Promise.all(variables.map(([name]) => setting(name))),
+    optional("FACTORY_ORDINARY_PILOT_ISSUE"),
+    optional("FACTORY_ORDINARY_PICKUP_ENABLED"),
+  ]);
+  if (pin === null || enabled === null ||
+      !variables.every(([name, value], at) => settings[at]?.name === name && settings[at].value === value))
+    return false;
+  const { ordinaryScope, scopeAllows } = require("./ordinary-admission.cjs");
+  return scopeAllows(ordinaryScope({
+    FACTORY_ORDINARY_PILOT_ISSUE: pin,
+    FACTORY_ORDINARY_PICKUP_ENABLED: enabled,
+  }), issue);
+}
+function factoryDeploymentScope() {
+  if (witness.version !== 1 || !ix.numericId(witness.evidenceRunId) ||
+      !factoryBot(witness.deploymentCreator) || !factoryBot(witness.statusCreator) ||
+      witness.deploymentApp !== null) return null;
+  return {
+    creators: { deployment: factoryBot, status: factoryBot },
+    matchesDeploymentApp: (app) => app === witness.deploymentApp,
+  };
+}
+const matchesRun = (run, runId, head) => run?.id === Number(runId) &&
+  run.run_attempt === 1 && run.workflow_id === workflowId && run.event === "push" &&
+  run.path === ix.CI_WORKFLOW && run.head_branch === "main" && run.head_sha === head &&
+  factoryBot(run.actor) && factoryBot(run.triggering_actor) &&
+  publicRepository(run.repository) && publicRepository(run.head_repository) &&
+  pending.has(run.status) && run.conclusion === null && ix.positive(run.check_suite_id);
+
+async function observeFirstMainCI({ read, store, found, runId, spec, checkCost }) {
+  const { snapshot, binding, lifecycle, grantId, raw, route } = found;
+  const { head, policyId, runnerBudget } = lifecycle;
+  const { target } = route;
+  const job = runnerBudget?.profile?.jobs?.ci?.find(({ key }) => key === spec.job);
+  const grant = runnerBudget?.grants?.[grantId];
+  if (
+    snapshot.legacy || snapshot.state.stopped || lifecycle.kind !== "release" || lifecycle.phase !== "ci" ||
+    lifecycle.legacy !== null || lifecycle.sourceKey !== "release:" + head ||
+    snapshot.state.sources?.[lifecycle.sourceKey] !== lifecycle.id ||
+    !matchesRun(raw, runId, head) ||
+    target.event !== "push" || target.headBranch !== "main" || target.head !== head ||
+    target.workflowSha !== head || target.pullRequest !== null || target.workflowBlob !== ix.CI_WORKFLOW_BLOB ||
+    target.actorId !== String(actorId) || target.repositoryId !== String(repositoryId) ||
+    binding.runId !== runId || binding.pullRequest !== null || binding.workflowId !== String(workflowId) ||
+    binding.actorId !== String(actorId) || binding.triggeringActorId !== String(actorId) ||
+    !grant || grant.phase !== "ci" || grant.status !== "reserved" ||
+    grant.run?.runId !== runId || grant.run.runAttempt !== 1 || grant.run.head !== head ||
+    job?.timeoutMinutes !== ix.CI_TIMEOUTS[spec.job] || job.cleanupMs < ix.CI_CLEANUP_MS || job.recordsTokens ||
+    typeof checkCost !== "function" || !checkCost(store.now())
+  ) return null;
+  const selected = (store.selectRunnerProfile || selectProfile)("release");
+  if (!selected?.ok || selected.digest !== policyId) return null;
+  const matches = Object.entries(snapshot.state.nativeMerges ?? {}).filter(([, row]) => row.releaseSha === head);
+  if (matches.length !== 1) return null;
+  const [[number, merge]] = matches;
+  if (
+    !ix.numericId(number) || merge.resolution !== null || merge.profileId !== policyId ||
+    merge.runnerMs !== grant.runnerMs || merge.actorId !== target.actorId || merge.repositoryId !== target.repositoryId ||
+    !c.stringMatch(c.MUTATION, merge.mergeGrantId)
+  ) return null;
+  const { lifecycle: ticket } = await store.load(merge.ticketId, snapshot);
+  if (!ix.protectedFirstMainReserve(ticket, merge) || !ix.protectedMergeOrigin(ticket, merge))
+    return null;
+  const pull = Number(number);
+  const runPath = ROOT + "/actions/runs/" + runId;
+  const [main, latest, providerPull, commit, file, offRunner] = await Promise.all([
+    read(ROOT + "/branches/main"),
+    read(runPath),
+    read(ROOT + "/pulls/" + number),
+    read(ROOT + "/git/commits/" + head),
+    read(ROOT + "/contents/" + ix.CI_WORKFLOW + "?ref=" + head),
+    offRunnerCISettingsMatch(read, { issue: ticket.issue, firstMain: true }),
+  ]);
+  const scope = factoryDeploymentScope();
+  if (
+    main?.name !== "main" || main.protected !== true || main.commit?.sha !== head ||
+    !matchesRun(latest, runId, head) || latest.check_suite_id !== raw.check_suite_id ||
+    providerPull?.number !== pull || providerPull.state !== "closed" || providerPull.merged !== true ||
+    providerPull.draft !== false || !factoryBot(providerPull.merged_by) || providerPull.merge_commit_sha !== head ||
+    providerPull.head?.sha !== merge.head || providerPull.head.ref !== "agent/factory-" + ticket.issue ||
+    providerPull.base?.sha !== merge.base || providerPull.base.ref !== "main" ||
+    !publicRepository(providerPull.head.repo) || !publicRepository(providerPull.base.repo) ||
+    commit?.sha !== head || commit.parents?.length !== 1 || commit.parents[0]?.sha !== merge.base ||
+    file?.type !== "file" || file.path !== ix.CI_WORKFLOW || file.sha !== ix.CI_WORKFLOW_BLOB ||
+    !offRunner || !scope || !checkCost(store.now())
+  ) return null;
+  return {
+    snapshot,
+    identity: {
+      repositoryId, phase: "ci", lifecycleId: lifecycle.id, grantId, policyId, workflowId,
+      workflowBlob: ix.CI_WORKFLOW_BLOB, head, base: merge.base, pull, actorId,
+      mergeGrantId: merge.mergeGrantId, ticketId: merge.ticketId,
+      runId, runAttempt: 1, checkSuiteId: raw.check_suite_id,
+      environment: spec.environment, environmentId: spec.id,
+      runnerMs: job.timeoutMinutes * 60000 + job.cleanupMs,
+    },
+    scope: { ...scope, isPr: false },
+  };
+}
+
+module.exports = { factoryBot, factoryDeploymentScope, observeFirstMainCI, offRunnerCISettingsMatch };

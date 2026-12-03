@@ -129,6 +129,14 @@ async function claimSquashCI({
       releaseSha: null,
       resolution: null,
     };
+    if (ix.requiresTicketFirstMain(lifecycle, record)) {
+      record.ticketPolicyId = lifecycle.policyId;
+      if (
+        !ix.protectedFirstMainReserve(lifecycle, record) ||
+        record.runnerMs > policy.available(lifecycle, "merge", { includeFirstMain: true })
+      )
+        return hold("RUN_RESOURCES_EXHAUSTED");
+    }
     const made = await store.mutateLifecycle(
       { expectedRef: snapshot.ref, id: lifecycleId, mutationId: "merge-ci-" + pullRequest },
       ({ state }) => ({ lifecycle, nativeMerges: { ...state.nativeMerges, [pullRequest]: record } })
@@ -174,6 +182,7 @@ async function freshEffect({ store, lifecycleId, owner, head, routeKey, pullRequ
       const grant = lifecycle.runnerBudget?.grants[owner.grantId];
       if (
         merge.mergeGrantId !== owner.grantId ||
+        !ix.protectedMergeOrigin(lifecycle, merge) ||
         grant?.phase !== "merge" ||
         !["reserved", "settled"].includes(grant.status) ||
         grant.identity.head !== head ||

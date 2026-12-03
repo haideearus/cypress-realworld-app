@@ -224,19 +224,27 @@ test("native CI selects a protected environment before every runner, including a
   const branch = "factory-calibration/p12-queue-disabled-20261202";
   const parent = "fcca996cafa06f5bc2876f348b7742877c98eb26";
   const repo = "1453935262";
+  const publicRepo = { id: Number(repo), private: false };
   const pr = {
     repository_id: repo,
     event_name: "pull_request",
     head_ref: branch,
     ref: "refs/pull/345/merge",
-    event: { pull_request: { head: { repo: { id: Number(repo) } } } },
+    event: { repository: publicRepo, pull_request: { head: { repo: publicRepo } } },
     run_attempt: 1,
   };
   const main = {
     repository_id: repo,
     event_name: "push",
     ref: "refs/heads/main",
-    event: { before: parent, head_commit: { message: "release" } },
+    actor: "haideearus",
+    actor_id: "101267861",
+    triggering_actor: "haideearus",
+    sha: "4".repeat(40),
+    event: {
+      repository: publicRepo, before: parent, after: "4".repeat(40),
+      forced: false, head_commit: { message: "release" },
+    },
     run_attempt: 1,
   };
   const values = [
@@ -249,11 +257,11 @@ test("native CI selects a protected environment before every runner, including a
     [{ ...pr, event_name: "workflow_dispatch", ref: "refs/heads/main" }, null],
     [main, "main"],
     [{ ...main, run_attempt: 2 }, "main"],
-    [{ ...main, event: { before: "8".repeat(40), head_commit: { message: "release" } } }, null],
+    [{ ...main, event: { ...main.event, before: "8".repeat(40) } }, null],
     [
       {
         ...main,
-        event: { before: "8".repeat(40), head_commit: { message: "[factory-bootstrap-ci]" } },
+        event: { ...main.event, before: "8".repeat(40), head_commit: { message: "[factory-bootstrap-ci]" } },
       },
       "main",
     ],
@@ -279,7 +287,6 @@ test("native CI selects a protected environment before every runner, including a
           .includes(marker.toLowerCase()),
     });
   };
-  const publicRepo = { id: Number(repo), private: false };
   const ticket = {
     ...pr,
     head_ref: "agent/factory-333",
@@ -308,7 +315,7 @@ test("native CI selects a protected environment before every runner, including a
     ["runner-time", { ...ticket, event: { ...ticket.event, repository: {} } }, false],
     ["runner-time", { ...ticket, event_name: "workflow_dispatch", ref: "refs/heads/" + branch }, false],
     ["runner-time", main, false],
-    ["runner-time", { ...main, event: { before: "a".repeat(40), head_commit: { message: "[factory-bootstrap-ci]" } } }, false],
+    ["runner-time", { ...main, event: { ...main.event, before: "a".repeat(40), head_commit: { message: "[factory-bootstrap-ci]" } } }, false],
     ["unknown-mode", ticket, false],
     ["unknown-mode", main, false],
     ["legacy", ticket, false],

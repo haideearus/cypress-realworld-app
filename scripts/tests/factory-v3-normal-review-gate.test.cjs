@@ -20,7 +20,34 @@ const context = { number: 73, head, base };
 const digest = c.hash("review evidence");
 const ci = { ok: true, runId: "110", runAttempt: 1, head, terminalDigest: digest };
 
-function fixture() {
+function fixture({ helperComplete = true, finalPresent = true } = {}) {
+  const values = { inputTokens: 19, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0 };
+  const run = { ...identity, runId: "208", runAttempt: 1 };
+  const { requestKey, ...workflow } = run;
+  const receiptEvent = {
+    eventId: c.hash("fixture final"),
+    lifecycleId: seed().id,
+    grantId: requestKey,
+    identity: { ...workflow, jobId: "101" },
+    sessionId: c.hash("fixture session"),
+    model: "all",
+    sourceDigest: c.hash("fixture SDK result"),
+    kind: "final",
+    delta: values,
+    values,
+    accounting: "delta",
+    duplicate: false,
+    reportedComplete: true,
+    complete: helperComplete,
+    observedAt: "2026-11-29T08:01:00.000Z",
+    policyDigest: c.hash("fixture cost policy"),
+  };
+  require("../factory/resource-policy.cjs").assertTokenReceipt(receiptEvent, {
+    lifecycleId: receiptEvent.lifecycleId,
+    grantId,
+    run,
+    modelJobIds: ["101"],
+  });
   const lifecycle = {
     ...seed(),
     phase: "merge",
@@ -32,14 +59,30 @@ function fixture() {
           phase: "review",
           identity,
           status: "settled",
-          run: { ...identity, runId: "208", runAttempt: 1 },
-          tokenCoverage: "reported",
+          run,
+          tokenCoverage: helperComplete ? "reported" : "incomplete",
           terminalModelJobIds: ["101"],
+          tokenEvents: {
+            [receiptEvent.eventId]: {
+              digest: c.hash(receiptEvent),
+              jobId: "101",
+              sessionId: receiptEvent.sessionId,
+              kind: "final",
+              complete: helperComplete,
+              ...(helperComplete ? {} : { reportedComplete: true }),
+              values,
+            },
+          },
           terminalDigest: digest,
         },
       },
     },
   };
+  if (!finalPresent) {
+    const grant = lifecycle.runnerBudget.grants[grantId];
+    grant.tokenEvents = {};
+    grant.tokenCoverage = "none";
+  }
   const normalReview = {
     version: 1,
     lifecycleId: lifecycle.id,
@@ -199,6 +242,17 @@ test("v3 normal review gate requires an exact protected, metered review and curr
   ]);
 });
 
+test("the gate accepts a settled final provider report while helper coverage remains unknown", async () => {
+  const { check, trace } = fixture({ helperComplete: false });
+  assert.equal((await check()).ok, true);
+  assert.equal(trace.lifecycle.runnerBudget.grants[grantId].tokenCoverage, "incomplete");
+});
+
+test("the gate holds if the exact terminal model job has no final provider report", async () => {
+  const { check } = fixture({ finalPresent: false });
+  assert.equal((await check()).ok, false);
+});
+
 test("the required review accepts the existing factory author without changing the owner run evidence", async () => {
   const setup = () => {
     const sample = fixture();
@@ -245,7 +299,11 @@ test("a generic passed completion or earlier review attempt provides no v3 appro
       trace.lifecycle.runnerBudget.grants[grantId].status = "overrun";
     },
     ({ trace }) => {
-      trace.lifecycle.runnerBudget.grants[grantId].tokenCoverage = "incomplete";
+      const grant = trace.lifecycle.runnerBudget.grants[grantId];
+      const event = Object.values(grant.tokenEvents)[0];
+      event.kind = "snapshot";
+      event.complete = false;
+      grant.tokenCoverage = "incomplete";
     },
   ]) {
     const sample = fixture();

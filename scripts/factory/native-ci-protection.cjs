@@ -3,6 +3,10 @@ const { ROOT } = require("./github.cjs");
 const { REPOSITORY } = require("./policy.cjs");
 const { selectProfile } = require("./resource-policy.cjs");
 const ix = require("./native-ci-index.cjs");
+const { factoryBot, factoryDeploymentScope, observeFirstMainCI, offRunnerCISettingsMatch } =
+  require("./main-ci-protection.cjs");
+const { isFactoryPullForIssue, normalReviewPublicationMatches } =
+  require("./factory-pr-identity.cjs");
 
 const REPO_ID = 1453935262;
 const OWNER_ID = 101267861;
@@ -18,16 +22,15 @@ const roles = Object.freeze({
 });
 const hold = (reason) => ({ status: 503, code: reason });
 const approvedPullAuthor = (pull, issue) =>
-  owner(pull.user) ||
-  (pull.user?.id === FACTORY_BOT_ID && pull.user.login === "haideearus-software-factory[bot]" &&
-    pull.user.type === "Bot" && pull.head?.ref === `agent/factory-${issue}`);
+  owner(pull.user) || isFactoryPullForIssue(pull, issue);
 const publicRepo = (repo) =>
   repo?.id === REPO_ID && repo.full_name === REPOSITORY && repo.private === false;
 
 // approveWaitingProtection is supplied by the existing authenticated App host.
 // This adapter cannot install that host, alter policy or authorize another phase.
 async function approveNativeCI({
-  store, api, runId, role, approveWaitingProtection, requestApproval, readBound, signal, inspectOnly = false,
+  store, api, runId, role, approveWaitingProtection, requestApproval, readBound, checkMainCost,
+  signal, inspectOnly = false,
 }) {
   const spec = Object.hasOwn(roles, role) && roles[role];
   if (!spec || !ix.numericId(runId) || typeof approveWaitingProtection !== "function" ||
@@ -46,12 +49,14 @@ async function approveNativeCI({
   async function observeBound() {
     const found = await readBound({ store, api, runId });
     if (!found) return null;
+    if (found.route.target.event === "push")
+      return observeFirstMainCI({ read, store, found, runId, spec, checkCost: checkMainCost });
     const { snapshot, binding, lifecycle, grantId, raw, route } = found;
-    // The existing polling bridge requires an owner-created deployment. The
-    // GitHub-App publisher, push/release and manual routes have separate proof.
+    const appPublication = route.target.actorId === String(FACTORY_BOT_ID);
+    const runActor = appPublication ? factoryBot : owner;
     if (route.target.event !== "pull_request" || lifecycle.kind !== "ticket" ||
         !["code", "ci"].includes(lifecycle.phase) || lifecycle.observationTrial ||
-        !owner(raw.actor) || !owner(raw.triggering_actor) ||
+        !runActor(raw.actor) || !runActor(raw.triggering_actor) ||
         !publicRepo(raw.repository) || !publicRepo(raw.head_repository) ||
         raw.workflow_id !== WORKFLOW_ID) return null;
     const profile = lifecycle.runnerBudget.profile;
@@ -60,15 +65,30 @@ async function approveNativeCI({
     if (!selected?.ok || selected.digest !== lifecycle.policyId ||
         job?.timeoutMinutes !== ix.CI_TIMEOUTS[spec.job] ||
         job.cleanupMs < ix.CI_CLEANUP_MS || job.recordsTokens) return null;
+    const scope = appPublication ? factoryDeploymentScope() : undefined;
+    if (appPublication &&
+        (!scope || !ix.positive(profile.firstMainReserveMs) ||
+          lifecycle.legacy !== null || lifecycle.dependencyOrigin ||
+          lifecycle.sourceKey !== "issue:" + lifecycle.issue ||
+          route.target.headBranch !== "agent/factory-" + lifecycle.issue ||
+          route.target.head !== lifecycle.head ||
+          route.target.repositoryId !== String(REPO_ID) ||
+          binding.actorId !== route.target.actorId || binding.triggeringActorId !== route.target.actorId ||
+          !normalReviewPublicationMatches(lifecycle, route) ||
+          typeof checkMainCost !== "function" || !checkMainCost(store.now()))) return null;
     const [main, pull, latest, mode] = await Promise.all([
       read(`${ROOT}/branches/main`), read(`${ROOT}/pulls/${binding.pullRequest}`), read(runPath),
-      read(`${ROOT}/actions/variables/FACTORY_LIFECYCLE_MODE`),
+      appPublication ? offRunnerCISettingsMatch(read, { issue: lifecycle.issue }) :
+        read(`${ROOT}/actions/variables/FACTORY_LIFECYCLE_MODE`).then(
+          (setting) => setting?.name === "FACTORY_LIFECYCLE_MODE" && setting.value === "runner-time"
+        ),
     ]);
     const base = route.target.workflowSha;
     const merge = pull?.merge_commit_sha;
-    if (mode?.name !== "FACTORY_LIFECYCLE_MODE" || mode.value !== "runner-time" ||
+    if (!mode ||
         main?.name !== "main" || main.protected !== true || main.commit?.sha !== base ||
-        pull?.state !== "open" || pull.draft !== false || !approvedPullAuthor(pull, lifecycle.issue) ||
+        pull?.number !== binding.pullRequest || pull.state !== "open" || pull.draft !== false ||
+        !(appPublication ? isFactoryPullForIssue(pull, lifecycle.issue) : approvedPullAuthor(pull, lifecycle.issue)) ||
         pull.head?.sha !== lifecycle.head ||
         pull.base?.sha !== base || !publicRepo(pull.head.repo) || !publicRepo(pull.base.repo) ||
         !c.stringMatch(c.SHA, merge) || latest?.id !== raw.id || latest.run_attempt !== 1 ||
@@ -76,20 +96,21 @@ async function approveNativeCI({
         latest.workflow_id !== WORKFLOW_ID || latest.check_suite_id !== raw.check_suite_id ||
         !ix.positive(raw.check_suite_id) || latest.event !== raw.event || latest.path !== raw.path ||
         latest.conclusion !== null || !pendingRun.has(latest.status) ||
-        !owner(latest.actor) || !owner(latest.triggering_actor) ||
+        !runActor(latest.actor) || !runActor(latest.triggering_actor) ||
         !publicRepo(latest.repository) || !publicRepo(latest.head_repository)) return null;
     const blobs = await Promise.all([base, lifecycle.head, merge].map((sha) => read(ref(sha))));
     if (blobs.some((row) => row?.type !== "file" || row.path !== ix.CI_WORKFLOW ||
         row.sha !== route.target.workflowBlob)) return null;
+    if (appPublication && !checkMainCost(store.now())) return null;
     const identity = {
       repositoryId: REPO_ID, phase: "ci", lifecycleId: lifecycle.id, grantId,
       policyId: lifecycle.policyId, workflowId: WORKFLOW_ID, workflowBlob: route.target.workflowBlob,
-      head: lifecycle.head, base, merge, pull: binding.pullRequest, actorId: OWNER_ID,
+      head: lifecycle.head, base, merge, pull: binding.pullRequest, actorId: appPublication ? FACTORY_BOT_ID : OWNER_ID,
       pullAuthorId: pull.user.id,
       runId, runAttempt: 1, environment: spec.environment, environmentId: spec.id,
       runnerMs: job.timeoutMinutes * 60000 + job.cleanupMs,
     };
-    return { snapshot, identity };
+    return { snapshot, identity, scope };
   }
 
   try {
@@ -102,6 +123,7 @@ async function approveNativeCI({
       roles: Object.fromEntries(Object.entries(roles).map(([name, value]) => [name, {
         ...value, runnerMs: name === role ? identity.runnerMs : 0,
       }])),
+      ...first.scope,
     };
     async function readWaitingJob() {
       const roster = await read(`${runPath}/attempts/1/jobs?per_page=100`);
@@ -122,7 +144,13 @@ async function approveNativeCI({
     }
     return await claimAndApproveWaitingJob({
       scope, role, spec, identity, runPath, claimPath, observeBound, store, read, signal,
-      readWaitingJob, approveWaitingProtection, requestApproval, inspectOnly,
+      readWaitingJob, approveWaitingProtection, inspectOnly,
+      matchesDeploymentCreator: first.scope?.creators.deployment,
+      requestApproval(path, body) {
+        if (first.scope && !checkMainCost(store.now()))
+          throw Error("The billing evidence expired before runner approval");
+        return requestApproval(path, body);
+      },
     });
   } catch {
     return hold("HOLD_NATIVE_PROTECTION_EVIDENCE");

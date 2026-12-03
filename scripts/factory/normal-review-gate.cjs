@@ -4,6 +4,7 @@ const { REPOSITORY } = require("./policy.cjs");
 const { routeKey, CI_WORKFLOW_BLOB, numericId, positive } = require("./native-ci-index.cjs");
 const { STAGE_WORKFLOW } = require("./stage-dispatch-contract.cjs");
 const { validCompletion } = require("./stage-outcome-evidence.cjs");
+const { hasReportedModelUsage } = require("./resource-policy.cjs");
 const { matchesPublishedPullAuthor, normalReviewPublicationMatches } = require("./factory-pr-identity.cjs");
 
 const hold = () => ({ ok: false, reason: "Exact current v3 independent review is unavailable" });
@@ -128,7 +129,7 @@ async function verifyNormalPRReview({
       !normalReviewPublicationMatches(lifecycle, route) ||
       grant?.phase !== "review" ||
       grant.status !== "settled" ||
-      grant.tokenCoverage !== "reported" ||
+      !hasReportedModelUsage(grant) ||
       grant.run?.workflowPath !== STAGE_WORKFLOW ||
       grant.run.workflowSha !== base ||
       grant.run.head !== head ||

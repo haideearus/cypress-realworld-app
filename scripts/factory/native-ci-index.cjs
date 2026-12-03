@@ -1,8 +1,9 @@
 const c = require("./lifecycle-contract.cjs");
+const { FACTORY_APP_ID } = require("./discovery-contract.cjs");
 
 const CI_WORKFLOW = ".github/workflows/factory-ci.yml";
 // Bind the checked job bounds and runner classes to these exact workflow bytes.
-const CI_WORKFLOW_BLOB = "132f3b640302b5b964e1628f5061e883917e7ad0";
+const CI_WORKFLOW_BLOB = "61416a2324d2700501d5f8a1ad3f03fcdef76d39";
 // GitHub enforces cancellation five minutes after it starts. Include timestamp precision.
 const CI_CLEANUP_MS = 300000 + 999;
 const CI_TIMEOUTS = Object.freeze({ admission: 2, app: 30, discovery_image: 25, verify: 2 });
@@ -213,8 +214,11 @@ function validateMergeIndex(state) {
         "releaseSha",
         "resolution",
         ...(Object.hasOwn(item ?? {}, "mergeGrantId") ? ["mergeGrantId"] : []),
+        ...(Object.hasOwn(item ?? {}, "ticketPolicyId") ? ["ticketPolicyId"] : []),
       ]) ||
       (Object.hasOwn(item, "mergeGrantId") && !c.stringMatch(c.MUTATION, item.mergeGrantId)) ||
+      (Object.hasOwn(item, "ticketPolicyId") &&
+        (!item.mergeGrantId || !c.stringMatch(c.DIGEST, item.ticketPolicyId))) ||
       !Object.hasOwn(state.lifecycleIndex, item.ticketId) ||
       !c.stringMatch(c.SHA, item.head) ||
       !c.stringMatch(c.SHA, item.base) ||
@@ -259,6 +263,30 @@ function validateMergeIndex(state) {
   if (pending > 1) c.fail("A previous squash merge requires reconciliation");
 }
 
+function requiresTicketFirstMain(ticket, item) {
+  return (
+    item.actorId === String(FACTORY_APP_ID) &&
+    item.mergeGrantId !== undefined &&
+    ticket.kind === "ticket" &&
+    ticket.legacy === null &&
+    ticket.sourceKey === "issue:" + ticket.issue &&
+    !ticket.dependencyOrigin &&
+    !ticket.observationTrial
+  );
+}
+
+function protectedFirstMainReserve(ticket, item) {
+  const reserve = ticket.runnerBudget?.profile?.firstMainReserveMs;
+  return (
+    requiresTicketFirstMain(ticket, item) &&
+    c.stringMatch(c.DIGEST, item.ticketPolicyId) &&
+    ticket.policyId === item.ticketPolicyId &&
+    positive(reserve) &&
+    positive(item.runnerMs) &&
+    item.runnerMs <= reserve
+  );
+}
+
 function protectedMergeOrigin(ticket, item) {
   const grants = ticket.runnerBudget?.grants;
   const merge = grants?.[item.mergeGrantId];
@@ -271,6 +299,8 @@ function protectedMergeOrigin(ticket, item) {
     merge.identity.head === item.head &&
     merge.run?.head === item.head &&
     merge.run.requestKey === item.mergeGrantId &&
+    (!(requiresTicketFirstMain(ticket, item) || item.ticketPolicyId !== undefined) ||
+      protectedFirstMainReserve(ticket, item)) &&
     !Object.values(grants).some(({ status }) => status === "overrun")
   );
 }
@@ -328,6 +358,18 @@ function assertMergeUpdate(previous, next, lifecycle, priorOwner) {
       grant.run.runAttempt !== priorOwner.runAttempt
     )
       c.fail("Merge CI reserve requires the exact protected merge attempt");
+    if (requiresTicketFirstMain(lifecycle, current) || current.ticketPolicyId !== undefined) {
+      if (
+        !protectedFirstMainReserve(lifecycle, current) ||
+        current.runnerMs >
+          require("./resource-policy.cjs").available(lifecycle, "merge", { includeFirstMain: true }) ||
+        Object.values(previous).some(
+          (item) => item.ticketId === lifecycle.id && item.ticketPolicyId !== undefined &&
+            !["unsent", "rejected"].includes(item.resolution?.kind)
+        )
+      )
+        c.fail("Merge CI reserve requires unspent first-main capacity on the exact ticket");
+    }
   }
 }
 module.exports = {
@@ -343,6 +385,8 @@ module.exports = {
   validateIndex,
   assertIndexUpdate,
   validateMergeIndex,
+  requiresTicketFirstMain,
+  protectedFirstMainReserve,
   protectedMergeOrigin,
   assertMergeUpdate,
 };

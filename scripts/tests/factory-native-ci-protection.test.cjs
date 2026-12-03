@@ -192,6 +192,69 @@ test("pre-runner CI approval CAS claims only exact already-funded waiting job, w
   assert.equal((await s.store.read()).ref, snapshot.ref);
 });
 
+test("App-published CI needs the settled publication, linked quota and fresh model-free cost gate", async () => {
+  const { approveNativeCI } = require("../factory/native-ci-protection.cjs");
+  const s = await fixture();
+  const { lifecycle: legacyProfileTicket } = await s.store.load(s.ticket.id);
+  const lifecycle = structuredClone(legacyProfileTicket);
+  const codeGrantId = "code-ordinary";
+  lifecycle.runnerBudget.profile.firstMainReserveMs = 4743996;
+  lifecycle.runnerBudget.grants[codeGrantId] = {
+    phase: "code", status: "settled", identity: { head: base },
+  };
+  const raw = { ...s.raw, actor: factoryBot, triggering_actor: factoryBot };
+  s.endpoints[runPath] = raw;
+  for (const [name, value] of Object.entries({
+    FACTORY_NATIVE_CI_RECEIVER: "offrunner-reserved",
+    FACTORY_NATIVE_CI_SETTLEMENT: "supervised",
+    FACTORY_METERED_COMPLETION: "reserved",
+    FACTORY_ENABLED: "true",
+    FACTORY_AUTOMATION_ENABLED: "true",
+    FACTORY_ORDINARY_PILOT_ISSUE: "10",
+    FACTORY_ORDINARY_PICKUP_ENABLED: "false",
+  })) s.endpoints[ROOT + "/actions/variables/" + name] = { name, value };
+  const found = {
+    raw, lifecycle, snapshot: await s.store.read(), grantId: "ci-ordinary",
+    binding: { runId: "123", pullRequest: 18, actorId: String(factoryBot.id),
+      triggeringActorId: String(factoryBot.id), workflowId: String(workflowId) },
+    route: { lifecycleId: lifecycle.id, target: { event: "pull_request", head,
+      headBranch: "agent/factory-10", workflowSha: base, workflowBlob: CI_WORKFLOW_BLOB,
+      actorId: String(factoryBot.id), repositoryId: String(repo.id) },
+    publication: { grantId: codeGrantId, base } },
+  };
+  let cost = true, detections = 0;
+  const input = {
+    ...s.options,
+    readBound: async () => found,
+    checkMainCost: () => cost,
+    async approveWaitingProtection({ scope, verify, readWaitingJob }) {
+      detections++;
+      assert.equal(scope.creators.deployment(factoryBot), true);
+      assert.equal(scope.creators.status(owner), false);
+      assert.equal(scope.matchesDeploymentApp(null), true);
+      assert.equal((await readWaitingJob()).jobId, 789);
+      const observation = { deployment: { id: 555, sha: merge, environment, creator: factoryBot }, statusId: 666 };
+      assert.equal((await verify(observation)).actorId, factoryBot.id);
+      assert.equal(await verify({ ...observation, deployment: { ...observation.deployment, creator: owner } }), null);
+      return { code: "READY" };
+    },
+  };
+  assert.equal((await approveNativeCI(input)).code, "READY");
+  cost = false;
+  assert.equal((await approveNativeCI(input)).code, "HOLD_NATIVE_PROTECTION_GRANT");
+  cost = true;
+  found.route.publication.base = merge;
+  assert.equal((await approveNativeCI(input)).code, "HOLD_NATIVE_PROTECTION_GRANT");
+  found.route.publication.base = base;
+  s.endpoints[ROOT + "/actions/variables/FACTORY_ORDINARY_PILOT_ISSUE"].value = "11";
+  assert.equal((await approveNativeCI(input)).code, "HOLD_NATIVE_PROTECTION_GRANT");
+  s.endpoints[ROOT + "/actions/variables/FACTORY_ORDINARY_PILOT_ISSUE"].value = "10";
+  s.endpoints[ROOT + "/actions/variables/FACTORY_NATIVE_CI_RECEIVER"].value = "legacy";
+  assert.equal((await approveNativeCI(input)).code, "HOLD_NATIVE_PROTECTION_GRANT");
+  assert.equal(detections, 1);
+  assert.equal(s.requests.length, 0);
+});
+
 test("pre-runner CI holds V1, unsupported roles, changed actor, rerun and unfunded provider job", async () => {
   const s = await fixture();
   for (const role of ["review-status", "review-target", "ci-activity", "ci-wake", "rerun-denied"]) {
