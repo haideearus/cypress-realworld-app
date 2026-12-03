@@ -459,6 +459,7 @@ class LifecycleStore {
       ...(extras.interruption ? { interruption: extras.interruption } : {}),
       ...(extras.providerResume ? { providerResume: extras.providerResume } : {}),
       ...(extras.nativeAdmission ? { nativeAdmission: extras.nativeAdmission } : {}),
+      ...(extras.completionArmWitness ? { completionArmWitness: extras.completionArmWitness } : {}),
       ...(extras.functionalResult ? { functionalResult: extras.functionalResult } : {}),
       ...(extras.dependencyReview ? { dependencyReview: extras.dependencyReview } : {}),
       ...(extras.normalReview ? { normalReview: extras.normalReview } : {}),
@@ -541,6 +542,7 @@ class LifecycleStore {
             extras.checkNormalReviewCI ??
             extras.checkNormalReview ??
             extras.checkReviewCheckReservation ??
+            extras.checkCompletionArm ??
             extras.checkFeatureDispatch ??
             (extras.weeklyPickup
               ? async () => {
@@ -1372,7 +1374,7 @@ class LifecycleStore {
     const command = require("./metered-completion.cjs").readTransition(proof, this, snapshot);
     const hold = (reason) => ({ ok: false, reason });
     if (snapshot.legacy || !command) return hold("HOLD_COMPLETION_CHANGED");
-    const { action, entry, mark, run, terminalEvidence } = command;
+    const { action, entry, mark, run, terminalEvidence, checkArmCommit, completionArmWitness } = command;
     const { lifecycle } = await this.load(entry.lifecycleId, snapshot);
     const grant = lifecycle.runnerBudget?.grants?.[entry.grantId];
     const journalClosed = action === "retry" || action === "close";
@@ -1390,6 +1392,7 @@ class LifecycleStore {
       if (
         entry.dispatch !== null ||
         grant.run ||
+        (checkArmCommit && snapshot.state.stopped) ||
         owner?.grantId !== entry.stageGrantId ||
         !require("./stage-dispatch-contract.cjs").validDispatch(mark)
       )
@@ -1464,6 +1467,8 @@ class LifecycleStore {
     const result = await this.#persist(snapshot, next, mutationId, "update", {
       intentDigest: c.hash({ action, entry }),
       meteredCompletion: updated,
+      ...(action === "arm" && checkArmCommit ? { checkCompletionArm: checkArmCommit } : {}),
+      ...(action === "arm" && completionArmWitness ? { completionArmWitness } : {}),
     });
     return { ok: !reason, ref: result.ref, ...(reason ? { reason } : {}) };
   }

@@ -27,6 +27,7 @@ jobs:
           vars.FACTORY_SUPERVISION_SPONSOR_ACTOR_ID != '' &&
           github.actor_id == vars.FACTORY_SUPERVISION_SPONSOR_ACTOR_ID &&
           vars.FACTORY_SUPERVISION_MODE == 'reserved' &&
+          vars.FACTORY_SUPERVISION_QUOTA_ENVIRONMENT_ID != '' &&
           vars.FACTORY_LIFECYCLE_MODE == 'runner-time' &&
           vars.FACTORY_METERED_COMPLETION == 'reserved' &&
           vars.FACTORY_MAX_CONCURRENT_TICKETS == '1' &&
@@ -34,6 +35,9 @@ jobs:
           inputs.timer_tick != '' && inputs.supervision_nonce != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    environment:
+      name: factory-funded-supervision-pickup
+      deployment: true
     permissions:
       contents: write
       actions: read
@@ -56,6 +60,7 @@ jobs:
         with:
           node-version: 22.20.0
       - name: Confirm zero-cost pickup settings
+        if: vars.FACTORY_OBSERVATION_TRIAL_POLICY == ''
         run: node scripts/factory/cost-guard.cjs
         env:
           FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
@@ -83,6 +88,7 @@ jobs:
           FACTORY_DEPENDENCY_ALERT_REPAIR_ENABLED: ${{ vars.FACTORY_DEPENDENCY_ALERT_REPAIR_ENABLED }}
           FACTORY_GITHUB_APP_SLUG: ${{ vars.FACTORY_GITHUB_APP_SLUG }}
           FACTORY_OBSERVATION_TRIAL_POLICY: ${{ vars.FACTORY_OBSERVATION_TRIAL_POLICY }}
+          FACTORY_OBSERVATION_TRIAL_COST_RECEIPT: ${{ vars.FACTORY_OBSERVATION_TRIAL_POLICY != '' && secrets.FACTORY_OBSERVATION_TRIAL_COST_RECEIPT || '' }}
           FACTORY_OBSERVATION_INTAKE_ENABLED: ${{ vars.FACTORY_OBSERVATION_INTAKE_ENABLED }}
           FACTORY_OBSERVATION_GITHUB_REPOSITORY_ID: ${{ vars.FACTORY_OBSERVATION_GITHUB_REPOSITORY_ID }}
           FACTORY_OBSERVATION_GITHUB_APP_ID: ${{ vars.FACTORY_OBSERVATION_GITHUB_APP_ID }}

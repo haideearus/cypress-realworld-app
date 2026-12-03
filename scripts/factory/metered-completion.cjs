@@ -9,6 +9,7 @@ const {
   receiverIdentity,
 } = require("./metered-completion-contract.cjs");
 const {
+  STAGE_WORKFLOW,
   numericId,
   publicRepository,
   stageTag,
@@ -16,11 +17,67 @@ const {
 } = require("./stage-dispatch-contract.cjs");
 const { createStageTransport, immutableStageTag } = require("./stage-transport.cjs");
 const { readAttemptJobs } = require("./runner-terminal.cjs");
+const {
+  observationTrialWindowOpen, parseObservationTrialPolicy, readObservationTrialPolicy,
+  serializeObservationTrialPolicy,
+} = require("./observation-trial-policy.cjs");
+const {
+  assertObservationStageCost, readObservationTrialCostReceipt,
+} = require("./observation-trial-cost.cjs");
 
 const hold = (reason) => ({ ok: false, reason });
 const exactAttempt = (api, runId) => api.request("GET", `${ROOT}/actions/runs/${runId}/attempts/1`);
 const permits = new WeakMap();
 const same = (left, right) => c.json(left) === c.json(right);
+
+const trialCompletionDeadline = (trial, receipt) =>
+  new Date(Math.min(Date.parse(trial.expiresAt), Date.parse(receipt.validUntil))).toISOString();
+const trialCompletionArmWitness = (mark, evidence, deadlineAt) => ({
+  version: 1,
+  authorizedAt: mark.requestedAt,
+  deadlineAt,
+  dispatchDigest: c.hash(mark),
+  receiptDigest: evidence.policyDigest,
+  trialPolicyDigest: evidence.trialPolicyDigest,
+  resourcePolicyDigest: evidence.resourcePolicyDigest,
+});
+
+async function readTrialCompletionArm({ store, snapshot, entry, lifecycle }) {
+  const trial = parseObservationTrialPolicy(lifecycle.observationTrial);
+  const stage = lifecycle.runnerBudget?.grants?.[entry.stageGrantId];
+  const grant = lifecycle.runnerBudget?.grants?.[entry.grantId];
+  if (
+    !trial || lifecycle.phase !== "triage" || lifecycle.head !== trial.controllerSha ||
+    lifecycle.runnerBudget?.profile.scope !== "observation-trial" ||
+    !validDispatch(entry.dispatch) || entry.dispatch.repositoryId !== trial.repositoryId ||
+    stage?.phase !== "triage" || stage.identity.requestKey !== entry.stageGrantId ||
+    grant?.phase !== "completion" || !same(grant.identity, receiverIdentity(stage.identity))
+  )
+    return null;
+  const mutationId = `completion-arm:${c.hash([entry.grantId, entry.dispatch.nonce])}`;
+  const pointer = snapshot.state.mutations[mutationId];
+  if (pointer?.lifecycleId !== lifecycle.id || pointer.operation !== "update") return null;
+  const record = await store.readJson(pointer.path, snapshot.ref, pointer.digest);
+  const witness = record?.completionArmWitness;
+  const authorizedAt = Date.parse(entry.dispatch.requestedAt);
+  const deadline = Date.parse(witness?.deadlineAt);
+  if (
+    record?.mutationId !== mutationId || record.operation !== "update" ||
+    record.lifecycle?.id !== lifecycle.id || record.lifecycle.observationTrial !== lifecycle.observationTrial ||
+    record.lifecycle.policyId !== lifecycle.policyId ||
+    !same(record.lifecycle.runnerBudget?.grants?.[entry.grantId]?.identity, grant.identity) ||
+    !c.stringMatch(c.DIGEST, witness?.receiptDigest) ||
+    !observationTrialWindowOpen(trial, authorizedAt) || !Number.isSafeInteger(deadline) ||
+    new Date(deadline).toISOString() !== witness.deadlineAt || deadline <= authorizedAt ||
+    deadline > Date.parse(trial.expiresAt) ||
+    !same(witness, trialCompletionArmWitness(entry.dispatch, {
+      policyDigest: witness.receiptDigest, trialPolicyDigest: trial.digest,
+      resourcePolicyDigest: lifecycle.policyId,
+    }, witness.deadlineAt))
+  )
+    return null;
+  return witness;
+}
 
 function authorizeTransition(store, snapshot, action, data = {}) {
   const proof = Object.freeze({});
@@ -260,6 +317,102 @@ function settleStageOwner({ store, api, transport, owner, lifecycle, stopped }) 
   return require("./stage-completion.cjs").completeOwnedStage({ store, api, owner, transport });
 }
 
+// Reconcile only the explicitly scoped trial. This path can record a proven
+// historical send or terminal result, but cannot create or arm a new receiver.
+async function reconcileTrialCompletion({ store, api, trial, transport = createStageTransport() }) {
+  const expected = serializeObservationTrialPolicy(trial);
+  if (!expected) return hold("HOLD_COMPLETION_TRIAL_SCOPE");
+  const readApi = {
+    async request(method, path) {
+      if (method !== "GET") throw Error("Trial completion recovery requires read-only provider evidence");
+      if (!path.includes("per_page=")) return api.request("GET", path);
+      const { value, link } = await api.readPage(path);
+      if (link !== null) throw Error("Incomplete trial completion recovery evidence");
+      return value;
+    },
+    readJobLog: (jobId) => api.readJobLog(jobId),
+  };
+  try {
+    const snapshot = await store.read();
+    const entry = snapshot.state.meteredCompletion;
+    if (snapshot.legacy || !entry) return hold("NO_METERED_COMPLETION");
+    const { lifecycle } = await store.load(entry.lifecycleId, snapshot);
+    const owner = snapshot.state.activeTickets[entry.lifecycleId];
+    const stage = lifecycle.runnerBudget?.grants?.[entry.stageGrantId];
+    const grant = lifecycle.runnerBudget?.grants?.[entry.grantId];
+    const run = stage?.run;
+    if (
+      lifecycle.observationTrial !== expected || lifecycle.phase !== "triage" ||
+      lifecycle.head !== trial.controllerSha || lifecycle.runnerBudget?.profile.scope !== "observation-trial" ||
+      stage?.phase !== "triage" || stage.identity.workflowPath !== STAGE_WORKFLOW ||
+      stage.identity.workflowSha !== trial.controllerSha || stage.identity.head !== lifecycle.head ||
+      stage.identity.requestKey !== entry.stageGrantId || run?.runAttempt !== 1 ||
+      grant?.phase !== "completion" || !hasBounds(lifecycle) ||
+      !same(grant.identity, receiverIdentity(stage.identity)) || grant.identity.requestKey !== entry.grantId
+    )
+      return hold("HOLD_COMPLETION_TRIAL_SCOPE");
+
+    const released = snapshot.state.mutations[`stage-release:${c.hash(entry.stageGrantId)}`];
+    const stoppedRelease = snapshot.state.mutations[`stage-stop:${c.hash([entry.lifecycleId, entry.stageGrantId])}`];
+    const exactReceipt = (pointer) => pointer?.lifecycleId === lifecycle.id && pointer.operation === "update";
+    const boundOwner = owner?.grantId === entry.stageGrantId && owner.runId === run.runId &&
+      owner.runAttempt === run.runAttempt && validDispatch(owner.dispatch) &&
+      owner.dispatch.repositoryId === trial.repositoryId;
+    const releasedOwner = stage.status === "settled" && (exactReceipt(released) ||
+      (snapshot.state.stopped && lifecycle.reason === "OWNER_STOP" && exactReceipt(stoppedRelease)));
+    if (owner ? !boundOwner : !releasedOwner)
+      return hold("HOLD_COMPLETION_STAGE_OWNER");
+
+    if (!entry.dispatch) {
+      if (snapshot.state.stopped && !owner && !grant.run && grant.status === "reserved")
+        return (await stoppedTrialCompletion({ api: readApi, store, snapshot, recover: true })) ??
+          hold("HOLD_COMPLETION_STOP_EVIDENCE");
+      // The existing unused transition requires an exact owner-stopped release.
+      // Releasing this owner without it would strand its paired reservation.
+      return hold("HOLD_COMPLETION_TRIAL_UNARMED");
+    }
+
+    const authority = selectedAuthority(lifecycle);
+    if (
+      !validDispatch(entry.dispatch) || !validAuthority(authority, lifecycle) ||
+      authority.repositoryId !== trial.repositoryId || (owner && owner.dispatch.actorId !== authority.actorId) ||
+      !["workflowId", "repositoryId", "actorId", "workflowBlob"].every(
+        (key) => authority[key] === entry.dispatch[key]
+      )
+    )
+      return hold("HOLD_COMPLETION_WORKFLOW_AUTHORITY");
+    if (grant.status === "settled" || grant.status === "overrun") {
+      if (grant.run?.runAttempt !== 1) return hold("HOLD_COMPLETION_RUN_PROVENANCE");
+      if (!owner) return await authorizeTransition(store, snapshot, "close");
+      if (grant.status === "settled")
+        return await settleStageOwner({ store, api: readApi, transport, owner, lifecycle,
+          stopped: snapshot.state.stopped });
+      return hold("HOLD_COMPLETION_RECONCILIATION");
+    }
+
+    if (
+      grant.status !== "reserved" ||
+      !(await workerAuthority(readApi, grant.identity.workflowSha, authority))
+    )
+      return hold("HOLD_COMPLETION_WORKFLOW_AUTHORITY");
+    if (grant.run) {
+      if (grant.run.runAttempt !== 1) return hold("HOLD_COMPLETION_RUN_PROVENANCE");
+      return await observeBound({ api: readApi, store, snapshot, entry, grant });
+    }
+    const runId = await findRun(readApi, grant, entry.dispatch);
+    if (!runId) return hold("HOLD_COMPLETION_DISPATCH_UNCONFIRMED");
+    const raw = await exactAttempt(readApi, runId);
+    if (!matchesRun(raw, runId, grant, entry.dispatch) ||
+        !["queued", "in_progress", "waiting", "pending", "requested", "completed"].includes(raw.status))
+      return hold("HOLD_COMPLETION_RUN_PROVENANCE");
+    return await authorizeTransition(store, snapshot, "bind", {
+      run: { ...grant.identity, runId, runAttempt: 1 },
+    });
+  } catch (error) {
+    return hold(error?.code === "REF_CONFLICT" ? "HOLD_COMPLETION_CHANGED" : "HOLD_COMPLETION_EVIDENCE");
+  }
+}
+
 async function superviseCompletion({
   store,
   api,
@@ -267,6 +420,9 @@ async function superviseCompletion({
   expectedActorId,
   transport = createStageTransport(),
   authorityFor = selectedAuthority,
+  trial,
+  env,
+  services,
 }) {
   let unsent;
   try {
@@ -278,6 +434,26 @@ async function superviseCompletion({
     if (grant?.phase !== "completion" || !hasBounds(lifecycle))
       return hold("HOLD_COMPLETION_RESERVATION");
     const owner = snapshot.state.activeTickets[entry.lifecycleId];
+    if (env && lifecycle.observationTrial) {
+      const configured = readObservationTrialPolicy(env);
+      if (!observationTrialWindowOpen(configured, store.now()) ||
+          serializeObservationTrialPolicy(configured) !== lifecycle.observationTrial)
+        return reconcileTrialCompletion({ store, api: readApi, transport,
+          trial: parseObservationTrialPolicy(lifecycle.observationTrial) });
+    }
+    let assertTrialSend;
+    if (trial !== undefined) {
+      const expected = serializeObservationTrialPolicy(trial);
+      if (!expected || lifecycle.observationTrial !== expected)
+        return hold("HOLD_COMPLETION_TRIAL_SCOPE");
+      if (entry.dispatch || grant.run || snapshot.state.stopped || !owner)
+        return reconcileTrialCompletion({ store, api: readApi, trial, transport });
+      if (!env || !Object.hasOwn(env, "FACTORY_OBSERVATION_TRIAL_COST_RECEIPT"))
+        return hold("HOLD_COST_CONFIGURATION");
+      assertTrialSend = (current, now = store.now()) =>
+        assertObservationStageCost({ env, services, lifecycle: current, now });
+      assertTrialSend(lifecycle);
+    }
     if (grant.run) {
       if (grant.status !== "reserved") {
         if (!owner) return await authorizeTransition(store, snapshot, "close");
@@ -331,6 +507,8 @@ async function superviseCompletion({
       !(await workerAuthority(readApi, grant.identity.workflowSha, authority))
     )
       return hold("HOLD_COMPLETION_WORKFLOW_AUTHORITY");
+    const requestedAt = store.now();
+    const costEvidence = assertTrialSend?.(lifecycle, requestedAt);
     const { workflowId, repositoryId, actorId, workflowBlob } = authority;
     const mark = {
       workflowId,
@@ -338,10 +516,19 @@ async function superviseCompletion({
       actorId,
       workflowBlob,
       nonce: randomBytes(32).toString("hex"),
-      requestedAt: new Date(store.now()).toISOString(),
+      requestedAt: new Date(requestedAt).toISOString(),
+    };
+    const completionArmWitness = costEvidence && trialCompletionArmWitness(mark, costEvidence,
+      trialCompletionDeadline(trial, readObservationTrialCostReceipt(env)));
+    const checkArmCost = (current) => {
+      if (assertTrialSend(current).policyDigest !== completionArmWitness.receiptDigest)
+        c.fail("Observation trial receipt changed during completion admission", "HOLD_COST_CONFIGURATION");
     };
     unsent = { ...entry, dispatch: mark };
-    const armed = await authorizeTransition(store, snapshot, "arm", { mark });
+    const armed = await authorizeTransition(store, snapshot, "arm", {
+      mark,
+      ...(completionArmWitness ? { completionArmWitness, checkArmCommit: () => checkArmCost(lifecycle) } : {}),
+    });
     if (!armed.ok) return armed;
     const fresh = await store.read();
     if (!same(fresh.state.meteredCompletion, { ...entry, dispatch: mark }))
@@ -349,9 +536,17 @@ async function superviseCompletion({
     const { lifecycle: reloaded } = await store.load(entry.lifecycleId, fresh);
     if (
       !same(fresh.state.activeTickets[entry.lifecycleId], owner) ||
-      !same(reloaded.runnerBudget?.grants?.[entry.grantId], grant)
+      !same(reloaded.runnerBudget?.grants?.[entry.grantId], grant) ||
+      (assertTrialSend && fresh.state.stopped)
     )
       return await authorizeTransition(store, fresh, "disarm", { mark });
+    if (assertTrialSend) {
+      const latest = await store.read();
+      if (!same(latest.state.meteredCompletion, unsent)) return hold("HOLD_COMPLETION_CHANGED");
+      if (latest.ref !== fresh.ref || latest.state.stopped)
+        return await authorizeTransition(store, latest, "disarm", { mark });
+      checkArmCost(reloaded);
+    }
     // The durable arm is a send-once marker. An ambiguous response is recovered from the pinned run.
     unsent = null;
     const raw = await api.request(
@@ -378,19 +573,25 @@ async function superviseCompletion({
     if (unsent) {
       try {
         const fresh = await store.read();
-        if (same(fresh.state.meteredCompletion, unsent))
-          return await authorizeTransition(store, fresh, "disarm", { mark: unsent.dispatch });
+        if (same(fresh.state.meteredCompletion, unsent)) {
+          const withdrawn = await authorizeTransition(store, fresh, "disarm", { mark: unsent.dispatch });
+          if (withdrawn.ref && ["HOLD_COST_CONFIGURATION", "PAID_PATH_FORBIDDEN"].includes(error?.code))
+            return { ...withdrawn, reason: error.code };
+          return withdrawn;
+        }
       } catch {
         return hold("HOLD_COMPLETION_DISPATCH_UNCONFIRMED");
       }
     }
+    if (["HOLD_COST_CONFIGURATION", "PAID_PATH_FORBIDDEN"].includes(error?.code))
+      return hold(error.code);
     return hold(
       error?.code === "REF_CONFLICT" ? "HOLD_COMPLETION_CHANGED" : "HOLD_COMPLETION_EVIDENCE"
     );
   }
 }
 
-async function runReceiver({ store, api, env, inputs, transport = createStageTransport() }) {
+async function runReceiver({ store, api, env, inputs, authorizeOrdinary, transport = createStageTransport() }) {
   try {
     const sha = inputs?.controller_sha;
     const tag = `refs/tags/${stageTag(sha)}`;
@@ -434,6 +635,27 @@ async function runReceiver({ store, api, env, inputs, transport = createStageTra
       )
     )
       return hold("HOLD_COMPLETION_RUN_PROVENANCE");
+    if (lifecycle.observationTrial) {
+      if (!Object.hasOwn(env, "FACTORY_OBSERVATION_TRIAL_COST_RECEIPT"))
+        return hold("HOLD_COST_CONFIGURATION");
+      const authority = selectedAuthority(lifecycle);
+      if (!validAuthority(authority, lifecycle) ||
+          !["workflowId", "repositoryId", "actorId", "workflowBlob"].every(
+            (key) => authority[key] === entry.dispatch[key]
+          ) || !(await workerAuthority(api, sha, authority)))
+        return hold("HOLD_COMPLETION_WORKFLOW_AUTHORITY");
+      const witness = await readTrialCompletionArm({ store, snapshot, entry, lifecycle });
+      if (!witness) return hold("HOLD_COMPLETION_TRIAL_ARM_WITNESS");
+      const verified = assertObservationStageCost({
+        env: { ...env, FACTORY_OBSERVATION_TRIAL_POLICY: lifecycle.observationTrial },
+        lifecycle,
+        now: Date.parse(witness.authorizedAt),
+      });
+      if (verified.policyDigest !== witness.receiptDigest ||
+          witness.deadlineAt !== trialCompletionDeadline(parseObservationTrialPolicy(lifecycle.observationTrial),
+            readObservationTrialCostReceipt(env)))
+        return hold("HOLD_COMPLETION_TRIAL_ARM_WITNESS");
+    } else authorizeOrdinary?.();
     if (!grant.run) {
       await authorizeTransition(store, snapshot, "bind", {
         run: { ...grant.identity, runId: env.GITHUB_RUN_ID, runAttempt: 1 },
@@ -465,7 +687,9 @@ module.exports = {
   selectedAuthority,
   matchesRun,
   readTransition,
+  readTrialCompletionArm,
   stoppedTrialCompletion,
+  reconcileTrialCompletion,
   superviseCompletion,
   runReceiver,
 };

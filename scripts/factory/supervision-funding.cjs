@@ -7,6 +7,8 @@ const { CI_CLEANUP_MS } = require("./native-ci-index.cjs");
 const { validWeek, weekKey } = require("./feature-contract.cjs");
 const { PICKUP_WINDOW_MS, pickupWindowStart } = require("./wake-contract.cjs");
 const { readAttemptJobs } = require("./runner-terminal.cjs");
+const { readObservationTrialPolicy, parseObservationTrialPolicy } = require("./observation-trial-policy.cjs");
+const { assertObservationTrialCost, readObservationTrialCostReceipt } = require("./observation-trial-cost.cjs");
 
 const hold = (reason) => ({ ok: false, reason });
 const path = ".github/workflows/factory-funded-supervision.yml";
@@ -16,6 +18,7 @@ const get = (api, route) => api.request("GET", ROOT + route);
 const runDetails = (api, runId) => get(api, `/actions/runs/${runId}/attempts/1`);
 const grantFor = (tick) => `supervision-run:${tick}`;
 const pendingWeeksPath = "supervision-funding/pending-weeks.json";
+const pendingRunStatuses = new Set(["waiting", "pending", "requested", "queued", "in_progress"]);
 
 function readFundingProof(proof, store, snapshot) {
   const entry = permissions.get(proof);
@@ -306,11 +309,77 @@ async function withdrawBeforeSend({ store, tick, grantId, nonce, armedAt, reason
   }
 }
 
+// Read the same durable, registered sponsorship the started worker will admit.
+async function readWaitingSupervisionReservation({ store, api, runId }) {
+  if (!numericId(runId)) return null;
+  const tick = pickupWindowStart(store.now());
+  const snapshot = await store.read();
+  if (snapshot.legacy || snapshot.state.stopped !== false) return null;
+  const selected = (store.selectRunnerProfile || r.selectProfile)("supervision");
+  if (!selected?.ok || !profileFits(selected.profile)) return null;
+  const authority = selectedAuthority(selected);
+  if (!validAuthority(authority, selected.digest)) return null;
+
+  const runPath = `/actions/runs/${runId}`;
+  const [reservation, meter, head, run, attempt] = await Promise.all([
+    loadWindow(store, snapshot, tick),
+    loadMeter(store, snapshot, tick),
+    controllerRevision(api, authority),
+    get(api, runPath),
+    get(api, runPath + "/attempts/1"),
+  ]);
+  if (!reservation || !meter || !head) return null;
+  const { grant, stamp, lifecycle, dispatchArmedAt } = reservation;
+  const runnerMs = r.stageRunnerMs(lifecycle, "triage");
+  const matches = (row) => matchesStamp(row, reservation) &&
+    row.actor.type === "Bot" && row.triggering_actor.type === "Bot" &&
+    Date.parse(row.created_at) <= store.now();
+  if (
+    !c.isCanonicalDate(dispatchArmedAt) ||
+    head !== stamp.workflowSha ||
+    !same(stamp.authority, authority) ||
+    lifecycle.policyId !== selected.digest ||
+    !same(lifecycle.runnerBudget.profile, selected.profile) ||
+    grant.status !== "reserved" || grant.run !== null || grant.runnerMs !== runnerMs ||
+    meter.policyId !== selected.digest || meter.approvedMs !== selected.profile.totalRunnerMs ||
+    meter.overrun || meter.committedMs < runnerMs ||
+    ![run, attempt].every((row) => matches(row) && row.id === Number(runId) &&
+      pendingRunStatuses.has(row.status) && row.status === run.status && row.conclusion === null &&
+      row.created_at === run.created_at && row.check_suite_id === run.check_suite_id) ||
+    !Number.isSafeInteger(run.check_suite_id) || run.check_suite_id <= 0
+  )
+    return null;
+
+  const { week } = ledgerPaths(tick);
+  const params = new URLSearchParams({ event: "workflow_dispatch", head_sha: head,
+    created: `${new Date(tick).toISOString()}..${new Date(tick + PICKUP_WINDOW_MS).toISOString()}`,
+    per_page: "100" });
+  const [weeks, { ticks }, { value: roster, link }] = await Promise.all([
+    loadPendingWeeks(store, snapshot),
+    loadPendingWeek(store, snapshot, week),
+    api.readPage(`${ROOT}/actions/workflows/${authority.workflowId}/runs?${params}`),
+  ]);
+  if (
+    !weeks.includes(week) || !ticks.includes(tick) || link !== null ||
+    !Array.isArray(roster?.workflow_runs) || roster.workflow_runs.length > 100 ||
+    roster.total_count !== roster.workflow_runs.length
+  )
+    return null;
+  const exact = roster.workflow_runs.filter(matches);
+  if (exact.length !== 1 || exact[0].id !== run.id || exact[0].check_suite_id !== run.check_suite_id ||
+      exact[0].status !== run.status || exact[0].conclusion !== null || exact[0].created_at !== run.created_at)
+    return null;
+  return { ref: snapshot.ref, tick, head, authority, grantId: grantFor(tick), runnerMs,
+    runCreatedAt: run.created_at, stampDigest: c.hash({ stamp, dispatchArmedAt }) };
+}
+
 function createSupervisionFunding({
   authorityFor = selectedAuthority,
   checkCost = require("./cost-guard.cjs").assertZeroCostConfig,
+  verifyEnvironment = (input) => require("./supervision-protection.cjs").verifyFundedSupervisionEnvironment(input),
 } = {}) {
-  async function request({ api, store, env, services, tick, signal }) {
+  async function request({ api, configApi = api, store, env, services, tick, signal }) {
+    let unsent;
     try {
       if (
         env?.FACTORY_SUPERVISION_MODE !== "reserved" ||
@@ -319,8 +388,13 @@ function createSupervisionFunding({
       )
         return hold("HOLD_SUPERVISION_WINDOW");
       if (signal?.aborted) return hold("HOLD_SUPERVISION_DEADLINE");
-      checkCost({ env, services, requiresModel: false, now: store.now() });
       if (env.CLAUDE_CODE_OAUTH_TOKEN) return hold("PAID_PATH_FORBIDDEN");
+      const trial = readObservationTrialPolicy(env);
+      const policySetting = env.FACTORY_OBSERVATION_TRIAL_POLICY;
+      const receiptSetting = env.FACTORY_OBSERVATION_TRIAL_COST_RECEIPT;
+      if (trial === null || (!trial && receiptSetting)) return hold("HOLD_COST_CONFIGURATION");
+      const trialReceipt = trial ? readObservationTrialCostReceipt(env) : null;
+      if (!trial) checkCost({ env, services, requiresModel: false, now: store.now() });
       const selected = (store.selectRunnerProfile || r.selectProfile)("supervision");
       if (!selected?.ok || !profileFits(selected.profile)) return hold("HOLD_POLICY_NOT_SELECTED");
       const authority = authorityFor(selected);
@@ -329,10 +403,62 @@ function createSupervisionFunding({
         authority.appId !== env.FACTORY_SUPERVISION_APP_ID
       )
         return hold("HOLD_SUPERVISION_AUTHORITY");
-      const workflowSha = await controllerRevision(api, authority);
-      if (!workflowSha) return hold("HOLD_SUPERVISION_AUTHORITY");
-      const snapshot = await store.read();
-      if (snapshot.legacy) return hold("HOLD_SUPERVISION_MODE");
+      const bindingSetting = env.FACTORY_SUPERVISION_PROTECTION_BINDING;
+      const { parseFundedSupervisionBinding } = require("./supervision-protection.cjs");
+      const binding = parseFundedSupervisionBinding(bindingSetting);
+      if (!binding || binding.workflowBlob !== authority.workflowBlob)
+        return hold("HOLD_SUPERVISION_ENVIRONMENT");
+
+      async function inspectSource() {
+        const [revision, environment, trialVariable] = await Promise.allSettled([
+          controllerRevision(api, authority),
+          Promise.resolve().then(() => verifyEnvironment({ api, configApi, binding, signal })),
+          trial ? get(configApi, "/actions/variables/FACTORY_OBSERVATION_TRIAL_POLICY") : null,
+        ]);
+        return {
+          snapshot: await store.read(),
+          head: revision.status === "fulfilled" ? revision.value : null,
+          environmentReady: environment.status === "fulfilled" && environment.value === true,
+          trialSetting: trialVariable.status === "fulfilled" ? trialVariable.value : null,
+        };
+      }
+
+      function admissionHold(source, expectedHead) {
+        const now = store.now();
+        if (signal?.aborted) return "HOLD_SUPERVISION_DEADLINE";
+        if (pickupWindowStart(now) !== tick) return "HOLD_SUPERVISION_WINDOW";
+        if (source.snapshot.legacy) return "HOLD_SUPERVISION_MODE";
+        if (source.snapshot.state.stopped !== false) return "FACTORY_STOPPED";
+        if (!source.head || source.head !== expectedHead) return "HOLD_SUPERVISION_AUTHORITY";
+        if (!source.environmentReady || env.FACTORY_SUPERVISION_PROTECTION_BINDING !== bindingSetting)
+          return "HOLD_SUPERVISION_ENVIRONMENT";
+        if (env.CLAUDE_CODE_OAUTH_TOKEN) return "PAID_PATH_FORBIDDEN";
+        if (env.FACTORY_OBSERVATION_TRIAL_POLICY !== policySetting ||
+            env.FACTORY_OBSERVATION_TRIAL_COST_RECEIPT !== receiptSetting)
+          return "HOLD_COST_CONFIGURATION";
+        if (!trial) return null;
+        if (
+          authority.repositoryId !== trial.repositoryId ||
+          source.trialSetting?.name !== "FACTORY_OBSERVATION_TRIAL_POLICY" ||
+          parseObservationTrialPolicy(source.trialSetting.value)?.digest !== trial.digest ||
+          (env.GITHUB_WORKFLOW_SHA && env.GITHUB_WORKFLOW_SHA !== expectedHead)
+        )
+          return "HOLD_COST_CONFIGURATION";
+        try {
+          assertObservationTrialCost({
+            env: { ...env, GITHUB_WORKFLOW_SHA: expectedHead },
+            controllerSha: expectedHead, receipt: trialReceipt, now,
+          });
+        } catch (error) {
+          return error?.code === "PAID_PATH_FORBIDDEN" ? error.code : "HOLD_COST_CONFIGURATION";
+        }
+        return null;
+      }
+
+      const initial = await inspectSource();
+      const workflowSha = initial.head;
+      const beforeReserve = admissionHold(initial, workflowSha);
+      if (beforeReserve) return hold(beforeReserve);
       const grantId = grantFor(tick);
       const stamp = {
         tick,
@@ -341,21 +467,13 @@ function createSupervisionFunding({
         workflowSha,
         authority,
       };
-      const funded = await transition(store, snapshot, tick, "reserve", {
+      const funded = await transition(store, initial.snapshot, tick, "reserve", {
         grantId,
         stamp,
         profile: selected.profile,
       });
       if (!funded.ok) return funded;
-      const currentSha = await controllerRevision(api, authority).catch(() => null);
-      const beforeSend = () =>
-        signal?.aborted
-          ? "HOLD_SUPERVISION_DEADLINE"
-          : pickupWindowStart(store.now()) !== tick
-            ? "HOLD_SUPERVISION_WINDOW"
-            : currentSha !== workflowSha
-              ? "HOLD_SUPERVISION_AUTHORITY"
-              : null;
+      unsent = { store, tick, grantId, nonce: stamp.nonce, armedAt: null };
       const withdraw = async (reason, armedAt) => {
         await withdrawBeforeSend({
           store,
@@ -370,20 +488,23 @@ function createSupervisionFunding({
         });
         return hold(reason);
       };
-      const unarmed = beforeSend();
-      if (unarmed) return await withdraw(unarmed, null);
-      const armSnapshot = await store.read();
-      const armedAt = new Date(store.now()).toISOString();
-      const beforeArm = beforeSend();
+      const unarmed = await inspectSource();
+      const beforeArm = admissionHold(unarmed, workflowSha);
       if (beforeArm) return await withdraw(beforeArm, null);
-      const armed = await transition(store, armSnapshot, tick, "arm", {
+      const armedAt = new Date(store.now()).toISOString();
+      const armed = await transition(store, unarmed.snapshot, tick, "arm", {
         grantId,
         nonce: stamp.nonce,
         armedAt,
       });
-      if (!armed.ok) return armed;
-      const final = beforeSend();
-      if (final) return await withdraw(final, armedAt);
+      if (!armed.ok) return await withdraw(armed.reason, null);
+      unsent.armedAt = armedAt;
+      const source = await inspectSource();
+      const beforeSend = admissionHold(source, workflowSha) ||
+        (source.snapshot.ref !== armed.ref ? "HOLD_SUPERVISION_LEDGER_CHANGED" : null);
+      if (beforeSend) return await withdraw(beforeSend, armedAt);
+      // Only a known reservation and arm that were never submitted can be refunded.
+      unsent = null;
       try {
         await api.request(
           "POST",
@@ -403,6 +524,7 @@ function createSupervisionFunding({
       }
       return { ok: true, reason: "SUPERVISION_DISPATCH_REQUESTED", tick, grantId };
     } catch (error) {
+      if (unsent) await withdrawBeforeSend({ ...unsent, reason: "SOURCE_EVIDENCE_UNAVAILABLE" });
       return hold(
         error.code === "REF_CONFLICT" || [409, 422].includes(error.status)
           ? "HOLD_SUPERVISION_LEDGER_CHANGED"
@@ -525,6 +647,7 @@ function createSupervisionFunding({
 async function runSponsorTick({
   store,
   api,
+  configApi = api,
   env,
   services,
   tick,
@@ -546,7 +669,7 @@ async function runSponsorTick({
       else if (result.reason !== "HOLD_RUNNER_OVERRUN") pending++;
     }
     if (signal?.aborted) return { ...hold("HOLD_SUPERVISION_DEADLINE"), settled, pending };
-    const requested = await controller.request({ store, api, env, services, tick, signal });
+    const requested = await controller.request({ store, api, configApi, env, services, tick, signal });
     return { ...requested, settled, pending };
   } catch {
     return {
@@ -569,4 +692,5 @@ module.exports = {
   loadWindow,
   changePending,
   runSponsorTick,
+  readWaitingSupervisionReservation,
 };

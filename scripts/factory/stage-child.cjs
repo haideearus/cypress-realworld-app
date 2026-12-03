@@ -5,6 +5,7 @@ const { GitHub, ROOT } = require("./github.cjs");
 const { LifecycleStore } = require("./lifecycle-store.cjs");
 const { createStageTransport } = require("./stage-transport.cjs");
 const { boundStageFingerprint } = require("./stage-dispatch-contract.cjs");
+const { assertObservationStageCost } = require("./observation-trial-cost.cjs");
 const {
   parseObservationTrialPolicy,
   observationTrialWindowOpen,
@@ -96,8 +97,12 @@ async function runTriage({
       )
     )
       return hold("HOLD_OBSERVATION_TRIAL");
+    if (lifecycle.observationTrial && Object.hasOwn(env, "FACTORY_OBSERVATION_TRIAL_COST_RECEIPT"))
+      assertObservationStageCost({ env, services, lifecycle, now: store.now() });
     return { ok: true, outcome: match && (!observe || prior === "passed") ? "passed" : "failed" };
-  } catch {
+  } catch (error) {
+    if (["HOLD_COST_CONFIGURATION", "PAID_PATH_FORBIDDEN"].includes(error?.code))
+      return hold(error.code);
     return hold("HOLD_TRIAGE_EVIDENCE_UNAVAILABLE");
   }
 }
@@ -106,12 +111,13 @@ async function main(mode, env = process.env) {
   let event, services;
   try {
     event = readJson(env.GITHUB_EVENT_PATH, 2000000);
-    if (
-      typeof env.FACTORY_ZERO_COST_POLICY !== "string" ||
-      env.FACTORY_ZERO_COST_POLICY.length > 24000
-    )
-      throw Error("Missing policy");
-    services = JSON.parse(env.FACTORY_ZERO_COST_POLICY);
+    if (Object.hasOwn(env, "FACTORY_OBSERVATION_TRIAL_COST_RECEIPT") && env.FACTORY_OBSERVATION_TRIAL_POLICY) {
+      if (!["stage", "observe"].includes(mode)) throw Error("Invalid trial job");
+    } else {
+      const policy = env.FACTORY_ZERO_COST_POLICY;
+      if (typeof policy !== "string" || policy.length > 24000) throw Error("Missing policy");
+      services = JSON.parse(policy);
+    }
   } catch {
     return hold("HOLD_STAGE_INPUT_UNAVAILABLE");
   }

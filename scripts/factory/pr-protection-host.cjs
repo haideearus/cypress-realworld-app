@@ -6,10 +6,59 @@ const { approveWaitingNativeCI } = require("./ci-admission.cjs");
 const { approveWaitingProtection } = require("./pr-protection-poll.cjs");
 const { createQuotaApprovalGitHub } = require("./offrunner-github.cjs");
 const { approveTrialJob, trialRoles } = require("./trial-protection.cjs");
+const {
+  approveFundedSupervisionProtection, inspectFundedSupervisionProtection,
+  parseFundedSupervisionBinding, supervisionProtectionEnvironment,
+} = require("./supervision-protection.cjs");
+const { assertObservationTrialCost, readObservationTrialCostReceipt } = require("./observation-trial-cost.cjs");
+const { readObservationTrialPolicy } = require("./observation-trial-policy.cjs");
+const { readLiveRelease } = require("./deploy-render.cjs");
+const { REPOSITORY } = require("./policy.cjs");
 
 const hold = (code) => ({ status: 503, code });
+const supervisionRole = "supervision-pickup";
 const supported = (role) =>
-  Object.hasOwn(roles, role) || Object.hasOwn(trialRoles, role) || role === "review-status";
+  Object.hasOwn(roles, role) || Object.hasOwn(trialRoles, role) || role === "review-status" || role === supervisionRole;
+
+function observationTrialGate({ api, env, verifyRelease }) {
+  const trial = readObservationTrialPolicy(env);
+  if (!trial) return null;
+  const receipt = readObservationTrialCostReceipt(env);
+  function deadlineFor({ head, trialPolicyDigest }, now) {
+    if (trialPolicyDigest !== undefined && trialPolicyDigest !== trial.digest) return null;
+    try {
+      assertObservationTrialCost({
+        env: { ...env, GITHUB_REPOSITORY: REPOSITORY, GITHUB_WORKFLOW_SHA: head,
+          FACTORY_REPOSITORY_PRIVATE: "false", FACTORY_LIFECYCLE_MODE: "runner-time",
+          FACTORY_RUNNER_CLASS: "github-standard-public" },
+        controllerSha: head, receipt, now,
+      });
+      return Math.min(Date.parse(trial.expiresAt), Date.parse(receipt.validUntil));
+    } catch {
+      return null;
+    }
+  }
+  return {
+    deadlineFor,
+    current(funded, now) {
+      return deadlineFor(funded, now) !== null;
+    },
+    async verify() {
+      const readVariable = (name) => api.request("GET", `${ROOT}/actions/variables/${name}`);
+      const trialName = "FACTORY_OBSERVATION_TRIAL_POLICY";
+      const externalName = "FACTORY_EXTERNAL_PICKUP_ENABLED";
+      const [configured, external, release] = await Promise.all([
+        readVariable(trialName),
+        readVariable(externalName).catch((error) => { if (error?.status !== 404) throw error; }),
+        verifyRelease(),
+      ]);
+      if (configured?.name !== trialName || (external &&
+        (external.name !== externalName || !["", "false"].includes(external.value)))) return false;
+      const actual = readObservationTrialPolicy({ [trialName]: configured.value });
+      return actual?.digest === trial.digest && release === trial.releaseSha;
+    },
+  };
+}
 
 // The operator identity can read provider evidence and CAS the factory/state ref.
 // The separate App signs the decision. Neither client is exposed to PR code.
@@ -42,6 +91,8 @@ async function decideProtection({
   mode = "inspect",
   openApproval,
   signal,
+  env = process.env,
+  verifyRelease = readLiveRelease,
 }) {
   if (!numericId(runId) || !supported(role) || !["inspect", "approve"].includes(mode))
     return hold("HOLD_PROTECTION_INPUT");
@@ -50,12 +101,34 @@ async function decideProtection({
   if (snapshot.legacy) return { ...hold("HOLD_LEGACY_LEDGER"), ledgerRef: snapshot.ref };
   if (snapshot.state.stopped) return { ...hold("FACTORY_STOPPED"), ledgerRef: snapshot.ref };
   const inspectOnly = mode === "inspect";
+  if (role === supervisionRole) {
+    const binding = parseFundedSupervisionBinding(env.FACTORY_SUPERVISION_PROTECTION_BINDING);
+    if (!binding) return hold("HOLD_SUPERVISION_PROTECTION");
+    const input = { api, store, runId, binding, signal };
+    if (inspectOnly) return inspectFundedSupervisionProtection(input);
+    try {
+      const trialGate = observationTrialGate({ api, env, verifyRelease });
+      if (!trialGate) return hold("HOLD_COST_CONFIGURATION");
+      return approveFundedSupervisionProtection({ ...input, trialGate, openApproval });
+    } catch (error) {
+      return hold(error?.code ?? "HOLD_SUPERVISION_PROTECTION");
+    }
+  }
   const decide =
     role === "review-status"
       ? require("./initial-review-check.cjs").approveWaitingInitialReview
       : Object.hasOwn(trialRoles, role)
         ? approveTrialJob
         : approveWaitingNativeCI;
+  let trialGate;
+  if (["trial-stage", "trial-observe"].includes(role)) {
+    try {
+      trialGate = observationTrialGate({ api, env, verifyRelease });
+    } catch {
+      return hold("HOLD_COST_CONFIGURATION");
+    }
+    if (!trialGate) return hold("HOLD_COST_CONFIGURATION");
+  }
   let sendApproval;
   return decide({
     api,
@@ -64,6 +137,7 @@ async function decideProtection({
     role,
     signal,
     inspectOnly,
+    trialGate,
     approveWaitingProtection(args) {
       return approveWaitingProtection({
         ...args,
@@ -113,11 +187,14 @@ async function main(argv, env = process.env) {
       runId,
       role,
       signal,
+      env,
       async openApproval() {
         const environment =
           role === "review-status"
             ? "factory-pr-quota-review-status"
-            : (trialRoles[role] ?? roles[role]).environment;
+            : role === supervisionRole
+              ? supervisionProtectionEnvironment
+              : (trialRoles[role] ?? roles[role]).environment;
         const approval = await createQuotaApprovalGitHub({
           keyFile: env.FACTORY_QUOTA_APP_KEY_FILE,
           signal,

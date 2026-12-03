@@ -11,11 +11,16 @@ const {
 } = require("../factory/metered-completion-contract.cjs");
 const { approveTrialJob, trialRoles, trialCandidates } = require("../factory/trial-protection.cjs");
 const { approveWaitingProtection } = require("../factory/pr-protection-poll.cjs");
+const { parseObservationTrialPolicy } = require("../factory/observation-trial-policy.cjs");
 
 const head = "a".repeat(40);
 const repo = { id: 1453935262, full_name: "haideearus/cypress-realworld-app", private: false };
 const bot = { id: 356310548, login: "haideearus-software-factory[bot]", type: "Bot" };
 const date = "2026-12-02T10:00:00.000Z";
+const costDeadline = Date.parse("2026-12-02T10:01:00.000Z");
+const trialPolicy = JSON.stringify({ version: 1, repositoryId: String(repo.id), controllerSha: head,
+  releaseSha: head, fingerprints: ["1".repeat(64), "2".repeat(64)],
+  startsAt: date, expiresAt: "2026-12-02T10:02:00.000Z" });
 const grantId = "trial-triage";
 const completionId = companionId(grantId);
 const lifecycleId = "lc-" + "c".repeat(64);
@@ -70,7 +75,7 @@ function fixture(role) {
     kind: "ticket",
     status: "running",
     phase: "triage",
-    observationTrial: "protected fixture",
+    observationTrial: trialPolicy,
     policyId: c.hash(profile),
     runnerBudget: { profile, grants },
   };
@@ -88,9 +93,10 @@ function fixture(role) {
   };
   const claimed = new Map(),
     posts = [];
+  const behavior = { verified: true, terminal: true, now: Date.parse(date), witness: true };
   const store = {
     read: async () => ({ ...snapshot }),
-    now: () => Date.parse(date),
+    now: () => behavior.now,
     load: async () => ({ lifecycle }),
     async readJson(path, _ref, digest) {
       if (!claimed.has(path)) throw Object.assign(Error(), { status: 404 });
@@ -185,7 +191,7 @@ function fixture(role) {
     },
     [ROOT + "/actions/variables/FACTORY_OBSERVATION_TRIAL_POLICY"]: {
       name: "FACTORY_OBSERVATION_TRIAL_POLICY",
-      value: "protected fixture",
+      value: trialPolicy,
     },
     [ROOT + "/actions/variables/FACTORY_METERED_COMPLETION"]: {
       name: "FACTORY_METERED_COMPLETION",
@@ -233,7 +239,6 @@ function fixture(role) {
       return { value: await this.request("GET", key), link: null };
     },
   };
-  const behavior = { verified: true, terminal: true };
   const input = {
     api,
     store,
@@ -258,7 +263,18 @@ function fixture(role) {
       policyId: lifecycle.policyId,
     }),
     verifyTrialChild: async () => behavior.verified,
+    trialGate: {
+      deadlineFor: ({ head: sha, trialPolicyDigest }, now) =>
+        sha === head && trialPolicyDigest === parseObservationTrialPolicy(trialPolicy).digest && now < costDeadline
+          ? costDeadline
+          : null,
+      verify: async () => behavior.verified,
+    },
     readTerminal: async () => ({ ok: behavior.terminal, evidence: behavior.terminal ? {} : null }),
+    readCompletionArm: async () => behavior.witness ? {
+      trialPolicyDigest: parseObservationTrialPolicy(trialPolicy).digest,
+      deadlineAt: "2026-12-02T10:01:00.000Z",
+    } : null,
   };
   return {
     input,
@@ -286,6 +302,80 @@ for (const role of ["trial-stage", "trial-observe", "trial-complete"]) {
     assert.equal(f.posts.length, 1);
   });
 }
+
+for (const role of ["trial-stage", "trial-observe"]) {
+  test(role + " needs a current cost receipt before opening the approval credential", async () => {
+    for (const missing of [false, true]) {
+      const f = fixture(role);
+      if (missing) delete f.input.trialGate;
+      else f.behavior.now = costDeadline;
+      let opened = 0;
+      f.input.approveWaitingProtection = (input) => approveWaitingProtection({
+        ...input,
+        async claim(proof) {
+          if (!(await input.claimAvailable(proof))) return false;
+          opened++;
+          return input.claim(proof);
+        },
+      });
+      assert.equal((await approveTrialJob(f.input)).code, "HOLD_TRIAL_RESERVATION");
+      assert.equal(opened, 0);
+      assert.equal(f.claimed.size, 0);
+      assert.equal(f.posts.length, 0);
+    }
+  });
+
+  test(role + " checks cost expiry after rereading the committed claim", async () => {
+    const f = fixture(role);
+    const readJson = f.input.store.readJson;
+    f.input.store.readJson = async (path, ref, digest) => {
+      const row = await readJson(path, ref, digest);
+      if (digest) f.behavior.now = costDeadline;
+      return row;
+    };
+    assert.notEqual((await approveTrialJob(f.input)).code, "APPROVED");
+    assert.equal(f.claimed.size, 1);
+    assert.equal(f.posts.length, 0);
+  });
+
+  test(role + " does not open the approval credential if claim availability crosses the deadline", async () => {
+    const f = fixture(role);
+    const readJson = f.input.store.readJson;
+    f.input.store.readJson = async (...args) => {
+      try {
+        return await readJson(...args);
+      } catch (error) {
+        if (error.status === 404) f.behavior.now = costDeadline;
+        throw error;
+      }
+    };
+    f.input.approveWaitingProtection = (input) => approveWaitingProtection({
+      ...input,
+      async claim(proof) {
+        if (!(await input.claimAvailable(proof))) return false;
+        assert.fail("App credential must remain untouched after the cost cutoff");
+      },
+    });
+    assert.equal((await approveTrialJob(f.input)).code, "HOLD_RESERVATION");
+    assert.equal(f.claimed.size, 0);
+    assert.equal(f.posts.length, 0);
+  });
+}
+
+test("the operator requires its scoped cost setting for trial stage and observe approvals", async () => {
+  const { decideProtection } = require("../factory/pr-protection-host.cjs");
+  for (const role of ["trial-stage", "trial-observe"]) {
+    const f = fixture(role);
+    const result = await decideProtection({
+      ...f.input,
+      mode: "approve",
+      env: { FACTORY_OBSERVATION_TRIAL_POLICY: trialPolicy },
+      openApproval: () => assert.fail("App credential needs an explicit scoped cost receipt"),
+    });
+    assert.equal(result.code, "HOLD_COST_CONFIGURATION");
+    assert.equal(f.claimed.size, 0);
+  }
+});
 
 test("identity evidence, owner stop, an allocated runner and mismatched status creator hold", async () => {
   const f = fixture("trial-stage");
@@ -328,6 +418,21 @@ test("a completion with withdrawn immutable tag protection stays off the runner"
   f.endpoints[ROOT + "/rulesets/54"].enforcement = "disabled";
   assert.equal((await approveTrialJob(f.input)).code, "HOLD_TRIAL_RESERVATION");
   assert.equal(f.claimed.size, 0);
+});
+
+test("a waiting completion needs the exact arm receipt and cannot receive a runner after its cost deadline", async () => {
+  const f = fixture("trial-complete");
+  f.behavior.witness = false;
+  assert.equal((await approveTrialJob(f.input)).code, "HOLD_TRIAL_RESERVATION");
+  f.behavior.witness = true;
+  const readJson = f.input.store.readJson;
+  f.input.store.readJson = async (path, ref, digest) => {
+    const row = await readJson(path, ref, digest);
+    if (digest) f.behavior.now = Date.parse("2026-12-02T10:01:00.000Z");
+    return row;
+  };
+  assert.notEqual((await approveTrialJob(f.input)).code, "APPROVED");
+  assert.equal(f.posts.length, 0);
 });
 
 test("stopping after the approval claim keeps the bound completion off the runner", async () => {

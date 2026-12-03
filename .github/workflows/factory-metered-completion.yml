@@ -58,3 +58,4 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_OBSERVATION_TRIAL_COST_RECEIPT: ${{ secrets.FACTORY_OBSERVATION_TRIAL_COST_RECEIPT }}

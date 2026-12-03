@@ -1,5 +1,9 @@
 import { createHash, randomUUID } from "crypto";
 import { Pool, PoolClient } from "pg";
+import type {
+  ObservationTrialFault,
+  ObservationTrialFaultRoute,
+} from "./factory-observation-trial-fault";
 import {
   FACTORY_OBSERVATION_CATEGORIES,
   FACTORY_OBSERVATION_ROUTES,
@@ -145,6 +149,70 @@ export class FactoryObservations {
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
       throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async initializeTrialFault() {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SET LOCAL statement_timeout = '2s'; SET LOCAL lock_timeout = '1s'");
+      await client.query("SELECT pg_advisory_xact_lock(1062511, 20261129)");
+      await client.query(`
+        ALTER TABLE rwa_factory_observation_state
+          ADD COLUMN IF NOT EXISTS trial_fault_scope varchar(64)
+            CHECK (trial_fault_scope ~ '^[0-9a-f]{64}$'),
+          ADD COLUMN IF NOT EXISTS trial_fault_uses smallint NOT NULL DEFAULT 0
+            CHECK (trial_fault_uses BETWEEN 0 AND 3)
+      `);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async consumeTrialFault(scope: ObservationTrialFault, route: ObservationTrialFaultRoute) {
+    const client = await this.pool.connect().catch(() => null);
+    if (!client) return false;
+    try {
+      await client.query("BEGIN");
+      await client.query("SET LOCAL statement_timeout = '800ms'; SET LOCAL lock_timeout = '200ms'");
+      // Use the ordinary capture lock, then read the current usage while holding it.
+      await client.query("SELECT id FROM rwa_factory_observation_state WHERE id = 1 FOR UPDATE");
+      const {
+        rows: [usage],
+      } = await client.query<{ bytes: string; headroom: number; overflow: boolean }>(
+        `SELECT overflow, ${capacity} FROM rwa_factory_observation_state WHERE id = 1`
+      );
+      if (
+        !usage ||
+        usage.overflow ||
+        !(Number(usage.bytes) + usage.headroom < this.options.storageLimitBytes)
+      ) {
+        await client.query("ROLLBACK");
+        return false;
+      }
+      // Recheck the window and consume the next permitted role in the same row update.
+      const { rowCount } = await client.query(
+        `UPDATE rwa_factory_observation_state
+         SET trial_fault_scope = $1, trial_fault_uses = trial_fault_uses + 1
+         WHERE id = 1 AND (trial_fault_scope IS NULL OR trial_fault_scope = $1)
+           AND clock_timestamp() >= $2::timestamptz AND clock_timestamp() < $3::timestamptz
+           AND (($4::text = 'transaction-feed' AND trial_fault_uses = 0)
+                OR ($4::text = 'notifications' AND trial_fault_uses BETWEEN 1 AND 2))`,
+        [scope.scopeDigest, scope.startsAt, scope.expiresAt, route]
+      );
+      await client.query("COMMIT");
+      return rowCount === 1;
+    } catch {
+      // An uncertain commit never emits a fault or replays this attempted consumption.
+      await client.query("ROLLBACK").catch(() => {});
+      return false;
     } finally {
       client.release();
     }

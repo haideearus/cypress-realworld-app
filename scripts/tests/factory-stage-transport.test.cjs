@@ -3367,6 +3367,10 @@ test("the protected trial uses only shared pickup and read-only children for adm
       ({ run }) => run === `node scripts/factory/stage-child.cjs ${mode}`
     );
     assert.equal(worker.env.FACTORY_OBSERVATION_TRIAL_POLICY, scope);
+    assert.equal(
+      worker.env.FACTORY_OBSERVATION_TRIAL_COST_RECEIPT,
+      "${{ vars.FACTORY_OBSERVATION_TRIAL_POLICY != '' && secrets.FACTORY_OBSERVATION_TRIAL_COST_RECEIPT || '' }}"
+    );
     assert.deepEqual(job.permissions, {
       actions: "read",
       contents: "read",
@@ -3374,8 +3378,8 @@ test("the protected trial uses only shared pickup and read-only children for adm
       "pull-requests": "read",
     });
     assert.deepEqual(
-      Object.keys(worker.env).filter((key) => worker.env[key].includes("secrets.")),
-      ["FACTORY_ZERO_COST_POLICY"]
+      Object.keys(worker.env).filter((key) => worker.env[key].includes("secrets.")).sort(),
+      ["FACTORY_OBSERVATION_TRIAL_COST_RECEIPT", "FACTORY_ZERO_COST_POLICY"]
     );
   }
 
@@ -7095,10 +7099,21 @@ test("an installed observation trial quota cannot replace or widen an ordinary t
   assert.throws(() => r.validateProfile(unfundedPair), /model-free/);
 });
 
-async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = false) {
-  const f = await observationQueueFixture();
+async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = false, {
+  missedIssue = false,
+  expireDuringCompletionProof = false,
+} = {}) {
+  const repositoryId = repo.id;
+  const workerRepositoryId = control.repositoryId;
+  t.after(() => {
+    repo.id = repositoryId;
+    control.repositoryId = workerRepositoryId;
+  });
+  repo.id = 1453935262;
+  control.repositoryId = String(repo.id);
+  const f = await observationQueueFixture(missedIssue ? { status: "missing", listPublished: true } : {});
   const store = f.s.store;
-  const scoped = observationTrialProfile(true);
+  const scoped = r.selectProfile("ticket", "observation-trial").profile;
   const supervision = require("../factory/supervision-funding.cjs");
   const sponsor = { id: 920, login: "fixture-sponsor[bot]" };
   const supervisionProfile = {
@@ -7142,8 +7157,10 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
     rulesetId: "25",
   };
   const registry = require("../factory/metered-completion-authority.json").records;
+  const savedAuthority = [...registry];
+  registry.splice(0, registry.length, ...savedAuthority.filter((row) => row.policyId !== authority.policyId));
   registry.push(authority);
-  t.after(() => registry.pop());
+  t.after(() => registry.splice(0, registry.length, ...savedAuthority));
   const original = f.api.request.bind(f.api);
   let receiverInputs,
     receiverPosts = 0,
@@ -7154,9 +7171,12 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
     receiverWrongWorkflow = false,
     receiverMissingRoster = false,
     sponsorPosts = 0,
-    sponsorRun;
+    sponsorRun,
+    sponsorTrialSetting;
   const receiverRun = 47;
   f.api.request = async (method, path, body) => {
+    if (method === "GET" && path === ROOT + "/actions/variables/FACTORY_OBSERVATION_TRIAL_POLICY")
+      return { name: "FACTORY_OBSERVATION_TRIAL_POLICY", value: sponsorTrialSetting };
     if (method === "GET" && path === ROOT + "/branches/main")
       return { ...(await original(method, path, body)), name: "main" };
     if (method === "GET" && path === ROOT + "/actions/workflows/32")
@@ -7201,12 +7221,15 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
       return sponsorRun;
     if (method === "GET" && path === ROOT + "/actions/workflows/31")
       return { id: 31, state: "active", path: WORKFLOW };
-    if (method === "GET" && path === ROOT + "/contents/" + WORKFLOW + "?ref=" + hostHead)
+    if (method === "GET" && path === ROOT + "/contents/" + WORKFLOW + "?ref=" + hostHead) {
+      if (expireDuringCompletionProof && (await store.read()).state.stageIntent?.dispatch)
+        f.s.clock.value += 60000;
       return {
         type: "file",
         path: WORKFLOW,
         sha: receiverWrongWorkflow ? "e".repeat(40) : authority.workflowBlob,
       };
+    }
     if (method === "POST" && path === ROOT + "/actions/workflows/31/dispatches") {
       receiverPosts++;
       receiverInputs = body.inputs;
@@ -7259,14 +7282,15 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
             runner_name: receiverVerdict === "cancelled" ? null : "GitHub Actions 3",
             runner_group_id: receiverVerdict === "cancelled" ? null : 3,
             runner_group_name: receiverVerdict === "cancelled" ? null : "GitHub Actions",
-            started_at: new Date(now + 61000).toISOString(),
-            completed_at: new Date(now + 64000).toISOString(),
+            started_at: new Date(Date.parse(receiverCreatedAt) + 1000).toISOString(),
+            completed_at: new Date(Date.parse(receiverCreatedAt) + 4000).toISOString(),
             steps: [],
           },
         ],
       };
     return original(method, path, body);
   };
+  f.api.readPage = async (path) => ({ value: await f.api.request("GET", path), link: null });
   const env = {
     ...f.env,
     ...observationTrialEnv(f),
@@ -7276,28 +7300,51 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
     FACTORY_SUPERVISION_APP_ID: sponsorAuthority.appId,
     FACTORY_MAX_CONCURRENT_TICKETS: "1",
   };
+  const pickupSettings = (settings) => {
+    const policy = require("../factory/observation-trial-policy.cjs").readObservationTrialPolicy(settings);
+    const receipt = {
+      version: 1, scope: "model-free-observation-queue-trial",
+      repository: repo.full_name, repositoryId: repo.id, owner: "haideearus", ownerId: 101267861,
+      verifiedAt: new Date(now - 1000).toISOString(), validUntil: policy.expiresAt,
+      proofDigest: c.hash("fixture owner billing evidence"), trialPolicyDigest: policy.digest,
+      resourcePolicyDigest: c.hash(scoped),
+      controls: { github: { actionsBudgetUsd: 0, stopUsage: true, runner: "github-standard-public" },
+        render: { workspacePlan: "hobby", servicePlan: "free", paidOverages: false }, neon: { plan: "free" } },
+    };
+    return { ...settings, FACTORY_OBSERVATION_TRIAL_COST_RECEIPT: JSON.stringify(receipt) };
+  };
   const fundedPickup = async (settings) => {
+    const checkedSettings = pickupSettings(settings);
+    sponsorTrialSetting = checkedSettings.FACTORY_OBSERVATION_TRIAL_POLICY;
     const core = { api: f.api, store, services: f.s.inputs.services };
     const tick = require("../factory/wake-contract.cjs").pickupWindowStart(store.now());
     const requested = await supervision
-      .createSupervisionFunding()
-      .request({ ...core, env: settings, tick });
+      .createSupervisionFunding({ verifyEnvironment: async () => true })
+      .request({ ...core, env: { ...checkedSettings, FACTORY_SUPERVISION_PROTECTION_BINDING: JSON.stringify({
+        id: 501, ruleId: 502, branchPolicyId: 503, workflowBlob: sponsorAuthority.workflowBlob,
+      }) }, tick });
     assert.equal(requested.ok, true, requested.reason);
     return require("../factory/stage-pickup.cjs").pickupStage({
       ...core,
+      services: undefined,
       transport: f.adapter,
       observationFetch: f.observationFetch,
       now: () => store.now(),
       inputs: sponsorRun.inputs,
       env: {
-        ...settings,
+        ...checkedSettings,
         GITHUB_EVENT_NAME: "workflow_dispatch",
         GITHUB_RUN_ID: String(sponsorRun.id),
         GITHUB_WORKFLOW_REF: repo.full_name + "/" + supervision.path + "@refs/heads/main",
       },
     });
   };
-  assert.equal((await fundedPickup(env)).reason, "WORKER_BUSY");
+  const whileBusy = await fundedPickup(env);
+  assert.equal(whileBusy.reason, "WORKER_BUSY");
+  if (missedIssue) {
+    assert.equal(whileBusy.observationRecovery?.reason, "OBSERVATION_RECOVERY");
+    assert.equal(whileBusy.observationRecovery?.verified, 1);
+  }
   assert.equal((await f.s.store.read()).state.sources[f.sourceKey], undefined);
   f.s.state.terminal = true;
   const { completeOwnedStage } = require("../factory/stage-completion.cjs");
@@ -7314,6 +7361,12 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
     }),
   };
   const pickup = await fundedPickup(installedSettings);
+  if (expireDuringCompletionProof) {
+    assert.equal(f.s.clock.value, now + 660000);
+    assert.equal(f.s.state.posts, 1, "expiry at the last provider read prevents target dispatch");
+    assert.equal((await store.read()).state.stageIntent, null);
+    return;
+  }
   assert.equal(pickup.ok, true, pickup.reason);
   const snapshot = await store.read();
   const owner = snapshot.state.activeTickets[f.lifecycleId];
@@ -7354,15 +7407,22 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
     )
   );
   f.s.state.runOverrides = { status: "in_progress" };
+  const {
+    FACTORY_OBSERVATION_TRIAL_POLICY,
+    FACTORY_OBSERVATION_TRIAL_COST_RECEIPT,
+  } = pickupSettings(installedSettings);
   const triage = (mode, prior) =>
     require("../factory/stage-child.cjs").runTriage({
       ...f.s.inputs,
+      services: undefined,
       api: f.api,
       transport: f.adapter,
       observationFetch: f.observationFetch,
       mode,
       env: {
         ...childEnvironment(f.s, mode),
+        FACTORY_OBSERVATION_TRIAL_POLICY,
+        FACTORY_OBSERVATION_TRIAL_COST_RECEIPT,
         GITHUB_RUN_ID: owner.runId,
         FACTORY_PRIOR_TRIAGE_OUTCOME: prior,
       },
@@ -7373,13 +7433,18 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
   assert.deepEqual(await triage("observe", first.outcome), first);
   f.s.state.runOverrides = {};
   f.s.state.terminal = true;
-  f.s.clock.value += 60000;
+  f.s.clock.value += 30000;
+  const completionEnv = pickupSettings(installedSettings);
+  const { readObservationTrialPolicy } = require("../factory/observation-trial-policy.cjs");
+  const completionTrial = readObservationTrialPolicy(completionEnv);
   const supervise = () =>
     completion.superviseCompletion({
       api: f.api,
       store,
       transport: f.adapter,
       expectedActorId: authority.actorId,
+      env: completionEnv,
+      trial: completionTrial,
     });
   assert.equal((await supervise()).ok, true);
   assert.equal((await supervise()).ok, false);
@@ -7453,13 +7518,15 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
     return;
   }
   if (receiverVerdict === "success") {
+    f.s.clock.value = Date.parse(completionTrial.expiresAt);
     const completed = await completion.runReceiver({
       store,
       api: f.api,
       transport: f.adapter,
       inputs: receiverInputs,
       env: {
-        ...env,
+        ...completionEnv,
+        FACTORY_OBSERVATION_TRIAL_POLICY: "",
         FACTORY_LIFECYCLE_MODE: "runner-time",
         GITHUB_REPOSITORY: repo.full_name,
         GITHUB_EVENT_NAME: "workflow_dispatch",
@@ -7480,12 +7547,10 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
       await store.save({ ...current.state, stopped: true }, {}, current.ref);
     }
     f.s.clock.value += 10 * 60000;
-    const recovered = await fundedPickup({
-      ...installedSettings,
-      ...(stopped ? { FACTORY_ENABLED: "false", FACTORY_AUTOMATION_ENABLED: "false" } : {}),
+    const recovered = await completion.reconcileTrialCompletion({
+      store, api: f.api, transport: f.adapter, trial: completionTrial,
     });
-    const accounting = stopped ? recovered : recovered.completionAccounting;
-    assert.equal(accounting?.ok, true, accounting?.reason);
+    assert.equal(recovered.ok, true, recovered.reason);
     assert.deepEqual((await store.read()).state.activeTickets, {});
   }
   assert.equal((await supervise()).ok, true);
@@ -7502,14 +7567,26 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
   assert.deepEqual(settled.approved, lifecycle.approved);
   assert.deepEqual(Object.keys(settled.runnerBudget.grants).sort(), [stage, receiver].sort());
   assert.equal(receiverPosts, 1);
-  assert.equal(sponsorPosts, receiverVerdict === "failure" ? 3 : 2);
+  assert.equal(sponsorPosts, 2);
 }
 
 test("the scoped observation uses one immutable allowance for two triage jobs and funded completion", async (t) => {
   await exerciseMeteredObservationTrial(t, "success");
 });
 
-test("a failed trial completion settles the exact expired stage inside the funded supervisor", async (t) => {
+test("funded supervision verifies a missed observation while the previous slot is busy", async (t) => {
+  await exerciseMeteredObservationTrial(t, "success", false, { missedIssue: true });
+});
+
+test("the final completion authority read cannot dispatch triage after trial expiry", async (t) => {
+  await exerciseMeteredObservationTrial(t, "success", false, { expireDuringCompletionProof: true });
+});
+
+test("the funded controller recovers and starts protected trial triage using only the scoped cost receipt", async (t) => {
+  await exerciseMeteredObservationTrial(t, "success", false, { missedIssue: true });
+});
+
+test("a failed trial completion settles the exact expired stage without another supervisor run", async (t) => {
   await exerciseMeteredObservationTrial(t, "failure");
 });
 

@@ -10,6 +10,7 @@ import { FactoryObservations, readObservationSettings } from "./factory-observat
 import { FactoryObservationRuntime } from "./factory-observation-routes";
 import { createObservationGitHub, readObservationGitHubConfig } from "./factory-observation-github";
 import { FactoryObservationPublisher } from "./factory-observation-publisher";
+import { readObservationTrialFault } from "./factory-observation-trial-fault";
 
 async function main() {
   const config = readConfig();
@@ -56,6 +57,20 @@ async function main() {
             console.error(
               "Factory observation publication is held by its GitHub App configuration"
             );
+          }
+        }
+        const fixture = readObservationTrialFault(process.env, config.release);
+        if (
+          fixture &&
+          observations.capture &&
+          observations.collectorSecret &&
+          observationPublisher
+        ) {
+          try {
+            await store.initializeTrialFault();
+            observations.trialFault = fixture;
+          } catch {
+            console.warn("Factory observation trial fault is held by its persistence");
           }
         }
       } catch {
