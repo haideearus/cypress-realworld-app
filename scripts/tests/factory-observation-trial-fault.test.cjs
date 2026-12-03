@@ -60,7 +60,7 @@ test("the fault is default-off and accepts only an exact release, bounded UTC wi
   );
 });
 
-async function fixtureApp(t, consume, fault = config(), realStore) {
+async function fixtureApp(t, consume, fault = config(), realStore, now = () => at) {
   const app = express();
   const recorded = [];
   const route = factoryObservationRoutes(
@@ -93,7 +93,7 @@ async function fixtureApp(t, consume, fault = config(), realStore) {
   });
   app.use(route.serverErrors);
   const api = express.Router();
-  if (fault) api.use(createObservationTrialFault(fault, consume, () => at));
+  if (fault) api.use(createObservationTrialFault(fault, consume, now));
   api.use((_req, res) => res.status(200).json({ ordinary: true }));
   app.use("/api", api);
   const listener = app.listen(0, "127.0.0.1");
@@ -247,30 +247,201 @@ test("the store bounds the SQL update, accepts only the confirmed commit and ref
 });
 
 const localPostgres = process.env.FACTORY_TRIAL_FAULT_LOCAL_TEST_DATABASE_URL;
+const previousScope = "15dbbd55c4e80fff1b6f806f8abdf0e83d96e7bc2418fce0d4784d0a4f05cfe2";
+const previousRelease = "3b8852aa0fae772a786eff752e5e9284afa1750a";
+const accountIdSha256 = "47c7871689b7d1d0e21698c81d383fd92daea9907d85e885311c6792427349c1";
+const continuation = {
+  version: 2,
+  release,
+  accountIdSha256,
+  startsAt: settings.startsAt,
+  expiresAt: settings.expiresAt,
+  optInSha256: settings.optInSha256,
+};
+
+test("the continuation cannot start a second fixture or use an unrelated account", () => {
+  assert.ok(config(continuation));
+  assert.equal(config({ ...continuation, accountIdSha256: "f".repeat(64) }), undefined);
+  assert.equal(config({ ...continuation, release: previousRelease }, previousRelease), undefined);
+  assert.equal(config({ ...settings, version: 2 }), undefined);
+  assert.equal(
+    config({ ...settings, version: 2, release: previousRelease }, previousRelease),
+    undefined
+  );
+  assert.equal(config({ ...settings, version: 3 }), undefined);
+});
+
+test("a committed successor returns its selected fault when the ACK crosses expiry", async (t) => {
+  const parsed = config(continuation);
+  const sessionScope = {
+    ...parsed,
+    accountIdSha256: createHash("sha256").update(accountId).digest("hex"),
+  };
+  let time = at;
+  let consumes = 0;
+  const app = await fixtureApp(
+    t,
+    async () => {
+      consumes++;
+      time = Date.parse(parsed.expiresAt);
+      return true;
+    },
+    sessionScope,
+    undefined,
+    () => time
+  );
+  const request = { account: accountId, token: optIn };
+  assert.equal((await app.request("/api/transactions", request)).status, 503);
+  assert.equal((await app.request("/api/transactions", request)).status, 200);
+  assert.equal(consumes, 1);
+  assert.deepEqual(app.recorded, []);
+});
+
+test(
+  "a one-time continuation re-confirms the published feed and preserves its remaining notification uses",
+  { skip: !localPostgres },
+  async (t) => {
+    const { pool, store } = await localFaultStore(t);
+    const next = config(continuation);
+    const feed = { version: 1, category: "server-error", routeKey: "transaction-feed" };
+    const target = { ...feed, routeKey: "notifications" };
+    const consume = (s = next) => store.consumeTrialFault(s, "transaction-feed");
+    const counter = async (digest, uses) =>
+      pool.query(
+        "UPDATE rwa_factory_observation_state SET trial_fault_scope = $1, trial_fault_uses = $2 WHERE id = 1",
+        [digest, uses]
+      );
+    assert.equal(await consume(), false);
+    await counter(previousScope, 1);
+    assert.equal(await store.consumeTrialFault(next, "notifications"), false);
+    assert.equal(await consume(), false);
+    const { id } = await store.recordObservation(feed, previousRelease, "server-confirmed");
+    const published = async (n) =>
+      pool.query(
+        "UPDATE rwa_factory_observations SET publication_state = 'published', issue_number = $2 WHERE id = $1",
+        [id, n]
+      );
+    await published(354);
+    assert.equal(await consume(), false);
+    await published(355);
+    const first = await store.readReceipt(id);
+    await pool.query("UPDATE rwa_factory_observations SET first_release = $2 WHERE id = $1", [
+      id,
+      release,
+    ]);
+    assert.equal(await consume(), false);
+    await pool.query("UPDATE rwa_factory_observations SET first_release = $2 WHERE id = $1", [
+      id,
+      previousRelease,
+    ]);
+    await counter("d".repeat(64), 1);
+    assert.equal(await consume(), false);
+    await counter(previousScope, 2);
+    assert.equal(await consume(), false);
+    await counter(previousScope, 1);
+    assert.equal(await consume({ ...next, expiresAt: new Date(at - 1000).toISOString() }), false);
+    const other = await store.recordObservation(target, previousRelease, "browser-hint");
+    assert.equal(await consume(), false);
+    await pool.query("DELETE FROM rwa_factory_observations WHERE id = $1", [other.id]);
+    // A server-confirmation write failure must preserve the predecessor and bar notifications.
+    await pool.query(`ALTER TABLE rwa_factory_observations ADD CONSTRAINT fixture_reject_successor
+                      CHECK (server_release <> '${release}')`);
+    assert.equal(await consume(), false);
+    assert.deepEqual(await store.readReceipt(id), first);
+    assert.equal(await store.consumeTrialFault(next, "notifications"), false);
+    await pool.query(
+      "ALTER TABLE rwa_factory_observations DROP CONSTRAINT fixture_reject_successor"
+    );
+    // The test session has a synthetic ID. Production compares its signed-in ID to the pinned hash.
+    const sessionScope = {
+      ...next,
+      accountIdSha256: createHash("sha256").update(accountId).digest("hex"),
+    };
+    let beforeFinish;
+    let finishCaptures = 0;
+    const app = await fixtureApp(
+      t,
+      async (scope, route) => {
+        const accepted = await store.consumeTrialFault(scope, route);
+        if (accepted) beforeFinish = await store.readReceipt(id);
+        return accepted;
+      },
+      sessionScope,
+      {
+        recordObservation(...args) {
+          finishCaptures++;
+          return store.recordObservation(...args);
+        },
+      }
+    );
+    const authorized = { account: accountId, token: optIn };
+    for (const invalid of [{ account: "unrelated", token: optIn }, { account: accountId }, {}])
+      assert.equal((await app.request("/api/transactions", invalid)).status, 200);
+    const sightings = await Promise.all(
+      Array.from({ length: 5 }, () => app.request("/api/transactions", authorized))
+    );
+    assert.deepEqual(sightings.map((r) => r.status).sort(), [200, 200, 200, 200, 503]);
+    assert.equal(beforeFinish.serverConfirmation.release, release);
+    assert.equal(finishCaptures, 0);
+    const updated = await store.readReceipt(id);
+    assert.equal(updated.serverConfirmation?.release, release);
+    for (const key of ["id", "fingerprint", "firstRelease", "firstObservedAt", "publication"])
+      assert.deepEqual(updated[key], first[key]);
+    assert.deepEqual(updated.publication, { state: "published", issueNumber: 355 });
+    assert.equal(updated.count, first.count + 1);
+    const restarted = new FactoryObservations(pool, options);
+    assert.equal(await restarted.consumeTrialFault(next, "transaction-feed"), false);
+    assert.equal(
+      await store.consumeTrialFault({ ...config(), scopeDigest: previousScope }, "notifications"),
+      false
+    );
+    const targets = await Promise.all(
+      Array.from({ length: 5 }, () => restarted.consumeTrialFault(next, "notifications"))
+    );
+    assert.equal(targets.filter(Boolean).length, 2);
+    assert.equal(
+      await restarted.consumeTrialFault(
+        { ...next, scopeDigest: "e".repeat(64) },
+        "transaction-feed"
+      ),
+      false
+    );
+    const raw = await pool.query(
+      "SELECT trial_fault_scope, trial_fault_uses FROM rwa_factory_observation_state"
+    );
+    assert.deepEqual(raw.rows, [{ trial_fault_scope: next.scopeDigest, trial_fault_uses: 3 }]);
+  }
+);
+
+async function localFaultStore(t) {
+  const url = new URL(localPostgres);
+  assert.equal(url.protocol, "postgresql:");
+  assert.equal(url.hostname, "127.0.0.1");
+  assert.match(url.pathname, /^\/[a-zA-Z0-9_]+_test$/);
+  assert.equal(url.search, "");
+  const { Pool } = require("pg");
+  const clean = new Pool({ connectionString: localPostgres });
+  const schema = "factory_trial_fault_" + randomUUID().replaceAll("-", "");
+  await clean.query(`CREATE SCHEMA ${schema}`);
+  const pool = new Pool({ connectionString: localPostgres, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await pool.end();
+    await clean.query(`DROP SCHEMA ${schema} CASCADE`);
+    await clean.end();
+  });
+  const store = new FactoryObservations(pool, options);
+  await store.initialize();
+  await store.initializeTrialFault();
+  return { pool, store };
+}
+
 test(
   "disposable PostgreSQL serializes exact roles and preserves usage across store restarts and scope changes",
   {
     skip: !localPostgres,
   },
   async (t) => {
-    const url = new URL(localPostgres);
-    assert.equal(url.protocol, "postgresql:");
-    assert.equal(url.hostname, "127.0.0.1");
-    assert.match(url.pathname, /^\/[a-zA-Z0-9_]+_test$/);
-    assert.equal(url.search, "");
-    const { Pool } = require("pg");
-    const clean = new Pool({ connectionString: localPostgres });
-    const schema = "factory_trial_fault_" + randomUUID().replaceAll("-", "");
-    await clean.query(`CREATE SCHEMA ${schema}`);
-    const pool = new Pool({ connectionString: localPostgres, options: `-c search_path=${schema}` });
-    t.after(async () => {
-      await pool.end();
-      await clean.query(`DROP SCHEMA ${schema} CASCADE`);
-      await clean.end();
-    });
-    const store = new FactoryObservations(pool, options);
-    await store.initialize();
-    await store.initializeTrialFault();
+    const { pool, store } = await localFaultStore(t);
     const trial = config();
     const first = await fixtureApp(
       t,

@@ -8,6 +8,7 @@ const engine = require("../factory/lifecycle-engine.cjs");
 const { ROOT } = require("../factory/github.cjs");
 const native = require("../factory/native-ci-index.cjs");
 const { criteriaHash } = require("../factory/controller.cjs");
+const { trialRulesetId, trialRulesetRevision } = require("../factory/trial-tag-ruleset.cjs");
 const transport = () => require("../factory/stage-transport.cjs");
 
 const workflowPath = ".github/workflows/factory-lifecycle-stage.yml";
@@ -202,6 +203,10 @@ async function setup({
           ref: "refs/tags/" + tag,
           object: { type: "commit", sha: state.tagHead ?? hostHead },
         };
+      if (method === "GET" && path === ROOT + "/rulesets/" + trialRulesetId) {
+        if (state.onRuleset) await state.onRuleset();
+        return { ...structuredClone(trialRulesetRevision), bypass_actors: state.bypass ?? [] };
+      }
       if (method === "GET" && path === ROOT + "/rulesets/25") {
         if (state.onRuleset) await state.onRuleset();
         return {
@@ -7105,12 +7110,15 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
 } = {}) {
   const repositoryId = repo.id;
   const workerRepositoryId = control.repositoryId;
+  const workerRulesetId = control.rulesetId;
   t.after(() => {
     repo.id = repositoryId;
     control.repositoryId = workerRepositoryId;
+    control.rulesetId = workerRulesetId;
   });
   repo.id = 1453935262;
   control.repositoryId = String(repo.id);
+  control.rulesetId = trialRulesetId;
   const f = await observationQueueFixture(missedIssue ? { status: "missing", listPublished: true } : {});
   const store = f.s.store;
   const scoped = r.selectProfile("ticket", "observation-trial").profile;
@@ -7154,7 +7162,7 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
     workflowBlob: "c".repeat(40),
     repositoryId: String(repo.id),
     actorId: String(actor.id),
-    rulesetId: "25",
+    rulesetId: trialRulesetId,
   };
   const registry = require("../factory/metered-completion-authority.json").records;
   const savedAuthority = [...registry];
@@ -7175,6 +7183,8 @@ async function exerciseMeteredObservationTrial(t, receiverVerdict, stopped = fal
     sponsorTrialSetting;
   const receiverRun = 47;
   f.api.request = async (method, path, body) => {
+    if (method === "GET" && path === ROOT + "/rulesets/" + trialRulesetId)
+      return structuredClone(trialRulesetRevision);
     if (method === "GET" && path === ROOT + "/actions/variables/FACTORY_OBSERVATION_TRIAL_POLICY")
       return { name: "FACTORY_OBSERVATION_TRIAL_POLICY", value: sponsorTrialSetting };
     if (method === "GET" && path === ROOT + "/branches/main")

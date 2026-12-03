@@ -146,6 +146,7 @@ async function claimStage({
       identity,
       env,
       authorityFor: completionAuthorityFor,
+      allowTrialRuleset: true,
     });
     if (!receiver.ok) return receiver;
     const receive = completion.receiverIdentity(identity);

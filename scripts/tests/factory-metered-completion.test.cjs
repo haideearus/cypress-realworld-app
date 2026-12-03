@@ -6,6 +6,7 @@ const e = require("../factory/lifecycle-engine.cjs");
 const f = require("./helpers/lifecycle-fixture.cjs");
 const { ROOT } = require("../factory/github.cjs");
 const { REPOSITORY } = require("../factory/policy.cjs");
+const { trialRulesetId, trialRulesetRevision } = require("../factory/trial-tag-ruleset.cjs");
 
 const sha = "a".repeat(40);
 const receiver = ".github/workflows/factory-metered-completion.yml";
@@ -463,7 +464,7 @@ async function trialRecoveryFixture(t, { armed = true, stopped = false, scoped =
   const actorId = "601";
   const dispatch = { workflowId: "41", workflowBlob: "b".repeat(40), repositoryId, actorId,
     nonce: c.hash("already sent exact trial completion"), requestedAt: new Date(now - 1000).toISOString() };
-  const installed = { ...dispatch, policyId: lifecycle.policyId, rulesetId: "77" };
+  const installed = { ...dispatch, policyId: lifecycle.policyId, rulesetId: scoped ? trialRulesetId : "77" };
   delete installed.nonce;
   delete installed.requestedAt;
   const registry = require("../factory/metered-completion-authority.json");
@@ -522,6 +523,11 @@ async function trialRecoveryFixture(t, { armed = true, stopped = false, scoped =
       if (route === `${ROOT}/contents/${receiver}?ref=${sha}`)
         return { type: "file", path: receiver, sha: dispatch.workflowBlob };
       if (route === `${ROOT}/git/ref/tags/${tag}`) return { ref: `refs/tags/${tag}`, object: { type: "commit", sha } };
+      if (route === `${ROOT}/rulesets/${trialRulesetId}`) {
+        const revision = structuredClone(trialRulesetRevision);
+        if (view.rulesetDrift) revision.updated_at = "2026-12-02T16:01:52.847Z";
+        return revision;
+      }
       if (route === `${ROOT}/rulesets/77`) return { id: 77, source: REPOSITORY,
         source_type: "Repository", target: "tag", enforcement: "active", bypass_actors: [],
         conditions: { ref_name: { include: [`refs/tags/${tag}`], exclude: [] } },
@@ -605,6 +611,30 @@ test("expiry recovery adopts an exact previously sent completion and settles onl
   assert.equal(lifecycle.consumed.runnerMs, 3000);
   assert.equal(lifecycle.reserved.runnerMs, 0);
   assert.equal(lifecycle.reason, "OBSERVATION_TRIAL_TRIAGE_COMPLETE");
+  assert.equal(s.view.posts, 0);
+});
+
+test("a terminal completion settles its exact bound usage after a tag ruleset revision change", async (t) => {
+  const s = await trialRecoveryFixture(t, { scoped: true });
+  assert.equal((await s.reconcile()).ok, true);
+  s.view.rulesetDrift = true;
+  assert.equal((await s.reconcile()).reason, "HOLD_COMPLETION_STAGE_UNSETTLED");
+  assert.equal((await s.reconcile()).ok, true);
+  assert.equal((await s.reconcile()).ok, true);
+  const snapshot = await s.store.read();
+  const { lifecycle } = await s.store.load(s.id, snapshot);
+  assert.deepEqual(snapshot.state.activeTickets, {});
+  assert.equal(lifecycle.consumed.runnerMs, 3000);
+  assert.equal(lifecycle.reserved.runnerMs, 0);
+  assert.equal(s.view.posts, 0);
+});
+
+test("a changed tag ruleset blocks a new scoped completion dispatch", async (t) => {
+  const s = await trialRecoveryFixture(t, { armed: false, scoped: true });
+  const before = await s.store.read();
+  s.view.rulesetDrift = true;
+  assert.equal((await s.supervise()).reason, "HOLD_COMPLETION_WORKFLOW_AUTHORITY");
+  assert.equal((await s.store.read()).ref, before.ref);
   assert.equal(s.view.posts, 0);
 });
 

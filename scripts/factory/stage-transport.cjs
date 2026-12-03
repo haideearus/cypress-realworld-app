@@ -2,6 +2,11 @@ const { randomBytes } = require("node:crypto");
 const c = require("./lifecycle-contract.cjs");
 const { ROOT } = require("./github.cjs");
 const { assertObservationStageCost } = require("./observation-trial-cost.cjs");
+const {
+  parseObservationTrialPolicy,
+  serializeObservationTrialPolicy,
+} = require("./observation-trial-policy.cjs");
+const { matchesTrialTagRuleset, trialRulesetId } = require("./trial-tag-ruleset.cjs");
 const { REPOSITORY } = require("./policy.cjs");
 const { bindStage } = require("./lifecycle-engine.cjs");
 const { readAttemptJobs } = require("./runner-terminal.cjs");
@@ -293,7 +298,14 @@ async function currentRepositoryMatches(api, repositoryId) {
   return publicRepository(repository, repositoryId);
 }
 
-async function immutableStageTag(api, workflowSha, rulesetId) {
+function observationTrialTagPolicy(lifecycle) {
+  if (lifecycle?.kind !== "ticket" || lifecycle.runnerBudget?.profile?.scope !== "observation-trial")
+    return null;
+  const policy = parseObservationTrialPolicy(lifecycle.observationTrial);
+  return policy?.repositoryId === "1453935262" && policy.controllerSha === lifecycle.head ? policy : null;
+}
+
+async function immutableStageTag(api, workflowSha, rulesetId, { trialPolicy, requireReviewedOwner = false } = {}) {
   const tag = stageTag(workflowSha);
   const ref = "refs/tags/" + tag;
   const [pointer, protection] = await Promise.all([
@@ -301,7 +313,7 @@ async function immutableStageTag(api, workflowSha, rulesetId) {
     read(api, "/rulesets/" + rulesetId),
   ]);
   const filter = protection?.conditions?.ref_name;
-  return (
+  const protectedTag =
     pointer?.ref === ref &&
     pointer.object?.type === "commit" &&
     pointer.object.sha === workflowSha &&
@@ -310,15 +322,27 @@ async function immutableStageTag(api, workflowSha, rulesetId) {
     protection.source_type === "Repository" &&
     protection.source === REPOSITORY &&
     protection.enforcement === "active" &&
-    Array.isArray(protection.bypass_actors) &&
-    protection.bypass_actors.length === 0 &&
     Array.isArray(filter?.exclude) &&
     filter.exclude.length === 0 &&
     Array.isArray(filter.include) &&
     filter.include.length === 1 &&
     [ref, "refs/tags/factory-stage-*"].includes(filter.include[0]) &&
     Array.isArray(protection.rules) &&
-    ["update", "deletion"].every((type) => protection.rules.some((rule) => rule?.type === type))
+    ["update", "deletion"].every((type) => protection.rules.some((rule) => rule?.type === type));
+  if (!protectedTag) return false;
+  const listsBypass = Object.hasOwn(protection, "bypass_actors");
+  if (listsBypass && (!Array.isArray(protection.bypass_actors) || protection.bypass_actors.length))
+    return false;
+  if (!trialPolicy && !requireReviewedOwner) return listsBypass;
+  // Only protected trial callers may use this owner-reviewed record when GitHub
+  // omits the list. The off-runner quota gate still requires the live full list.
+  return (
+    (!requireReviewedOwner || listsBypass) &&
+    rulesetId === trialRulesetId &&
+    trialPolicy?.controllerSha === workflowSha &&
+    trialPolicy.repositoryId === "1453935262" &&
+    serializeObservationTrialPolicy(trialPolicy) !== null &&
+    matchesTrialTagRuleset(protection)
   );
 }
 
@@ -459,6 +483,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
           identity: grant.identity,
           env,
           worker,
+          allowTrialRuleset: true,
         });
         if (!receiver.ok) return receiver;
       }
@@ -481,7 +506,9 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
         contents.path !== STAGE_WORKFLOW ||
         contents.sha !== worker.workflowBlob ||
         !(await currentMainMatches(api, workflowSha)) ||
-        !(await immutableStageTag(api, workflowSha, worker.rulesetId))
+        !(await immutableStageTag(api, workflowSha, worker.rulesetId, {
+          trialPolicy: observationTrialTagPolicy(lifecycle),
+        }))
       )
         return hold("HOLD_STAGE_WORKFLOW_PROVENANCE");
 
@@ -647,7 +674,9 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
         weekly || functional || lifecycle.functionalOrigin || observation
           ? weeklyMainMatches(api, workflowSha)
           : currentMainMatches(api, workflowSha),
-        immutableStageTag(api, workflowSha, worker.rulesetId),
+        immutableStageTag(api, workflowSha, worker.rulesetId, {
+          trialPolicy: observationTrialTagPolicy(lifecycle),
+        }),
         currentRepositoryMatches(api, worker.repositoryId),
       ]);
       let lateReason = scopedRepair ? await repairReason() : null;
@@ -797,6 +826,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
           identity: grant.identity,
           env,
           worker: checked.worker,
+          allowTrialRuleset: true,
         });
         if (!receiver.ok)
           return await withdrawArmedIntent({
@@ -1531,4 +1561,5 @@ module.exports = {
   readNormalReviewProof,
   readUnsentWeeklyDispatch,
   immutableStageTag,
+  observationTrialTagPolicy,
 };

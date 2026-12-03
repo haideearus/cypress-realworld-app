@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "crypto";
 import { Pool, PoolClient } from "pg";
+import { originalTrial } from "./factory-observation-trial-fault";
 import type {
   ObservationTrialFault,
   ObservationTrialFaultRoute,
@@ -198,17 +199,48 @@ export class FactoryObservations {
         return false;
       }
       // Recheck the window and consume the next permitted role in the same row update.
-      const { rowCount } = await client.query(
-        `UPDATE rwa_factory_observation_state
+      const continuingFeed = "accountIdSha256" in scope && route === "transaction-feed";
+      // Reconfirm the same published feed on its successor release. The digest change
+      // consumes the one-time handoff and carries forward both unused notifications.
+      const consumed = continuingFeed
+        ? await client.query(
+            `UPDATE rwa_factory_observation_state AS state SET trial_fault_scope = $1
+         FROM rwa_factory_observations AS feed
+         WHERE state.id = 1 AND trial_fault_scope = $4 AND trial_fault_uses = 1
+           AND clock_timestamp() >= $2::timestamptz AND clock_timestamp() < $3::timestamptz
+           AND feed.version = 1 AND feed.category = 'server-error' AND feed.route_key = 'transaction-feed'
+           AND feed.first_release = $5 AND feed.publication_state = 'published' AND feed.issue_number = 355
+           AND NOT EXISTS (SELECT 1 FROM rwa_factory_observations
+                           WHERE version = 1 AND category = 'server-error' AND route_key = 'notifications')
+         RETURNING feed.fingerprint`,
+            [
+              scope.scopeDigest,
+              scope.startsAt,
+              scope.expiresAt,
+              originalTrial.scope,
+              originalTrial.release,
+            ]
+          )
+        : await client.query(
+            `UPDATE rwa_factory_observation_state
          SET trial_fault_scope = $1, trial_fault_uses = trial_fault_uses + 1
-         WHERE id = 1 AND (trial_fault_scope IS NULL OR trial_fault_scope = $1)
+         WHERE id = 1 AND (trial_fault_scope = $1 OR (trial_fault_scope IS NULL AND trial_fault_uses = 0))
            AND clock_timestamp() >= $2::timestamptz AND clock_timestamp() < $3::timestamptz
            AND (($4::text = 'transaction-feed' AND trial_fault_uses = 0)
                 OR ($4::text = 'notifications' AND trial_fault_uses BETWEEN 1 AND 2))`,
-        [scope.scopeDigest, scope.startsAt, scope.expiresAt, route]
-      );
+            [scope.scopeDigest, scope.startsAt, scope.expiresAt, route]
+          );
+      if (continuingFeed && consumed.rowCount === 1) {
+        await this.updateSighting(
+          client,
+          consumed.rows[0].fingerprint,
+          scope.release,
+          scope.release,
+          1
+        );
+      }
       await client.query("COMMIT");
-      return rowCount === 1;
+      return consumed.rowCount === 1;
     } catch {
       // An uncertain commit never emits a fault or replays this attempted consumption.
       await client.query("ROLLBACK").catch(() => {});
@@ -216,6 +248,34 @@ export class FactoryObservations {
     } finally {
       client.release();
     }
+  }
+
+  private async updateSighting(
+    client: PoolClient,
+    fingerprint: string,
+    release: string,
+    serverRelease: string | null,
+    sightings: number
+  ) {
+    const changed = await client.query<{ id: string }>(
+      `WITH stamp AS (SELECT clock_timestamp() AS now)
+       UPDATE rwa_factory_observations AS observations
+       SET release = $2, last_observed_at = GREATEST(last_observed_at, stamp.now),
+           count = CASE
+             WHEN last_observed_at < stamp.now - ($4::int * INTERVAL '1 day') THEN $5::int
+             ELSE LEAST(2147483647, count::bigint + $5::int) END,
+           server_release = CASE
+             WHEN $3::varchar(40) IS NOT NULL THEN $3
+             WHEN server_observed_at >= stamp.now - ($4::int * INTERVAL '1 day') THEN server_release
+             END,
+           server_observed_at = CASE
+             WHEN $3::varchar(40) IS NOT NULL THEN stamp.now
+             WHEN server_observed_at >= stamp.now - ($4::int * INTERVAL '1 day') THEN server_observed_at
+             END
+       FROM stamp WHERE fingerprint = $1 RETURNING observations.id`,
+      [fingerprint, release, serverRelease, this.options.retentionDays, sightings]
+    );
+    return changed.rows[0].id;
   }
 
   async recordObservation(
@@ -280,26 +340,7 @@ export class FactoryObservations {
       pendingId = inserted.rows[0]?.id;
       const id =
         pendingId ??
-        (
-          await client.query<{ id: string }>(
-            `WITH stamp AS (SELECT clock_timestamp() AS now)
-           UPDATE rwa_factory_observations AS observations
-           SET release = $2, last_observed_at = GREATEST(last_observed_at, stamp.now),
-               count = CASE
-                 WHEN last_observed_at < stamp.now - ($4::int * INTERVAL '1 day') THEN $5::int
-                 ELSE LEAST(2147483647, count::bigint + $5::int) END,
-               server_release = CASE
-                 WHEN $3::varchar(40) IS NOT NULL THEN $3
-                 WHEN server_observed_at >= stamp.now - ($4::int * INTERVAL '1 day') THEN server_release
-                 END,
-               server_observed_at = CASE
-                 WHEN $3::varchar(40) IS NOT NULL THEN stamp.now
-                 WHEN server_observed_at >= stamp.now - ($4::int * INTERVAL '1 day') THEN server_observed_at
-                 END
-           FROM stamp WHERE fingerprint = $1 RETURNING observations.id`,
-            [fingerprint, release, serverRelease, this.options.retentionDays, sightings]
-          )
-        ).rows[0].id;
+        (await this.updateSighting(client, fingerprint, release, serverRelease, sightings));
       await client.query(
         "UPDATE rwa_factory_observation_state SET overflow = false WHERE id = 1 AND overflow"
       );
