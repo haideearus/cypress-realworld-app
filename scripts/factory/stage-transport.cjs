@@ -411,12 +411,13 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
         created: ">=" + since.toISOString().replace(".000Z", "Z"),
         per_page: "100",
       });
-      const result = await read(
-        api,
-        "/actions/workflows/" + intent.dispatch.workflowId + "/runs?" + query
-      );
+      const route = "/actions/workflows/" + intent.dispatch.workflowId + "/runs?" + query;
+      const { value: result, link } = typeof api.readPage === "function"
+        ? await api.readPage(ROOT + route)
+        : { value: await read(api, route), link: null };
       // The bounded list is a discovery hint. Only an exact attempt can authorize action.
       if (
+        link !== null ||
         !Array.isArray(result?.workflow_runs) ||
         result.workflow_runs.length > 100 ||
         result.total_count !== result.workflow_runs.length
@@ -446,6 +447,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       const inspected = await inspectPending(input);
       if (!inspected.ok) return inspected;
       if (inspected.stopped) return hold("FACTORY_STOPPED");
+      if (input.canBind?.() === false) return hold("HOLD_OBSERVATION_TRIAL");
       if (input.requireTerminal === true && !inspected.terminal)
         return hold("HOLD_STAGE_RUN_PENDING");
       return await bindStage({
