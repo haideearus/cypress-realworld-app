@@ -2937,9 +2937,15 @@ test("losing the dispatch response retains the original dependency review reserv
   const s = await queuedDependencyReview();
   const review = dependencyReviewTransport(s);
   const request = s.api.request;
+  let dispatchWorkflow;
   s.api.request = async (method, path, body) => {
+    if (method === "GET" && dispatchWorkflow && path.startsWith(dispatchWorkflow + "/runs?"))
+      return { total_count: 0, workflow_runs: [] };
     const reply = await request(method, path, body);
-    if (method === "POST") throw Error("Synthetic dispatch response lost");
+    if (method === "POST" && path.endsWith("/dispatches")) {
+      dispatchWorkflow = path.slice(0, -"/dispatches".length);
+      throw Error("Synthetic dispatch response lost");
+    }
     return reply;
   };
   assert.equal((await review.pickup()).reason, "HOLD_STAGE_DISPATCH_UNCONFIRMED");
