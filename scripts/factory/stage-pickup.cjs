@@ -247,6 +247,22 @@ async function currentTicketIssueReason(api, store, lifecycle, env, services, ob
   return !accepted || (await drillIssueReason(api, issue)) ? "SOURCE_EVIDENCE_CHANGED" : null;
 }
 
+async function recoverPendingStage({ store, api, snapshot, env, transport, proof }) {
+  const { stageIntent: intent } = snapshot.state;
+  const source = readPickupSource(proof, store, api);
+  if (!source) return hold("HOLD_STAGE_PICKUP_PROVENANCE");
+  const input = { store, api, grantId: intent.grantId };
+  const found = await transport.findPendingAttempt(input);
+  if (!found.ok) return found;
+  if (found.run.workflowSha !== source.workflowSha || c.json(found.intent) !== c.json(intent))
+    return hold("HOLD_STAGE_CHANGED");
+  const { lifecycle } = await store.load(intent.lifecycleId, snapshot);
+  const canBind = () => observationRepair.trialParentAllows(lifecycle, env, store.now());
+  if (!canBind()) return hold("HOLD_OBSERVATION_TRIAL");
+  const recovered = await transport.reconcile({ ...input, runId: found.run.runId, canBind });
+  return recovered.ok ? { ...recovered, dispatched: false } : recovered;
+}
+
 async function sendUnarmed({
   store,
   api,
@@ -582,7 +598,8 @@ async function pickup({
     if (trigger === "issues" && !eventSource?.issue) return hold("HOLD_STAGE_PICKUP_PROVENANCE");
     if (snapshot.state.stageIntent) {
       if (eventSource) return hold("WORKER_BUSY");
-      const pending = await sendUnarmed({
+      const resume = snapshot.state.stageIntent.dispatch ? recoverPendingStage : sendUnarmed;
+      const pending = await resume({
         store,
         api,
         snapshot,

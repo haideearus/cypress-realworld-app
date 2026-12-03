@@ -4742,9 +4742,16 @@ test("a weekly dispatch with a lost response cannot be withdrawn after a later i
   const fixture = await readyWeeklyTicketFixture();
   const { x, issue, api } = fixture;
   const request = api.request.bind(api);
+  let dispatchWorkflow;
   api.request = async (method, path, body) => {
+    if (method === "GET" && dispatchWorkflow && path.startsWith(dispatchWorkflow + "/runs?"))
+      return { total_count: 0, workflow_runs: [] };
     const result = await request(method, path, body);
-    return method === "POST" && path.endsWith("/dispatches") ? null : result;
+    if (method === "POST" && path.endsWith("/dispatches")) {
+      dispatchWorkflow = path.slice(0, -"/dispatches".length);
+      return null;
+    }
+    return result;
   };
   const result = await fixture.pickup();
   assert.equal(result.reason, "HOLD_STAGE_DISPATCH_UNCONFIRMED");

@@ -219,10 +219,9 @@ async function findRun(api, grant, dispatch) {
     listed.total_count > 100
   )
     return null;
-  const matches = listed.workflow_runs.filter((raw) =>
-    matchesRun(raw, String(raw.id), grant, dispatch)
-  );
-  return matches.length === 1 ? String(matches[0].id) : null;
+  // A list row locates the run. The caller verifies the exact attempt before binding.
+  const matches = listed.workflow_runs.filter((raw) => raw?.display_title === runName(dispatch.nonce));
+  return matches.length === 1 && numericId(String(matches[0].id)) ? String(matches[0].id) : null;
 }
 
 async function observeBound({ api, store, snapshot, entry, grant, raw }) {

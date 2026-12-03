@@ -318,7 +318,7 @@ test("disabled and synthetic pickup environment cannot touch the queue", async (
   assert.equal(s.state.posts.length, 0);
 });
 
-test("an armed pending send is held for exact reconciliation and cannot be sent again", async () => {
+test("a later protected pickup binds an already-dispatched run without sending it again", async () => {
   const s = await setup();
   await s.pickup();
   const snapshot = await s.store.read();
@@ -340,8 +340,62 @@ test("an armed pending send is held for exact reconciliation and cannot be sent 
       },
     })
   );
+  const dispatch = (await s.store.read()).state.stageIntent.dispatch;
+  const run = {
+    run_attempt: 1, id: 45, workflow_id: 12, path: ".github/workflows/factory-lifecycle-stage.yml",
+    event: "workflow_dispatch", head_branch: "factory-stage-" + host, head_sha: host,
+    repository: { full_name: s.env.GITHUB_REPOSITORY, id: 300, private: false },
+    head_repository: { full_name: s.env.GITHUB_REPOSITORY, id: 300, private: false },
+    actor: { id: 600 }, triggering_actor: { id: 600 },
+    display_title: "Factory stage " + dispatch.nonce, created_at: new Date(now).toISOString(),
+    status: "waiting",
+  };
+  let published = false;
+  let paginated = false;
+  const request = s.api.request.bind(s.api);
+  s.api.request = async (method, path) => {
+    assert.equal(method, "GET");
+    if (path === ROOT + "/actions/runs/45/attempts/1") return run;
+    if (path.startsWith(ROOT + "/actions/workflows/12/runs?")) {
+      const workflow_runs = published ? [{ id: 45, display_title: run.display_title }] : [];
+      return { total_count: workflow_runs.length, workflow_runs };
+    }
+    return request(method, path);
+  };
+  s.api.readPage = async (path) => ({
+    value: await s.api.request("GET", path),
+    link: paginated ? "next page" : null,
+  });
+  const transport = require("../factory/stage-transport.cjs").createStageTransport();
   s.advance();
-  assert.equal((await s.pickup()).reason, "HOLD_STAGE_DISPATCH_UNCONFIRMED");
+  assert.equal((await s.pickup({ transport })).reason, "HOLD_STAGE_DISPATCH_UNCONFIRMED");
+  assert.deepEqual((await s.store.read()).state.stageIntent.dispatch, dispatch);
+  published = true;
+  paginated = true;
+  s.advance();
+  assert.equal((await s.pickup({ transport })).reason, "HOLD_STAGE_INVENTORY_INCOMPLETE");
+  assert.deepEqual((await s.store.read()).state.stageIntent.dispatch, dispatch);
+  paginated = false;
+  s.advance();
+  const activeTrial = JSON.stringify({
+    version: 1, repositoryId: "300", controllerSha: host, releaseSha: host,
+    fingerprints: ["d".repeat(64), "e".repeat(64)],
+    startsAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + 4 * PICKUP_WINDOW_MS).toISOString(),
+  });
+  const scoped = await s.pickup({
+    transport,
+    env: { ...s.env, FACTORY_OBSERVATION_TRIAL_POLICY: activeTrial },
+  });
+  assert.equal(scoped.reason, "HOLD_OBSERVATION_TRIAL");
+  assert.deepEqual((await s.store.read()).state.stageIntent.dispatch, dispatch);
+  s.advance();
+  const recovered = await s.pickup({ transport });
+  const state = (await s.store.read()).state;
+  assert.equal(recovered.ok, true, recovered.reason);
+  assert.equal(recovered.dispatched, false);
+  assert.equal(state.stageIntent, null);
+  assert.deepEqual(Object.values(state.activeTickets).map(o => o.runId), ["45"]);
   assert.equal(s.state.posts.length, 1);
 });
 
@@ -2883,9 +2937,15 @@ test("losing the dispatch response retains the original dependency review reserv
   const s = await queuedDependencyReview();
   const review = dependencyReviewTransport(s);
   const request = s.api.request;
+  let dispatchWorkflow;
   s.api.request = async (method, path, body) => {
+    if (method === "GET" && dispatchWorkflow && path.startsWith(dispatchWorkflow + "/runs?"))
+      return { total_count: 0, workflow_runs: [] };
     const reply = await request(method, path, body);
-    if (method === "POST") throw Error("Synthetic dispatch response lost");
+    if (method === "POST" && path.endsWith("/dispatches")) {
+      dispatchWorkflow = path.slice(0, -"/dispatches".length);
+      throw Error("Synthetic dispatch response lost");
+    }
     return reply;
   };
   assert.equal((await review.pickup()).reason, "HOLD_STAGE_DISPATCH_UNCONFIRMED");

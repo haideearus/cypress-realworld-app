@@ -37,7 +37,7 @@ function readPickupServices(env, now) {
 }
 
 function report(result, env) {
-  output({ dispatched: result.ok && Boolean(result.owner), reason: result.reason }, env);
+  output({ dispatched: result.ok && Boolean(result.owner) && result.dispatched !== false, reason: result.reason }, env);
   if (!result.ok) console.log(result.reason);
   return result;
 }

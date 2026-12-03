@@ -249,7 +249,9 @@ async function dispatched(totalRunnerMs) {
           rules: [{ type: "update" }, { type: "deletion" }],
         };
       if (path.startsWith(`${ROOT}/actions/workflows/41/runs?`))
-        return { total_count: 1, workflow_runs: [rawRun()] };
+        return { total_count: 1, workflow_runs: [view.summaryOnly
+          ? { id: view.receiverId, display_title: rawRun().display_title }
+          : rawRun()] };
       if (path === `${ROOT}/actions/runs/${view.receiverId}/attempts/1`) return rawRun();
       if (path === `${ROOT}/actions/runs/${view.receiverId}/attempts/1/jobs?per_page=100`)
         return {
@@ -336,6 +338,7 @@ async function dispatched(totalRunnerMs) {
 test("dispatch ambiguity is recovered once and exact terminal receiver time settles on the ticket", async () => {
   const s = await dispatched();
   s.view.lostResponse = true;
+  s.view.summaryOnly = true;
   assert.equal((await s.supervise()).ok, false);
   assert.equal(s.view.posts, 1);
   assert.equal((await s.supervise()).ok, true);
