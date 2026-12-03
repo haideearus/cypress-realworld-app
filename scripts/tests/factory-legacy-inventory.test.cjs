@@ -11,9 +11,11 @@ const main = "a".repeat(40);
 const owner = { id: 101267861, login: "haideearus", type: "User" };
 const repo = { id: 1453935262, full_name: policy.REPOSITORY, private: false, owner };
 const deployPath = ".github/workflows/factory-deploy.yml";
+const deployWorkflow = 417660213;
+const holdName = "FACTORY_DEPLOYMENT_HOLD";
 const pins = {
-  [deployPath]: "ed3db9ec226143df80fc4dcba61980dc1c888c41",
-  "scripts/factory/deploy.cjs": "270d82acc9d350cce0d54775a9f6bef2601b234e",
+  [deployPath]: "58bbaf4cb17ced028ae37bdf017769ac52419def",
+  "scripts/factory/deploy.cjs": "cdfabd6e3a36f37a59db1757c26ccf94ac1e5099",
   "scripts/factory/deploy-render.cjs": "5a3197db3bfc773e89e12d3a946275a799cd10cd",
 };
 const observedAt = Date.parse("2026-11-29T18:00:00Z");
@@ -74,13 +76,13 @@ async function setup({ stopped = true, worker = false, deployment = true } = {})
     main,
     mainProtected: true,
     worker: run(Number(context.runId), ".github/workflows/factory-agents.yml", 7),
-    deploy: run(200, deployPath, 8),
-    deployStatus: "disabled_manually",
+    deploy: run(200, deployPath, deployWorkflow),
+    deployStatus: "active",
     active: [],
     pending: [],
     production: deployment ? [{ id: 601, sha: main, environment: "production" }] : [],
     effect: "failure",
-    switches: Object.fromEntries(SWITCHES.map((name) => [name, "false"])),
+    switches: { ...Object.fromEntries(SWITCHES.map((name) => [name, "false"])), [holdName]: "true" },
   };
   data.workerJobs = [fixtureJob(data.worker, 1, "worker")];
   data.deployedJobs = [
@@ -110,7 +112,7 @@ async function setup({ stopped = true, worker = false, deployment = true } = {})
       }
       if (endpoint === ROOT + "/actions/workflows/factory-deploy.yml")
         return {
-          id: 8,
+          id: deployWorkflow,
           path: deployPath,
           state: data.deployStatus,
           updated_at: data.deployFenceUpdated ?? recorded,
@@ -120,7 +122,7 @@ async function setup({ stopped = true, worker = false, deployment = true } = {})
       );
       if (active)
         return data.invalidActive ?? rows(data.active.filter((r) => r.status === active[1]));
-      if (endpoint === ROOT + "/actions/workflows/8/runs?per_page=100&page=1")
+      if (endpoint === ROOT + "/actions/workflows/" + deployWorkflow + "/runs?per_page=100&page=1")
         return data.deploymentRunsPage ?? rows(deployment ? [data.deploy] : []);
       if (endpoint === ROOT + "/actions/runs/" + data.deploy.id + "/pending_deployments")
         return data.pending;
@@ -191,7 +193,7 @@ test("the read-only inventory proves the exact stopped refs, terminal worker and
 
 const productionList = ROOT + "/deployments?environment=production&per_page=100&page=";
 const productionStatusList = ROOT + "/deployments/601/statuses?per_page=100&page=";
-const workflowRunList = ROOT + "/actions/workflows/8/runs?per_page=100&page=";
+const workflowRunList = ROOT + "/actions/workflows/" + deployWorkflow + "/runs?per_page=100&page=";
 const pagination = (endpoint, relation = "next") =>
   "<https://api.github.com" +
   endpoint.replace(ROOT, "/repositories/1453935262") +
@@ -283,7 +285,7 @@ test("stopped and frozen controls are separate and a foreign owner holds before 
   for (const [options, mutate, reason] of [
     [{ stopped: false }, () => {}, "ADMISSIONS_NOT_STOPPED"],
     [{}, (s) => (s.data.switches.FACTORY_ENABLED = "true"), "LEGACY_SWITCHES_ENABLED"],
-    [{}, (s) => (s.data.deployStatus = "active"), "LEGACY_DEPLOYMENT_UNFROZEN"],
+    [{}, (s) => (s.data.switches[holdName] = "false"), "LEGACY_DEPLOYMENT_UNFROZEN"],
     [
       {},
       (s) => (s.api.authenticatedUser = async () => ({ ...owner, id: 82 })),
@@ -333,7 +335,6 @@ test("an allocated failed hook, active production effect, or uncorrelated deploy
     (s) => (s.data.effect = "success"),
     (s) =>
       (s.data.effectUrl = "https://github.com/" + policy.REPOSITORY + "/actions/runs/999/job/403"),
-    (s) => (s.data.blobOverrides = { [deployPath]: "b".repeat(40) }),
     (s) => (s.data.pending = [{ environment: { name: "production" } }]),
   ]) {
     const s = await setup();
@@ -425,6 +426,7 @@ test("the reviewed workflow proves historical runnerless denial independently of
     fixtureJob(s.data.deploy, 3, "Deploy tested commit " + head, true),
   ];
   s.data.historicalBlobs = {
+    [deployPath]: "ed3db9ec226143df80fc4dcba61980dc1c888c41",
     "scripts/factory/deploy-render.cjs": "1837e35be838cf3768dbecef52a2158a07ebec2f",
   };
   const collected = await s.collect();
@@ -451,30 +453,32 @@ test("GitHub's literal unresolved deployment job name is accepted only for a pro
   assert.ok((await s.collect()).holds.includes("LEGACY_DEPLOY_UNSETTLED"));
 });
 
-const anchorHead = "fcca996cafa06f5bc2876f348b7742877c98eb26";
+const anchorHead = "7025a247cf8bf8e7fecf58612a18f5e7a3446726";
 const badOldHead = "51cf2053c42a7300b346f5a2b246ce4a52591b8b";
-const anchorRunId = 46688305492;
-const anchorJobId = 142788531806;
-const anchorCiId = 46686565563;
-const anchorDeploymentId = 8201296238;
-const anchorRenderId = "dep-dc7gara9lscs73aig1tg";
-const watermark = "2026-12-01T17:35:41.565Z";
-const anchorFinished = "2026-12-01T17:38:46.024Z";
+const anchorRunId = 46965333825;
+const anchorJobId = 143764762156;
+const anchorCiId = 46962800515;
+const anchorDeploymentId = 8237667894;
+const anchorRenderId = "dep-dc886je8bjmc73cokicg";
+const anchorArtifactId = 15653256942;
+const anchorArtifactDigest = "sha256:5ec35f9321b24a7e6ebcacfbd09aee64d77c6a5f24ddd0c45a9d4146ec1c2368";
+const watermark = "2026-12-02T20:45:00.287Z";
+const anchorFinished = "2026-12-02T20:47:51.309Z";
 const oldDeployId = 7983686428;
 const oldRunId = 45059912905;
 const oldJobId = 137323363364;
 
 async function setupCutover() {
   const s = await setup({ deployment: false });
-  const anchor = run(anchorRunId, deployPath, 8, {
+  const anchor = run(anchorRunId, deployPath, deployWorkflow, {
     head_sha: anchorHead,
     conclusion: "success",
-    created_at: "2026-12-01T16:12:31Z",
-    run_started_at: "2026-12-01T16:12:31Z",
-    updated_at: "2026-12-01T17:38:52Z",
-    display_title: "Production deployment / CI " + anchorCiId,
+    created_at: "2026-12-02T20:37:13Z",
+    run_started_at: "2026-12-02T20:37:13Z",
+    updated_at: "2026-12-02T20:47:57Z",
+    display_title: "Factory V3 bootstrap deployment from fcca996 / CI " + anchorCiId,
   });
-  const older = run(oldRunId, deployPath, 8, { head_sha: badOldHead, conclusion: "failure" });
+  const older = run(oldRunId, deployPath, deployWorkflow, { head_sha: badOldHead, conclusion: "failure" });
   const oldJobUrl = `https://github.com/${policy.REPOSITORY}/actions/runs/${oldRunId}/job/${oldJobId}`;
   const anchorJobUrl = `https://github.com/${policy.REPOSITORY}/actions/runs/${anchorRunId}/job/${anchorJobId}`;
   const sideEffect = "Revalidate human approval, deploy once, and verify the live release";
@@ -484,22 +488,29 @@ async function setupCutover() {
     job.conclusion = r.conclusion;
     job.steps[0] = { name: sideEffect, status: "completed", conclusion: r.conclusion };
     if (r === anchor) {
-      job.started_at = "2026-12-01T17:35:40Z";
-      job.completed_at = "2026-12-01T17:38:52Z";
+      job.started_at = "2026-12-02T20:44:47Z";
+      job.completed_at = "2026-12-02T20:47:56Z";
     }
     const prep = fixtureJob(r, 2, "prepare");
+    if (r === anchor) {
+      prep.id = 143764556934;
+      prep.started_at = "2026-12-02T20:37:14Z";
+      prep.completed_at = "2026-12-02T20:37:29Z";
+    }
     prep.steps[0].name = "Validate tested commit without deployment credentials";
     return { total_count: 2, jobs: [prep, job] };
   };
   const ciPath = ".github/workflows/factory-ci.yml";
-  const ci = run(anchorCiId, ciPath, 9, {
+  const ci = run(anchorCiId, ciPath, 414781558, {
     event: "push",
     conclusion: "success",
     head_sha: anchorHead,
+    display_title: "Factory CI / first-main V3 bootstrap from fcca996",
   });
   const atRoot = (path) => ROOT + path;
   s.data.deploymentRunsPage = rows([anchor, older]);
   s.data.deploy = anchor;
+  s.data.historicalBlobs = { [deployPath]: "27e51a42fa1dc4f099ae8b51098b4b504bed7914" };
   s.data.deployedJobs = deployJobs(anchor).jobs;
   s.data.production = [
     {
@@ -524,12 +535,17 @@ async function setupCutover() {
     [atRoot("/actions/runs/" + anchorCiId), ci],
     [
       atRoot("/actions/runs/" + anchorCiId + "/attempts/1/jobs?per_page=100"),
-      { total_count: 1, jobs: [fixtureJob(ci, 4, "verify")] },
+      { total_count: 4, jobs: [
+        { ...fixtureJob(ci, 1, "app"), id: 143755288069 },
+        { ...fixtureJob(ci, 2, "discovery_image"), id: 143755288549 },
+        { ...fixtureJob(ci, 3, "admission", true), id: 143755290213, conclusion: "skipped" },
+        { ...fixtureJob(ci, 4, "verify"), id: 143763833136 },
+      ] },
     ],
-    [atRoot("/actions/workflows/factory-ci.yml"), { id: 9, path: ciPath }],
+    [atRoot("/actions/workflows/factory-ci.yml"), { id: 414781558, path: ciPath }],
     [
       atRoot("/contents/" + ciPath + "?ref=" + anchorHead),
-      { type: "file", path: ciPath, sha: "b21eae6eacef4253b39964b01a4f245e2fc5de92" },
+      { type: "file", path: ciPath, sha: "132f3b640302b5b964e1628f5061e883917e7ad0" },
     ],
     [
       atRoot("/contents/" + ciPath + "?ref=" + main),
@@ -537,8 +553,17 @@ async function setupCutover() {
     ],
     [
       atRoot("/actions/runs/" + anchorRunId + "/approvals"),
-      [{ state: "approved", user: owner, environments: [{ name: "production", id: 11 }] }],
+      [{ state: "approved", user: owner, environments: [{ name: "production", id: 27231852704 }] }],
     ],
+    [atRoot("/actions/artifacts/" + anchorArtifactId), {
+      id: anchorArtifactId,
+      digest: anchorArtifactDigest,
+      name: "deployment-evidence-" + anchorRunId + "-1",
+      expired: false,
+      size_in_bytes: 574,
+      workflow_run: { id: anchorRunId, head_branch: "main", head_sha: anchorHead,
+        repository_id: repo.id, head_repository_id: repo.id },
+    }],
     [atRoot("/actions/runs/" + oldRunId + "/pending_deployments"), []],
     [atRoot("/actions/runs/" + oldRunId + "/attempts/1"), older],
     [atRoot("/actions/runs/" + oldRunId + "/attempts/1/jobs?per_page=100"), deployJobs(older)],
@@ -558,7 +583,7 @@ async function setupCutover() {
       atRoot("/deployments/" + anchorDeploymentId + "/statuses?per_page=100&page=1"),
       [
         {
-          id: 23627265212,
+          id: 23774239512,
           state: "success",
           creator: owner,
           environment: "production",
@@ -583,7 +608,7 @@ async function setupCutover() {
   const renderState = { snapshots: 0, live: renderLive, changedSecond: false };
   const runCutover = () =>
     s.collect({
-      now: () => Date.parse("2026-12-02T10:00:00Z"),
+      now: () => Date.parse("2026-12-02T22:00:00Z"),
       render: {
         serviceId,
         token: "local-test-token",
@@ -605,7 +630,7 @@ async function setupCutover() {
           }
           const live = { ...renderState.live };
           if (renderState.changedSecond && renderState.snapshots === 2)
-            live.updatedAt = "2026-12-01T17:38:59Z";
+            live.updatedAt = "2026-12-02T20:47:59Z";
           if (path === renderPath + "/deploys?limit=100") {
             return Response.json([{ cursor: "cursor-live", deploy: live }]);
           }
@@ -649,6 +674,20 @@ test("an earlier run rerun across the watermark cannot hide behind its original 
   assert.equal(held.inventory, null);
 });
 
+test("the approved deployment artifact must still carry the archived digest and exact run", async () => {
+  for (const change of [
+    (artifact) => artifact.digest = "sha256:" + "f".repeat(64),
+    (artifact) => artifact.expired = true,
+    (artifact) => artifact.workflow_run.id++,
+  ]) {
+    const s = await setupCutover();
+    change(s.data.extra.get(s.atRoot("/actions/artifacts/" + anchorArtifactId)));
+    const result = await s.runCutover();
+    assert.ok(result.holds.includes("LEGACY_RENDER_CHECKPOINT_UNVERIFIED"), JSON.stringify(result));
+    assert.equal(result.inventory, null);
+  }
+});
+
 test("an earlier GitHub deployment with a new uncorrelated success is held", async () => {
   const s = await setupCutover();
   const path = s.atRoot("/deployments/" + oldDeployId + "/statuses?per_page=100&page=1");
@@ -661,26 +700,26 @@ test("an earlier GitHub deployment with a new uncorrelated success is held", asy
 
 test("the pinned prior GitHub deployment inactivated by the verified release remains historical", async () => {
   const s = await setupCutover();
-  const productionId = 8144732472;
-  const head = "c1e2c92b45d30a8751bf568365c129840ae609c9";
-  const oldUrl = `https://github.com/${policy.REPOSITORY}/actions/runs/46260073415/job/141337550440`;
+  const productionId = 8201296238;
+  const head = "fcca996cafa06f5bc2876f348b7742877c98eb26";
+  const oldUrl = `https://github.com/${policy.REPOSITORY}/actions/runs/46688305492/job/142788531806`;
   s.data.production.push({
     id: productionId,
     sha: head,
     environment: "production",
-    created_at: "2026-11-29T12:01:19Z",
+    created_at: "2026-12-01T16:12:31Z",
   });
   const inactive = {
-    id: 23627268763,
+    id: 23774243658,
     state: "inactive",
     creator: owner,
     environment: "production",
-    created_at: "2026-12-01T17:38:54Z",
+    created_at: "2026-12-02T20:48:01Z",
     log_url: oldUrl,
   };
   s.data.extra.set(s.atRoot("/deployments/" + productionId + "/statuses?per_page=100&page=1"), [
     inactive,
-    { ...inactive, id: 23428531637, state: "success", created_at: "2026-11-29T12:05:52Z" },
+    { ...inactive, id: 23627265212, state: "success", created_at: "2026-12-01T17:38:53Z" },
   ]);
   const accepted = await s.runCutover();
   assert.equal(accepted.ok, true, JSON.stringify(accepted));

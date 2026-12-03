@@ -7,7 +7,7 @@ const { SWITCHES } = require("./stop-contract.cjs");
 const { REPOSITORY, OWNER } = require("./policy.cjs");
 const { inventoryGate } = require("./lifecycle-migrate.cjs");
 const { readAttemptJobs } = require("./runner-terminal.cjs");
-const { verifyApprovedDeploymentRun } = require("./monitor-recovery.cjs");
+const { verifyApprovedDeploymentRun, verifyPr347BootstrapDeploymentRun } = require("./monitor-recovery.cjs");
 const { readRenderCutover } = require("./render-cutover-proof.cjs");
 
 const REPO_ID = 1453935262;
@@ -24,6 +24,8 @@ const CONCLUSIONS = new Set([
   "timed_out",
 ]);
 const DEPLOY = ".github/workflows/factory-deploy.yml";
+const DEPLOY_WORKFLOW_ID = 417660213;
+const DEPLOY_HOLD = "FACTORY_DEPLOYMENT_HOLD";
 const DEPLOY_PREPARE = "prepare";
 const DEPLOY_STEP = "Revalidate human approval, deploy once, and verify the live release";
 const DEPLOY_BEFORE_NAMING = "Deploy tested commit ${{ needs.prepare.outputs.sha }}";
@@ -34,28 +36,38 @@ const PINNED_DEPLOY = {
   "scripts/factory/deploy.cjs": "270d82acc9d350cce0d54775a9f6bef2601b234e",
   "scripts/factory/deploy-render.cjs": "5a3197db3bfc773e89e12d3a946275a799cd10cd",
 };
+const FENCED_DEPLOY = {
+  [DEPLOY]: "58bbaf4cb17ced028ae37bdf017769ac52419def",
+  "scripts/factory/deploy.cjs": "cdfabd6e3a36f37a59db1757c26ccf94ac1e5099",
+  "scripts/factory/deploy-render.cjs": PINNED_DEPLOY["scripts/factory/deploy-render.cjs"],
+};
+const BOOTSTRAP_DEPLOY = {
+  [DEPLOY]: "27e51a42fa1dc4f099ae8b51098b4b504bed7914",
+  "scripts/factory/deploy.cjs": FENCED_DEPLOY["scripts/factory/deploy.cjs"],
+  "scripts/factory/deploy-render.cjs": FENCED_DEPLOY["scripts/factory/deploy-render.cjs"],
+};
 // Independently verified GitHub approval and digest-checked Render receipt.
 // This scope deliberately holds if the owner deploys a different release.
 const CHECKPOINT = Object.freeze({
-  head: "fcca996cafa06f5bc2876f348b7742877c98eb26",
-  ciBlob: "b21eae6eacef4253b39964b01a4f245e2fc5de92",
-  ciRunId: "46686565563",
-  runId: "46688305492",
-  jobId: 142788531806,
-  deploymentId: 8201296238,
-  deploymentStatusId: 23627265212,
-  approvalArtifactId: 15518380744,
-  approvalArtifactDigest: "sha256:d86cac1afc49040c7d5e8a1fc9155b309cea84c422eadbcb5e153f71d558d4fe",
+  head: "7025a247cf8bf8e7fecf58612a18f5e7a3446726",
+  ciBlob: "132f3b640302b5b964e1628f5061e883917e7ad0",
+  ciRunId: "46962800515",
+  runId: "46965333825",
+  jobId: 143764762156,
+  deploymentId: 8237667894,
+  deploymentStatusId: 23774239512,
+  approvalArtifactId: 15653256942,
+  approvalArtifactDigest: "sha256:5ec35f9321b24a7e6ebcacfbd09aee64d77c6a5f24ddd0c45a9d4146ec1c2368",
   renderServiceId: "srv-dbq8uvrbc2fs739atj6g",
-  renderDeployId: "dep-dc7gara9lscs73aig1tg",
+  renderDeployId: "dep-dc886je8bjmc73cokicg",
 });
 const SUPERSEDED_AT_CHECKPOINT = Object.freeze({
-  deploymentId: 8144732472,
-  head: "c1e2c92b45d30a8751bf568365c129840ae609c9",
-  statusId: 23627268763,
-  statusAt: "2026-12-01T17:38:54Z",
-  previousStatusId: 23428531637,
-  jobUrl: "https://github.com/" + REPOSITORY + "/actions/runs/46260073415/job/141337550440",
+  deploymentId: 8201296238,
+  head: "fcca996cafa06f5bc2876f348b7742877c98eb26",
+  statusId: 23774243658,
+  statusAt: "2026-12-02T20:48:01Z",
+  previousStatusId: 23627265212,
+  jobUrl: "https://github.com/" + REPOSITORY + "/actions/runs/46688305492/job/142788531806",
 });
 const MAX_PAGES = 10;
 const PAGE_SIZE = 100;
@@ -171,7 +183,7 @@ async function mainRef(api, expected) {
     fail("LEGACY_MAIN_PROTECTION_UNAVAILABLE");
 }
 
-async function freeze(api) {
+async function freeze(api, expectedMainRef, startedAt) {
   const switches = await Promise.all(
     SWITCHES.map(async (name) => {
       const actual = await read(api, "/actions/variables/" + name);
@@ -185,11 +197,32 @@ async function freeze(api) {
       return { name, disabledAt: actual.updated_at };
     })
   );
-  const workflow = await read(api, "/actions/workflows/factory-deploy.yml");
-  if (workflow?.path !== DEPLOY || !positive(workflow.id) || !time(workflow.updated_at))
+  const [workflow, hold, file] = await Promise.all([
+    read(api, "/actions/workflows/factory-deploy.yml"),
+    read(api, "/actions/variables/" + DEPLOY_HOLD),
+    read(api, "/contents/" + DEPLOY + "?ref=" + expectedMainRef),
+  ]).catch(() => fail("LEGACY_DEPLOYMENT_FENCE_UNAVAILABLE"));
+  if (
+    workflow?.path !== DEPLOY ||
+    workflow.id !== DEPLOY_WORKFLOW_ID ||
+    workflow.state !== "active" ||
+    !time(workflow.updated_at) ||
+    hold?.name !== DEPLOY_HOLD ||
+    !time(hold.updated_at) ||
+    Date.parse(hold.updated_at) > Date.parse(startedAt) ||
+    file?.type !== "file" ||
+    file.path !== DEPLOY ||
+    file.sha !== FENCED_DEPLOY[DEPLOY]
+  )
     fail("LEGACY_DEPLOYMENT_FENCE_UNAVAILABLE");
-  if (workflow.state !== "disabled_manually") fail("LEGACY_DEPLOYMENT_UNFROZEN");
-  return { switches, deploymentWorkflow: workflow.id, deploymentFrozenAt: workflow.updated_at };
+  if (hold.value !== "true") fail("LEGACY_DEPLOYMENT_UNFROZEN");
+  return {
+    switches,
+    deploymentWorkflow: workflow.id,
+    deploymentWorkflowUpdatedAt: workflow.updated_at,
+    deploymentFrozenAt: hold.updated_at,
+    deploymentHoldBlob: file.sha,
+  };
 }
 
 async function assertNoActive(api) {
@@ -305,11 +338,11 @@ async function workerEvidence(api, state) {
   );
 }
 
-async function pinnedDeployment(api, ref, files = Object.keys(PINNED_DEPLOY)) {
+async function pinnedDeployment(api, ref, files, pins = PINNED_DEPLOY) {
   await Promise.all(
     files.map(async (path) => {
       const file = await read(api, "/contents/" + path + "?ref=" + ref);
-      if (file?.type !== "file" || file.path !== path || file.sha !== PINNED_DEPLOY[path])
+      if (file?.type !== "file" || file.path !== path || file.sha !== pins[path])
         fail("LEGACY_DEPLOY_UNSETTLED");
     })
   );
@@ -361,16 +394,19 @@ async function deploymentAttempt(api, listed, attempt, expectedMainRef, checkpoi
       hookSteps[0].conclusion === "skipped");
   // The exact workflow gates the only credential-bearing step. Its terminal
   // no-start evidence does not depend on transport code that never ran.
-  const pinnedFiles = notStarted ? [DEPLOY] : Object.keys(PINNED_DEPLOY);
-  await pinnedDeployment(api, run.head_sha, pinnedFiles);
+  const pins = run.head_sha === CHECKPOINT.head ? BOOTSTRAP_DEPLOY
+    : run.head_sha === expectedMainRef ? FENCED_DEPLOY : PINNED_DEPLOY;
+  const pinnedFiles = notStarted ? [DEPLOY] : Object.keys(pins);
+  await pinnedDeployment(api, run.head_sha, pinnedFiles, pins);
   let releaseProof = null;
   if (!notStarted) {
     if (run.conclusion !== "success" || attempt !== 1) fail("LEGACY_DEPLOY_UNSETTLED");
     // The pinned deployed step succeeds only after the exact Render release was
     // verified. Reuse the repository’s CI, job and owner-approval proof.
-    releaseProof = await verifyApprovedDeploymentRun(api, run, run.head_sha, {
-      workflowSha: checkpoint ? CHECKPOINT.head : expectedMainRef,
-    }).catch(() => fail("LEGACY_DEPLOY_UNSETTLED"));
+    const verify = checkpoint
+      ? () => verifyPr347BootstrapDeploymentRun(api, run, CHECKPOINT.head)
+      : () => verifyApprovedDeploymentRun(api, run, run.head_sha, { workflowSha: expectedMainRef });
+    releaseProof = await verify().catch(() => fail("LEGACY_DEPLOY_UNSETTLED"));
   }
   if (
     checkpoint &&
@@ -393,7 +429,7 @@ async function deploymentAttempt(api, listed, attempt, expectedMainRef, checkpoi
         sideEffect,
         run: runDigest(run),
         jobs: normalized,
-        pins: Object.fromEntries(pinnedFiles.map((path) => [path, PINNED_DEPLOY[path]])),
+        pins: Object.fromEntries(pinnedFiles.map((path) => [path, pins[path]])),
         releaseProof,
       }),
     },
@@ -546,9 +582,10 @@ async function productionEvidence(api, effects, checkpoint) {
 async function verifyCheckpointSource(api, expectedMainRef, provider, openedAt) {
   if (Date.parse(provider.live.finishedAt) > Date.parse(openedAt))
     fail("LEGACY_RENDER_CHECKPOINT_UNVERIFIED");
-  const [ci, ancestry] = await Promise.all([
+  const [ci, ancestry, artifact] = await Promise.all([
     read(api, "/contents/.github/workflows/factory-ci.yml?ref=" + CHECKPOINT.head),
     read(api, "/compare/" + CHECKPOINT.head + "..." + expectedMainRef + "?per_page=1"),
+    read(api, "/actions/artifacts/" + CHECKPOINT.approvalArtifactId),
   ]);
   if (
     ci?.type !== "file" ||
@@ -558,7 +595,16 @@ async function verifyCheckpointSource(api, expectedMainRef, provider, openedAt) 
     ancestry.merge_base_commit?.sha !== CHECKPOINT.head ||
     !["identical", "ahead"].includes(ancestry.status) ||
     ancestry.behind_by !== 0 ||
-    (expectedMainRef === CHECKPOINT.head ? ancestry.ahead_by !== 0 : !positive(ancestry.ahead_by))
+    (expectedMainRef === CHECKPOINT.head ? ancestry.ahead_by !== 0 : !positive(ancestry.ahead_by)) ||
+    artifact?.id !== CHECKPOINT.approvalArtifactId ||
+    artifact.name !== "deployment-evidence-" + CHECKPOINT.runId + "-1" ||
+    artifact.digest !== CHECKPOINT.approvalArtifactDigest || artifact.expired !== false ||
+    !positive(artifact.size_in_bytes) ||
+    String(artifact.workflow_run?.id) !== CHECKPOINT.runId ||
+    artifact.workflow_run.repository_id !== REPO_ID ||
+    artifact.workflow_run.head_repository_id !== REPO_ID ||
+    artifact.workflow_run.head_branch !== "main" ||
+    artifact.workflow_run.head_sha !== CHECKPOINT.head
   )
     fail("LEGACY_RENDER_CHECKPOINT_UNVERIFIED");
   return {
@@ -681,7 +727,7 @@ async function collectLegacyInventory({
       await mainRef(api, expectedMainRef);
       if (Object.values(snapshot.state.tickets).some((ticket) => ticket.merge?.status === "intent"))
         fail("LEGACY_SIDE_EFFECT_UNSETTLED");
-      return { state: snapshot.state, frozen: await freeze(api) };
+      return { state: snapshot.state, frozen: await freeze(api, expectedMainRef, startedAt) };
     }, "LEGACY_FREEZE_UNAVAILABLE");
     if (opening) {
       const { state, frozen } = opening;
@@ -696,7 +742,7 @@ async function collectLegacyInventory({
           const checkpoint = provider
             ? await verifyCheckpointSource(api, expectedMainRef, provider, startedAt)
             : null;
-          await pinnedDeployment(api, expectedMainRef);
+          await pinnedDeployment(api, expectedMainRef, Object.keys(FENCED_DEPLOY), FENCED_DEPLOY);
           ({ deployments, production } = await deploymentEvidence(
             api,
             frozen,
@@ -714,7 +760,7 @@ async function collectLegacyInventory({
       }
       await check(async () => {
         const [control, stateRef] = await Promise.all([
-          freeze(api),
+          freeze(api, expectedMainRef, startedAt),
           read(api, "/git/ref/heads/factory/state"),
           mainRef(api, expectedMainRef),
           assertNoActive(api),

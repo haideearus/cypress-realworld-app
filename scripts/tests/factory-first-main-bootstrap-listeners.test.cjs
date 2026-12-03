@@ -108,7 +108,11 @@ test("each Factory CI subscriber guards its first runner before allocation", () 
   assert.deepEqual(subscribing.sort(), Object.keys(listeners).sort());
   for (const [file, job] of Object.entries(listeners)) {
     const expression = load(file).jobs[job].if;
-    const match = expression.match(/^\$\{\{\s*(!\(github\.event_name == 'workflow_run'[^()]+\))\s*&&/);
+    // The deploy job checks the independent cutover hold before its bootstrap guard.
+    const scheduler = file === "factory-deploy.yml"
+      ? expression.replace(/^(\$\{\{\s*)vars\.FACTORY_DEPLOYMENT_HOLD != 'true'\s*&&\s*/, "$1")
+      : expression;
+    const match = scheduler.match(/^\$\{\{\s*(!\(github\.event_name == 'workflow_run'[^()]+\))\s*&&/);
     assert.ok(match, file + " lacks its scheduler guard");
     const guard = "${{ " + match[1] + " }}";
     assert.equal(evaluate(guard, listenerEvent()), false, file);
