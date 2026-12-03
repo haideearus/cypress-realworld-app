@@ -14,13 +14,16 @@ const { assertObservationTrialCost, readObservationTrialCostReceipt } = require(
 const { readObservationTrialPolicy } = require("./observation-trial-policy.cjs");
 const { readLiveRelease } = require("./deploy-render.cjs");
 const { REPOSITORY } = require("./policy.cjs");
+const { immutableStageTag } = require("./stage-transport.cjs");
+const { trialRulesetId } = require("./trial-tag-ruleset.cjs");
+const { owner } = require("./protected-job-claim.cjs");
 
 const hold = (code) => ({ status: 503, code });
 const supervisionRole = "supervision-pickup";
 const supported = (role) =>
   Object.hasOwn(roles, role) || Object.hasOwn(trialRoles, role) || role === "review-status" || role === supervisionRole;
 
-function observationTrialGate({ api, env, verifyRelease }) {
+function observationTrialGate({ api, env, verifyRelease, verifyTag = false }) {
   const trial = readObservationTrialPolicy(env);
   if (!trial) return null;
   const receipt = readObservationTrialCostReceipt(env);
@@ -47,15 +50,21 @@ function observationTrialGate({ api, env, verifyRelease }) {
       const readVariable = (name) => api.request("GET", `${ROOT}/actions/variables/${name}`);
       const trialName = "FACTORY_OBSERVATION_TRIAL_POLICY";
       const externalName = "FACTORY_EXTERNAL_PICKUP_ENABLED";
-      const [configured, external, release] = await Promise.all([
+      const [configured, external, release, ownerTag] = await Promise.all([
         readVariable(trialName),
         readVariable(externalName).catch((error) => { if (error?.status !== 404) throw error; }),
         verifyRelease(),
+        verifyTag
+          ? immutableStageTag(api, trial.controllerSha, trialRulesetId, {
+              trialPolicy: trial,
+              requireReviewedOwner: true,
+            })
+          : true,
       ]);
       if (configured?.name !== trialName || (external &&
         (external.name !== externalName || !["", "false"].includes(external.value)))) return false;
       const actual = readObservationTrialPolicy({ [trialName]: configured.value });
-      return actual?.digest === trial.digest && release === trial.releaseSha;
+      return ownerTag && actual?.digest === trial.digest && release === trial.releaseSha;
     },
   };
 }
@@ -107,7 +116,7 @@ async function decideProtection({
     const input = { api, store, runId, binding, signal };
     if (inspectOnly) return inspectFundedSupervisionProtection(input);
     try {
-      const trialGate = observationTrialGate({ api, env, verifyRelease });
+      const trialGate = observationTrialGate({ api, env, verifyRelease, verifyTag: true });
       if (!trialGate) return hold("HOLD_COST_CONFIGURATION");
       return approveFundedSupervisionProtection({ ...input, trialGate, openApproval });
     } catch (error) {
@@ -189,6 +198,11 @@ async function main(argv, env = process.env) {
       signal,
       env,
       async openApproval() {
+        if (
+          (role === supervisionRole || Object.hasOwn(trialRoles, role)) &&
+          !owner(await operator.authenticatedUser())
+        )
+          throw Error("Trial ruleset approval requires the repository owner");
         const environment =
           role === "review-status"
             ? "factory-pr-quota-review-status"

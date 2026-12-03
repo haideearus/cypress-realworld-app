@@ -231,6 +231,7 @@ async function approveTrialJob({
         identity: grant.identity,
         authorityFor: completionFor,
         worker: { actorId: marker.actorId, repositoryId: marker.repositoryId },
+        requireReviewedOwner: true,
         env: {
           FACTORY_METERED_COMPLETION: completionMode,
           FACTORY_METERED_COMPLETION_ACTOR_ID: actorId,
@@ -262,7 +263,10 @@ async function approveTrialJob({
       const [workflow, file, immutable, currentPolicy] = await Promise.all([
         read(ROOT + "/actions/workflows/" + marker.workflowId),
         read(ROOT + "/contents/" + run.workflowPath + "?ref=" + run.workflowSha),
-        immutableStageTag(api, run.workflowSha, worker.rulesetId),
+        immutableStageTag(api, run.workflowSha, worker.rulesetId, {
+          trialPolicy: policy,
+          requireReviewedOwner: true,
+        }),
         variable("FACTORY_OBSERVATION_TRIAL_POLICY"),
       ]);
       if (

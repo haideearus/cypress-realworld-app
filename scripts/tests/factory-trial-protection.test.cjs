@@ -12,6 +12,7 @@ const {
 const { approveTrialJob, trialRoles, trialCandidates } = require("../factory/trial-protection.cjs");
 const { approveWaitingProtection } = require("../factory/pr-protection-poll.cjs");
 const { parseObservationTrialPolicy } = require("../factory/observation-trial-policy.cjs");
+const { trialRulesetId, trialRulesetRevision } = require("../factory/trial-tag-ruleset.cjs");
 
 const head = "a".repeat(40);
 const repo = { id: 1453935262, full_name: "haideearus/cypress-realworld-app", private: false };
@@ -175,16 +176,7 @@ function fixture(role) {
       ref: "refs/tags/" + tag,
       object: { type: "commit", sha: head },
     },
-    [ROOT + "/rulesets/54"]: {
-      id: 54,
-      target: "tag",
-      source: repo.full_name,
-      source_type: "Repository",
-      enforcement: "active",
-      bypass_actors: [],
-      conditions: { ref_name: { include: ["refs/tags/" + tag], exclude: [] } },
-      rules: [{ type: "update" }, { type: "deletion" }],
-    },
+    [ROOT + "/rulesets/" + trialRulesetId]: { ...structuredClone(trialRulesetRevision), bypass_actors: [] },
     [ROOT + "/actions/variables/FACTORY_LIFECYCLE_MODE"]: {
       name: "FACTORY_LIFECYCLE_MODE",
       value: "runner-time",
@@ -253,13 +245,13 @@ function fixture(role) {
       deploymentApp: null,
       statusCreator: bot,
     },
-    workerFor: () => ({ ...stage, rulesetId: "54", jobs: profile.jobs.triage }),
+    workerFor: () => ({ ...stage, rulesetId: trialRulesetId, jobs: profile.jobs.triage }),
     completionFor: () => ({
       workflowId: completion.workflowId,
       workflowBlob: completion.workflowBlob,
       repositoryId: completion.repositoryId,
       actorId: completion.actorId,
-      rulesetId: "54",
+      rulesetId: trialRulesetId,
       policyId: lifecycle.policyId,
     }),
     verifyTrialChild: async () => behavior.verified,
@@ -292,6 +284,14 @@ function fixture(role) {
 }
 
 for (const role of ["trial-stage", "trial-observe", "trial-complete"]) {
+  test(role + " never allocates a runner from the scoped ruleset response", async () => {
+    const f = fixture(role);
+    delete f.endpoints[ROOT + "/rulesets/" + trialRulesetId].bypass_actors;
+    assert.equal((await approveTrialJob(f.input)).code, "HOLD_TRIAL_RESERVATION");
+    assert.equal(f.claimed.size, 0);
+    assert.equal(f.posts.length, 0);
+  });
+
   test(role + " approves an exact, pre-funded waiting job only once", async () => {
     const f = fixture(role);
     assert.equal((await approveTrialJob({ ...f.input, inspectOnly: true })).code, "READY");
@@ -415,7 +415,7 @@ test("a bound completion can account for terminal work after main advances", asy
 
 test("a completion with withdrawn immutable tag protection stays off the runner", async () => {
   const f = fixture("trial-complete");
-  f.endpoints[ROOT + "/rulesets/54"].enforcement = "disabled";
+  f.endpoints[ROOT + "/rulesets/" + trialRulesetId].enforcement = "disabled";
   assert.equal((await approveTrialJob(f.input)).code, "HOLD_TRIAL_RESERVATION");
   assert.equal(f.claimed.size, 0);
 });

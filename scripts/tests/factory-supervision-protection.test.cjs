@@ -7,6 +7,7 @@ const { REPOSITORY, pickupWindowStart, PICKUP_WINDOW_MS } = require("../factory/
 const funding = require("../factory/supervision-funding.cjs");
 const registry = require("../factory/supervision-authority.json");
 const ledger = require("./helpers/lifecycle-fixture.cjs");
+const { trialRulesetId, trialRulesetRevision } = require("../factory/trial-tag-ruleset.cjs");
 
 const head = "a".repeat(40);
 const blob = "b".repeat(40);
@@ -443,6 +444,10 @@ test("the operator route signs only a funded supervisor bound to the current tri
   s.rows.set(`${ROOT}/actions/variables/${name}`, { name, value: raw });
   const external = "FACTORY_EXTERNAL_PICKUP_ENABLED";
   s.rows.set(`${ROOT}/actions/variables/${external}`, { name: external, value: "false" });
+  const tag = "refs/tags/factory-stage-" + head;
+  s.rows.set(ROOT + "/git/ref/tags/factory-stage-" + head, { ref: tag, object: { type: "commit", sha: head } });
+  const ruleset = { ...trialRulesetRevision };
+  s.rows.set(ROOT + "/rulesets/" + trialRulesetId, ruleset);
   let sends = 0;
   const input = { api: s.api, store: s.store, runId: String(runId), role: "supervision-pickup",
     mode: "approve", env, verifyRelease: async () => release,
@@ -456,6 +461,11 @@ test("the operator route signs only a funded supervisor bound to the current tri
   assert.equal((await decideProtection({ ...input, mode: "inspect" })).code, "READY");
   assert.equal((await decideProtection({ ...input, verifyRelease: async () => "4".repeat(40) })).status, 503);
   assert.equal((await decideProtection({ ...input, env: { ...env, FACTORY_OBSERVATION_TRIAL_COST_RECEIPT: "" } })).status, 503);
+  assert.equal((await decideProtection(input)).status, 503);
+  ruleset.bypass_actors = [];
+  ruleset.updated_at = "2026-12-02T16:01:52.847Z";
+  assert.equal((await decideProtection(input)).status, 503);
+  ruleset.updated_at = trialRulesetRevision.updated_at;
   assert.equal(sends, 0);
   assert.equal((await decideProtection(input)).status, 204);
   assert.equal((await decideProtection(input)).status, 503);
