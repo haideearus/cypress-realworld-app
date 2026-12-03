@@ -56,6 +56,7 @@ function renderOnboarding() {
       />
     </MemoryRouter>
   );
+  return bankAccountsService;
 }
 
 describe("UserOnboardingContainer bank account save rejection", () => {
@@ -109,5 +110,33 @@ describe("UserOnboardingContainer bank account save rejection", () => {
       const refreshedTitle = document.querySelector(selector("user-onboarding-dialog-title"));
       expect(refreshedTitle?.textContent).toEqual("Finished");
     });
+  });
+});
+
+describe("UserOnboardingContainer bank account history", () => {
+  const deletedBankAccount = { id: "deleted-1", ...testBank, isDeleted: true };
+  const secondBankAccount = { id: "second-1", ...testBank };
+
+  test.each([
+    {
+      description: "opens after the last active account is deleted",
+      accounts: [deletedBankAccount, { ...secondBankAccount, isDeleted: true }],
+      expectedOpen: true,
+    },
+    {
+      description: "stays closed while an active account remains",
+      accounts: [deletedBankAccount, { ...secondBankAccount, isDeleted: false }],
+      expectedOpen: false,
+    },
+  ])("$description", async ({ accounts, expectedOpen }) => {
+    (httpClient.post as any).mockResolvedValue({ data: { data: { listBankAccount: accounts } } });
+
+    const bankAccounts = renderOnboarding();
+    try {
+      await waitFor(() => expect(bankAccounts.state.matches("success.withData")).toBe(true));
+      expect(Boolean(screen.queryByText("Get Started with Real World App"))).toEqual(expectedOpen);
+    } finally {
+      bankAccounts.stop();
+    }
   });
 });
