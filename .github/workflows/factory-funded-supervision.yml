@@ -1,92 +1,32 @@
 name: Factory funded supervision
-run-name: ${{ format('Funded supervision / {0} {1}', inputs.timer_tick, inputs.supervision_nonce) }}
+run-name: Funded supervision / runnerless-canary-20261203 7171f147a7bd2cd51ea207702fb9770b29616428797e57139b5fc36685a5bfdb8
 on:
   workflow_dispatch:
     inputs:
       timer_tick:
-        description: Funded UTC supervision window in milliseconds
         type: string
         required: true
       supervision_nonce:
-        description: Receipt from the scoped factory supervisor sponsor
         type: string
         required: true
       supervision_sha:
-        description: Protected main revision funded by the sponsor
         type: string
         required: true
 permissions: {}
 jobs:
   pickup:
     if: >-
-      ${{ github.repository == 'haideearus/cypress-realworld-app' &&
-          github.event.repository.private == false && github.ref == 'refs/heads/main' &&
-          github.run_attempt == 1 && github.actor == github.triggering_actor &&
-          vars.FACTORY_SUPERVISION_SPONSOR_LOGIN != '' &&
-          github.actor == vars.FACTORY_SUPERVISION_SPONSOR_LOGIN &&
-          vars.FACTORY_SUPERVISION_SPONSOR_ACTOR_ID != '' &&
-          github.actor_id == vars.FACTORY_SUPERVISION_SPONSOR_ACTOR_ID &&
-          vars.FACTORY_SUPERVISION_MODE == 'reserved' &&
-          vars.FACTORY_LIFECYCLE_MODE == 'runner-time' &&
-          vars.FACTORY_METERED_COMPLETION == 'reserved' &&
-          vars.FACTORY_MAX_CONCURRENT_TICKETS == '1' &&
-          github.sha == inputs.supervision_sha &&
-          inputs.timer_tick != '' && inputs.supervision_nonce != '' }}
+      ${{ github.repository == 'haideearus/cypress-realworld-app' && github.repository_id == '1453935262' &&
+          github.event.repository.private == false && github.ref == 'refs/heads/factory-calibration/v3-funded-supervision-runnerless-20261203' &&
+          github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+          github.actor == 'haideearus-software-factory[bot]' && github.actor_id == '356310548' &&
+          github.triggering_actor == github.actor && inputs.timer_tick == 'runnerless-canary-20261203' &&
+          inputs.supervision_nonce == '7171f147a7bd2cd51ea207702fb9770b29616428797e57139b5fc36685a5bfdb8' && inputs.supervision_sha == github.sha }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: write
-      actions: read
-      issues: write
-    env:
-      FACTORY_LIFECYCLE_MODE: ${{ vars.FACTORY_LIFECYCLE_MODE }}
-      FACTORY_REPOSITORY_PRIVATE: ${{ github.event.repository.private && 'true' || 'false' }}
-      FACTORY_RUNNER_CLASS: github-standard-public
-      FACTORY_CLAUDE_RUNTIME: factory-supervisor-sdk@0.3.322
-      FACTORY_EXTERNAL_PICKUP_ENABLED: ${{ vars.FACTORY_EXTERNAL_PICKUP_ENABLED }}
+    timeout-minutes: 1
+    environment:
+      name: factory-supervisor-runnerless-20261203
+      deployment: true
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          ref: ${{ github.workflow_sha }}
-          persist-credentials: false
-          sparse-checkout: |
-            scripts/factory
-            .github/actions/factory-app-token
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: 22.20.0
-      - name: Confirm zero-cost pickup settings
-        run: node scripts/factory/cost-guard.cjs
-        env:
-          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
-      - id: app
-        uses: ./.github/actions/factory-app-token
-        with:
-          client-id: ${{ vars.FACTORY_GITHUB_APP_CLIENT_ID }}
-          expected-slug: ${{ vars.FACTORY_GITHUB_APP_SLUG }}
-          private-key: ${{ secrets.FACTORY_GITHUB_APP_PRIVATE_KEY }}
-      - name: Select and bind metered work
-        run: node scripts/factory/stage-pickup-cli.cjs
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          FACTORY_STAGE_PICKUP_TOKEN: ${{ steps.app.outputs.token }}
-          FACTORY_SUPERVISION_MODE: ${{ vars.FACTORY_SUPERVISION_MODE }}
-          FACTORY_NATIVE_CI_SETTLEMENT: ${{ vars.FACTORY_NATIVE_CI_SETTLEMENT }}
-          FACTORY_METERED_COMPLETION: ${{ vars.FACTORY_METERED_COMPLETION }}
-          FACTORY_METERED_COMPLETION_ACTOR_ID: ${{ vars.FACTORY_METERED_COMPLETION_ACTOR_ID }}
-          FACTORY_ENABLED: ${{ vars.FACTORY_ENABLED }}
-          FACTORY_AUTOMATION_ENABLED: ${{ vars.FACTORY_AUTOMATION_ENABLED }}
-          FACTORY_MAX_CONCURRENT_TICKETS: ${{ vars.FACTORY_MAX_CONCURRENT_TICKETS }}
-          FACTORY_ACTIVITY_ISSUE_NUMBER: ${{ vars.FACTORY_ACTIVITY_ISSUE_NUMBER }}
-          FACTORY_FEATURE_MODE: ${{ vars.FACTORY_FEATURE_MODE }}
-          FACTORY_FUNCTIONAL_DISCOVERY_ENABLED: ${{ vars.FACTORY_FUNCTIONAL_DISCOVERY_ENABLED }}
-          FACTORY_DEPENDENCY_ALERT_REPAIR_ENABLED: ${{ vars.FACTORY_DEPENDENCY_ALERT_REPAIR_ENABLED }}
-          FACTORY_GITHUB_APP_SLUG: ${{ vars.FACTORY_GITHUB_APP_SLUG }}
-          FACTORY_OBSERVATION_TRIAL_POLICY: ${{ vars.FACTORY_OBSERVATION_TRIAL_POLICY }}
-          FACTORY_OBSERVATION_INTAKE_ENABLED: ${{ vars.FACTORY_OBSERVATION_INTAKE_ENABLED }}
-          FACTORY_OBSERVATION_GITHUB_REPOSITORY_ID: ${{ vars.FACTORY_OBSERVATION_GITHUB_REPOSITORY_ID }}
-          FACTORY_OBSERVATION_GITHUB_APP_ID: ${{ vars.FACTORY_OBSERVATION_GITHUB_APP_ID }}
-          FACTORY_OBSERVATION_GITHUB_BOT_ID: ${{ vars.FACTORY_OBSERVATION_GITHUB_BOT_ID }}
-          FACTORY_OBSERVATION_GITHUB_BOT_LOGIN: ${{ vars.FACTORY_OBSERVATION_GITHUB_BOT_LOGIN }}
-          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
-          FACTORY_OBSERVATION_READ_SECRET: ${{ vars.FACTORY_OBSERVATION_INTAKE_ENABLED == 'true' && secrets.FACTORY_OBSERVATION_READ_SECRET || '' }}
+      - name: Reject unexpected runner allocation
+        run: exit 1
