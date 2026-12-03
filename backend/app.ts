@@ -33,6 +33,7 @@ import resolvers from "./graphql/resolvers";
 import { avatarRoutes } from "./avatar-routes";
 import { avatarSession } from "./avatar-session";
 import { factoryObservationRoutes, FactoryObservationRuntime } from "./factory-observation-routes";
+import { createObservationTrialFault } from "./factory-observation-trial-fault";
 
 const schema = loadSchemaSync(join(__dirname, "./graphql/schema.graphql"), {
   loaders: [new GraphQLFileLoader()],
@@ -119,6 +120,15 @@ export function createApp(
   const api = express.Router();
   if (persistence) api.use(persistResponses(persistence.state));
   api.use(passport.session());
+  const observationRuntime = persistence?.observations;
+  if (observation && observationRuntime?.capture && observationRuntime.trialFault) {
+    const { trialFault, store } = observationRuntime;
+    api.use(
+      createObservationTrialFault(trialFault, (scope, route) =>
+        store.consumeTrialFault(scope, route)
+      )
+    );
+  }
 
   api.use(paginate.middleware(Number(process.env.PAGINATION_PAGE_SIZE || 10)));
 

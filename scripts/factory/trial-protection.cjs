@@ -7,13 +7,14 @@ const {
   publicRepository,
 } = require("./stage-dispatch-contract.cjs");
 const { companionId, receiverIdentity, hasBounds } = require("./metered-completion-contract.cjs");
-const { matchesRun, preflightCompletion, selectedAuthority } = require("./metered-completion.cjs");
+const { matchesRun, preflightCompletion, selectedAuthority, readTrialCompletionArm } = require("./metered-completion.cjs");
 const {
   installedWorker,
   immutableStageTag,
   createStageTransport,
 } = require("./stage-transport.cjs");
 const { verifyTrialChild } = require("./observation-repair.cjs");
+const { parseObservationTrialPolicy, observationTrialWindowOpen } = require("./observation-trial-policy.cjs");
 const { stageRunnerMs } = require("./resource-policy.cjs");
 const { claimAndApproveWaitingJob } = require("./protected-job-claim.cjs");
 const installedWitness = require("./trial-provider-witness.json");
@@ -92,6 +93,8 @@ async function approveTrialJob({
   completionFor = selectedAuthority,
   verifyTrialChild: checkTrial = verifyTrialChild,
   readTerminal = (input) => createStageTransport().readTerminal(input),
+  readCompletionArm = readTrialCompletionArm,
+  trialGate,
 }) {
   const spec = Object.hasOwn(trialRoles, role) && trialRoles[role];
   if (
@@ -143,6 +146,10 @@ async function approveTrialJob({
       return null;
     const { lifecycle } = await store.load(owner.lifecycleId, snapshot);
     if (!trial(lifecycle)) return null;
+    const policy = parseObservationTrialPolicy(lifecycle.observationTrial);
+    if (!observationTrialWindowOpen(policy, store.now()) || policy.controllerSha !== lifecycle.head ||
+      policy.repositoryId !== REPO_ID) return null;
+    let approvalDeadlineMs = Date.parse(policy.expiresAt);
     const { grants, profile } = lifecycle.runnerBudget;
     const stage = grants[owner.grantId];
     const entry = snapshot.state.meteredCompletion;
@@ -206,12 +213,18 @@ async function approveTrialJob({
     )
       return null;
     if (completing) {
-      const [completionMode, actorId, terminal] = await Promise.all([
+      const [completionMode, actorId, terminal, arm, currentPolicy] = await Promise.all([
         variable("FACTORY_METERED_COMPLETION"),
         variable("FACTORY_METERED_COMPLETION_ACTOR_ID"),
         readTerminal({ store, api, owner }),
+        readCompletionArm({ store, snapshot, entry, lifecycle }),
+        variable("FACTORY_OBSERVATION_TRIAL_POLICY"),
       ]);
-      if (!terminal.ok || !terminal.evidence) return null;
+      const deadline = Date.parse(arm?.deadlineAt);
+      if (!terminal.ok || !terminal.evidence || arm?.trialPolicyDigest !== policy.digest ||
+        parseObservationTrialPolicy(currentPolicy)?.digest !== policy.digest || !Number.isSafeInteger(deadline) ||
+        deadline > approvalDeadlineMs || store.now() >= deadline) return null;
+      approvalDeadlineMs = deadline;
       const preflight = await preflightCompletion({
         api,
         lifecycle,
@@ -233,6 +246,10 @@ async function approveTrialJob({
       )
         return null;
     } else {
+      const now = store.now();
+      const deadline = trialGate?.deadlineFor({ head: lifecycle.head, trialPolicyDigest: policy.digest }, now);
+      if (!Number.isSafeInteger(deadline) || deadline <= now || deadline > approvalDeadlineMs) return null;
+      approvalDeadlineMs = deadline;
       const worker = workerFor({ lifecycle, grant });
       if (
         !worker ||
@@ -242,7 +259,7 @@ async function approveTrialJob({
         !same(worker.jobs, profile.jobs.triage)
       )
         return null;
-      const [workflow, file, immutable, policy] = await Promise.all([
+      const [workflow, file, immutable, currentPolicy] = await Promise.all([
         read(ROOT + "/actions/workflows/" + marker.workflowId),
         read(ROOT + "/contents/" + run.workflowPath + "?ref=" + run.workflowSha),
         immutableStageTag(api, run.workflowSha, worker.rulesetId),
@@ -256,17 +273,18 @@ async function approveTrialJob({
         file.path !== run.workflowPath ||
         file.sha !== marker.workflowBlob ||
         !immutable ||
+        !(await trialGate.verify()) ||
         !(await checkTrial({
           api,
           lifecycle,
           now: () => store.now(),
-          env: { GITHUB_WORKFLOW_SHA: run.workflowSha, FACTORY_OBSERVATION_TRIAL_POLICY: policy },
+          env: { GITHUB_WORKFLOW_SHA: run.workflowSha, FACTORY_OBSERVATION_TRIAL_POLICY: currentPolicy },
         }))
       )
         return null;
     }
     const job = profile.jobs[grant.phase].find(({ key }) => key === spec.job);
-    if (!job || job.recordsTokens) return null;
+    if (!job || job.recordsTokens || store.now() >= approvalDeadlineMs) return null;
     return {
       snapshot,
       identity: {
@@ -285,6 +303,7 @@ async function approveTrialJob({
         environment: spec.environment,
         environmentId: spec.id,
         runnerMs: job.timeoutMinutes * 60000 + job.cleanupMs,
+        approvalDeadlineMs,
       },
     };
   }
@@ -293,6 +312,7 @@ async function approveTrialJob({
     const first = await observeBound();
     if (!first) return hold("HOLD_TRIAL_RESERVATION");
     const { identity } = first;
+    const approvalWindowOpen = () => store.now() < identity.approvalDeadlineMs;
     const siblings = completing ? ["trial-complete"] : ["trial-stage", "trial-observe"];
     const expectedJobs = siblings.map((key) => trialRoles[key].job);
     const scope = {
@@ -361,8 +381,19 @@ async function approveTrialJob({
       read,
       signal,
       readWaitingJob,
-      approveWaitingProtection,
-      requestApproval,
+      approveWaitingProtection(args) {
+        return approveWaitingProtection({
+          ...args,
+          async claimAvailable(proof) {
+            return (await args.claimAvailable(proof)) && approvalWindowOpen();
+          },
+        });
+      },
+      requestApproval(endpoint, body) {
+        signal?.throwIfAborted();
+        if (!approvalWindowOpen()) throw Error("Trial runner approval window ended");
+        return requestApproval(endpoint, body);
+      },
       inspectOnly,
       matchesDeploymentCreator: creators.deployment,
     });

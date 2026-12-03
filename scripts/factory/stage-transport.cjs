@@ -1,7 +1,7 @@
 const { randomBytes } = require("node:crypto");
 const c = require("./lifecycle-contract.cjs");
 const { ROOT } = require("./github.cjs");
-const { assertZeroCostConfig } = require("./cost-guard.cjs");
+const { assertObservationStageCost } = require("./observation-trial-cost.cjs");
 const { REPOSITORY } = require("./policy.cjs");
 const { bindStage } = require("./lifecycle-engine.cjs");
 const { readAttemptJobs } = require("./runner-terminal.cjs");
@@ -464,7 +464,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       }
       if (env?.FACTORY_CLAUDE_RUNTIME !== lifecycle.runnerBudget.profile.runtime)
         return hold("HOLD_COST_CONFIGURATION");
-      assertZeroCostConfig({ env, services, requiresModel: false, now: now() });
+      assertObservationStageCost({ env, services, lifecycle, now: now() });
 
       const workflowSha = grant.identity.workflowSha;
       const [workflow, contents, repositoryMatches] = await Promise.all([
@@ -485,7 +485,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       )
         return hold("HOLD_STAGE_WORKFLOW_PROVENANCE");
 
-      assertZeroCostConfig({ env, services, requiresModel: false, now: now() });
+      assertObservationStageCost({ env, services, lifecycle, now: now() });
       return { ok: true, worker };
     } catch (error) {
       if (["HOLD_COST_CONFIGURATION", "PAID_PATH_FORBIDDEN"].includes(error?.code))
@@ -749,7 +749,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
         if (c.providerPauseReason(fresh.state, grant.phase, now(), lifecycle))
           lateReason = "SOURCE_EVIDENCE_UNAVAILABLE";
         try {
-          assertZeroCostConfig({ env, services, requiresModel: false, now: now() });
+          assertObservationStageCost({ env, services, lifecycle, now: now() });
         } catch {
           lateReason = "SOURCE_EVIDENCE_UNAVAILABLE";
         }
@@ -780,7 +780,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       if (!dependency) {
         const paused = c.providerPauseReason(fresh.state, grant.phase, now(), lifecycle);
         if (paused) return hold(paused);
-        assertZeroCostConfig({ env, services, requiresModel: false, now: now() });
+        assertObservationStageCost({ env, services, lifecycle, now: now() });
       }
       if (lifecycle.observationTrial && !observationRepair.trialParentAllows(lifecycle, env, now()))
         return withdrawArmedIntent({
@@ -817,6 +817,18 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
             lifecycleDigest,
             reason: "OWNER_STOP",
           });
+        if (lifecycle.observationTrial) {
+          const dispatchTime = now();
+          if (!observationRepair.trialParentAllows(lifecycle, env, dispatchTime))
+            return await withdrawArmedIntent({
+              store,
+              snapshot: latest,
+              intent: stageIntent,
+              lifecycleDigest,
+              reason: "SOURCE_EVIDENCE_CHANGED",
+            });
+          assertObservationStageCost({ env, services, lifecycle, now: dispatchTime });
+        }
       }
       postStarted = true;
       const response = await api.request(
@@ -1029,7 +1041,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       if (paused && dependencyAccountingCI === undefined) return hold(paused);
       if (env.FACTORY_CLAUDE_RUNTIME !== lifecycle.runnerBudget.profile.runtime)
         return hold("HOLD_COST_CONFIGURATION");
-      assertZeroCostConfig({ env, services, requiresModel: false, now: now() });
+      assertObservationStageCost({ env, services, lifecycle, now: now() });
       return {
         ok: true,
         lifecycleId: lifecycle.id,

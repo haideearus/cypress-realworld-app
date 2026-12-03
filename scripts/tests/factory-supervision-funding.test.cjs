@@ -17,6 +17,7 @@ const head = "a".repeat(40);
 const blob = "b".repeat(40);
 const repo = { id: 21, full_name: REPOSITORY, private: false };
 const actor = { id: 22, login: "fixture-sponsor[bot]" };
+const binding = { id: 51, ruleId: 52, branchPolicyId: 53, workflowBlob: blob };
 const profile = (runnerMs) => ({
   version: 1,
   kind: "supervision",
@@ -28,13 +29,20 @@ const profile = (runnerMs) => ({
   jobs: { triage: [{ key: "pickup", timeoutMinutes: 5, cleanupMs: 300999, recordsTokens: false }] },
 });
 
-async function setup({ maximum = 1300000, installed = true, dispatchLost = false } = {}) {
+async function setup({ maximum = 1300000, installed = true, dispatchLost = false,
+  repositoryId = repo.id, initiallyStopped = false } = {}) {
   const clock = { now: Date.parse("2026-12-02T10:04:00.000Z") };
-  const view = { posts: 0, repo: { ...repo }, attempts: [], stop: true };
+  const view = { posts: 0, repo: { ...repo, id: repositoryId }, attempts: [], environmentReads: 0,
+    environmentSafe: true, normalCostChecks: 0 };
   const chosen = profile(maximum);
   const selection = { ok: true, profile: chosen, digest: c.hash(chosen) };
-  // The empty ledger is stopped. Accounting and exact terminal recovery must remain available.
   const s = await f.setup({ now: () => clock.now, selectRunnerProfile: () => selection });
+  const initial = await s.store.read();
+  if (!initiallyStopped) await s.store.save({ ...initial.state, stopped: false }, {}, initial.ref);
+  const stop = async () => {
+    const snapshot = await s.store.read();
+    await s.store.save({ ...snapshot.state, stopped: true }, {}, snapshot.ref);
+  };
   const api = {
     async request(method, route, body, options) {
       if (method === "POST") {
@@ -56,8 +64,8 @@ async function setup({ maximum = 1300000, installed = true, dispatchLost = false
           event: "workflow_dispatch",
           head_sha: head,
           head_branch: "main",
-          repository: repo,
-          head_repository: repo,
+          repository: view.repo,
+          head_repository: view.repo,
           actor,
           triggering_actor: actor,
           display_title: `Funded supervision / ${body.inputs.timer_tick} ${body.inputs.supervision_nonce}`,
@@ -77,6 +85,8 @@ async function setup({ maximum = 1300000, installed = true, dispatchLost = false
       }
       if (route.endsWith("/actions/workflows/31")) return { id: 31, path, state: "active" };
       if (route.includes(`/contents/${path}?ref=`)) return { type: "file", path, sha: blob };
+      if (route.endsWith("/actions/variables/FACTORY_OBSERVATION_TRIAL_POLICY"))
+        return { name: "FACTORY_OBSERVATION_TRIAL_POLICY", value: view.liveTrialPolicy };
       if (route.includes("/actions/workflows/31/runs?"))
         return { total_count: view.attempts.length, workflow_runs: view.attempts };
       const attempt = /\/actions\/runs\/(\d+)(?:\/attempts\/1(\/jobs\?per_page=100)?)?$/.exec(
@@ -107,14 +117,21 @@ async function setup({ maximum = 1300000, installed = true, dispatchLost = false
     },
   };
   const controller = createSupervisionFunding({
-    checkCost() {},
+    checkCost() { view.normalCostChecks++; },
+    async verifyEnvironment(input) {
+      assert.equal(input.api, api);
+      assert.deepEqual(input.binding, binding);
+      view.environmentReads++;
+      await view.onEnvironmentRead?.(view.environmentReads);
+      return view.environmentSafe;
+    },
     authorityFor: () =>
       installed
         ? {
             policyId: selection.digest,
             workflowId: "31",
             workflowBlob: blob,
-            repositoryId: "21",
+            repositoryId: String(repositoryId),
             appId: "10",
             actorId: String(actor.id),
             actorLogin: actor.login,
@@ -124,11 +141,15 @@ async function setup({ maximum = 1300000, installed = true, dispatchLost = false
   const params = () => ({
     api,
     store: s.store,
-    env: { FACTORY_SUPERVISION_MODE: "reserved", FACTORY_SUPERVISION_APP_ID: "10" },
+    env: { FACTORY_SUPERVISION_MODE: "reserved", FACTORY_SUPERVISION_APP_ID: "10",
+      FACTORY_SUPERVISION_PROTECTION_BINDING: JSON.stringify(binding) },
     tick: pickupWindowStart(clock.now),
   });
-  const launch = () => controller.request(params());
-  return { ...s, view, launch, controller, clock, params };
+  const launch = (overrides = {}) => {
+    const input = params();
+    return controller.request({ ...input, env: { ...input.env, ...overrides } });
+  };
+  return { ...s, view, launch, controller, clock, params, stop };
 }
 
 test("one funded shared pickup per window uses its weekly allowance before dispatch", async () => {
@@ -156,6 +177,7 @@ test("a lost response is adopted by the exact funded attempt and settles while s
   assert.equal((await s.launch()).reason, "HOLD_SUPERVISION_DISPATCH_UNCONFIRMED");
   assert.equal((await s.launch()).reason, "HOLD_SUPERVISION_DUPLICATE");
   const [run] = s.view.attempts;
+  await s.stop();
   run.status = "in_progress";
   const result = await s.controller.admit({
     ...s.params(),
@@ -243,6 +265,7 @@ test("the protected pickup path binds its exact funded attempt and preserves the
   const { pickupStage } = require("../factory/stage-pickup.cjs");
   const s = await setup();
   assert.equal((await s.launch()).ok, true);
+  await s.stop();
   const [run] = s.view.attempts;
   run.status = "in_progress";
   const { env, services } = cost();
@@ -298,7 +321,7 @@ test("the off-runner clock reconciles an earlier week and funds only its current
   assert.equal((await loadMeter(s.store, snapshot, previous.tick)).consumedMs, 4000);
   assert.equal((await loadMeter(s.store, snapshot, previous.tick)).committedMs, 0);
   assert.equal((await loadMeter(s.store, snapshot, current.tick)).committedMs, 600999);
-  assert.equal(snapshot.state.stopped, true);
+  assert.equal(snapshot.state.stopped, false);
   const duplicate = await runSponsorTick({ ...current, controller: s.controller });
   assert.equal(duplicate.reason, "HOLD_SUPERVISION_DUPLICATE");
   assert.equal(s.view.posts, 2);
@@ -364,6 +387,7 @@ test("the standalone clock uses only scoped App credentials and funded actions",
     FACTORY_SUPERVISION_APP_ID: "10",
     FACTORY_SUPERVISION_INSTALLATION_ID: "20",
     FACTORY_SUPERVISION_KEY_FILE: "fixture/secret.pem",
+    FACTORY_SUPERVISION_PROTECTION_BINDING: JSON.stringify(binding),
   });
   const result = await main(env, {
     now: () => s.clock.now,
@@ -381,6 +405,7 @@ test("the standalone clock uses only scoped App credentials and funded actions",
       return s.params().api;
     },
     makeStore: () => s.store,
+    makeConfigApi: () => s.params().api,
     controller: s.controller,
   });
   assert.equal(result.ok, true, result.reason);
@@ -418,4 +443,184 @@ test("an exact armed dispatch that arrives after its window settles without admi
   assert.equal(meter.consumedMs, 4000);
   assert.equal(meter.committedMs, 0);
   assert.equal(s.view.posts, 1);
+});
+
+function exactTrialCost(now, validUntil = now + 60000) {
+  const { parseObservationTrialPolicy } = require("../factory/observation-trial-policy.cjs");
+  const { selectProfile } = require("../factory/resource-policy.cjs");
+  const iso = (value) => new Date(value).toISOString();
+  const policyRaw = JSON.stringify({ version: 1, repositoryId: "1453935262", controllerSha: head,
+    releaseSha: "e".repeat(40), fingerprints: ["1".repeat(64), "2".repeat(64)],
+    startsAt: iso(now - 60000), expiresAt: iso(now + 600000) });
+  const policy = parseObservationTrialPolicy(policyRaw);
+  const receipt = { version: 1, scope: "model-free-observation-queue-trial", repository: REPOSITORY,
+    repositoryId: 1453935262, owner: "haideearus", ownerId: 101267861,
+    verifiedAt: iso(now - 1000), validUntil: iso(validUntil), proofDigest: c.hash("fixture proof"),
+    trialPolicyDigest: policy.digest, resourcePolicyDigest: selectProfile("ticket", "observation-trial").digest,
+    controls: { github: { actionsBudgetUsd: 0, stopUsage: true, runner: "github-standard-public" },
+      render: { workspacePlan: "hobby", servicePlan: "free", paidOverages: false }, neon: { plan: "free" } } };
+  return { GITHUB_REPOSITORY: REPOSITORY, FACTORY_REPOSITORY_PRIVATE: "false", FACTORY_LIFECYCLE_MODE: "runner-time",
+    FACTORY_RUNNER_CLASS: "github-standard-public", FACTORY_CLAUDE_RUNTIME: "factory-supervisor-sdk@0.3.322",
+    FACTORY_OBSERVATION_TRIAL_POLICY: policyRaw, FACTORY_OBSERVATION_TRIAL_COST_RECEIPT: JSON.stringify(receipt) };
+}
+
+test("missing, malformed or false environment binding holds before any reservation or dispatch", async () => {
+  const s = await setup();
+  const before = await s.store.read();
+  for (const raw of [undefined, "{", JSON.stringify({ ...binding, workflowBlob: "e".repeat(40) })]) {
+    assert.equal((await s.launch({ FACTORY_SUPERVISION_PROTECTION_BINDING: raw })).reason,
+      "HOLD_SUPERVISION_ENVIRONMENT");
+  }
+  s.view.environmentSafe = false;
+  assert.equal((await s.launch()).reason, "HOLD_SUPERVISION_ENVIRONMENT");
+  assert.equal(s.view.posts, 0);
+  assert.equal((await s.store.read()).ref, before.ref);
+});
+
+test("the scoped trial requires the live matching trial policy and its distinct cost receipt", async () => {
+  const s = await setup({ repositoryId: 1453935262 });
+  const trial = exactTrialCost(s.clock.now);
+  const before = await s.store.read();
+  s.view.liveTrialPolicy = trial.FACTORY_OBSERVATION_TRIAL_POLICY.replace("1".repeat(64), "3".repeat(64));
+  assert.equal((await s.launch(trial)).reason, "HOLD_COST_CONFIGURATION");
+  s.view.liveTrialPolicy = trial.FACTORY_OBSERVATION_TRIAL_POLICY;
+  assert.equal((await s.launch({ ...trial, FACTORY_OBSERVATION_TRIAL_COST_RECEIPT: undefined })).reason,
+    "HOLD_COST_CONFIGURATION");
+  assert.equal((await s.store.read()).ref, before.ref);
+  assert.equal((await s.launch(trial)).ok, true);
+  assert.equal(s.view.normalCostChecks, 0);
+  assert.equal(s.view.posts, 1);
+});
+
+test("trial receipt expiry after the durable arm refunds the exact unsent grant", async () => {
+  const s = await setup({ repositoryId: 1453935262 });
+  const trial = exactTrialCost(s.clock.now, s.clock.now + 30000);
+  const { tick } = s.params();
+  s.view.liveTrialPolicy = trial.FACTORY_OBSERVATION_TRIAL_POLICY;
+  s.view.onEnvironmentRead = (count) => { if (count === 3) s.clock.now += 30000; };
+  assert.equal((await s.launch(trial)).reason, "HOLD_COST_CONFIGURATION");
+  assert.equal(s.view.posts, 0);
+  const snapshot = await s.store.read();
+  assert.equal((await loadMeter(s.store, snapshot, tick)).committedMs, 0);
+  assert.equal((await loadWindow(s.store, snapshot, tick)).grant.status, "unsent");
+});
+
+test("durable STOP rejects new requests and still settles an exact previously funded window", async () => {
+  const off = await setup({ initiallyStopped: true });
+  const initial = await off.store.read();
+  assert.equal((await off.launch()).reason, "FACTORY_STOPPED");
+  assert.equal(off.view.posts, 0);
+  assert.equal((await off.store.read()).ref, initial.ref);
+
+  const s = await setup();
+  const previous = s.params();
+  assert.equal((await s.launch()).ok, true);
+  s.view.attempts[0].status = "completed";
+  await s.stop();
+  s.clock.now += PICKUP_WINDOW_MS;
+  const result = await runSponsorTick({ ...s.params(), controller: s.controller });
+  assert.equal(result.reason, "FACTORY_STOPPED");
+  assert.equal(result.settled, 1);
+  assert.equal(s.view.posts, 1);
+  assert.equal((await loadMeter(s.store, await s.store.read(), previous.tick)).consumedMs, 4000);
+});
+
+test("environment drift or durable STOP after the arm keeps and refunds only the definitely unsent pickup", async () => {
+  for (const [reason, change] of [
+    ["HOLD_SUPERVISION_ENVIRONMENT", (s) => { s.view.environmentSafe = false; }],
+    ["FACTORY_STOPPED", (s) => s.stop()],
+  ]) {
+    const s = await setup();
+    const { tick } = s.params();
+    s.view.onEnvironmentRead = async (count) => {
+      if (count === 3) await change(s);
+    };
+    assert.equal((await s.launch()).reason, reason);
+    assert.equal(s.view.posts, 0);
+    const snapshot = await s.store.read();
+    assert.equal((await loadMeter(s.store, snapshot, tick)).committedMs, 0);
+    assert.equal((await loadWindow(s.store, snapshot, tick)).grant.status, "unsent");
+  }
+});
+
+test("the standalone sponsor accepts only the distinct binding for a model-free trial without the ordinary receipt", async () => {
+  const { main } = require("../factory/supervision-sponsor-cli.cjs");
+  const s = await setup({ repositoryId: 1453935262 });
+  const trial = exactTrialCost(s.clock.now);
+  const appApi = s.params().api;
+  const reads = [];
+  const configApi = { async request(method, path) {
+    assert.equal(method, "GET");
+    assert.equal(path, `${ROOT}/actions/variables/FACTORY_OBSERVATION_TRIAL_POLICY`);
+    reads.push(path);
+    return { name: "FACTORY_OBSERVATION_TRIAL_POLICY", value: trial.FACTORY_OBSERVATION_TRIAL_POLICY };
+  } };
+  const env = { ...s.params().env, ...trial };
+  const args = { now: () => s.clock.now, makeApi: async () => appApi,
+    makeConfigApi: () => configApi, makeStore: (client) => {
+      assert.equal(client, appApi);
+      return s.store;
+    }, controller: s.controller };
+  assert.equal((await main({ ...env, FACTORY_SUPERVISION_PROTECTION_BINDING: undefined }, args)).reason,
+    "HOLD_SUPERVISION_ENVIRONMENT");
+  assert.equal(s.view.posts, 0);
+  assert.equal((await main(env, args)).reason, "SUPERVISION_DISPATCH_REQUESTED");
+  assert.equal(s.view.posts, 1);
+  assert.equal(reads.length, 3);
+  assert.equal(s.view.normalCostChecks, 0);
+});
+
+test("the owner configuration proxy permits only the two exact GETs after authenticating the owner", async () => {
+  const { createOwnerConfigApi } = require("../factory/supervision-sponsor-cli.cjs");
+  const environmentPath = `${ROOT}/actions/variables/FACTORY_SUPERVISION_QUOTA_ENVIRONMENT_ID`;
+  const trialPath = `${ROOT}/actions/variables/FACTORY_OBSERVATION_TRIAL_POLICY`;
+  const calls = [];
+  let opened = 0;
+  let authenticated = 0;
+  const literalResult = { name: "FACTORY_OBSERVATION_TRIAL_POLICY", value: "fixture" };
+  const api = createOwnerConfigApi({ makeOwnerClient() {
+    opened++;
+    return {
+      async authenticatedUser() { authenticated++; return { id: 101267861, login: "haideearus", type: "User" }; },
+      async request(method, path) { calls.push([method, path]); return literalResult; },
+      async readPage(path) { calls.push(["GET pagination", path]); return { value: literalResult, link: null }; },
+    };
+  } });
+  await assert.rejects(api.request("POST", trialPath));
+  await assert.rejects(api.request("GET", environmentPath, { invalid: true }));
+  await assert.rejects(api.request("GET", `${ROOT}/actions/secrets`));
+  await assert.rejects(api.readPage(`${trialPath}?per_page=100`));
+  assert.equal(opened, 0);
+  assert.deepEqual(await Promise.all([api.request("GET", trialPath), api.readPage(environmentPath)]),
+    [literalResult, { value: literalResult, link: null }]);
+  assert.equal(opened, 1);
+  assert.equal(authenticated, 1);
+  assert.deepEqual(calls, [["GET", trialPath], ["GET pagination", environmentPath]]);
+
+  const foreign = createOwnerConfigApi({ makeOwnerClient: () => ({
+    async authenticatedUser() { return { id: 101267861, login: "haideearus", type: "Bot" }; },
+    async request() { calls.push(["unexpected nonowner read"]); },
+  }) });
+  await assert.rejects(foreign.request("GET", trialPath));
+  assert.equal(calls.length, 2);
+});
+
+test("a transient final ledger read failure does not strand a known arm that was never submitted", async () => {
+  const s = await setup();
+  const { tick } = s.params();
+  const read = s.store.read.bind(s.store);
+  let failRead = false;
+  s.view.onEnvironmentRead = (count) => { failRead = count === 3; };
+  s.store.read = () => {
+    if (failRead) {
+      failRead = false;
+      throw Error("Synthetic unavailable final ledger read");
+    }
+    return read();
+  };
+  assert.equal((await s.launch()).reason, "HOLD_SUPERVISION_EVIDENCE");
+  assert.equal(s.view.posts, 0);
+  const snapshot = await s.store.read();
+  assert.equal((await loadMeter(s.store, snapshot, tick)).committedMs, 0);
+  assert.equal((await loadWindow(s.store, snapshot, tick)).grant.status, "unsent");
 });

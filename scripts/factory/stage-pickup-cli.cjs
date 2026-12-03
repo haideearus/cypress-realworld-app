@@ -1,7 +1,6 @@
 const { GitHub } = require("./github.cjs");
 const { LifecycleStore } = require("./lifecycle-store.cjs");
 const { readJson, output } = require("./controller.cjs");
-const { assertZeroCostConfig } = require("./cost-guard.cjs");
 const { fail } = require("./lifecycle-contract.cjs");
 
 const hold = (reason) => ({ ok: false, reason });
@@ -33,7 +32,7 @@ function readPickupServices(env, now) {
   } catch {
     // The guard below reports the same fixed hold for absent or invalid policy.
   }
-  assertZeroCostConfig({ env, services, requiresModel: false, now: now() });
+  require("./stage-pickup.cjs").assertPickupCost({ env, services, now: now() });
   return services;
 }
 

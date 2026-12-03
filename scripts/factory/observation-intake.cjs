@@ -346,7 +346,7 @@ async function runIntake({
     (supervision
       ? !pickup ||
         !["schedule", "timer"].includes(pickup.source) ||
-        !stagePickup.pickupContext(env, pickup.source) ||
+        !stagePickup.pickupContext(env, pickup.funded === true ? "funded" : pickup.source) ||
         pickup.runId !== context.runId ||
         pickup.workflowSha !== context.workflowSha ||
         pickup.repositoryId !== settings.repositoryId ||
@@ -367,7 +367,8 @@ async function runIntake({
     return hold("HOLD_OBSERVATION_SOURCE");
   const assertCost = () => {
     if (env.CLAUDE_CODE_OAUTH_TOKEN) c.fail("Unexpected model credential", "PAID_PATH_FORBIDDEN");
-    assertZeroCostConfig({ env, services, requiresModel: false, now: now() });
+    if (pickup?.funded === true) stagePickup.assertPickupCost({ env, services, now: now() });
+    else assertZeroCostConfig({ env, services, requiresModel: false, now: now() });
   };
   const assertRepo = async () => {
     assertCost();

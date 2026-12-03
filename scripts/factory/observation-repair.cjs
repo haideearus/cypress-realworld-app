@@ -1,7 +1,7 @@
 const c = require("./lifecycle-contract.cjs");
 const { ROOT } = require("./github.cjs");
 const { publicRepository } = require("./stage-dispatch-contract.cjs");
-const { assertZeroCostConfig } = require("./cost-guard.cjs");
+const { assertObservationStageCost } = require("./observation-trial-cost.cjs");
 const { criteriaHash, drillIssueReason } = require("./controller.cjs");
 const { productionIncident } = require("./feature-priority.cjs");
 const { readLiveRelease } = require("./deploy-render.cjs");
@@ -171,7 +171,7 @@ async function verifySource({
   const head = env.GITHUB_WORKFLOW_SHA;
   if (!settings || !c.stringMatch(c.SHA, head) || head !== env.GITHUB_SHA) return false;
 
-  assertZeroCostConfig({ env, services, requiresModel: false, now: now() });
+  assertObservationStageCost({ env, services, lifecycle, now: now() });
   const protectedRepository = async () => {
     const [main, repository] = await Promise.all([
       api.request("GET", ROOT + "/branches/main"),
@@ -223,7 +223,7 @@ async function verifySource({
   const safe = repository && !(await productionIncident(api));
   const trial = readObservationTrialPolicy(env);
   if (safe && trial && !(await verifyCurrentTrialRelease(lifecycle, fetch))) return false;
-  assertZeroCostConfig({ env, services, requiresModel: false, now: now() });
+  assertObservationStageCost({ env, services, lifecycle, now: now() });
   return (
     Boolean(safe) &&
     trialParentAllows(lifecycle, env, now()) &&

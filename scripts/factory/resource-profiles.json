@@ -37,6 +37,28 @@
           ]
         }
       }
+    },
+    {
+      "digest": "78adbe92ba9d39bea1947f4e3f13d2dd77781154747c7d4b26fc70934bfbb63b",
+      "profile": {
+        "version": 1,
+        "kind": "supervision",
+        "model": "claude-sonnet-5",
+        "runtime": "factory-supervisor-sdk@0.3.322",
+        "totalRunnerMs": 600999,
+        "reviewReserveMs": 0,
+        "evidenceDigest": "8675431c67749e172d1f691cbdf26d95f0384ff756e4dd4c7dfa207994d64ed4",
+        "jobs": {
+          "triage": [
+            {
+              "key": "pickup",
+              "timeoutMinutes": 5,
+              "cleanupMs": 300999,
+              "recordsTokens": false
+            }
+          ]
+        }
+      }
     }
   ]
 }

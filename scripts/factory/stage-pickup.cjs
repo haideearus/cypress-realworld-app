@@ -6,6 +6,11 @@ const { STAGE_WORKFLOW, numericId, publicRepository } = require("./stage-dispatc
 const { pickupWindowStart, PICKUP_WINDOW_MS } = require("./wake-contract.cjs");
 const { ownerRun, timerRun } = require("./pickup-timer.cjs");
 const { assertZeroCostConfig } = require("./cost-guard.cjs");
+const {
+  assertObservationStageCost,
+  assertObservationTrialCost,
+  readObservationTrialCostReceipt,
+} = require("./observation-trial-cost.cjs");
 const { eligibleOwnerIssue, readReadyIssues } = require("./automation.cjs");
 const { criteriaHash, drillIssueReason } = require("./controller.cjs");
 const {
@@ -50,6 +55,19 @@ function pickupContext(env, trigger) {
     c.stringMatch(c.SHA, env.GITHUB_WORKFLOW_SHA) &&
     env.GITHUB_WORKFLOW_SHA === env.GITHUB_SHA
   );
+}
+
+function assertPickupCost({ env, services, now }) {
+  if (
+    !Object.hasOwn(env, "FACTORY_OBSERVATION_TRIAL_COST_RECEIPT") ||
+    !env.FACTORY_OBSERVATION_TRIAL_POLICY ||
+    env.FACTORY_SUPERVISION_MODE !== "reserved" ||
+    !pickupContext(env, "funded")
+  )
+    return assertZeroCostConfig({ env, services, requiresModel: false, now });
+  return assertObservationTrialCost({
+    env, controllerSha: env.GITHUB_WORKFLOW_SHA, receipt: readObservationTrialCostReceipt(env), now,
+  });
 }
 
 function readPickupSource(proof, store, api, observation) {
@@ -162,6 +180,7 @@ async function verifyPickupSource({ store, api, env, inputs, trigger, event }) {
     data: {
       window,
       source: trigger === "workflow_run" ? "completion" : funded ? "timer" : trigger,
+      ...(funded ? { funded: true } : {}),
       runId,
       workflowSha: raw.head_sha,
       repositoryId: repoId,
@@ -504,7 +523,7 @@ async function pickupScopedTicket({
     // Preflight can hold without creating an unfunded or undeliverable issue root.
     const admit = () =>
       claim(lifecycle, snapshot, async () => {
-        assertZeroCostConfig({ env, services, requiresModel: false, now: store.now() });
+        assertObservationStageCost({ env, services, lifecycle, now: store.now() });
         const admitted = await store.admit({
           expectedRef: snapshot.ref,
           mutationId,
@@ -555,7 +574,7 @@ async function pickup({
   const trial = readObservationTrialPolicy(env);
   if (trial === null) return hold("HOLD_OBSERVATION_TRIAL");
   try {
-    assertZeroCostConfig({ env, services, requiresModel: false, now: now() });
+    assertPickupCost({ env, services, now: now() });
     let snapshot = await store.read();
     if (snapshot.legacy || snapshot.state.stopped) return hold("FACTORY_STOPPED");
     if (Object.keys(snapshot.state.activeTickets).length) return hold("WORKER_BUSY");
@@ -659,7 +678,7 @@ async function pickup({
         if (lifecycle.issue !== eventSource.issue) return hold("HIGHER_PRIORITY_REPAIR");
         if (selection.phase !== "triage") return hold("HOLD_OBSERVATION_REPAIR");
       }
-      assertZeroCostConfig({ env, services, requiresModel: false, now: now() });
+      assertObservationStageCost({ env, services, lifecycle, now: now() });
       if (admit) {
         view = await admit();
         if (!view) return hold("HOLD_STAGE_CHANGED");
@@ -1025,12 +1044,27 @@ async function supervisePickup(input) {
   if (!pickupContext(env, trigger)) return hold("HOLD_STAGE_PICKUP_PROVENANCE");
   const trial = readObservationTrialPolicy(env);
   if (trial === null) return hold("HOLD_OBSERVATION_TRIAL");
+  const scopedTrial = metered && trial && trigger === "funded" &&
+    Object.hasOwn(env, "FACTORY_OBSERVATION_TRIAL_COST_RECEIPT");
+  const completion = metered ? require("./metered-completion.cjs") : null;
+  const completionReadApi = input.publicationApi ?? input.api;
 
   let admitted, proof;
   try {
-    assertZeroCostConfig({ env, services, requiresModel: false, now: store.now() });
+    assertPickupCost({ env, services, now: store.now() });
     proof = await verifyPickupSource(input);
     if (!proof) return hold("HOLD_STAGE_PICKUP_PROVENANCE");
+    if (scopedTrial) {
+      try {
+        assertPickupCost({ env, services, now: store.now() });
+      } catch (error) {
+        if (error?.code !== "HOLD_COST_CONFIGURATION") throw error;
+        const completionAccounting = await completion.reconcileTrialCompletion({
+          store, api: completionReadApi, trial, transport: input.transport,
+        });
+        return { ...hold(error.code), completionAccounting };
+      }
+    }
     admitted = await store.beginPickupWindow(proof);
   } catch (error) {
     if (["HOLD_COST_CONFIGURATION", "PAID_PATH_FORBIDDEN"].includes(error?.code))
@@ -1039,16 +1073,27 @@ async function supervisePickup(input) {
   }
   if (!admitted.ok) return admitted;
 
-  const completionAccounting = metered
-    ? await require("./metered-completion.cjs").superviseCompletion({
+  const completionAccounting = completion
+    ? await completion.superviseCompletion({
         store,
         api: input.api,
-        readApi: input.publicationApi ?? input.api,
+        readApi: completionReadApi,
         transport: input.transport,
         expectedActorId: env.FACTORY_METERED_COMPLETION_ACTOR_ID,
+        env,
+        services,
+        ...(scopedTrial ? { trial } : {}),
       })
     : null;
-  const reviewAccounting = metered
+  let scopedCostHold;
+  if (scopedTrial) {
+    try {
+      assertPickupCost({ env, services, now: store.now() });
+    } catch (error) {
+      scopedCostHold = hold(error?.code === "PAID_PATH_FORBIDDEN" ? error.code : "HOLD_COST_CONFIGURATION");
+    }
+  }
+  const reviewAccounting = metered && !scopedTrial
     ? await require("./review-check-refresh.cjs").superviseReviewCheck({
         store,
         api: input.api,
@@ -1058,7 +1103,7 @@ async function supervisePickup(input) {
       })
     : null;
   const nativeCIAccounting =
-    metered && env.FACTORY_NATIVE_CI_SETTLEMENT === "supervised"
+    metered && !scopedTrial && env.FACTORY_NATIVE_CI_SETTLEMENT === "supervised"
       ? await require("./ci-admission.cjs").reconcileNativeCI({
           store,
           api: input.api,
@@ -1068,8 +1113,9 @@ async function supervisePickup(input) {
     nativeCIAccounting && nativeCIAccounting.reason !== "NO_SUPERVISED_NATIVE_CI"
       ? { nativeCIAccounting }
       : {};
-  if (!pick) {
+  if (!pick || scopedCostHold) {
     const result =
+      scopedCostHold ??
       [completionAccounting, reviewAccounting, nativeCIAccounting].find(
         (accounting) =>
           accounting &&
@@ -1079,12 +1125,13 @@ async function supervisePickup(input) {
             "NO_SUPERVISED_NATIVE_CI",
           ].includes(accounting.reason)
       ) ?? hold("HOLD_STAGE_MODE");
+    const accounting = scopedCostHold ? { completionAccounting } : nativeCIResult;
     try {
       await store.finishPickupWindow(admitted.lease, result);
     } catch {
-      return { ...result, ...nativeCIResult, supervisionReason: "HOLD_SUPERVISION_RECEIPT" };
+      return { ...result, ...accounting, supervisionReason: "HOLD_SUPERVISION_RECEIPT" };
     }
-    return { ...result, ...nativeCIResult };
+    return { ...result, ...accounting };
   }
   const verifiedInput = { ...input, proof };
   let observationRecovery;
@@ -1300,4 +1347,5 @@ module.exports = {
   pickupAfterRelease,
   readPickupSource,
   pickupContext,
+  assertPickupCost,
 };

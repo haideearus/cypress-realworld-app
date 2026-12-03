@@ -10,6 +10,7 @@ import {
   isFactoryFault,
   ObservationSource,
 } from "./factory-observations";
+import type { ObservationTrialFault } from "./factory-observation-trial-fault";
 
 type CaptureResult = Awaited<ReturnType<FactoryObservations["recordObservation"]>>;
 type PendingCapture = {
@@ -24,6 +25,7 @@ export type FactoryObservationRuntime = {
   store: FactoryObservations;
   capture: boolean;
   collectorSecret?: string;
+  trialFault?: ObservationTrialFault;
   onActivity?: () => void;
 };
 

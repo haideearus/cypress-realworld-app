@@ -97,6 +97,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
           FACTORY_OBSERVATION_TRIAL_POLICY: ${{ vars.FACTORY_OBSERVATION_TRIAL_POLICY }}
+          FACTORY_OBSERVATION_TRIAL_COST_RECEIPT: ${{ vars.FACTORY_OBSERVATION_TRIAL_POLICY != '' && secrets.FACTORY_OBSERVATION_TRIAL_COST_RECEIPT || '' }}
 
   observe:
     needs: stage
@@ -142,6 +143,7 @@ jobs:
           FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
           FACTORY_PRIOR_TRIAGE_OUTCOME: ${{ needs.stage.outputs.outcome }}
           FACTORY_OBSERVATION_TRIAL_POLICY: ${{ vars.FACTORY_OBSERVATION_TRIAL_POLICY }}
+          FACTORY_OBSERVATION_TRIAL_COST_RECEIPT: ${{ vars.FACTORY_OBSERVATION_TRIAL_POLICY != '' && secrets.FACTORY_OBSERVATION_TRIAL_COST_RECEIPT || '' }}
       - name: Observe the exact ordinary review without model credentials
         if: vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' && needs.stage.outputs.review_admitted == 'true'
         id: review_witness
