@@ -15,7 +15,11 @@ const {
   stageTag,
   validDispatch,
 } = require("./stage-dispatch-contract.cjs");
-const { createStageTransport, immutableStageTag } = require("./stage-transport.cjs");
+const {
+  createStageTransport,
+  immutableStageTag,
+  observationTrialTagPolicy,
+} = require("./stage-transport.cjs");
 const { readAttemptJobs } = require("./runner-terminal.cjs");
 const {
   observationTrialWindowOpen, parseObservationTrialPolicy, readObservationTrialPolicy,
@@ -120,21 +124,29 @@ const validAuthority = (record, lifecycle) =>
   [record.workflowId, record.repositoryId, record.actorId, record.rulesetId].every(numericId) &&
   c.stringMatch(c.SHA, record.workflowBlob);
 
-async function workerAuthority(api, sha, authority) {
-  const [workflow, file, tag] = await Promise.all([
+const trialTagOptions = (lifecycle) => ({ trialPolicy: observationTrialTagPolicy(lifecycle) });
+
+async function workerWorkflow(api, sha, authority, requireActive) {
+  const [workflow, file] = await Promise.all([
     api.request("GET", `${ROOT}/actions/workflows/${authority.workflowId}`),
     api.request("GET", `${ROOT}/contents/${WORKFLOW}?ref=${sha}`),
-    immutableStageTag(api, sha, authority.rulesetId),
   ]);
   return (
     workflow?.id === Number(authority.workflowId) &&
     workflow.path === WORKFLOW &&
-    workflow.state === "active" &&
+    (!requireActive || workflow.state === "active") &&
     file?.type === "file" &&
     file.path === WORKFLOW &&
-    file.sha === authority.workflowBlob &&
-    tag
+    file.sha === authority.workflowBlob
   );
+}
+
+async function workerAuthority(api, sha, authority, tagOptions) {
+  const [workflow, tag] = await Promise.all([
+    workerWorkflow(api, sha, authority, true),
+    immutableStageTag(api, sha, authority.rulesetId, tagOptions),
+  ]);
+  return workflow && tag;
 }
 
 async function preflightCompletion({
@@ -144,16 +156,21 @@ async function preflightCompletion({
   env,
   worker,
   authorityFor = selectedAuthority,
+  allowTrialRuleset = false,
+  requireReviewedOwner = false,
 }) {
   try {
     const authority = authorityFor(lifecycle);
+    const tagOptions = allowTrialRuleset || requireReviewedOwner
+      ? { ...trialTagOptions(lifecycle), requireReviewedOwner }
+      : undefined;
     return env?.FACTORY_METERED_COMPLETION === "reserved" &&
       hasBounds(lifecycle) &&
       validAuthority(authority, lifecycle) &&
       env.FACTORY_METERED_COMPLETION_ACTOR_ID === authority.actorId &&
       (!worker ||
         (worker.actorId === authority.actorId && worker.repositoryId === authority.repositoryId)) &&
-      (await workerAuthority(api, identity.workflowSha, authority))
+      (await workerAuthority(api, identity.workflowSha, authority, tagOptions))
       ? { ok: true }
       : hold("HOLD_COMPLETION_WORKFLOW_AUTHORITY");
   } catch {
@@ -276,8 +293,7 @@ async function stoppedTrialCompletion({ api, store, snapshot, recover = false })
       !validDispatch(entry.dispatch) ||
       !["workflowId", "repositoryId", "actorId", "workflowBlob"].every(
         (key) => authority[key] === entry.dispatch[key]
-      ) ||
-      !(await workerAuthority(api, run.workflowSha, authority))
+      )
     )
       return hold("HOLD_COMPLETION_WORKFLOW_AUTHORITY");
 
@@ -285,6 +301,8 @@ async function stoppedTrialCompletion({ api, store, snapshot, recover = false })
     if (!matchesRun(raw, run.runId, grant, entry.dispatch))
       return hold("HOLD_COMPLETION_RUN_PROVENANCE");
     if (raw.status === "completed") {
+      if (!(await workerWorkflow(api, run.workflowSha, authority, false)))
+        return hold("HOLD_COMPLETION_WORKFLOW_AUTHORITY");
       const observed = recover
         ? await observeBound({ api, store, snapshot, entry, grant, raw })
         : hold("HOLD_COMPLETION_STOP_RECONCILIATION");
@@ -292,6 +310,8 @@ async function stoppedTrialCompletion({ api, store, snapshot, recover = false })
     }
     if (!["queued", "in_progress", "waiting", "pending", "requested"].includes(raw.status))
       return hold("HOLD_COMPLETION_RUN_PROVENANCE");
+    if (!(await workerAuthority(api, run.workflowSha, authority, trialTagOptions(lifecycle))))
+      return hold("HOLD_COMPLETION_WORKFLOW_AUTHORITY");
     return {
       ...hold("HOLD_COMPLETION_STOP_RECONCILIATION"),
       run,
@@ -390,21 +410,22 @@ async function reconcileTrialCompletion({ store, api, trial, transport = createS
       return hold("HOLD_COMPLETION_RECONCILIATION");
     }
 
-    if (
-      grant.status !== "reserved" ||
-      !(await workerAuthority(readApi, grant.identity.workflowSha, authority))
-    )
-      return hold("HOLD_COMPLETION_WORKFLOW_AUTHORITY");
-    if (grant.run) {
-      if (grant.run.runAttempt !== 1) return hold("HOLD_COMPLETION_RUN_PROVENANCE");
-      return await observeBound({ api: readApi, store, snapshot, entry, grant });
-    }
-    const runId = await findRun(readApi, grant, entry.dispatch);
+    if (grant.status !== "reserved") return hold("HOLD_COMPLETION_WORKFLOW_AUTHORITY");
+    if (grant.run && grant.run.runAttempt !== 1) return hold("HOLD_COMPLETION_RUN_PROVENANCE");
+    const runId = grant.run?.runId ?? await findRun(readApi, grant, entry.dispatch);
     if (!runId) return hold("HOLD_COMPLETION_DISPATCH_UNCONFIRMED");
     const raw = await exactAttempt(readApi, runId);
     if (!matchesRun(raw, runId, grant, entry.dispatch) ||
         !["queued", "in_progress", "waiting", "pending", "requested", "completed"].includes(raw.status))
       return hold("HOLD_COMPLETION_RUN_PROVENANCE");
+    // Historical settlement reads the exact provider attempt and the workflow
+    // at its recorded commit. A ruleset change can bar new work without losing
+    // the runner usage already incurred under the original reservation.
+    const trusted = raw.status === "completed"
+      ? await workerWorkflow(readApi, grant.identity.workflowSha, authority, false)
+      : await workerAuthority(readApi, grant.identity.workflowSha, authority, trialTagOptions(lifecycle));
+    if (!trusted) return hold("HOLD_COMPLETION_WORKFLOW_AUTHORITY");
+    if (grant.run) return await observeBound({ api: readApi, store, snapshot, entry, grant, raw });
     return await authorizeTransition(store, snapshot, "bind", {
       run: { ...grant.identity, runId, runAttempt: 1 },
     });
@@ -504,7 +525,7 @@ async function superviseCompletion({
       expectedActorId !== authority.actorId ||
       owner.dispatch?.actorId !== authority.actorId ||
       owner.dispatch?.repositoryId !== authority.repositoryId ||
-      !(await workerAuthority(readApi, grant.identity.workflowSha, authority))
+      !(await workerAuthority(readApi, grant.identity.workflowSha, authority, trialTagOptions(lifecycle)))
     )
       return hold("HOLD_COMPLETION_WORKFLOW_AUTHORITY");
     const requestedAt = store.now();
@@ -541,10 +562,17 @@ async function superviseCompletion({
     )
       return await authorizeTransition(store, fresh, "disarm", { mark });
     if (assertTrialSend) {
+      const receiverReady = await workerAuthority(
+        readApi, grant.identity.workflowSha, authority, trialTagOptions(reloaded)
+      );
       const latest = await store.read();
       if (!same(latest.state.meteredCompletion, unsent)) return hold("HOLD_COMPLETION_CHANGED");
       if (latest.ref !== fresh.ref || latest.state.stopped)
         return await authorizeTransition(store, latest, "disarm", { mark });
+      if (!receiverReady) {
+        const withdrawn = await authorizeTransition(store, latest, "disarm", { mark });
+        return { ...withdrawn, reason: "HOLD_COMPLETION_WORKFLOW_AUTHORITY" };
+      }
       checkArmCost(reloaded);
     }
     // The durable arm is a send-once marker. An ambiguous response is recovered from the pinned run.
@@ -642,7 +670,7 @@ async function runReceiver({ store, api, env, inputs, authorizeOrdinary, transpo
       if (!validAuthority(authority, lifecycle) ||
           !["workflowId", "repositoryId", "actorId", "workflowBlob"].every(
             (key) => authority[key] === entry.dispatch[key]
-          ) || !(await workerAuthority(api, sha, authority)))
+          ) || !(await workerAuthority(api, sha, authority, trialTagOptions(lifecycle))))
         return hold("HOLD_COMPLETION_WORKFLOW_AUTHORITY");
       const witness = await readTrialCompletionArm({ store, snapshot, entry, lifecycle });
       if (!witness) return hold("HOLD_COMPLETION_TRIAL_ARM_WITNESS");
