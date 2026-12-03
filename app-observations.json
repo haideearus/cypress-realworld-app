@@ -14,8 +14,11 @@
         "botLogin": "haide-factory-observations[bot]",
         "botId": 364331943
       },
-      "status": "pending-receipt",
-      "verification": null
+      "status": "verified",
+      "verification": {
+        "release": "3b8852aa0fae772a786eff752e5e9284afa1750a",
+        "serverObservedAt": "2026-12-03T13:55:11.491Z"
+      }
     }
   }
 }
