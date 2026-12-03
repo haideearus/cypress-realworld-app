@@ -10,7 +10,10 @@ import {
   isFactoryFault,
   ObservationSource,
 } from "./factory-observations";
-import type { ObservationTrialFault } from "./factory-observation-trial-fault";
+import {
+  isConfirmedTrialFeed,
+  type ObservationTrialFault,
+} from "./factory-observation-trial-fault";
 
 type CaptureResult = Awaited<ReturnType<FactoryObservations["recordObservation"]>>;
 type PendingCapture = {
@@ -202,7 +205,12 @@ export function factoryObservationRoutes(
             void Promise.resolve()
               .then(onActivity)
               .catch(() => {});
-          if (capture && res.statusCode >= 500 && res.statusCode <= 599)
+          if (
+            capture &&
+            res.statusCode >= 500 &&
+            res.statusCode <= 599 &&
+            !isConfirmedTrialFeed(res)
+          )
             void record(
               { version: FACTORY_OBSERVATION_VERSION, category: "server-error", routeKey },
               "server-confirmed"
