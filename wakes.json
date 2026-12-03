@@ -9039,6 +9039,36 @@
         "workflowSha": "92c77a92785b80e1f0da750496e64df1d3b70f55"
       },
       "at": "2026-11-29T15:53:00.286Z"
+    },
+    "bcc8d6867c0c20f0efc30ee31910d321da691dc3dfc136676f89064fc2a520c1": {
+      "id": "bcc8d6867c0c20f0efc30ee31910d321da691dc3dfc136676f89064fc2a520c1",
+      "signal": {
+        "kind": "dependency-ci",
+        "lane": "dependency",
+        "number": 233,
+        "head": "a36112abfef39436187468685b8443754db28078",
+        "criteriaHash": "611722c5e328e314138424f17603591e0536ddb00d27617bc46c0baea06e1abc",
+        "revision": "7025a247cf8bf8e7fecf58612a18f5e7a3446726",
+        "sourceRun": "47013447431",
+        "sourceAttempt": 1,
+        "actor": {
+          "login": "dependabot[bot]",
+          "id": 49699333
+        }
+      },
+      "producer": {
+        "runId": "47014706148",
+        "runAttempt": 1,
+        "workflowSha": "7025a247cf8bf8e7fecf58612a18f5e7a3446726",
+        "actor": {
+          "login": "dependabot[bot]",
+          "id": 49699333
+        },
+        "event": "workflow_run"
+      },
+      "status": "intent",
+      "receiver": null,
+      "at": "2026-12-03T01:49:36.254Z"
     }
   }
 }
