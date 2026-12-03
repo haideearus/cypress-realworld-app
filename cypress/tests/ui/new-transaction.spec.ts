@@ -251,6 +251,29 @@ describe("New Transaction", function () {
     cy.visualSnapshot("Verify Updated Sender Account Balance");
   });
 
+  it("preserves the recipient search query when the search field regains focus", function () {
+    cy.getBySelLike("new-transaction").click();
+    cy.wait("@allUsers");
+
+    cy.getBySel("user-list-search-input").type(ctx.contact!.firstName, { force: true });
+    cy.wait("@usersSearch");
+
+    cy.getBySelLike("user-list-item").contains(ctx.contact!.firstName).should("exist");
+
+    // Move focus to another control and back to the search box.
+    cy.getBySel("user-list-search-input").blur();
+    cy.getBySel("user-list-search-input").focus();
+
+    // The displayed query must remain, matching the results still shown.
+    cy.getBySel("user-list-search-input").should("have.value", ctx.contact!.firstName);
+    cy.getBySelLike("user-list-item").contains(ctx.contact!.firstName).should("exist");
+
+    // Typing after refocusing must extend the preserved query, not replace it.
+    cy.getBySel("user-list-search-input").type("s");
+    cy.wait("@usersSearch");
+    cy.getBySel("user-list-search-input").should("have.value", `${ctx.contact!.firstName}s`);
+  });
+
   context("searches for a user by attribute", function () {
     const searchAttrs: (keyof User)[] = [
       "firstName",
