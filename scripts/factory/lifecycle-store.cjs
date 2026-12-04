@@ -1643,10 +1643,17 @@ class LifecycleStore {
     });
   }
   async queueStoppedReviewRetry(proof, targetSource) {
-    this.assertWritable();
     const evidence = require("./stopped-review-retry-evidence.cjs").stoppedReviewRetryEvidence(proof, this);
+    return this.#queueReviewRetry(evidence, targetSource, false);
+  }
+  async queueHeldReviewRetry(proof, targetSource) {
+    const evidence = require("./stopped-review-retry-evidence.cjs").heldReviewRetryEvidence(proof, this);
+    return this.#queueReviewRetry(evidence, targetSource, true);
+  }
+  async #queueReviewRetry(evidence, targetSource, heldResult) {
+    this.assertWritable();
     const hold = () => ({ ok: false, reason: "HOLD_STOPPED_REVIEW_RETRY" });
-    if (!evidence || (targetSource !== undefined &&
+    if (!evidence || (heldResult && targetSource === undefined) || (targetSource !== undefined &&
       (!c.exact(targetSource, ["newBase", "newHead"]) ||
         !c.stringMatch(c.SHA, targetSource.newBase) || !c.stringMatch(c.SHA, targetSource.newHead) ||
         targetSource.newBase === evidence.base || targetSource.newHead === evidence.head)
@@ -1660,7 +1667,9 @@ class LifecycleStore {
     const { lifecycle } = await this.load(evidence.lifecycleId, snapshot);
     const newBase = targetSource?.newBase ?? evidence.base;
     const newHead = targetSource?.newHead ?? evidence.head;
-    const mutationId = retry.retryMutationId({ ...lifecycle, head: newHead }, newBase, evidence.grantId);
+    const mutationId = (heldResult ? retry.heldRetryMutationId : retry.retryMutationId)(
+      { ...lifecycle, head: newHead }, newBase, evidence.grantId
+    );
     const intentDigest = c.hash(targetSource ? { evidence, targetSource } : evidence);
     const replay = await this.replay(snapshot, lifecycle.id, mutationId, "update", intentDigest);
     if (replay) return { ok: true, mutationId, ...replay };
@@ -1668,7 +1677,7 @@ class LifecycleStore {
     const route = require("./normal-review-context.cjs").normalReviewRoute(state, lifecycle);
     if (
       snapshot.ref !== evidence.ref ||
-      !retry.isStoppedReview(lifecycle) ||
+      !(heldResult ? retry.isHeldReview(lifecycle) : retry.isStoppedReview(lifecycle)) ||
       lifecycle.head !== evidence.head ||
       lifecycle.criteriaHash !== evidence.criteriaHash ||
       lifecycle.policyId !== evidence.policyId ||
@@ -1690,6 +1699,7 @@ class LifecycleStore {
     const source = () => require("./stopped-review-retry-source.cjs").readStoppedReviewRetrySource({
       api: this.api, issue: lifecycle.issue, pullRequest: evidence.pullRequest,
       oldBase: evidence.base, oldHead: evidence.head, newBase, newHead,
+      ...(heldResult && evidence.continuation ? { previousContinuation: evidence.continuation } : {}),
     });
     const checked = await source();
     if (!checked.ok || checked.source.repositoryId !== route.target.repositoryId)
@@ -2178,7 +2188,7 @@ class LifecycleStore {
     const hold = (reason) => ({ ok: false, reason });
     const accepted = require("./stage-transport.cjs").readNormalReviewProof(proof, this);
     if (!accepted) return hold("HOLD_NORMAL_REVIEW_RESULT");
-    const { api, ref, owner, result, evidence, witness } = accepted;
+    const { api, ref, owner, result, evidence, witness, failureUsage } = accepted;
     const snapshot = await this.read();
     if (snapshot.legacy || snapshot.state.stopped) return hold("FACTORY_STOPPED");
     if (
@@ -2205,13 +2215,20 @@ class LifecycleStore {
       terminalEvidence: evidence,
     });
     if (!terminal.settled) return hold(terminal.reason || "HOLD_STAGE_TERMINAL");
-    const metered = result
-      ? resource.recordTokenReceipts({
+    const receipts = result?.receipts ?? failureUsage?.receipts;
+    let metered = terminal.lifecycle;
+    if (receipts) {
+      try {
+        metered = resource.recordTokenReceipts({
           lifecycle: terminal.lifecycle,
           grantId: owner.grantId,
-          receipts: result.receipts,
-        })
-      : terminal.lifecycle;
+          receipts,
+        });
+      } catch (error) {
+        if (result) throw error;
+        // A failed review can release its measured runner even if usage cannot be totaled.
+      }
+    }
     const summary =
       result && resource.hasReportedModelUsage(metered.runnerBudget.grants[owner.grantId])
         ? require("./normal-review-evidence.cjs").normalReviewSummary(result)
@@ -2679,7 +2696,8 @@ class LifecycleStore {
     )
       c.fail("Invalid mutation identity");
     const reviewRetry = require("./stopped-review-retry.cjs");
-    if (mutationId.startsWith(reviewRetry.namespace) || mutationId.startsWith("stage-unsent:"))
+    if (mutationId.startsWith(reviewRetry.namespace) || mutationId.startsWith(reviewRetry.heldNamespace) ||
+        mutationId.startsWith("stage-unsent:"))
       c.fail("Stopped review requires protected retry evidence", "HOLD_STOPPED_REVIEW_RETRY");
     const snapshot = await this.read();
     if (snapshot.legacy) c.fail("Lifecycle schema migration is required");
@@ -2719,7 +2737,7 @@ class LifecycleStore {
     const after = c.validateLifecycle(change.lifecycle);
     const retryReady = reviewRetry.nativeCIReady(snapshot.state, before);
     if (
-      (reviewRetry.isStoppedReview(before) &&
+      ((reviewRetry.isStoppedReview(before) || reviewRetry.isHeldReview(before)) &&
         ["phase", "head", "status", "reason", "nextEligibleAt"].some((key) => before[key] !== after[key])) ||
       (after.reason === reviewRetry.queuedReason && before.reason !== reviewRetry.queuedReason &&
         (!retryReady || !c.exact(change, ["lifecycle", "normalReviewCIProof"])))

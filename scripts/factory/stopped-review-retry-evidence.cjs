@@ -5,8 +5,11 @@ const { positive } = require("./native-ci-index.cjs");
 const { normalReviewRoute } = require("./normal-review-context.cjs");
 const { companionId, receiverIdentity } = require("./metered-completion-contract.cjs");
 const { createStageTransport, stoppedStageEvidence } = require("./stage-transport.cjs");
+const { matchesStageRun } = require("./stage-dispatch-contract.cjs");
+const { isHeldReview } = require("./stopped-review-retry.cjs");
 
 const proofs = new WeakMap();
+const heldProofs = new WeakMap();
 const hold = () => ({ ok: false, reason: "HOLD_STOPPED_REVIEW_RETRY_EVIDENCE" });
 const same = (left, right) => c.json(left) === c.json(right);
 const noWorker = (state) =>
@@ -30,7 +33,7 @@ const protectedSteps = [
   "Produce the ordinary repair from the admitted base",
 ];
 
-function providerSkips(job, stage, attempt, runnerId) {
+function providerSteps(job, stage, attempt, runnerId, conclusions) {
   if (
     String(job?.id) !== stage.jobId ||
     !positive(job.id) ||
@@ -50,10 +53,10 @@ function providerSkips(job, stage, attempt, runnerId) {
   )
     return null;
   const steps = [];
-  for (const name of protectedSteps) {
+  for (const [index, name] of protectedSteps.entries()) {
     const matches = job.steps.filter((step) => step.name === name);
     const [step] = matches;
-    if (matches.length !== 1 || step.status !== "completed" || step.conclusion !== "skipped")
+    if (matches.length !== 1 || step.status !== "completed" || step.conclusion !== conclusions[index])
       return null;
     steps.push({ name, number: step.number, status: step.status, conclusion: step.conclusion });
   }
@@ -241,7 +244,8 @@ async function readStoppedReviewRetryEvidence({ store, api, lifecycleId, stopped
     if (!same(expected, lifecycle)) return hold();
 
     const job = await api.request("GET", ROOT + "/actions/jobs/" + stage.jobId);
-    const skipped = providerSkips(job, stage, original.run, observed.failedReviewRunnerId);
+    const skipped = providerSteps(job, stage, original.run, observed.failedReviewRunnerId,
+      ["skipped", "skipped", "skipped", "skipped"]);
     if (!skipped || (await store.read()).ref !== settledRef) return hold();
     const proof = Object.freeze({});
     proofs.set(proof, {
@@ -273,4 +277,120 @@ function stoppedReviewRetryEvidence(proof, store) {
   return entry?.store === store ? structuredClone(entry.data) : null;
 }
 
-module.exports = { readStoppedReviewRetryEvidence, stoppedReviewRetryEvidence };
+async function readHeldReviewRetryEvidence({ store, api, lifecycleId, releaseRef }) {
+  if (!c.stringMatch(c.ID, lifecycleId) || !c.stringMatch(c.SHA, releaseRef)) return hold();
+  try {
+    const current = await store.read();
+    if (current.legacy || !current.state.stopped || !noWorker(current.state) || current.ref === releaseRef) return hold();
+    const path = `/compare/${releaseRef}...${current.ref}`;
+    const read = (suffix) => api.request("GET", ROOT + suffix);
+    const [{ value: ancestry, link }, commit, releasedState, { lifecycle }] = await Promise.all([
+      api.readPage(ROOT + path), read(`/git/commits/${releaseRef}`), store.readJson("state.json", releaseRef),
+      store.load(lifecycleId, current),
+    ]);
+    const [parent] = commit?.parents ?? [];
+    if (
+      link !== null || ancestry?.status !== "ahead" || ancestry.behind_by !== 0 ||
+      ancestry.base_commit?.sha !== releaseRef || ancestry.merge_base_commit?.sha !== releaseRef ||
+      !positive(ancestry.ahead_by) || ancestry.ahead_by !== ancestry.total_commits ||
+      ancestry.commits?.length !== ancestry.total_commits || ancestry.commits.at(-1)?.sha !== current.ref ||
+      commit?.sha !== releaseRef || commit.parents.length !== 1 || !c.stringMatch(c.SHA, parent?.sha) ||
+      !ordinaryReview(lifecycle) || !isHeldReview(lifecycle) || lifecycle.nextEligibleAt !== null
+    ) return hold();
+    const released = { ref: releaseRef, state: c.validateLedgerV3(releasedState), legacy: false };
+    const before = { ref: parent.sha, state: c.validateLedgerV3(await store.readJson("state.json", parent.sha)), legacy: false };
+    const grantId = lifecycle.normalReviewGrantId;
+    const owner = before.state.activeTickets[lifecycleId];
+    const { lifecycle: prior } = await store.load(lifecycleId, before);
+    const original = prior.runnerBudget?.grants?.[grantId];
+    const accounted = lifecycle.runnerBudget?.grants?.[grantId];
+    const route = normalReviewRoute(before.state, prior);
+    const base = original?.run?.workflowSha;
+    const pullRequest = route?.attempts?.[1]?.pullRequest;
+    const mutationId = "stage-release:" + c.hash(grantId);
+    const marker = released.state.mutations[mutationId];
+    if (
+      !ordinaryReview(prior) || prior.status !== "running" || before.state.stopped || released.state.stopped ||
+      Object.keys(before.state.activeTickets).length !== 1 || released.state.activeTickets[lifecycleId] ||
+      prior.normalReviewGrantId !== grantId || prior.head !== lifecycle.head || prior.policyId !== lifecycle.policyId ||
+      prior.criteriaHash !== lifecycle.criteriaHash || owner?.grantId !== grantId || owner.runAttempt !== 1 ||
+      original?.phase !== "review" || original.status !== "reserved" || original.run?.runId !== owner.runId ||
+      accounted?.phase !== "review" || accounted.status !== "settled" || !same(original.run, accounted.run) ||
+      route?.target.workflowSha !== base || !positive(pullRequest) ||
+      !same(route, normalReviewRoute(current.state, lifecycle)) || before.state.mutations[mutationId] ||
+      marker?.lifecycleId !== lifecycleId || marker.operation !== "update" ||
+      marker.path !== `mutations/${c.hash(mutationId)}.json` || !c.stringMatch(c.DIGEST, marker.digest) ||
+      !same(current.state.mutations[mutationId], marker)
+    ) return hold();
+
+    const provider = { async request(method, url) {
+      if (method !== "GET") throw Error("Held review retry permits only provider reads");
+      if (url === ROOT + `/actions/runs/${owner.runId}/attempts/1/jobs?per_page=100`) {
+        const page = await api.readPage(url);
+        if (page.link !== null) throw Error("Incomplete held review job roster");
+        return page.value;
+      }
+      return api.request(method, url);
+    } };
+    const historicalStore = { read: async () => before, load: (id) => store.load(id, before) };
+    const [receipt, releasedTicket, terminal, attempt, definition, roster] = await Promise.all([
+      store.readJson(marker.path, releaseRef, marker.digest), store.load(lifecycleId, released),
+      createStageTransport().readTerminal({ store: historicalStore, api: provider, owner }),
+      read(`/actions/runs/${owner.runId}/attempts/1`),
+      read(`/contents/${original.run.workflowPath}?ref=${base}`),
+      provider.request("GET", ROOT + `/actions/runs/${owner.runId}/attempts/1/jobs?per_page=100`),
+    ]);
+    const timing = terminal.evidence;
+    const stage = timing?.jobs.find(({ key }) => key === "stage");
+    const observer = timing?.jobs.find(({ key }) => key === "observe");
+    const hosted = roster?.jobs?.find(({ name }) => name === "stage");
+    if (
+      !terminal.ok || !matchesStageRun(attempt, original.run, owner.dispatch, { terminal: true }) ||
+      attempt.conclusion !== "failure" || definition?.path !== original.run.workflowPath ||
+      definition.type !== "file" || definition.sha !== owner.dispatch.workflowBlob ||
+      stage?.conclusion !== "failure" || stage.runnerless || observer?.conclusion !== "skipped" ||
+      !positive(hosted?.runner_id) || !same(accounted.terminalModelJobIds, [stage.jobId]) ||
+      !same(receipt.lifecycle, releasedTicket.lifecycle) || !isHeldReview(receipt.lifecycle) ||
+      !same(receipt.lifecycle.runnerBudget.grants[grantId], accounted) ||
+      !same(lifecycle.approved, receipt.lifecycle.approved) || lifecycle.consumed.runnerMs < receipt.lifecycle.consumed.runnerMs
+    ) return hold();
+    const measured = resource.settleGrant({ lifecycle, grantId, terminalEvidence: timing });
+    const effect = c.hash({ reason: receipt.lifecycle.reason, evidenceDigest: timing.evidenceDigest });
+    if (
+      !measured.settled || !measured.replayed || receipt.normalReview || receipt.mutationId !== mutationId ||
+      receipt.operation !== "update" || receipt.intentDigest !== c.hash({ mutationId, effectDigest: effect }) ||
+      !same(receipt.completion, { outcome: "failed", outcomeDigest: effect, effectDigest: effect,
+        grantId, runId: owner.runId, runAttempt: 1 })
+    ) return hold();
+
+    const rawStage = await read(`/actions/jobs/${stage.jobId}`);
+    const steps = providerSteps(rawStage, stage, original.run, hosted.runner_id, ["success", "failure", "skipped", "skipped"]);
+    if (!steps || (await store.read()).ref !== current.ref) return hold();
+    const priorRoute = route.reviewRetry ? before.state.nativeCI[route.reviewRetry.priorKey] : null;
+    const continuation = priorRoute && {
+      previousHead: priorRoute.target.head, patchDigest: route.reviewRetry.patchDigest,
+    };
+    const proof = Object.freeze({});
+    heldProofs.set(proof, { store, data: {
+      ref: current.ref, releaseRef, lifecycleId, head: lifecycle.head, base, policyId: lifecycle.policyId,
+      criteriaHash: lifecycle.criteriaHash, pullRequest, grantId, run: structuredClone(original.run),
+      terminalDigest: accounted.terminalDigest, receiptDigest: marker.digest, failedStepsDigest: c.hash(steps),
+      ...(continuation ? { continuation } : {}),
+    } });
+    return { ok: true, proof };
+  } catch {
+    return hold();
+  }
+}
+
+function heldReviewRetryEvidence(proof, store) {
+  const entry = heldProofs.get(proof);
+  return entry?.store === store ? structuredClone(entry.data) : null;
+}
+
+module.exports = {
+  readStoppedReviewRetryEvidence,
+  stoppedReviewRetryEvidence,
+  readHeldReviewRetryEvidence,
+  heldReviewRetryEvidence,
+};

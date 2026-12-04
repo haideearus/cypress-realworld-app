@@ -103,7 +103,7 @@ function fixture(checkpoint = "before-update") {
       return structuredClone(comparisons.get(url.split("/").at(-1).split("?")[0]));
     },
   };
-  const read = () =>
+  const read = (previousContinuation) =>
     readStoppedReviewRetrySource({
       api,
       issue: 361,
@@ -113,6 +113,7 @@ function fixture(checkpoint = "before-update") {
       newBase,
       newHead,
       checkpoint,
+      previousContinuation,
     });
   return { read, commits, trees, comparisons, main, pull, changes };
 }
@@ -134,6 +135,21 @@ test("a same-product merge child is proved before and after the bot PR updates",
   });
   assert.match(before.source.patchDigest, /^[a-f0-9]{64}$/);
   assert.deepEqual(await fixture("after-update").read(), before);
+});
+
+test("second retry authenticates the previous continuation's exact parents and patch", async () => {
+  const previousHead = sha(8);
+  const patchDigest = (await fixture().read()).source.patchDigest;
+  for (const [continuation, allowed] of [
+    [undefined, false],
+    [{ previousHead, patchDigest }, true],
+    [{ previousHead: sha(9), patchDigest }, false],
+    [{ previousHead, patchDigest: "1".repeat(64) }, false],
+  ]) {
+    const f = fixture();
+    f.commits.get(oldHead).parents = [{ sha: previousHead }, { sha: oldBase }];
+    assert.equal((await f.read(continuation)).ok, allowed);
+  }
 });
 
 test("a changed merge parent, actor, repository, draft, or base holds", async () => {

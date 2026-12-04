@@ -1,16 +1,20 @@
 const c = require("./lifecycle-contract.cjs");
 
 const namespace = "review-retry:";
+const heldNamespace = "held-review-retry:";
 const queuedReason = "STOPPED_REVIEW_RETRY";
-const isStoppedReview = (lifecycle) =>
+const retryableReview = (lifecycle) =>
   lifecycle.kind === "ticket" &&
   lifecycle.phase === "review" &&
   lifecycle.legacy === null &&
   lifecycle.sourceKey === "issue:" + lifecycle.issue &&
   !lifecycle.dependencyOrigin &&
   !lifecycle.observationTrial &&
-  lifecycle.status === "held-evidence" &&
-  lifecycle.reason === "OWNER_STOP";
+  lifecycle.status === "held-evidence";
+const isStoppedReview = (lifecycle) => retryableReview(lifecycle) && lifecycle.reason === "OWNER_STOP";
+const isHeldReview = (lifecycle) => retryableReview(lifecycle) &&
+  !lifecycle.featureOrigin && !lifecycle.functionalOrigin && !lifecycle.observationOrigin &&
+  lifecycle.reason === "NORMAL_REVIEW_RESULT_UNAVAILABLE";
 
 function retryMutationId(lifecycle, base, grantId) {
   return (
@@ -25,6 +29,9 @@ function retryMutationId(lifecycle, base, grantId) {
     ])
   );
 }
+
+const heldRetryMutationId = (lifecycle, base, grantId) =>
+  heldNamespace + retryMutationId(lifecycle, base, grantId).slice(namespace.length);
 
 function mutationReceipt(state, lifecycle, mutationId) {
   const pointer = state.mutations[mutationId];
@@ -43,13 +50,21 @@ function authorizedRetry(state, lifecycle, base, priorGrantId) {
     prior?.phase !== "review" ||
     prior.status !== "settled" ||
     !c.stringMatch(c.DIGEST, prior.terminalDigest) ||
-    prior.tokenCoverage !== "none" ||
     prior.run?.runAttempt !== 1
   ) return null;
 
-  const mutationId = retryMutationId(lifecycle, base, priorGrantId);
-  const receipt = mutationReceipt(state, lifecycle, mutationId);
-  if (!receipt) return null;
+  // Both executed and skipped model steps can have `none` token coverage. The
+  // protected receipt namespace, not that accounting value, identifies the proof.
+  const authorizations = [
+    ...(prior.tokenCoverage === "none" ? [retryMutationId(lifecycle, base, priorGrantId)] : []),
+    ...(prior.terminalModelJobIds?.length === 1 && prior.actualRunnerMs > 0
+      ? [heldRetryMutationId(lifecycle, base, priorGrantId)] : []),
+  ].flatMap((mutationId) => {
+    const receipt = mutationReceipt(state, lifecycle, mutationId);
+    return receipt ? [{ mutationId, receipt }] : [];
+  });
+  if (authorizations.length !== 1) return null;
+  const [{ mutationId, receipt }] = authorizations;
   let previous = priorGrantId;
   let grantId = "pickup:" + c.hash([mutationId, receipt.digest]);
   // Only reservations with a protected, never-sent disposition can replace the same permission.
@@ -111,9 +126,12 @@ function nativeCIReady(state, lifecycle) {
 
 module.exports = {
   namespace,
+  heldNamespace,
   queuedReason,
   isStoppedReview,
+  isHeldReview,
   retryMutationId,
+  heldRetryMutationId,
   retryPickupGrant,
   matchesRetryClaim,
   nativeCIReady,
