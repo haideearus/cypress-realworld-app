@@ -1876,7 +1876,7 @@ test("a durable stop during publication recovery prevents release", async () => 
   assert.deepEqual(snapshot.state.activeTickets[s.ticket.id], owner);
 });
 
-async function exerciseNormalReview(completeUsage, completeHelperUsage = true) {
+async function exerciseNormalReview(completeUsage, completeHelperUsage = true, { stopBeforeModel = false } = {}) {
   const { s, candidate, finish } = await lostPublication();
   assert.equal((await finish()).status, "waiting-ci");
   const key = native.routeKey({
@@ -1987,8 +1987,8 @@ async function exerciseNormalReview(completeUsage, completeHelperUsage = true) {
   assert.equal(claimReview.ok, true, claimReview.reason);
   s.state.terminal = false;
   s.state.outcome = "passed";
-  s.state.runId = 46;
-  s.state.response = { workflow_run_id: 46 };
+  s.state.runId = stopBeforeModel ? 47236306620 : 46;
+  s.state.response = { workflow_run_id: s.state.runId };
   const worker = s.create();
   const stageAPI = {
     request: (method, path, body) =>
@@ -2006,6 +2006,7 @@ async function exerciseNormalReview(completeUsage, completeHelperUsage = true) {
     pullRequest: pr.number,
   });
   assert.equal(nativeCI.ok, true, nativeCI.reason);
+  if (stopBeforeModel) return { s, worker, owner: bound.owner };
   assert.equal(Reflect.set(nativeCI, "runAttempt", nativeCI.runAttempt + 1), false);
   const reviewGrant = running.runnerBudget.grants[reviewGrantId];
   const { marker, normalReviewIdentity } = require("../factory/normal-review-evidence.cjs");
@@ -2105,6 +2106,146 @@ test("ordinary review can pass with complete provider totals and unknown helper 
 
 test("a review with unavailable token evidence settles runner time, releases the slot and holds the gate", () =>
   exerciseNormalReview(false));
+
+async function stoppedNormalReview({ armed = false, runner = { runner_id: 17 } } = {}) {
+  const { s, worker, owner } = await exerciseNormalReview(false, true, { stopBeforeModel: true });
+  const snapshot = await s.store.read();
+  const { lifecycle: running } = await s.store.load(s.ticket.id, snapshot);
+  const { companionId, receiverIdentity } = require("../factory/metered-completion-contract.cjs");
+  const completionId = companionId(owner.grantId);
+  const profile = structuredClone(running.runnerBudget.profile);
+  profile.jobs.completion = [{ key: "complete", timeoutMinutes: 2, cleanupMs: 300999, recordsTokens: false }];
+  const stage = running.runnerBudget.grants[owner.grantId];
+  const paired = r.reserveStage({
+    lifecycle: { ...running, policyId: c.hash(profile), runnerBudget: { ...running.runnerBudget, profile } },
+    phase: "completion", grantId: completionId, identity: receiverIdentity(stage.identity),
+  });
+  assert.equal(paired.decision.ok, true, paired.decision.reason);
+  const entry = {
+    lifecycleId: running.id, stageGrantId: owner.grantId, grantId: completionId,
+    dispatch: armed ? { ...owner.dispatch, workflowId: "19", nonce: c.hash("possibly sent") } : null,
+  };
+  const path = snapshot.state.lifecycleIndex[running.id].path;
+  const content = c.json(paired.lifecycle);
+  await s.store.save({ ...snapshot.state, stopped: true, meteredCompletion: entry,
+    lifecycleIndex: { ...snapshot.state.lifecycleIndex, [running.id]: { path, digest: c.hash(content) } } },
+  { [path]: content }, snapshot.ref);
+  s.state.terminal = true;
+  s.state.runOverrides = { conclusion: "failure" };
+  s.state.jobOverrides = { id: 144716253020, conclusion: "failure", steps: [], ...runner,
+    started_at: "2026-12-04T00:40:00Z", completed_at: "2026-12-04T00:42:57Z" };
+  s.state.observerOverrides = { conclusion: "skipped", started_at: null, completed_at: null,
+    runner_id: null, steps: [] };
+  const api = { request(method, path) {
+    assert.equal(method, "GET", "stopped settlement must not perform an external effect");
+    return s.inputs.api.request(method, path);
+  } };
+  const input = { store: s.store, api, runId: owner.runId, workflowSha: hostHead,
+    repositoryId: String(repo.id), transport: worker };
+  const observed = await worker.readStoppedStage(input);
+  assert.equal(observed.ok, true, observed.reason);
+  const reconcile = () => require("../factory/lifecycle-recovery.cjs").reconcileStoppedStage(input);
+  const control = async (options = {}) => require("../factory/stop-v3.cjs").controlV3({
+    ...input, snapshot: await s.store.read(), execute: true, stageTransport: worker,
+    activeWorkflows: [], clock: () => 0, started: 0,
+    sleep: () => assert.fail("terminal runner must settle without another poll"), ...options,
+  });
+  return { s, owner, completionId, entry, initial: paired.lifecycle, proof: observed.proof,
+    posts: s.state.posts, reconcile, control };
+}
+
+test("stopped failed native review debits the protected terminal evidence and retires its unused companion", async () => {
+  const { s, owner, completionId, initial, proof, posts, reconcile } = await stoppedNormalReview();
+  const result = await s.store.recordStoppedStage(proof);
+  assert.equal(result.ok, true, result.reason);
+  const snapshot = await s.store.read();
+  const { lifecycle } = await s.store.load(initial.id, snapshot);
+  assert.equal(snapshot.state.stopped, true);
+  assert.deepEqual(snapshot.state.activeTickets, {});
+  assert.equal(snapshot.state.meteredCompletion, undefined);
+  assert.equal(lifecycle.phase, "review");
+  assert.equal(lifecycle.status, "held-evidence");
+  assert.equal(lifecycle.reason, "OWNER_STOP");
+  assert.equal(lifecycle.normalReviewGrantId, owner.grantId);
+  assert.equal(lifecycle.consumed.runnerMs - initial.consumed.runnerMs, 177999);
+  assert.deepEqual({ ...lifecycle.consumed, runnerMs: 0 }, { ...initial.consumed, runnerMs: 0 });
+  assert.equal(lifecycle.reserved.runnerMs, initial.reserved.runnerMs -
+    initial.runnerBudget.grants[owner.grantId].runnerMs - 420999);
+  assert.equal(lifecycle.runnerBudget.grants[owner.grantId].status, "settled");
+  assert.equal(lifecycle.runnerBudget.grants[owner.grantId].tokenCoverage, "none");
+  assert.deepEqual(lifecycle.runnerBudget.grants[owner.grantId].tokenEvents, {});
+  assert.equal(lifecycle.runnerBudget.grants[completionId].status, "unsent");
+  assert.equal(lifecycle.runnerBudget.grants[completionId].unsentReason, "OWNER_STOP");
+  const mutation = snapshot.state.mutations["stage-stop:" + c.hash([initial.id, owner.grantId])];
+  const receipt = await s.store.readJson(mutation.path, snapshot.ref, mutation.digest);
+  assert.equal(receipt.interruption.runId, owner.runId);
+  assert.equal(receipt.interruption.conclusion, "failure");
+  assert.equal(receipt.interruption.tokenEvidenceDigest, undefined);
+  assert.equal(receipt.normalReview, undefined);
+  assert.equal(s.state.posts, posts);
+  assert.equal((await s.store.recordStoppedStage(proof)).replayed, true);
+  assert.equal((await reconcile()).reason, "HOLD_STAGE_OWNER");
+  assert.equal((await s.store.read()).ref, snapshot.ref);
+});
+
+test("stopped failed native review preserves a possibly sent completion grant", async () => {
+  const { s, owner, completionId, entry, initial, proof, posts } = await stoppedNormalReview({ armed: true });
+  const result = await s.store.recordStoppedStage(proof);
+  assert.equal(result.ok, true, result.reason);
+  const snapshot = await s.store.read();
+  assert.deepEqual(snapshot.state.meteredCompletion, entry);
+  assert.equal(snapshot.state.stopped, true);
+  assert.deepEqual(snapshot.state.activeTickets, {});
+  const { lifecycle } = await s.store.load(initial.id, snapshot);
+  assert.equal(lifecycle.consumed.runnerMs - initial.consumed.runnerMs, 177999);
+  assert.equal(lifecycle.runnerBudget.grants[completionId].status, "reserved");
+  assert.equal(lifecycle.reserved.runnerMs, initial.reserved.runnerMs -
+    initial.runnerBudget.grants[owner.grantId].runnerMs);
+  assert.equal(lifecycle.normalReviewGrantId, owner.grantId);
+  assert.equal(s.state.posts, posts);
+});
+
+test("stopped failed native review holds when the provider has no valid assigned runner ID", async () => {
+  for (const runner of [{}, { runner_id: -1 }, { runner_id: "17" }]) {
+    const { s, owner, initial, proof } = await stoppedNormalReview({ runner });
+    const before = await s.store.read();
+    assert.equal((await s.store.recordStoppedStage(proof)).reason, "HOLD_STAGE_RECOVERY_POLICY");
+    assert.deepEqual(await s.store.read(), before);
+    assert.deepEqual(before.state.activeTickets[initial.id], owner);
+  }
+});
+
+test("owner Stop reaches stopped native review accounting and leaves possibly sent completion held", async () => {
+  for (const armed of [false, true]) {
+    const { s, control, owner, initial } = await stoppedNormalReview({ armed });
+    const stopped = await control();
+    assert.equal(stopped.durableStop, true);
+    assert.equal(stopped.stopped, !armed);
+    assert.equal(stopped.pendingCompletionRecovery, armed ? "HOLD_COMPLETION_STOP_RECONCILIATION" : undefined);
+    const snapshot = await s.store.read();
+    assert.deepEqual(snapshot.state.activeTickets, {});
+    const { lifecycle } = await s.store.load(initial.id, snapshot);
+    assert.equal(lifecycle.runnerBudget.grants[owner.grantId].actualRunnerMs, 177999);
+    if (armed) {
+      await assert.rejects(control({ resume: true, execute: false }), /completion still needs reconciliation/);
+      assert.equal((await s.store.read()).ref, snapshot.ref);
+    }
+  }
+});
+
+test("completion supervision cannot arm a receiver for a stopped native review", async () => {
+  const { s } = await stoppedNormalReview();
+  const stopped = await s.store.read();
+  let considered = 0;
+  const result = await require("../factory/metered-completion.cjs").superviseCompletion({
+    store: s.store,
+    api: { request: () => assert.fail("completion should not read or dispatch") },
+    transport: { readTerminal() { considered++; return { ok: false }; } },
+  });
+  assert.equal(considered, 0);
+  assert.equal(result.reason, "FACTORY_STOPPED");
+  assert.equal((await s.store.read()).ref, stopped.ref);
+});
 
 test("ordinary lifecycle mutation cannot forge a recovered publication receipt", async () => {
   const { s, owner, claim } = await lostPublication();

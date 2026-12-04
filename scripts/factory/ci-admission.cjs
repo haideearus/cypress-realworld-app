@@ -130,7 +130,18 @@ async function readTerminalCI({ api, lifecycle, grantId, provenance, requireSucc
       (requireSuccess && actual.conclusion !== "success")
     )
       return hold("HOLD_CI_PROVENANCE");
-    roster = await api.request("GET", path + "/jobs?per_page=100");
+    try {
+      roster = await api.request("GET", path + "/jobs?per_page=100");
+    } catch (error) {
+      if (![502, 503, 504].includes(error?.status) || typeof api.readPage !== "function")
+        throw error;
+      const all = await api.readPage(
+        ROOT + "/actions/runs/" + run.runId + "/jobs?filter=all&per_page=100"
+      );
+      if (all?.link !== null) return hold("HOLD_CI_EVIDENCE_UNAVAILABLE");
+      // The exact-attempt roster validator below must accept the whole page.
+      roster = all.value;
+    }
   } catch {
     return hold("HOLD_CI_EVIDENCE_UNAVAILABLE");
   }
@@ -470,7 +481,7 @@ async function currentRequest({
   const proof = terminalProvenance(target, binding, raw.path);
   if (!approvedProvenance(proof, boundRun) || !matchesNativeRun(raw, boundRun, proof, statuses))
     return null;
-  // For the initial attempt only the publisher’s actual actor may trigger it.
+  // For the initial attempt only the publisherâ€™s actual actor may trigger it.
   // Full reruns may be initiated by the publishing actor or this repo's owner.
   if (
     binding.triggeringActorId !== target.actorId &&
@@ -1414,5 +1425,6 @@ module.exports = {
   observationRerunCheck,
   currentPullCI,
   hasCIJobBounds,
+  runnerIdentity,
   workflowAt,
 };
