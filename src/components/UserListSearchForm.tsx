@@ -1,4 +1,4 @@
-import React, { useRef } from "react";
+import React from "react";
 import { styled } from "@mui/material/styles";
 import { TextField } from "@mui/material";
 
@@ -28,8 +28,6 @@ export interface UserListSearchFormProps {
 }
 
 const UserListSearchForm: React.FC<UserListSearchFormProps> = ({ userListSearch }) => {
-  const inputEl = useRef<HTMLInputElement>(null);
-
   return (
     <Root>
       <form className={classes.form}>
@@ -41,14 +39,7 @@ const UserListSearchForm: React.FC<UserListSearchFormProps> = ({ userListSearch 
           type="text"
           placeholder="Search..."
           id="user-list-search-input"
-          inputRef={inputEl}
           inputProps={{ "data-test": "user-list-search-input" }}
-          onFocus={() => {
-            if (null !== inputEl.current) {
-              inputEl.current.value = "";
-              inputEl.current.focus();
-            }
-          }}
           onChange={({ target: { value: q } }) => {
             userListSearch({ q });
           }}
