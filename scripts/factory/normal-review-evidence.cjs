@@ -1,8 +1,19 @@
 const c = require("./lifecycle-contract.cjs");
-const { numericId } = require("./stage-dispatch-contract.cjs");
+const { numericId, STAGE_WORKFLOW } = require("./stage-dispatch-contract.cjs");
 const { verifyReviewUsage, maxResultBytes } = require("./dependency-review-evidence.cjs");
+const { identity: usageIdentity } = require("./usage-receipts.cjs");
 
 const marker = "Factory normal review result ";
+const failureMarker = "Factory normal review failed usage ";
+const failureReasons = new Set([
+  "HOLD_NORMAL_REVIEW_VERDICT",
+  "HOLD_NORMAL_REVIEW_USAGE",
+  "HOLD_NORMAL_REVIEW_SCAN",
+  "HOLD_NORMAL_REVIEW_PACKET",
+  "HOLD_NORMAL_REVIEW_RUNTIME",
+  "HOLD_NORMAL_REVIEW_PROVIDER_WAIT",
+]);
+const hostedTimestamp = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z)[ \t]+/;
 const fields = [
   "version",
   "lifecycleId",
@@ -66,6 +77,84 @@ function normalReviewSummary(result) {
   return { ...summary, resultDigest: c.hash(result) };
 }
 
+function validFailureUsage(receipts, identity, run, start, end) {
+  return (
+    Array.isArray(receipts) && receipts.length > 0 &&
+    verifyReviewUsage(receipts, identity, run, start, end, { partial: receipts.at(-1)?.kind !== "final" })
+  );
+}
+
+function encodeNormalReviewUsage({ reason, receipts }) {
+  try {
+    if (failureReasons.has(reason) && Array.isArray(receipts) && receipts.length > 0) {
+      const first = receipts[0];
+      const run = usageIdentity(first.identity);
+      const { lifecycleId, grantId } = first;
+      if (
+        run.workflowPath === STAGE_WORKFLOW && c.stringMatch(c.ID, lifecycleId) &&
+        c.stringMatch(c.MUTATION, grantId) &&
+        validFailureUsage(receipts, { lifecycleId, grantId, jobId: run.jobId }, run,
+          Date.parse(first.observedAt), Date.parse(receipts.at(-1).observedAt))
+      ) {
+        const line = failureMarker + JSON.stringify({ version: 1, reason, receipts });
+        if (Buffer.byteLength(line) <= maxResultBytes) return line;
+      }
+    }
+  } catch {
+    // Nothing from an invalid receipt belongs in a hosted log.
+  }
+  throw Error("Invalid normal review usage");
+}
+
+// The caller obtains this exact stage log and terminal evidence from the provider.
+function readNormalReviewUsage({ log, lifecycle, grant, evidence, worker }) {
+  try {
+    const { run } = grant;
+    if (
+      typeof log !== "string" || Buffer.byteLength(log) > 262144 ||
+      lifecycle?.kind !== "ticket" || lifecycle.phase !== "review" || lifecycle.dependencyOrigin ||
+      grant.phase !== "review" || run?.workflowPath !== STAGE_WORKFLOW || run.head !== lifecycle.head ||
+      !c.stringMatch(c.ID, lifecycle.id) || !c.stringMatch(c.MUTATION, run.requestKey) ||
+      !c.stringMatch(c.DIGEST, evidence?.evidenceDigest) || c.json(evidence.run) !== c.json(run) ||
+      worker?.outcomeJob !== "observe" || worker.jobs?.length !== 2 ||
+      !worker.jobs.some(({ key, recordsTokens }) => key === "stage" && recordsTokens === true) ||
+      !worker.jobs.some(({ key, recordsTokens }) => key === "observe" && recordsTokens === false) ||
+      evidence.jobs?.length !== 2
+    ) return null;
+
+    const model = evidence.jobs.find(({ key }) => key === "stage");
+    const observer = evidence.jobs.find(({ key }) => key === "observe");
+    if (
+      model?.status !== "completed" || model.conclusion !== "failure" || model.runnerless === true ||
+      observer?.status !== "completed" || observer.conclusion !== "skipped" ||
+      ![model.jobId, observer.jobId].every(numericId) || model.jobId === observer.jobId ||
+      !Object.entries(run).every(([key, value]) => model[key] === value && observer[key] === value) ||
+      typeof model.startedAt !== "string" || typeof model.completedAt !== "string"
+    ) return null;
+
+    const matching = log.split(/\r?\n/).filter((line) => line.replace(hostedTimestamp, "").startsWith(failureMarker));
+    if (matching.length !== 1) return null;
+    const dated = hostedTimestamp.exec(matching[0]);
+    if (!dated) return null;
+    const line = matching[0].slice(dated[0].length);
+    if (Buffer.byteLength(line) > maxResultBytes) return null;
+    const start = Date.parse(model.startedAt);
+    const end = Date.parse(model.completedAt) + (model.completedAt.length === 20 ? 999 : 0);
+    const loggedAt = Date.parse(dated[1]);
+    const packet = JSON.parse(line.slice(failureMarker.length));
+    if (
+      !Number.isFinite(loggedAt) || !(start <= loggedAt && loggedAt <= end) ||
+      !c.exact(packet, ["version", "reason", "receipts"]) || packet.version !== 1 ||
+      !failureReasons.has(packet.reason) ||
+      JSON.stringify(packet) !== line.slice(failureMarker.length) ||
+      !validFailureUsage(packet.receipts, { lifecycleId: lifecycle.id, grantId: run.requestKey, jobId: model.jobId }, run, start, loggedAt)
+    ) return null;
+    return { reason: packet.reason, receipts: packet.receipts };
+  } catch {
+    return null;
+  }
+}
+
 function readNormalReview({ log, lifecycle, grant, evidence, witness, worker }) {
   if (
     typeof log !== "string" ||
@@ -123,4 +212,6 @@ module.exports = {
   validateNormalReviewResult,
   normalReviewSummary,
   readNormalReview,
+  encodeNormalReviewUsage,
+  readNormalReviewUsage,
 };

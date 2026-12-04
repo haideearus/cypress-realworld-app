@@ -1876,7 +1876,7 @@ test("a durable stop during publication recovery prevents release", async () => 
   assert.deepEqual(snapshot.state.activeTickets[s.ticket.id], owner);
 });
 
-async function exerciseNormalReview(completeUsage, completeHelperUsage = true, { stopBeforeModel = false } = {}) {
+async function exerciseNormalReview(completeUsage, completeHelperUsage = true, { stopBeforeModel = false, failedUsage = false, overflow = false } = {}) {
   const { s, candidate, finish } = await lostPublication();
   assert.equal((await finish()).status, "waiting-ci");
   const key = native.routeKey({
@@ -2044,6 +2044,18 @@ async function exerciseNormalReview(completeUsage, completeHelperUsage = true, {
     delta: values,
   };
   stageAPI.readJobLog = async (jobId) => {
+    if (failedUsage) {
+      assert.equal(jobId, modelJob);
+      const { encodeNormalReviewUsage } = require("../factory/normal-review-evidence.cjs");
+      const observed = overflow ? [{
+        ...receipt, kind: "snapshot", complete: false, reportedComplete: false,
+        eventId: c.hash("overflow usage"), values: { inputTokens: Number.MAX_SAFE_INTEGER },
+        delta: { inputTokens: Number.MAX_SAFE_INTEGER },
+      }, receipt] : [receipt];
+      return new Date(s.clock.value + 8000).toISOString() + " " + encodeNormalReviewUsage({
+        reason: "HOLD_NORMAL_REVIEW_VERDICT", receipts: observed,
+      });
+    }
     assert.equal(jobId, "74");
     return (
       marker +
@@ -2057,6 +2069,12 @@ async function exerciseNormalReview(completeUsage, completeHelperUsage = true, {
     );
   };
   s.state.terminal = true;
+  if (failedUsage) {
+    s.state.runOverrides = { conclusion: "failure" };
+    s.state.jobOverrides = { conclusion: "failure", runner_id: 17 };
+    s.state.observerOverrides = { conclusion: "skipped", started_at: null, completed_at: null,
+      runner_id: null, runner_group_id: null, runner_name: null, runner_group_name: null, steps: [] };
+  }
   const done = await require("../factory/stage-completion.cjs").completeOwnedStage({
     store: s.store,
     api: stageAPI,
@@ -2065,11 +2083,16 @@ async function exerciseNormalReview(completeUsage, completeHelperUsage = true, {
   });
   assert.equal(done.ok, true, done.reason);
   assert.equal(done.lifecycle.phase, completeUsage ? "merge" : "review");
-  assert.equal(done.lifecycle.consumed.inputTokens, completeUsage ? 19 : 0);
+  assert.equal(done.lifecycle.consumed.inputTokens, completeUsage || failedUsage && !overflow ? 19 : 0);
   if (completeUsage && !completeHelperUsage)
     assert.equal(done.lifecycle.runnerBudget.grants[reviewGrantId].tokenCoverage, "incomplete");
   assert.ok(done.lifecycle.consumed.runnerMs > running.consumed.runnerMs);
   if (!completeUsage) assert.equal(done.reason, "NORMAL_REVIEW_RESULT_UNAVAILABLE");
+  if (failedUsage) {
+    assert.equal(done.lifecycle.status, "held-evidence");
+    assert.equal(done.lifecycle.runnerBudget.grants[reviewGrantId].tokenCoverage, overflow ? "none" : "reported");
+    assert.deepEqual(done.lifecycle.approved, running.approved);
+  }
   assert.deepEqual((await s.store.read()).state.activeTickets, {});
   const verify = () =>
     require("../factory/normal-review-gate.cjs").verifyNormalPRReview({
@@ -2106,6 +2129,12 @@ test("ordinary review can pass with complete provider totals and unknown helper 
 
 test("a review with unavailable token evidence settles runner time, releases the slot and holds the gate", () =>
   exerciseNormalReview(false));
+
+test("a failed ordinary verdict preserves authenticated usage without opening the required review gate", () =>
+  exerciseNormalReview(false, true, { failedUsage: true }));
+
+test("out-of-range failed review usage cannot block terminal runner settlement", () =>
+  exerciseNormalReview(false, true, { failedUsage: true, overflow: true }));
 
 async function stoppedNormalReview({ armed = false, runner = { runner_id: 17 } } = {}) {
   const { s, worker, owner } = await exerciseNormalReview(false, true, { stopBeforeModel: true });
