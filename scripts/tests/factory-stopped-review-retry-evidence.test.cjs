@@ -9,6 +9,8 @@ const { STAGE_WORKFLOW, runTitle, stageTag } = require("../factory/stage-dispatc
 const { createStageTransport } = require("../factory/stage-transport.cjs");
 const { lifecycle: ticket, setup } = require("./helpers/lifecycle-fixture.cjs");
 const {
+  readHeldReviewRetryEvidence,
+  heldReviewRetryEvidence,
   readStoppedReviewRetryEvidence,
   stoppedReviewRetryEvidence,
 } = require("../factory/stopped-review-retry-evidence.cjs");
@@ -18,6 +20,13 @@ const head = "c".repeat(40);
 const runId = "72";
 const pull = 34;
 const reviewId = "pickup:" + c.hash("original review");
+const previousHead = "1".repeat(40);
+const previousBase = "2".repeat(40);
+const path = "src/components/UserListSearchForm.tsx";
+const oldBlob = "8".repeat(40);
+const newBlob = "9".repeat(40);
+const patch = "@@ -1 +1 @@\n-old\n+new";
+const patchDigest = c.hash([{ path, status: "modified", oldBlob, newBlob, patch }]);
 const start = "2026-12-04T00:40:00Z";
 const end = "2026-12-04T00:42:57Z";
 const reviewTools = "Install protected review tools without model credentials";
@@ -39,7 +48,7 @@ function reserveBoundStage(lifecycle, phase, grantId, head, platformRun) {
   return { run, lifecycle: resource.bindRunnerGrant(reserved.lifecycle, grantId, run) };
 }
 
-async function fixture() {
+async function fixture({ heldFailure = false } = {}) {
   const s = await setup();
   const profile = resource.selectProfile("ticket").profile;
   const codeId = "code-previous";
@@ -114,6 +123,20 @@ async function fixture() {
       },
     },
   };
+  const nativeCI = { [ci.routeKey(target)]: route };
+  if (heldFailure) {
+    const previous = structuredClone(route);
+    previous.target.head = previousHead;
+    previous.target.workflowSha = previousBase;
+    const priorKey = ci.routeKey(previous.target);
+    nativeCI[priorKey] = previous;
+    target.pullRequest = pull;
+    target.actorId = "101267861";
+    route.attempts[1] = { ...route.attempts[1], runId: "74", triggeringActorId: target.actorId };
+    const initial = require("../factory/initial-review-check.cjs");
+    route.initialReview = { grantId: initial.grantIdFor(ci.routeKey(target)), workflowBlob: initial.WORKFLOW_BLOB };
+    route.reviewRetry = { priorKey, grantId: "previous-review", patchDigest };
+  }
   const repo = {
     id: Number(worker.repositoryId),
     full_name: "haideearus/cypress-realworld-app",
@@ -166,6 +189,10 @@ async function fixture() {
     jobs: [stage, observer],
     stageDetails: { ...stage, steps: structuredClone(skipped) },
   };
+  if (heldFailure) {
+    values.stageDetails.steps[0].conclusion = "success";
+    values.stageDetails.steps[1].conclusion = "failure";
+  }
   const get = async (method, url) => {
     assert.equal(method, "GET");
     const path = url.slice(ROOT.length);
@@ -173,6 +200,11 @@ async function fixture() {
     if (path === "/actions/runs/" + runId + "/attempts/1/jobs?per_page=100")
       return { total_count: 2, jobs: values.jobs };
     if (path === "/actions/jobs/" + stage.id) return values.stageDetails;
+    if (path.startsWith("/compare/") && heldFailure) {
+      const [base, head] = path.slice("/compare/".length).split("...");
+      return { status: "ahead", behind_by: 0, base_commit: { sha: base }, merge_base_commit: { sha: values.wrongAncestor || base },
+        ahead_by: 1, total_commits: 1, commits: [{ sha: head }] };
+    }
     if (path === "/contents/" + STAGE_WORKFLOW + "?ref=" + base)
       return {
         type: "file",
@@ -196,11 +228,11 @@ async function fixture() {
   const stoppedRef = await s.store.save(
     {
       ...before.state,
-      stopped: true,
+      stopped: !heldFailure,
       sources: { [prior.sourceKey]: prior.id },
       lifecycleIndex: { [prior.id]: { path: lifecyclePath, digest: c.hash(priorContent) } },
       activeTickets: { [prior.id]: owner },
-      nativeCI: { [ci.routeKey(target)]: route },
+      nativeCI,
       meteredCompletion: {
         lifecycleId: prior.id,
         stageGrantId: reviewId,
@@ -212,6 +244,17 @@ async function fixture() {
     before.ref
   );
   const observerTransport = createStageTransport();
+  if (heldFailure) {
+    const completion = await observerTransport.readOutcome({ store: s.store, api, owner });
+    assert.equal(completion.ok, true, completion.reason);
+    const released = await s.store.settleNormalReview(completion.normalReviewProof);
+    assert.equal(released.ok, true, released.reason);
+    const snapshot = await s.store.read();
+    const { meteredCompletion, ...state } = snapshot.state;
+    const stopped = await s.store.save({ ...state, stopped: true }, {}, snapshot.ref);
+    return { input: { store: s.store, api, lifecycleId: prior.id, releaseRef: released.ref },
+      values, prior, accounted: released.lifecycle, store: s.store, stopped };
+  }
   const observed = await observerTransport.readStoppedStage({
     store: s.store,
     api,
@@ -225,6 +268,38 @@ async function fixture() {
   const input = { store: s.store, api, lifecycleId: prior.id, stoppedRef, settledRef: account.ref };
   return { input, values, prior, accounted: account.lifecycle, store: s.store };
 }
+
+test("proves a held review that executed the model without converting missing usage into zero", async () => {
+  const f = await fixture({ heldFailure: true });
+  const result = await readHeldReviewRetryEvidence(f.input);
+  assert.equal(result.ok, true, result.reason);
+  const review = heldReviewRetryEvidence(result.proof, f.store);
+  assert.equal(review.ref, f.stopped);
+  assert.equal(review.grantId, reviewId);
+  assert.equal(review.releaseRef, f.input.releaseRef);
+  assert.deepEqual(review.continuation, { previousHead, patchDigest });
+  assert.equal(heldReviewRetryEvidence(result.proof, {}), null);
+  assert.equal((await f.store.queueStoppedReviewRetry(result.proof)).ok, false);
+  assert.equal((await f.store.queueHeldReviewRetry(result.proof)).ok, false);
+  await assert.rejects(() => f.store.mutateLifecycle({ expectedRef: f.stopped, id: f.prior.id, mutationId: "unverified-requeue" },
+    ({ lifecycle }) => ({ lifecycle: { ...lifecycle, status: "queued", reason: null } })), /protected retry evidence/);
+  const grant = f.accounted.runnerBudget.grants[reviewId];
+  assert.equal(grant.tokenCoverage, "none");
+  assert.deepEqual(grant.terminalModelJobIds, ["811"]);
+  assert.ok(grant.actualRunnerMs > 0);
+});
+
+test("held-review authorization rejects skipped inference, a different runner, and unrelated ledger history", async () => {
+  for (const mutate of [
+    (f) => { f.values.stageDetails.steps[1].conclusion = "skipped"; },
+    (f) => { f.values.stageDetails.runner_id++; },
+    (f) => { f.values.wrongAncestor = "d".repeat(40); },
+  ]) {
+    const f = await fixture({ heldFailure: true });
+    mutate(f);
+    assert.equal((await readHeldReviewRetryEvidence(f.input)).ok, false);
+  }
+});
 
 test("authenticates the exact settled stop and positive proof that the model never launched", async () => {
   const f = await fixture();
@@ -358,24 +433,23 @@ test("authentic stopped settlement queues precisely one retry authorization whil
   assert.equal((await f.store.read()).ref, snapshot.ref);
 });
 
-test("prepares the same bot PR on a new protected base and reserves both GitHub jobs under Stop", async () => {
-  const f = await fixture();
-  const authorized = await readStoppedReviewRetryEvidence(f.input);
+async function reserveSuccessor(heldFailure) {
+  const f = await fixture({ heldFailure });
+  const readEvidence = heldFailure ? readHeldReviewRetryEvidence : readStoppedReviewRetryEvidence;
+  const reserve = heldFailure ? f.store.queueHeldReviewRetry.bind(f.store) : f.store.queueStoppedReviewRetry.bind(f.store);
+  const authorized = await readEvidence(f.input);
   assert.equal(authorized.ok, true, authorized.reason);
   const newBase = "d".repeat(40);
   const newHead = "e".repeat(40);
   const treeBase = "a".repeat(40);
   const treeHead = "f".repeat(40);
-  const oldBlob = "8".repeat(40);
-  const newBlob = "9".repeat(40);
   const parentMap = new Map([
     [base, []],
-    [head, [base]],
+    [head, heldFailure ? [previousHead, base] : [base]],
     [newBase, [base]],
     [newHead, [head, newBase]],
   ]);
   const repo = { id: 1453935262, full_name: "haideearus/cypress-realworld-app", private: false };
-  const path = "src/components/UserListSearchForm.tsx";
   const ciReady = require("../factory/initial-review-check.cjs");
   const metadata = f.store.api;
   f.store.api = {
@@ -444,15 +518,16 @@ test("prepares the same bot PR on a new protected base and reserves both GitHub 
               changes: 2,
               additions: 1,
               deletions: 1,
-              patch: "@@ -1 +1 @@\n-old\n+new",
+              patch,
             },
           ],
         },
       };
     },
   };
-  const result = await f.store.queueStoppedReviewRetry(authorized.proof, { newBase, newHead });
+  const result = await reserve(authorized.proof, { newBase, newHead });
   assert.equal(result.ok, true, result.reason);
+  assert.ok(result.mutationId.startsWith(heldFailure ? "held-review-retry:" : "review-retry:"));
   const snapshot = await f.store.read();
   assert.equal(snapshot.state.stopped, true);
   assert.deepEqual(snapshot.state.activeTickets, {});
@@ -465,7 +540,7 @@ test("prepares the same bot PR on a new protected base and reserves both GitHub 
   for (const [id, grant] of Object.entries(f.accounted.runnerBudget.grants))
     assert.deepEqual(lifecycle.runnerBudget.grants[id], grant);
   const routes = Object.values(snapshot.state.nativeCI);
-  assert.equal(routes.length, 2);
+  assert.equal(routes.length, heldFailure ? 3 : 2);
   const original = routes.find(({ target }) => target.head === head);
   const successor = routes.find(({ target }) => target.head === newHead);
   assert.deepEqual(successor.publication, original.publication);
@@ -477,9 +552,15 @@ test("prepares the same bot PR on a new protected base and reserves both GitHub 
     "reserved"
   );
   assert.equal(
-    (await f.store.queueStoppedReviewRetry(authorized.proof, { newBase, newHead })).replayed,
+    (await reserve(authorized.proof, { newBase, newHead })).replayed,
     true
   );
+  if (heldFailure) {
+    const competingHead = "3".repeat(40);
+    parentMap.set(competingHead, [head, newBase]);
+    assert.equal((await reserve(authorized.proof, { newBase, newHead: competingHead })).ok, false);
+    assert.equal((await f.store.read()).ref, snapshot.ref);
+  }
   const retry = require("../factory/stopped-review-retry.cjs");
   assert.equal(retry.nativeCIReady(snapshot.state, lifecycle), true);
   const noReceipt = structuredClone(snapshot.state);
@@ -513,4 +594,8 @@ test("prepares the same bot PR on a new protected base and reserves both GitHub 
       ),
     /exact native CI evidence/
   );
-});
+}
+
+test("prepares the same bot PR on a new protected base and reserves both GitHub jobs under Stop", () => reserveSuccessor(false));
+
+test("a held executed review reserves the byte-identical next continuation and preserves every prior debit", () => reserveSuccessor(true));

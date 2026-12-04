@@ -173,6 +173,7 @@ async function readStoppedReviewRetrySource({
   newBase,
   newHead,
   checkpoint = "before-update",
+  previousContinuation,
 }) {
   if (
     !positive(issue) ||
@@ -180,6 +181,11 @@ async function readStoppedReviewRetrySource({
     ![oldBase, oldHead, newBase, newHead].every(sha) ||
     new Set([oldBase, oldHead, newBase, newHead]).size !== 4 ||
     !["before-update", "after-update"].includes(checkpoint) ||
+    (previousContinuation !== undefined &&
+      (!c.exact(previousContinuation, ["previousHead", "patchDigest"]) ||
+        !sha(previousContinuation.previousHead) ||
+        [oldBase, oldHead, newBase, newHead].includes(previousContinuation.previousHead) ||
+        !c.stringMatch(c.DIGEST, previousContinuation.patchDigest))) ||
     typeof api?.request !== "function" ||
     typeof api.readPage !== "function"
   )
@@ -209,7 +215,8 @@ async function readStoppedReviewRetrySource({
     const commits = await Promise.all(
       [oldBase, oldHead, newBase, newHead].map((id) => commit(read, id))
     );
-    if (!same(commits[1].parents, [oldBase]) || !same(commits[3].parents, [oldHead, newBase]))
+    const oldParents = previousContinuation ? [previousContinuation.previousHead, oldBase] : [oldBase];
+    if (!same(commits[1].parents, oldParents) || !same(commits[3].parents, [oldHead, newBase]))
       return hold();
     const [before, repaired, nextBase, nextRepair] = await Promise.all(
       commits.map(({ tree: id }) => tree(read, id))
@@ -221,7 +228,9 @@ async function readStoppedReviewRetrySource({
       comparison(api, oldBase, oldHead, original),
       comparison(api, newBase, newHead, updated),
     ]);
-    if (!same(oldPatch, newPatch) || !(await current())) return hold();
+    const patchDigest = c.hash(oldPatch);
+    if (!same(oldPatch, newPatch) ||
+        (previousContinuation && previousContinuation.patchDigest !== patchDigest) || !(await current())) return hold();
     return {
       ok: true,
       source: {
@@ -234,7 +243,7 @@ async function readStoppedReviewRetrySource({
         oldHead,
         newBase,
         newHead,
-        patchDigest: c.hash(oldPatch),
+        patchDigest,
       },
     };
   } catch {
