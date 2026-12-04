@@ -693,13 +693,18 @@ async function pickup({
         !(await require("./review-check-refresh.cjs").meteredGatePassed({ store, api, lifecycle }))
       )
         return admit ? hold("HOLD_NATIVE_REVIEW_REFRESH") : null;
+      const retry = require("./stopped-review-retry.cjs");
+      const retryGrantId = retry.retryPickupGrant(view.state, lifecycle, env.GITHUB_WORKFLOW_SHA);
+      if (lifecycle.reason === retry.queuedReason && !retryGrantId)
+        return hold("HOLD_STOPPED_REVIEW_RETRY");
       const grantId =
+        retryGrantId ||
         "pickup:" +
-        c.hash({
-          id: lifecycle.id,
-          phase: selection.phase,
-          ref: view.ref,
-        });
+          c.hash({
+            id: lifecycle.id,
+            phase: selection.phase,
+            ref: view.ref,
+          });
       const identity = {
         workflowPath: STAGE_WORKFLOW,
         workflowSha: env.GITHUB_WORKFLOW_SHA,

@@ -53,6 +53,8 @@ async function approveNativeCI({
       return observeFirstMainCI({ read, store, found, runId, spec, checkCost: checkMainCost });
     const { snapshot, binding, lifecycle, grantId, raw, route } = found;
     const appPublication = route.target.actorId === String(FACTORY_BOT_ID);
+    const reviewRebind = Boolean(route.reviewRetry);
+    const requiresCost = appPublication || reviewRebind;
     const runActor = appPublication ? factoryBot : owner;
     if (route.target.event !== "pull_request" || lifecycle.kind !== "ticket" ||
         !["code", "ci"].includes(lifecycle.phase) || lifecycle.observationTrial ||
@@ -66,8 +68,10 @@ async function approveNativeCI({
         job?.timeoutMinutes !== ix.CI_TIMEOUTS[spec.job] ||
         job.cleanupMs < ix.CI_CLEANUP_MS || job.recordsTokens) return null;
     const scope = appPublication ? factoryDeploymentScope() : undefined;
-    if (appPublication &&
-        (!scope || !ix.positive(profile.firstMainReserveMs) ||
+    if ((appPublication && !scope) || (reviewRebind && route.target.actorId !== String(OWNER_ID)))
+      return null;
+    if (requiresCost &&
+        (!ix.positive(profile.firstMainReserveMs) ||
           lifecycle.legacy !== null || lifecycle.dependencyOrigin ||
           lifecycle.sourceKey !== "issue:" + lifecycle.issue ||
           route.target.headBranch !== "agent/factory-" + lifecycle.issue ||
@@ -78,7 +82,9 @@ async function approveNativeCI({
           typeof checkMainCost !== "function" || !checkMainCost(store.now()))) return null;
     const [main, pull, latest, mode] = await Promise.all([
       read(`${ROOT}/branches/main`), read(`${ROOT}/pulls/${binding.pullRequest}`), read(runPath),
-      appPublication ? offRunnerCISettingsMatch(read, { issue: lifecycle.issue }) :
+      requiresCost ? offRunnerCISettingsMatch(read, {
+        issue: lifecycle.issue, requireDeploymentHold: reviewRebind,
+      }) :
         read(`${ROOT}/actions/variables/FACTORY_LIFECYCLE_MODE`).then(
           (setting) => setting?.name === "FACTORY_LIFECYCLE_MODE" && setting.value === "runner-time"
         ),
@@ -88,7 +94,7 @@ async function approveNativeCI({
     if (!mode ||
         main?.name !== "main" || main.protected !== true || main.commit?.sha !== base ||
         pull?.number !== binding.pullRequest || pull.state !== "open" || pull.draft !== false ||
-        !(appPublication ? isFactoryPullForIssue(pull, lifecycle.issue) : approvedPullAuthor(pull, lifecycle.issue)) ||
+        !(requiresCost ? isFactoryPullForIssue(pull, lifecycle.issue) : approvedPullAuthor(pull, lifecycle.issue)) ||
         pull.head?.sha !== lifecycle.head ||
         pull.base?.sha !== base || !publicRepo(pull.head.repo) || !publicRepo(pull.base.repo) ||
         !c.stringMatch(c.SHA, merge) || latest?.id !== raw.id || latest.run_attempt !== 1 ||
@@ -101,7 +107,7 @@ async function approveNativeCI({
     const blobs = await Promise.all([base, lifecycle.head, merge].map((sha) => read(ref(sha))));
     if (blobs.some((row) => row?.type !== "file" || row.path !== ix.CI_WORKFLOW ||
         row.sha !== route.target.workflowBlob)) return null;
-    if (appPublication && !checkMainCost(store.now())) return null;
+    if (requiresCost && !checkMainCost(store.now())) return null;
     const identity = {
       repositoryId: REPO_ID, phase: "ci", lifecycleId: lifecycle.id, grantId,
       policyId: lifecycle.policyId, workflowId: WORKFLOW_ID, workflowBlob: route.target.workflowBlob,
@@ -110,7 +116,7 @@ async function approveNativeCI({
       runId, runAttempt: 1, environment: spec.environment, environmentId: spec.id,
       runnerMs: job.timeoutMinutes * 60000 + job.cleanupMs,
     };
-    return { snapshot, identity, scope };
+    return { snapshot, identity, scope, requiresCost };
   }
 
   try {
@@ -147,7 +153,7 @@ async function approveNativeCI({
       readWaitingJob, approveWaitingProtection, inspectOnly,
       matchesDeploymentCreator: first.scope?.creators.deployment,
       requestApproval(path, body) {
-        if (first.scope && !checkMainCost(store.now()))
+        if (first.requiresCost && !checkMainCost(store.now()))
           throw Error("The billing evidence expired before runner approval");
         return requestApproval(path, body);
       },

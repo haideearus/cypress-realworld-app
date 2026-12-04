@@ -481,7 +481,7 @@ async function currentRequest({
   const proof = terminalProvenance(target, binding, raw.path);
   if (!approvedProvenance(proof, boundRun) || !matchesNativeRun(raw, boundRun, proof, statuses))
     return null;
-  // For the initial attempt only the publisher’s actual actor may trigger it.
+  // For the initial attempt only the publisherâ€™s actual actor may trigger it.
   // Full reruns may be initiated by the publishing actor or this repo's owner.
   if (
     binding.triggeringActorId !== target.actorId &&
@@ -1425,5 +1425,6 @@ module.exports = {
   observationRerunCheck,
   currentPullCI,
   hasCIJobBounds,
+  runnerIdentity,
   workflowAt,
 };

@@ -259,8 +259,10 @@ class LifecycleStore {
       ci.assertIndexUpdate(state.nativeCI || {}, extras.nativeCI, lifecycle, {
         priorOwner: snapshot.state.activeTickets[lifecycle.id],
         previousHead: extras.previousLifecycle?.head,
+        reviewRetry: extras.reviewRetry,
       });
-      if (state.stopped) c.fail("Stopped ledger cannot reserve or bind native CI");
+      if (state.stopped && !extras.checkRetrySource)
+        c.fail("Stopped ledger cannot reserve or bind native CI");
       state.nativeCI = structuredClone(extras.nativeCI);
     }
     if (extras.nativeMerges !== undefined) {
@@ -542,6 +544,7 @@ class LifecycleStore {
             extras.checkDependencyReview ??
             extras.checkNormalReviewCI ??
             extras.checkNormalReview ??
+            extras.checkRetrySource ??
             extras.checkReviewCheckReservation ??
             extras.checkCompletionArm ??
             extras.checkFeatureDispatch ??
@@ -1639,6 +1642,100 @@ class LifecycleStore {
       now: this.now(),
     });
   }
+  async queueStoppedReviewRetry(proof, targetSource) {
+    this.assertWritable();
+    const evidence = require("./stopped-review-retry-evidence.cjs").stoppedReviewRetryEvidence(proof, this);
+    const hold = () => ({ ok: false, reason: "HOLD_STOPPED_REVIEW_RETRY" });
+    if (!evidence || (targetSource !== undefined &&
+      (!c.exact(targetSource, ["newBase", "newHead"]) ||
+        !c.stringMatch(c.SHA, targetSource.newBase) || !c.stringMatch(c.SHA, targetSource.newHead) ||
+        targetSource.newBase === evidence.base || targetSource.newHead === evidence.head)
+    )) return hold();
+    const retry = require("./stopped-review-retry.cjs");
+    const snapshot = await this.read();
+    const { state } = snapshot;
+    if (snapshot.legacy || !state.stopped || state.stageIntent || state.meteredCompletion ||
+        Object.keys(state.activeTickets).length) return hold();
+
+    const { lifecycle } = await this.load(evidence.lifecycleId, snapshot);
+    const newBase = targetSource?.newBase ?? evidence.base;
+    const newHead = targetSource?.newHead ?? evidence.head;
+    const mutationId = retry.retryMutationId({ ...lifecycle, head: newHead }, newBase, evidence.grantId);
+    const intentDigest = c.hash(targetSource ? { evidence, targetSource } : evidence);
+    const replay = await this.replay(snapshot, lifecycle.id, mutationId, "update", intentDigest);
+    if (replay) return { ok: true, mutationId, ...replay };
+    const grant = lifecycle.runnerBudget?.grants?.[evidence.grantId];
+    const route = require("./normal-review-context.cjs").normalReviewRoute(state, lifecycle);
+    if (
+      snapshot.ref !== evidence.ref ||
+      !retry.isStoppedReview(lifecycle) ||
+      lifecycle.head !== evidence.head ||
+      lifecycle.criteriaHash !== evidence.criteriaHash ||
+      lifecycle.policyId !== evidence.policyId ||
+      lifecycle.normalReviewGrantId !== evidence.grantId ||
+      grant?.status !== "settled" ||
+      grant.terminalDigest !== evidence.terminalDigest ||
+      c.json(grant.run) !== c.json(evidence.run) ||
+      route?.target.workflowSha !== evidence.base ||
+      route.attempts[1]?.pullRequest !== evidence.pullRequest
+    ) return hold();
+    if (!targetSource) {
+      const next = { ...lifecycle, status: "queued", reason: retry.queuedReason };
+      const saved = await this.#persist(snapshot, next, mutationId, "update", { intentDigest });
+      return { ok: true, mutationId, ...saved };
+    }
+
+    const ci = require("./native-ci-index.cjs");
+    const nativeCI = require("./ci-admission.cjs");
+    const source = () => require("./stopped-review-retry-source.cjs").readStoppedReviewRetrySource({
+      api: this.api, issue: lifecycle.issue, pullRequest: evidence.pullRequest,
+      oldBase: evidence.base, oldHead: evidence.head, newBase, newHead,
+    });
+    const checked = await source();
+    if (!checked.ok || checked.source.repositoryId !== route.target.repositoryId)
+      return hold();
+    const { OWNER_ID } = require("./wake-contract.cjs");
+    const target = {
+      ...route.target,
+      head: newHead,
+      pullRequest: evidence.pullRequest,
+      actorId: String(OWNER_ID),
+      workflowSha: newBase,
+    };
+    const key = ci.routeKey(target);
+    if (
+      state.nativeCI[key] ||
+      !nativeCI.hasCIJobBounds(lifecycle) ||
+      (await nativeCI.workflowAt(this.api, newBase)) !== target.workflowBlob ||
+      (await nativeCI.workflowAt(this.api, newHead)) !== target.workflowBlob
+    ) return hold();
+    const next = { ...lifecycle, head: newHead, phase: "ci", status: "waiting-ci", reason: null };
+    const id = ci.runnerGrantId(key, 1);
+    const resource = require("./resource-policy.cjs");
+    const reservedCI = resource.reserveStage({
+      lifecycle: next, phase: "ci", grantId: id, identity: nativeCI.runnerIdentity(target, id),
+    });
+    if (!reservedCI.decision.ok) return reservedCI.decision;
+    const initial = await require("./initial-review-check.cjs").reserve({
+      api: this.api, lifecycle: reservedCI.lifecycle, target, key,
+    });
+    if (!initial.decision.ok) return initial.decision;
+    const reviewRetry = {
+      priorKey: ci.routeKey(route.target), grantId: evidence.grantId, patchDigest: checked.source.patchDigest,
+    };
+    const successor = {
+      lifecycleId: lifecycle.id, target, attempts: {}, publication: route.publication,
+      initialReview: initial.initialReview, reviewRetry,
+    };
+    const saved = await this.#persist(snapshot, initial.lifecycle, mutationId, "update", {
+      intentDigest, nativeCI: { ...state.nativeCI, [key]: successor }, reviewRetry,
+      async checkRetrySource() {
+        if (c.json(await source()) !== c.json(checked))
+          c.fail("Stopped review source changed", "HOLD_STOPPED_REVIEW_RETRY");
+      },
+    });
+    return { ok: true, mutationId, ...saved };
+  }
   async settleMissedNativeAdmission(receipt) {
     this.assertWritable();
     const hold = (reason) => ({ ok: false, reason });
@@ -2581,6 +2678,9 @@ class LifecycleStore {
       typeof fn !== "function"
     )
       c.fail("Invalid mutation identity");
+    const reviewRetry = require("./stopped-review-retry.cjs");
+    if (mutationId.startsWith(reviewRetry.namespace) || mutationId.startsWith("stage-unsent:"))
+      c.fail("Stopped review requires protected retry evidence", "HOLD_STOPPED_REVIEW_RETRY");
     const snapshot = await this.read();
     if (snapshot.legacy) c.fail("Lifecycle schema migration is required");
     const intentDigest = c.hash({ id, mutationId });
@@ -2617,6 +2717,22 @@ class LifecycleStore {
     )
       c.fail("Invalid lifecycle mutation result");
     const after = c.validateLifecycle(change.lifecycle);
+    const retryReady = reviewRetry.nativeCIReady(snapshot.state, before);
+    if (
+      (reviewRetry.isStoppedReview(before) &&
+        ["phase", "head", "status", "reason", "nextEligibleAt"].some((key) => before[key] !== after[key])) ||
+      (after.reason === reviewRetry.queuedReason && before.reason !== reviewRetry.queuedReason &&
+        (!retryReady || !c.exact(change, ["lifecycle", "normalReviewCIProof"])))
+    ) c.fail("Stopped review requires protected retry evidence", "HOLD_STOPPED_REVIEW_RETRY");
+    if (
+      before.reason === reviewRetry.queuedReason &&
+      before.status === "queued" &&
+      change.stageIntent?.lifecycleId === id &&
+      !snapshot.state.stageIntent &&
+      change.stageIntent.grantId !== reviewRetry.retryPickupGrant(
+        snapshot.state, before, after.runnerBudget?.grants[change.stageIntent.grantId]?.identity.workflowSha
+      )
+    ) c.fail("Stopped review requires its reserved retry identity", "HOLD_STOPPED_REVIEW_RETRY");
     if (
       before.kind === "supervision" &&
       !["runnerBudget", "approved", "consumed", "reserved", "reviewReserve"].every(
@@ -2723,7 +2839,7 @@ class LifecycleStore {
         ...before,
         phase: "review",
         status: "queued",
-        reason: null,
+        reason: retryReady ? reviewRetry.queuedReason : null,
         nextEligibleAt: null,
       };
       let eligible = before.phase === "ci" && before.status === "waiting-ci";

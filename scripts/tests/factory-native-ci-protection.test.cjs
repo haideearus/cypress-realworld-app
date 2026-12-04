@@ -316,3 +316,53 @@ test("pre-runner CI never resends an ambiguous approval or issues it after owner
   assert.equal((await approveWaitingNativeCI(duplicate.options)).code, "HOLD_NATIVE_PROTECTION_EVIDENCE");
   assert.equal(duplicate.requests.length, 1);
 });
+
+test("owner synchronization for a review retry uses the included-only cost and deployment holds", async () => {
+  const { approveNativeCI } = require("../factory/native-ci-protection.cjs");
+  const s = await fixture();
+  const { lifecycle } = await s.store.load(s.ticket.id);
+  const retry = structuredClone(lifecycle);
+  retry.phase = "ci";
+  retry.runnerBudget.profile.firstMainReserveMs = 4743996;
+  retry.runnerBudget.grants["prior-code"] = {
+    phase: "code", status: "settled", identity: { head: "f".repeat(40) },
+  };
+  const raw = { ...s.raw, actor: owner, triggering_actor: owner };
+  s.endpoints[runPath] = raw;
+  for (const [name, value] of Object.entries({
+    FACTORY_NATIVE_CI_RECEIVER: "offrunner-reserved",
+    FACTORY_NATIVE_CI_SETTLEMENT: "supervised",
+    FACTORY_METERED_COMPLETION: "reserved",
+    FACTORY_ENABLED: "true",
+    FACTORY_AUTOMATION_ENABLED: "true",
+    FACTORY_ORDINARY_PILOT_ISSUE: "10",
+    FACTORY_ORDINARY_PICKUP_ENABLED: "false",
+    FACTORY_DEPLOYMENT_HOLD: "true",
+  })) s.endpoints[ROOT + "/actions/variables/" + name] = { name, value };
+  const found = {
+    raw, lifecycle: retry, snapshot: await s.store.read(), grantId: "ci-retry",
+    binding: { runId: "123", pullRequest: 18, triggeringActorId: String(owner.id), workflowId: String(workflowId) },
+    route: { lifecycleId: retry.id, target: { event: "pull_request", head,
+      headBranch: "agent/factory-10", workflowSha: base, workflowBlob: CI_WORKFLOW_BLOB,
+      actorId: String(owner.id), repositoryId: String(repo.id), pullRequest: 18 },
+      publication: { grantId: "prior-code", base: "f".repeat(40) },
+      reviewRetry: { priorKey: "a".repeat(64), grantId: "original-review", patchDigest: "b".repeat(64) },
+    },
+  };
+  let valid = false, calls = 0;
+  const input = {
+    ...s.options, readBound: async () => found, checkMainCost: () => valid,
+    async approveWaitingProtection({ scope, readWaitingJob }) {
+      calls++;
+      assert.equal(scope.creators, undefined);
+      assert.equal((await readWaitingJob()).jobId, 789);
+      return {code: "READY"};
+    },
+  };
+  assert.equal((await approveNativeCI(input)).code, "HOLD_NATIVE_PROTECTION_GRANT");
+  valid = true;
+  assert.equal((await approveNativeCI(input)).code, "READY");
+  s.endpoints[ROOT + "/actions/variables/FACTORY_DEPLOYMENT_HOLD"].value = "false";
+  assert.equal((await approveNativeCI(input)).code, "HOLD_NATIVE_PROTECTION_GRANT");
+  assert.equal(calls, 1);
+});

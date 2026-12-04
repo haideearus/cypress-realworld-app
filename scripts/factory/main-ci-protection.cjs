@@ -19,12 +19,12 @@ const configuration = {
   FACTORY_NATIVE_CI_SETTLEMENT: "supervised",
   FACTORY_METERED_COMPLETION: "reserved",
 };
-async function offRunnerCISettingsMatch(read, { issue, firstMain = false }) {
+async function offRunnerCISettingsMatch(read, { issue, requireDeploymentHold = false }) {
   const variables = Object.entries({
     ...configuration,
     FACTORY_ENABLED: "true",
     FACTORY_AUTOMATION_ENABLED: "true",
-    ...(firstMain ? { FACTORY_DEPLOYMENT_HOLD: "true" } : {}),
+    ...(requireDeploymentHold ? { FACTORY_DEPLOYMENT_HOLD: "true" } : {}),
   });
   const setting = (name) => read(ROOT + "/actions/variables/" + name);
   const optional = async (name) => {
@@ -108,7 +108,7 @@ async function observeFirstMainCI({ read, store, found, runId, spec, checkCost }
     read(ROOT + "/pulls/" + number),
     read(ROOT + "/git/commits/" + head),
     read(ROOT + "/contents/" + ix.CI_WORKFLOW + "?ref=" + head),
-    offRunnerCISettingsMatch(read, { issue: ticket.issue, firstMain: true }),
+    offRunnerCISettingsMatch(read, { issue: ticket.issue, requireDeploymentHold: true }),
   ]);
   const scope = factoryDeploymentScope();
   if (
