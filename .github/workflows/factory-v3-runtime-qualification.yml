@@ -1,0 +1,53 @@
+name: Factory V3 no-inference runtime qualification a20aa492
+
+on:
+  push:
+    branches: [factory-calibration/v3-runtime-a20aa492]
+
+permissions: {}
+
+jobs:
+  qualification:
+    if: >-
+      ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+          github.repository_id == '1453935262' && github.event.repository.private == false &&
+          github.ref == 'refs/heads/factory-calibration/v3-runtime-a20aa492' &&
+          github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '0000000000000000000000000000000000000000' &&
+          github.event.after == github.sha && github.actor == 'haideearus' &&
+          github.actor == github.triggering_actor && github.event.sender.id == 101267861 &&
+          github.run_attempt == 1 }}
+    name: Observe pinned runtime without inference
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    environment:
+      name: factory-runtime-qualification-a20aa492
+      deployment: true
+    permissions:
+      contents: read
+    env:
+      FACTORY_QUALIFICATION_SOURCE: a20aa492afb95b6fdc2b4c4f2ff78411a201a152
+      FACTORY_CLAUDE_RUNTIME: factory-supervisor-sdk@0.3.322
+      FACTORY_RUNNER_CLASS: github-standard-public
+      FACTORY_REPOSITORY_PRIVATE: ${{ toJSON(github.event.repository.private) }}
+    steps:
+      - name: Check out the exact calibration carrier
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.20.0
+          cache: ""
+      - name: Run exact source fixtures and prepare locked public tools
+        shell: bash
+        run: bash scripts/runtime-qualification/hosted.sh prepare
+      - name: Observe native SDK startup and exit without network or credentials
+        shell: bash
+        run: bash scripts/runtime-qualification/hosted.sh sample
+      - name: Remove the private runtime probe directory
+        if: always()
+        shell: bash
+        run: bash scripts/runtime-qualification/hosted.sh clean
