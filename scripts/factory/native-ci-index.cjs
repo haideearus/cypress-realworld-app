@@ -3,7 +3,7 @@ const { FACTORY_APP_ID } = require("./discovery-contract.cjs");
 
 const CI_WORKFLOW = ".github/workflows/factory-ci.yml";
 // Bind the checked job bounds and runner classes to these exact workflow bytes.
-const CI_WORKFLOW_BLOB = "61416a2324d2700501d5f8a1ad3f03fcdef76d39";
+const CI_WORKFLOW_BLOB = "8f140b36166aa1ad2b1e95131853a3021268fd0d";
 // GitHub enforces cancellation five minutes after it starts. Include timestamp precision.
 const CI_CLEANUP_MS = 300000 + 999;
 const CI_TIMEOUTS = Object.freeze({ admission: 2, app: 30, discovery_image: 25, verify: 2 });
