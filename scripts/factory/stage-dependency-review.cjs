@@ -13,7 +13,11 @@ const { identifyStageJobs } = require("./stage-read-job.cjs");
 const { createStageTransport } = require("./stage-transport.cjs");
 const { dependencyReviewEvidence } = require("./dependency-stage.cjs");
 const { prepareNormalReviewInput } = require("./normal-review-context.cjs");
-const { normalReviewIdentity, marker: normalMarker } = require("./normal-review-evidence.cjs");
+const {
+  normalReviewIdentity,
+  marker: normalMarker,
+  encodeNormalReviewUsage,
+} = require("./normal-review-evidence.cjs");
 const {
   marker,
   maxResultBytes,
@@ -75,6 +79,13 @@ async function runDependencyReviewStage({
   prepareInput,
   scan = scanFiles,
   runtimeOptions,
+  emitNormalUsage = (usage) => {
+    try {
+      console.log(encodeNormalReviewUsage(usage));
+    } catch {
+      console.warn("HOLD_NORMAL_REVIEW_USAGE_LOG");
+    }
+  },
 }) {
   const normal = ["normal-review-evidence", "normal-review", "observe-normal-review"].includes(
     mode
@@ -277,6 +288,7 @@ async function runDependencyReviewStage({
       tools: normal ? [] : ["Read", "Glob", "Grep"],
       outputSchema: structuredClone(REVIEW_SCHEMA),
     };
+    if (normal) toolPolicy.outputSchema.properties.head.enum = [lifecycle.head];
     const requestGrant = {
       id: grant.run.requestKey,
       lifecycleId: lifecycle.id,
@@ -309,6 +321,16 @@ async function runDependencyReviewStage({
     const receipts = [];
     let bytes = 0;
     let review;
+    const usageLimit = normal ? maxResultBytes - Buffer.byteLength(normalMarker + JSON.stringify({
+      ...identity, observerJobId: String(Number.MAX_SAFE_INTEGER), outcome: "rework",
+      reviewDigest: "0".repeat(64), receipts: [],
+    })) : maxResultBytes;
+    const failResult = (kind, runtimeReason) => {
+      if (!normal) return runtimeReason ? hold(runtimeReason) : blocked("RESULT");
+      const failure = blocked(kind);
+      if (receipts.length > 0) emitNormalUsage({ reason: failure.reason, receipts });
+      return runtimeReason ? hold(runtimeReason) : failure;
+    };
     const outcome = await runIncludedStage(
       {
         role: "review",
@@ -318,8 +340,8 @@ async function runDependencyReviewStage({
         runnerDeadlineAt,
         signal,
         onReceipt(receipt) {
-          bytes += Buffer.byteLength(c.json(receipt));
-          if (bytes <= maxResultBytes) receipts.push(receipt);
+          bytes += Buffer.byteLength(c.json(receipt)) + (normal && receipts.length ? 1 : 0);
+          if (bytes <= usageLimit) receipts.push(receipt);
         },
       },
       {
@@ -352,31 +374,50 @@ async function runDependencyReviewStage({
     const observedWait = readProviderWait(outcome);
     let providerWait;
     if (observedWait) {
-      if (normal) return blocked("RESULT");
+      if (normal) return failResult("PROVIDER_WAIT");
       const { scope, source, observedAt, resetAt } = observedWait;
       providerWait = { scope, source, observedAt, resetAt };
       if (!verifyReviewProviderWait(providerWait, job.modelStartedAt, now()))
         return blocked("RESULT");
     } else if (outcome.status !== "completed") {
-      return outcome.reason ? hold(outcome.reason) : blocked("RESULT");
+      return failResult("RUNTIME", outcome.reason);
     }
-    if (
-      (!providerWait && !review) ||
-      bytes > maxResultBytes ||
-      !checkUsage(
+    if (!providerWait && !review) return failResult("VERDICT");
+    if (bytes > usageLimit) return failResult("USAGE");
+    let usageValid;
+    try {
+      usageValid = checkUsage(
         receipts,
         providerWait ? Date.parse(providerWait.observedAt) : now(),
         Boolean(providerWait)
-      )
-    )
-      return blocked("RESULT");
-    if (normal && (await scan([{ path: "review.json", content: c.json(review) }]))?.clean !== true)
-      return blocked("RESULT");
-    const confirmed = await refresh(providerWait ? allowed.dependencyCI : undefined);
-    if (!confirmed.ok) return confirmed;
-    if (confirmed.policyDigest !== consent.policyDigest) return hold("HOLD_COST_CONFIGURATION");
+      );
+    } catch (error) {
+      if (!normal) throw error;
+      return failResult("USAGE");
+    }
+    if (!usageValid) return failResult("USAGE");
+    if (normal) {
+      try {
+        if ((await scan([{ path: "review.json", content: c.json(review) }]))?.clean !== true)
+          return failResult("SCAN");
+      } catch {
+        return failResult("SCAN");
+      }
+    }
+    let confirmed;
+    try {
+      confirmed = await refresh(providerWait ? allowed.dependencyCI : undefined);
+    } catch (error) {
+      if (!normal) throw error;
+      const reason = ["HOLD_COST_CONFIGURATION", "PAID_PATH_FORBIDDEN"].includes(error?.code)
+        ? error.code : "HOLD_NORMAL_REVIEW_EVIDENCE";
+      return failResult("RUNTIME", reason);
+    }
+    if (!confirmed.ok) return failResult("RUNTIME", confirmed.reason);
+    if (confirmed.policyDigest !== consent.policyDigest)
+      return failResult("RUNTIME", "HOLD_COST_CONFIGURATION");
     const packet = { ...identity, ...(providerWait ? { providerWait } : { review }), receipts };
-    if (Buffer.byteLength(JSON.stringify(packet)) > maxPacketBytes) return blocked("RESULT");
+    if (Buffer.byteLength(JSON.stringify(packet)) > maxPacketBytes) return failResult("PACKET");
     return { ok: true, packet };
   } catch (error) {
     return hold(
