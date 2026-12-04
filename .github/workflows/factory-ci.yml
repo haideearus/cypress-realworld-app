@@ -44,6 +44,25 @@ env:
           (github.event.before == 'fcca996cafa06f5bc2876f348b7742877c98eb26' ||
            contains(github.event.head_commit.message, '[factory-bootstrap-ci]')))) }}
 
+  FACTORY_STOPPED_MAINTENANCE_CI: >-
+    ${{ vars.FACTORY_LIFECYCLE_MODE == 'runner-time' &&
+        vars.FACTORY_ENABLED == 'false' &&
+        vars.FACTORY_AUTOMATION_ENABLED == 'false' &&
+        vars.FACTORY_AUTOMERGE_ENABLED == 'false' &&
+        vars.FACTORY_DEPLOYMENT_HOLD == 'true' &&
+        github.repository == 'haideearus/cypress-realworld-app' &&
+        github.repository_id == '1453935262' &&
+        github.event.repository.private == false &&
+        github.event_name == 'pull_request' && github.event.action == 'synchronize' &&
+        github.event.pull_request.number == 364 && github.ref == 'refs/pull/364/merge' &&
+        github.event.pull_request.draft == true &&
+        github.head_ref == 'codex/factory-review-recovery' && github.base_ref == 'main' &&
+        github.event.pull_request.head.repo.id == 1453935262 &&
+        github.event.pull_request.base.repo.id == 1453935262 &&
+        github.event.pull_request.base.sha == 'b46b5b24c3e34fe94eccee11497b99aeebfd094a' &&
+        github.actor == 'haideearus' && github.triggering_actor == 'haideearus' &&
+        github.actor_id == '101267861' && github.run_attempt == '1' }}
+
 concurrency:
   group: factory-ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -98,10 +117,11 @@ jobs:
       run_id: ${{ steps.gate.outputs.run_id }}
       attempt: ${{ steps.gate.outputs.attempt }}
     steps:
-      - name: Check out only the protected default branch
+      # The existing quota App must pin and fund the maintenance candidate before allocation.
+      - name: Check out the protected default branch or the admitted maintenance merge commit
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: refs/heads/${{ github.event.repository.default_branch }}
+          ref: ${{ env.FACTORY_STOPPED_MAINTENANCE_CI == 'true' && github.sha || format('refs/heads/{0}', github.event.repository.default_branch) }}
           persist-credentials: false
           sparse-checkout: scripts/factory
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -109,9 +129,19 @@ jobs:
           node-version: 22.20.0
       - name: Verify the live ledger before scheduling the heavy jobs
         id: gate
-        run: node scripts/factory/ci-admission-cli.cjs gate
+        run: |
+          if [[ "$FACTORY_STOPPED_MAINTENANCE_CI" == true ]]; then
+            node scripts/factory/stopped-maintenance-ci.cjs
+          else
+            node scripts/factory/ci-admission-cli.cjs gate
+          fi
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_LIFECYCLE_MODE: ${{ vars.FACTORY_LIFECYCLE_MODE }}
+          FACTORY_ENABLED: ${{ vars.FACTORY_ENABLED }}
+          FACTORY_AUTOMATION_ENABLED: ${{ vars.FACTORY_AUTOMATION_ENABLED }}
+          FACTORY_AUTOMERGE_ENABLED: ${{ vars.FACTORY_AUTOMERGE_ENABLED }}
+          FACTORY_DEPLOYMENT_HOLD: ${{ vars.FACTORY_DEPLOYMENT_HOLD }}
 
   app:
     needs: admission

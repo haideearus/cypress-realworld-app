@@ -1626,6 +1626,9 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
 
       // An opaque proof carries immutable observations even across the ledger API.
       const proof = Object.freeze({});
+      const failedReviewRunnerId = normal && observed.raw.conclusion === "failure"
+        ? observed.roster.jobs.find(({ name }) => name === "stage")?.runner_id
+        : undefined;
       stoppedStageProofs.set(proof, {
         store,
         data: {
@@ -1634,6 +1637,9 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
           phase,
           evidence: observed.evidence,
           conclusion: observed.raw.conclusion,
+          ...(Number.isSafeInteger(failedReviewRunnerId) && failedReviewRunnerId > 0
+            ? { failedReviewRunnerId }
+            : {}),
           ...(tokens ? { tokens } : {}),
           ...(quotaResult ? { quotaResult } : {}),
           ...(pendingQuota ? { pendingQuota } : {}),

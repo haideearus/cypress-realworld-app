@@ -490,6 +490,7 @@ async function superviseCompletion({
               lifecycle,
               stopped: snapshot.state.stopped,
             });
+          if (snapshot.state.stopped) return hold("FACTORY_STOPPED");
           return await authorizeTransition(store, snapshot, "retry");
         }
         return hold("HOLD_COMPLETION_RECONCILIATION");
@@ -516,6 +517,7 @@ async function superviseCompletion({
         return await authorizeTransition(store, snapshot, "unused");
       return hold("HOLD_COMPLETION_STAGE_OWNER");
     }
+    if (snapshot.state.stopped) return hold("FACTORY_STOPPED");
     const terminalStage = await transport.readTerminal({ store, api: readApi, owner });
     if (!terminalStage.ok || !terminalStage.evidence)
       return hold(terminalStage.reason || "HOLD_COMPLETION_STAGE_TERMINAL");
@@ -558,23 +560,21 @@ async function superviseCompletion({
     if (
       !same(fresh.state.activeTickets[entry.lifecycleId], owner) ||
       !same(reloaded.runnerBudget?.grants?.[entry.grantId], grant) ||
-      (assertTrialSend && fresh.state.stopped)
+      fresh.state.stopped
     )
       return await authorizeTransition(store, fresh, "disarm", { mark });
-    if (assertTrialSend) {
-      const receiverReady = await workerAuthority(
-        readApi, grant.identity.workflowSha, authority, trialTagOptions(reloaded)
-      );
-      const latest = await store.read();
-      if (!same(latest.state.meteredCompletion, unsent)) return hold("HOLD_COMPLETION_CHANGED");
-      if (latest.ref !== fresh.ref || latest.state.stopped)
-        return await authorizeTransition(store, latest, "disarm", { mark });
-      if (!receiverReady) {
-        const withdrawn = await authorizeTransition(store, latest, "disarm", { mark });
-        return { ...withdrawn, reason: "HOLD_COMPLETION_WORKFLOW_AUTHORITY" };
-      }
-      checkArmCost(reloaded);
+    const receiverReady = !assertTrialSend || await workerAuthority(
+      readApi, grant.identity.workflowSha, authority, trialTagOptions(reloaded)
+    );
+    const latest = await store.read();
+    if (!same(latest.state.meteredCompletion, unsent)) return hold("HOLD_COMPLETION_CHANGED");
+    if (latest.ref !== fresh.ref || latest.state.stopped)
+      return await authorizeTransition(store, latest, "disarm", { mark });
+    if (!receiverReady) {
+      const withdrawn = await authorizeTransition(store, latest, "disarm", { mark });
+      return { ...withdrawn, reason: "HOLD_COMPLETION_WORKFLOW_AUTHORITY" };
     }
+    if (assertTrialSend) checkArmCost(reloaded);
     // The durable arm is a send-once marker. An ambiguous response is recovered from the pinned run.
     unsent = null;
     const raw = await api.request(

@@ -215,7 +215,7 @@ test("App-published CI needs the settled publication, linked quota and fresh mod
   })) s.endpoints[ROOT + "/actions/variables/" + name] = { name, value };
   const found = {
     raw, lifecycle, snapshot: await s.store.read(), grantId: "ci-ordinary",
-    binding: { runId: "123", pullRequest: 18, actorId: String(factoryBot.id),
+    binding: { runId: "123", pullRequest: 18,
       triggeringActorId: String(factoryBot.id), workflowId: String(workflowId) },
     route: { lifecycleId: lifecycle.id, target: { event: "pull_request", head,
       headBranch: "agent/factory-10", workflowSha: base, workflowBlob: CI_WORKFLOW_BLOB,
@@ -240,6 +240,9 @@ test("App-published CI needs the settled publication, linked quota and fresh mod
     },
   };
   assert.equal((await approveNativeCI(input)).code, "READY");
+  raw.actor = owner;
+  assert.equal((await approveNativeCI(input)).code, "HOLD_NATIVE_PROTECTION_GRANT");
+  raw.actor = factoryBot;
   cost = false;
   assert.equal((await approveNativeCI(input)).code, "HOLD_NATIVE_PROTECTION_GRANT");
   cost = true;

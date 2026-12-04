@@ -73,7 +73,7 @@ async function approveNativeCI({
           route.target.headBranch !== "agent/factory-" + lifecycle.issue ||
           route.target.head !== lifecycle.head ||
           route.target.repositoryId !== String(REPO_ID) ||
-          binding.actorId !== route.target.actorId || binding.triggeringActorId !== route.target.actorId ||
+          binding.triggeringActorId !== route.target.actorId ||
           !normalReviewPublicationMatches(lifecycle, route) ||
           typeof checkMainCost !== "function" || !checkMainCost(store.now()))) return null;
     const [main, pull, latest, mode] = await Promise.all([

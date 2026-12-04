@@ -781,3 +781,46 @@ test("an observation CI rerun reserves against its original budget only after cu
   assert.deepEqual(next.consumed, lifecycle.consumed);
   assert.equal(Object.keys(next.runnerBudget.grants).length, 2);
 });
+
+test("the #364 maintenance exception uses the existing quota gates and the ordinary CI result check", () => {
+  const bytes = readFileSync(path.resolve(__dirname, "../../", workflowPath));
+  const workflow = load(bytes.toString("utf8"));
+  const admission = workflow.jobs.admission;
+  const selector = workflow.env.FACTORY_STOPPED_MAINTENANCE_CI;
+  for (const [actual, expected] of [
+    ["github.event_name", "pull_request"],
+    ["github.event.action", "synchronize"],
+    ["github.actor", "haideearus"],
+    ["github.triggering_actor", "haideearus"],
+    ["github.actor_id", "101267861"],
+    ["github.run_attempt", "1"],
+    ["github.ref", "refs/pull/364/merge"],
+    ["github.head_ref", "codex/factory-review-recovery"],
+    ["github.event.pull_request.base.sha", "b46b5b24c3e34fe94eccee11497b99aeebfd094a"],
+    ["vars.FACTORY_LIFECYCLE_MODE", "runner-time"],
+    ["vars.FACTORY_ENABLED", "false"],
+    ["vars.FACTORY_AUTOMATION_ENABLED", "false"],
+    ["vars.FACTORY_AUTOMERGE_ENABLED", "false"],
+    ["vars.FACTORY_DEPLOYMENT_HOLD", "true"],
+  ]) assert.ok(selector?.includes(actual + " == '" + expected + "'"), actual);
+  const checkout = admission.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+  const gate = admission.steps.find((step) => step.id === "gate");
+  assert.match(checkout.with.ref, /env\.FACTORY_STOPPED_MAINTENANCE_CI == 'true' && github\.sha/);
+  assert.equal(checkout.with["persist-credentials"], false);
+  assert.match(gate.run, /node scripts\/factory\/stopped-maintenance-ci\.cjs/);
+  assert.match(gate.run, /node scripts\/factory\/ci-admission-cli\.cjs gate/);
+  assert.equal(gate.env.GITHUB_TOKEN, "${{ github.token }}");
+  assert.deepEqual(admission.permissions, { actions: "read", contents: "read", "pull-requests": "read" });
+  for (const role of ["admission", "app", "discovery_image", "verify"]) {
+    assert.equal(workflow.jobs[role]["runs-on"], "ubuntu-latest");
+    const timeout = workflow.jobs[role]["timeout-minutes"];
+    if (typeof timeout === "number") assert.equal(timeout, CI_TIMEOUTS[role]);
+    else assert.ok(timeout.endsWith("|| " + CI_TIMEOUTS[role] + " }}"), role);
+    assert.match(workflow.jobs[role].environment.name, /factory-pr-quota-ci-/);
+  }
+  assert.equal(workflow.jobs.verify.needs.join(","), "admission,app,discovery_image");
+  assert.match(workflow.jobs.verify.steps[0].run, /"\$ADMISSION_ALLOWED" == true/);
+  const canonical = Buffer.from(bytes.toString("utf8").replace(/\r\n/g, "\n"));
+  const digest = createHash("sha1").update("blob " + canonical.length + "\0").update(canonical).digest("hex");
+  assert.equal(digest, CI_WORKFLOW_BLOB);
+});
