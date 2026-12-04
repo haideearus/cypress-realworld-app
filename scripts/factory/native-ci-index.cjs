@@ -61,6 +61,7 @@ function validateIndex(index, lifecycles) {
         ...(Object.hasOwn(record ?? {}, "publication") ? ["publication"] : []),
         ...(Object.hasOwn(record ?? {}, "publicationPull") ? ["publicationPull"] : []),
         ...(Object.hasOwn(record ?? {}, "initialReview") ? ["initialReview"] : []),
+        ...(Object.hasOwn(record ?? {}, "reviewRetry") ? ["reviewRetry"] : []),
       ]) ||
       !Object.hasOwn(lifecycles, record.lifecycleId) ||
       !validTarget(record.target) ||
@@ -77,7 +78,8 @@ function validateIndex(index, lifecycles) {
           !positive(record.publicationPull) ||
           (record.target.pullRequest !== null &&
             record.target.pullRequest !== record.publicationPull))) ||
-      (Object.hasOwn(record, "initialReview") && !validInitialReview(record, key))
+      (Object.hasOwn(record, "initialReview") && !validInitialReview(record, key)) ||
+      (Object.hasOwn(record, "reviewRetry") && !validReviewRetry(index, record, key))
     )
       c.fail("Invalid native CI route");
     const attempts = Object.entries(record.attempts);
@@ -108,7 +110,25 @@ function validInitialReview(record, key) {
     c.stringMatch(c.SHA, record.initialReview.workflowBlob)
   );
 }
-function assertIndexUpdate(previous, next, lifecycle, { priorOwner, previousHead }) {
+function validReviewRetry(index, record, key) {
+  const retry = record.reviewRetry;
+  if (!c.exact(retry, ["priorKey", "grantId", "patchDigest"]) ||
+      !c.stringMatch(c.DIGEST, retry.priorKey) ||
+      !c.stringMatch(c.MUTATION, retry.grantId) ||
+      !c.stringMatch(c.DIGEST, retry.patchDigest) || retry.priorKey === key)
+    return false;
+  const prior = index[retry.priorKey];
+  return prior?.target.event === "pull_request" &&
+    prior.lifecycleId === record.lifecycleId &&
+    prior.attempts[1]?.pullRequest === record.target.pullRequest &&
+    prior.target.repositoryId === record.target.repositoryId &&
+    prior.target.headBranch === record.target.headBranch &&
+    prior.target.workflowSha !== record.target.workflowSha &&
+    record.target.actorId === String(require("./wake-contract.cjs").OWNER_ID) &&
+    record.target.event === "pull_request" && record.publication && record.initialReview &&
+    same(prior.publication, record.publication);
+}
+function assertIndexUpdate(previous, next, lifecycle, { priorOwner, previousHead, reviewRetry }) {
   for (const [key, record] of Object.entries(previous)) {
     const replacement = next[key];
     if (
@@ -116,6 +136,7 @@ function assertIndexUpdate(previous, next, lifecycle, { priorOwner, previousHead
       !same(record.target, replacement.target) ||
       !same(record.publication, replacement.publication) ||
       !same(record.initialReview, replacement.initialReview) ||
+      !same(record.reviewRetry, replacement.reviewRetry) ||
       record.publicationPull !== replacement.publicationPull ||
       record.lifecycleId !== replacement.lifecycleId ||
       (record.lifecycleId !== lifecycle.id && !same(record, replacement)) ||
@@ -148,18 +169,31 @@ function assertIndexUpdate(previous, next, lifecycle, { priorOwner, previousHead
     if (!previous[key] && record.publication) {
       const { grantId, base } = record.publication;
       const code = grants[grantId];
-      if (
+      const validCode = code?.phase === "code" && code.status === "settled" && code.identity.head === base;
+      const continuation = record.reviewRetry;
+      if (continuation) {
+        const failed = grants[continuation.grantId];
+        if (
+          !same(continuation, reviewRetry) ||
+          !validReviewRetry(previous, record, key) ||
+          !validCode || lifecycle.phase !== "ci" || lifecycle.status !== "waiting-ci" ||
+          Object.keys(record.attempts).length ||
+          lifecycle.normalReviewGrantId !== continuation.grantId ||
+          failed?.phase !== "review" || failed.status !== "settled" ||
+          failed.identity.head !== previous[continuation.priorKey].target.head ||
+          Object.values(previous).some((route) =>
+            route.lifecycleId === lifecycle.id && route.reviewRetry?.grantId === continuation.grantId)
+        ) c.fail("Review continuation requires its exact protected reservation");
+      } else if (
+        !validCode ||
         lifecycle.phase !== "code" ||
         lifecycle.status !== "running" ||
         target.headBranch !== "agent/factory-" + lifecycle.issue ||
         previousHead !== base ||
         priorOwner?.grantId !== grantId ||
-        code?.phase !== "code" ||
         Object.values(previous).some(
           (old) => old.lifecycleId === lifecycle.id && old.publication?.grantId === grantId
         ) ||
-        code.status !== "settled" ||
-        code.identity.head !== base ||
         code.run?.runId !== priorOwner.runId ||
         code.run.runAttempt !== priorOwner.runAttempt
       )

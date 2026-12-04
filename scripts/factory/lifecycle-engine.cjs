@@ -191,6 +191,7 @@ async function claimStage({
       [
         "HOLD_PROVIDER_WAIT",
         "HOLD_STAGE_NOT_DUE",
+        "HOLD_STOPPED_REVIEW_RETRY",
         "HOLD_DEPENDENCY_REVIEW_EVIDENCE",
         "HOLD_OBSERVATION_REPAIR",
         "WEEKLY_PLAN_WINDOW_CLOSED",
@@ -457,6 +458,8 @@ async function advanceNativeCI({ store, controller, lifecycleId, pullRequest }) 
   const next = canRefresh
     ? { ...lifecycle, phase: "review", status: "queued", reason: null, nextEligibleAt: null }
     : stageOutcome({ lifecycle, outcome: "passed" });
+  const retry = require("./stopped-review-retry.cjs");
+  if (retry.nativeCIReady(snapshot.state, lifecycle)) next.reason = retry.queuedReason;
   try {
     const stored = await store.mutateLifecycle(
       {

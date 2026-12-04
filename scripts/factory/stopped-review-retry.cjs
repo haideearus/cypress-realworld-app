@@ -1,0 +1,120 @@
+const c = require("./lifecycle-contract.cjs");
+
+const namespace = "review-retry:";
+const queuedReason = "STOPPED_REVIEW_RETRY";
+const isStoppedReview = (lifecycle) =>
+  lifecycle.kind === "ticket" &&
+  lifecycle.phase === "review" &&
+  lifecycle.legacy === null &&
+  lifecycle.sourceKey === "issue:" + lifecycle.issue &&
+  !lifecycle.dependencyOrigin &&
+  !lifecycle.observationTrial &&
+  lifecycle.status === "held-evidence" &&
+  lifecycle.reason === "OWNER_STOP";
+
+function retryMutationId(lifecycle, base, grantId) {
+  return (
+    namespace +
+    c.hash([
+      lifecycle.id,
+      lifecycle.criteriaHash,
+      lifecycle.policyId,
+      lifecycle.head,
+      base,
+      grantId,
+    ])
+  );
+}
+
+function mutationReceipt(state, lifecycle, mutationId) {
+  const pointer = state.mutations[mutationId];
+  return pointer?.lifecycleId === lifecycle.id &&
+    pointer.operation === "update" &&
+    pointer.path === "mutations/" + c.hash(mutationId) + ".json" &&
+    c.stringMatch(c.DIGEST, pointer.digest) ? pointer : null;
+}
+
+function authorizedRetry(state, lifecycle, base, priorGrantId) {
+  const grants = lifecycle.runnerBudget?.grants;
+  const prior = grants?.[priorGrantId];
+  if (
+    !c.stringMatch(c.SHA, base) ||
+    !c.stringMatch(c.MUTATION, priorGrantId) ||
+    prior?.phase !== "review" ||
+    prior.status !== "settled" ||
+    !c.stringMatch(c.DIGEST, prior.terminalDigest) ||
+    prior.tokenCoverage !== "none" ||
+    prior.run?.runAttempt !== 1
+  ) return null;
+
+  const mutationId = retryMutationId(lifecycle, base, priorGrantId);
+  const receipt = mutationReceipt(state, lifecycle, mutationId);
+  if (!receipt) return null;
+  let previous = priorGrantId;
+  let grantId = "pickup:" + c.hash([mutationId, receipt.digest]);
+  // Only reservations with a protected, never-sent disposition can replace the same permission.
+  for (let scanned = 0; scanned <= Object.keys(grants).length; scanned++) {
+    const grant = grants[grantId];
+    if (grant?.status !== "unsent") return { grantId, previous };
+    if (grant.phase !== "review" || grant.run !== null || grant.unsentReason !== "OWNER_STOP")
+      return null;
+    const unused = mutationReceipt(state, lifecycle, "stage-unsent:" + c.hash([lifecycle.id, grantId]));
+    if (!unused) return null;
+    previous = grantId;
+    grantId = "pickup:" + c.hash([grantId, unused.digest]);
+  }
+  return null;
+}
+
+function retryPickupGrant(state, lifecycle, base) {
+  if (
+    lifecycle.phase !== "review" ||
+    lifecycle.status !== "queued" ||
+    lifecycle.reason !== queuedReason ||
+    !lifecycle.normalReviewGrantId
+  ) return null;
+  const matches = Object.keys(lifecycle.runnerBudget.grants)
+    .map((prior) => authorizedRetry(state, lifecycle, base, prior))
+    .filter((retry) => retry?.previous === lifecycle.normalReviewGrantId);
+  return matches.length === 1 ? matches[0].grantId : null;
+}
+
+function matchesRetryClaim({ checkpoint, state, lifecycle, controllerSha, requestKey }) {
+  if (lifecycle.reason !== queuedReason) return false;
+  if (checkpoint === "preview") {
+    return retryPickupGrant(state, lifecycle, controllerSha) === requestKey;
+  }
+  if (lifecycle.normalReviewGrantId !== requestKey) return false;
+  return Object.keys(lifecycle.runnerBudget.grants).some(
+    (previous) =>
+      previous !== requestKey &&
+      authorizedRetry(state, lifecycle, controllerSha, previous)?.grantId === requestKey
+  );
+}
+
+function nativeCIReady(state, lifecycle) {
+  if (lifecycle.phase !== "ci" || lifecycle.status !== "waiting-ci") return false;
+  const { routeKey } = require("./native-ci-index.cjs");
+  const key = routeKey({
+    event: "pull_request",
+    head: lifecycle.head,
+    headBranch: "agent/factory-" + lifecycle.issue,
+  });
+  const route = state.nativeCI?.[key];
+  return (
+    route?.lifecycleId === lifecycle.id &&
+    Boolean(route.reviewRetry) &&
+    route.reviewRetry.grantId === lifecycle.normalReviewGrantId &&
+    Boolean(authorizedRetry(state, lifecycle, route.target.workflowSha, route.reviewRetry.grantId))
+  );
+}
+
+module.exports = {
+  namespace,
+  queuedReason,
+  isStoppedReview,
+  retryMutationId,
+  retryPickupGrant,
+  matchesRetryClaim,
+  nativeCIReady,
+};

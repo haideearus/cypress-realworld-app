@@ -1,3 +1,5 @@
+const { matchesRetryClaim } = require("./stopped-review-retry.cjs");
+
 function firstPassStage(input) {
   return createPilotStageScope({
     contract: require("./lifecycle-contract.cjs"),
@@ -70,9 +72,16 @@ function createPilotStageScope({
         identity.workflowPath !== stageWorkflow ||
         identity.head !== lifecycle.head ||
         grant.runnerMs !== resources.stageRunnerMs(lifecycle, phase) ||
-        Object.entries(grants).some(
-          ([id, g]) => g.status === "overrun" || (id !== key && g.phase === phase)
-        )
+        Object.values(grants).some(({ status }) => status === "overrun")
+      )
+        return null;
+      const previousPhase = Object.entries(grants).some(
+        ([id, previous]) => id !== key && previous.phase === phase
+      );
+      if (
+        previousPhase &&
+        (phase !== "review" ||
+          !matchesRetryClaim({ checkpoint, state, lifecycle, controllerSha, requestKey: key }))
       )
         return null;
 

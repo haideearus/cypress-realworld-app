@@ -286,8 +286,8 @@ async function controlV3({
       };
     if (Object.keys(snapshot.state.activeTickets).length)
       throw Error("V3 worker slot still needs terminal reconciliation before resume");
-    if (await stoppedTrialCompletion({ api, store, snapshot }))
-      throw Error("V3 trial completion still needs reconciliation before resume");
+    if (snapshot.state.meteredCompletion)
+      throw Error("V3 completion still needs reconciliation before resume");
     const proof = await inspect(snapshot);
     if (proof.pending.size || !withinDeadline())
       throw Error("Active or unverified V3 workflow attempts still need reconciliation");
@@ -304,6 +304,8 @@ async function controlV3({
     const proof = await inspect(snapshot);
     const completion = await stoppedTrialCompletion({ api, store, snapshot });
     if (completion?.run) proof.pending.add(completion.run.runId);
+    const pendingCompletionRecovery = completion?.reason ??
+      (snapshot.state.meteredCompletion ? "HOLD_COMPLETION_STOP_RECONCILIATION" : null);
     return {
       preview: true,
       mode: "v3",
@@ -311,7 +313,7 @@ async function controlV3({
       stopped: snapshot.state.stopped,
       unresolvedSquash,
       ...(pendingDispatch ? { pendingDispatch: true } : {}),
-      ...(completion?.reason ? { pendingCompletionRecovery: completion.reason } : {}),
+      ...(pendingCompletionRecovery ? { pendingCompletionRecovery } : {}),
     };
   }
   const stopRef = await persistStop(store, snapshot, withinDeadline, sleep);
@@ -396,7 +398,8 @@ async function controlV3({
             lifecycle.phase === "triage" ||
             (lifecycle.phase === "plan" && lifecycle.kind === "plan") ||
             require("./functional-stage.cjs").isFunctionalLifecycle(lifecycle) ||
-            require("./dependency-stage.cjs").isDependencyReview(lifecycle);
+            require("./dependency-stage.cjs").isDependencyReview(lifecycle) ||
+            require("./normal-review-context.cjs").isNormalReview(lifecycle);
           if (!supported) pendingStageRecovery = null;
           if (supported && run)
             terminalStage = {
@@ -456,7 +459,8 @@ async function controlV3({
         durableStop = !fresh.legacy && fresh.state.stopped;
         if (!durableStop) break;
         const completion = await stoppedTrialCompletion({ api, store, snapshot: fresh, recover: true });
-        pendingCompletionRecovery = completion?.reason ?? null;
+        pendingCompletionRecovery = completion?.reason ??
+          (!completion && fresh.state.meteredCompletion ? "HOLD_COMPLETION_STOP_RECONCILIATION" : null);
         if (completion?.terminalRunId) proof.terminal.add(completion.terminalRunId);
         if (completion?.run) {
           proof.pending.add(completion.run.runId);

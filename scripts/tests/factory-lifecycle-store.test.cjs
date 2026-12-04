@@ -410,3 +410,17 @@ test("review: public writer refuses array identifiers and malformed receipts bef
   );
   assert.equal((await store.read()).ref, a.ref);
 });
+
+test("generic mutations cannot create a review-retry receipt or release a stopped review", async () => {
+  const { store } = await f.setup();
+  const stopped = { ...f.lifecycle(), phase: "review", status: "held-evidence", reason: "OWNER_STOP" };
+  const { ref, lifecycle } = await f.admit(store, stopped);
+  const scope = { expectedRef: ref, id: lifecycle.id };
+  await assert.rejects(() => store.mutateLifecycle({
+    ...scope, mutationId: "review-retry:" + "0".repeat(64),
+  }, ({ lifecycle }) => ({ lifecycle })), /protected retry evidence/);
+  await assert.rejects(() => store.mutateLifecycle({
+    ...scope, mutationId: "queue-stopped-review",
+  }, ({ lifecycle }) => ({ lifecycle: { ...lifecycle, status: "queued", reason: null } })), /protected retry evidence/);
+  assert.equal((await store.read()).ref, ref);
+});

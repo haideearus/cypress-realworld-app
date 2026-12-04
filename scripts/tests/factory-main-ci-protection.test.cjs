@@ -40,7 +40,7 @@ function fixture() {
   const snapshot = { ref: "4".repeat(40), state: { stopped: false, sources: { [lifecycle.sourceKey]: release }, nativeMerges: { 51: item } } };
   const route = { target: { event: "push", headBranch: "main", head, workflowSha: head,
     pullRequest: null, repositoryId: String(repository.id), actorId: String(bot.id), workflowBlob: ix.CI_WORKFLOW_BLOB } };
-  const binding = { runId, workflowId: "414781558", actorId: String(bot.id), triggeringActorId: String(bot.id), pullRequest: null };
+  const binding = { runId, workflowId: "414781558", triggeringActorId: String(bot.id), pullRequest: null };
   const reads = new Map([
     [ROOT + "/branches/main", { name: "main", protected: true, commit: { sha: head } }],
     [ROOT + "/actions/runs/" + runId, raw],
@@ -92,6 +92,7 @@ test("mismatched main, missing escrow, expired costs, stop and reruns stay runne
     ({ snapshot }) => { snapshot.state.stopped = true; },
     ({ raw }) => { raw.run_attempt = 2; },
     ({ raw }) => { raw.actor = { ...bot, id: 7 }; },
+    ({ inputs }) => { inputs.found.binding.triggeringActorId = "7"; },
     ({ reads }) => { reads.get(ROOT + "/pulls/51").merged = false; },
     ({ reads }) => { reads.get(ROOT + "/actions/variables/FACTORY_DEPLOYMENT_HOLD").value = "false"; },
     ({ reads }) => { reads.get(ROOT + "/actions/variables/FACTORY_ORDINARY_PILOT_ISSUE").value = "42"; },
