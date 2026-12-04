@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const c = require("../factory/lifecycle-contract.cjs");
 const policy = require("../factory/resource-policy.cjs");
 const fixture = require("./helpers/lifecycle-fixture.cjs");
-const { ROOT } = require("../factory/github.cjs");
+const { GitHub, ROOT } = require("../factory/github.cjs");
 const workflowPath = ".github/workflows/factory-ci.yml";
 const workflowSha = "b".repeat(40);
 const head = "a".repeat(40);
@@ -11,6 +11,7 @@ const grantId = "pr-ci";
 const runId = "50";
 const jobNames = ["app", "discovery_image", "verify"];
 const path = ROOT + "/actions/runs/50/attempts/2";
+const allJobsPath = ROOT + "/actions/runs/50/jobs?filter=all&per_page=100";
 const repository = { id: 100, full_name: "haideearus/cypress-realworld-app" };
 const provenance = {
   workflowId: "42",
@@ -44,7 +45,7 @@ const nativeRun = {
   ],
 };
 
-function setup(run = nativeRun, jobsOverride = {}, { apiError } = {}) {
+function setup(run = nativeRun, jobsOverride = {}, { apiError, jobsError, fallback = {} } = {}) {
   const job = (key) => ({ key, timeoutMinutes: 1, cleanupMs: 1000, recordsTokens: false });
   const root = policy.initializeRunnerBudget(fixture.lifecycle("issue:10"), {
     version: 1,
@@ -89,10 +90,22 @@ function setup(run = nativeRun, jobsOverride = {}, { apiError } = {}) {
     async request(method, url) {
       requests.push([method, url]);
       assert.equal(method, "GET");
-      if (apiError) throw new Error("private transport diagnostic");
+      if (apiError)
+        throw Object.assign(new Error("private transport diagnostic"), { status: apiError });
       if (url === path) return structuredClone(run);
       assert.equal(url, path + "/jobs?per_page=100");
+      if (jobsError)
+        throw Object.assign(new Error("private transport diagnostic"), { status: jobsError });
       return structuredClone({ total_count: jobs.length, jobs, ...jobsOverride });
+    },
+    async readPage(url) {
+      requests.push(["GET", url]);
+      assert.equal(url, allJobsPath);
+      return structuredClone({
+        link: null,
+        value: { total_count: jobs.length, jobs: [...jobs].reverse() },
+        ...fallback,
+      });
     },
   };
   const read = (overrides = {}) =>
@@ -122,6 +135,92 @@ test("reads the exact native attempt and settles overlapping and cancelled CI jo
   assert.equal(result.settled, true);
   assert.equal(result.lifecycle.consumed.runnerMs, 60000);
   assert.equal(result.lifecycle.reserved.runnerMs, 0);
+});
+
+test("gateway errors on the attempt jobs read recover only the exact complete roster", async () => {
+  const expected = await setup().read();
+  for (const jobsError of [502, 503, 504]) {
+    const s = setup(nativeRun, {}, { jobsError });
+    assert.deepEqual(await s.read(), expected);
+    assert.deepEqual(s.requests, [
+      ["GET", path],
+      ["GET", path + "/jobs?per_page=100"],
+      ["GET", allJobsPath],
+    ]);
+  }
+});
+
+test("no fallback for non-gateway errors or a failed attempt identity read", async () => {
+  for (const options of [
+    { jobsError: 403 },
+    { jobsError: 404 },
+    { jobsError: 500 },
+    { apiError: 502 },
+  ]) {
+    const s = setup(nativeRun, {}, options);
+    assert.deepEqual(await s.read(), { ok: false, reason: "HOLD_CI_EVIDENCE_UNAVAILABLE" });
+    assert.equal(
+      s.requests.some(([, url]) => url === allJobsPath),
+      false
+    );
+  }
+  const malformed = setup(nativeRun, { total_count: 7 });
+  assert.deepEqual(await malformed.read(), { ok: false, reason: "HOLD_CI_JOB_ROSTER" });
+  assert.equal(
+    malformed.requests.some(([, url]) => url === allJobsPath),
+    false
+  );
+});
+
+test("gateway fallback rejects pagination and every incomplete or changed exact job census", async () => {
+  const { jobs } = setup();
+  const page = (rows, totalCount = rows.length) => ({
+    value: { total_count: totalCount, jobs: rows },
+  });
+  for (const fallback of [
+    { ...page(jobs), link: '<https://api.github.com/next>; rel="next"' },
+    { ...page(jobs), link: undefined },
+    page(jobs, 4),
+    page(jobs.slice(1)),
+    page([...jobs.slice(0, 2), { ...jobs[2], id: jobs[1].id }]),
+    page([...jobs.slice(0, 2), { ...jobs[2], run_id: 51 }]),
+    page([...jobs.slice(0, 2), { ...jobs[2], run_attempt: 1 }]),
+    page([...jobs.slice(0, 2), { ...jobs[2], head_sha: "f".repeat(40) }]),
+    page([...jobs.slice(0, 2), { ...jobs[2], status: "in_progress" }]),
+    page([...jobs.slice(0, 2), { ...jobs[2], name: "unfunded" }]),
+  ]) {
+    const s = setup(nativeRun, {}, { jobsError: 502, fallback });
+    assert.equal((await s.read()).ok, false);
+    assert.equal(s.requests.filter(([, url]) => url === allJobsPath).length, 1);
+    assert.equal(s.lifecycle.reserved.runnerMs, 183000);
+  }
+});
+
+test("the authenticated GitHub client supplies the fallback pagination proof", async () => {
+  const s = setup();
+  for (const link of [null, '<https://api.github.com/next>; rel="next"']) {
+    const calls = [];
+    const api = new GitHub({
+      token: "offline-github-fixture-token",
+      async fetch(url, options) {
+        assert.equal(url.origin, "https://api.github.com");
+        assert.equal(options.method, "GET");
+        assert.equal(options.headers.Authorization, "Bearer offline-github-fixture-token");
+        const key = url.pathname + url.search;
+        calls.push(key);
+        if (key === path) return Response.json(nativeRun);
+        if (key === path + "/jobs?per_page=100") return Response.json({}, { status: 502 });
+        assert.equal(key, allJobsPath);
+        return Response.json(
+          { total_count: s.jobs.length, jobs: s.jobs },
+          link ? { headers: { Link: link } } : undefined
+        );
+      },
+    });
+    const result = await s.read({ api });
+    assert.equal(result.ok, link === null);
+    assert.deepEqual(calls, [path, path + "/jobs?per_page=100", allJobsPath]);
+  }
 });
 
 test("dispatch, foreign runs, wrong actors and wrong PR or attempt cannot supply native proof", async () => {

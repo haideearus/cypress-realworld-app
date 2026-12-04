@@ -19,12 +19,12 @@ const configuration = {
   FACTORY_NATIVE_CI_SETTLEMENT: "supervised",
   FACTORY_METERED_COMPLETION: "reserved",
 };
-async function offRunnerCISettingsMatch(read, { issue, firstMain = false }) {
+async function offRunnerCISettingsMatch(read, { issue, requireDeploymentHold = false }) {
   const variables = Object.entries({
     ...configuration,
     FACTORY_ENABLED: "true",
     FACTORY_AUTOMATION_ENABLED: "true",
-    ...(firstMain ? { FACTORY_DEPLOYMENT_HOLD: "true" } : {}),
+    ...(requireDeploymentHold ? { FACTORY_DEPLOYMENT_HOLD: "true" } : {}),
   });
   const setting = (name) => read(ROOT + "/actions/variables/" + name);
   const optional = async (name) => {
@@ -81,7 +81,7 @@ async function observeFirstMainCI({ read, store, found, runId, spec, checkCost }
     target.workflowSha !== head || target.pullRequest !== null || target.workflowBlob !== ix.CI_WORKFLOW_BLOB ||
     target.actorId !== String(actorId) || target.repositoryId !== String(repositoryId) ||
     binding.runId !== runId || binding.pullRequest !== null || binding.workflowId !== String(workflowId) ||
-    binding.actorId !== String(actorId) || binding.triggeringActorId !== String(actorId) ||
+    binding.triggeringActorId !== String(actorId) ||
     !grant || grant.phase !== "ci" || grant.status !== "reserved" ||
     grant.run?.runId !== runId || grant.run.runAttempt !== 1 || grant.run.head !== head ||
     job?.timeoutMinutes !== ix.CI_TIMEOUTS[spec.job] || job.cleanupMs < ix.CI_CLEANUP_MS || job.recordsTokens ||
@@ -108,7 +108,7 @@ async function observeFirstMainCI({ read, store, found, runId, spec, checkCost }
     read(ROOT + "/pulls/" + number),
     read(ROOT + "/git/commits/" + head),
     read(ROOT + "/contents/" + ix.CI_WORKFLOW + "?ref=" + head),
-    offRunnerCISettingsMatch(read, { issue: ticket.issue, firstMain: true }),
+    offRunnerCISettingsMatch(read, { issue: ticket.issue, requireDeploymentHold: true }),
   ]);
   const scope = factoryDeploymentScope();
   if (

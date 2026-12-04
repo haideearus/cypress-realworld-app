@@ -138,3 +138,117 @@ test("the store deletes a released companion index before the next stage preview
   delete input.state.meteredCompletion;
   assert.equal(make()(input), proof);
 });
+
+function stoppedRetry(point) {
+  const x = fixture("review", point);
+  x.lifecycle.reason = "STOPPED_REVIEW_RETRY";
+  const old = "pickup:" + "1".repeat(64);
+  const receiptDigest = "2".repeat(64);
+  const request =
+    "review-retry:" +
+    c.hash([
+      x.lifecycle.id,
+      x.lifecycle.criteriaHash,
+      x.lifecycle.policyId,
+      x.lifecycle.head,
+      controller,
+      old,
+    ]);
+  const nextId = "pickup:" + c.hash([request, receiptDigest]);
+  x.state.mutations[request] = {
+    lifecycleId: x.lifecycle.id,
+    operation: "update",
+    digest: receiptDigest,
+    path: "mutations/" + c.hash(request) + ".json",
+  };
+  x.lifecycle.runnerBudget.grants[old] = {
+    phase: "review",
+    status: "settled",
+    tokenCoverage: "none",
+    terminalDigest: "3".repeat(64),
+    identity: { workflowSha: controller, head: x.lifecycle.head },
+    run: { runId: "1234", runAttempt: 1 },
+  };
+  const existing = x.grant.identity.requestKey;
+  x.grant.identity.requestKey = nextId;
+  x.lifecycle.normalReviewGrantId = point === "preview" ? old : nextId;
+  if (point !== "preview") {
+    const grants = x.lifecycle.runnerBudget.grants;
+    delete grants[existing];
+    delete grants[meter.companionId(existing)];
+    grants[nextId] = x.grant;
+    const grantId = meter.companionId(nextId);
+    grants[grantId] = {
+      phase: "completion",
+      status: "reserved",
+      identity: meter.receiverIdentity(x.grant.identity),
+      runnerMs: r.stageRunnerMs(x.lifecycle, "completion"),
+    };
+    x.state.meteredCompletion = { grantId, lifecycleId: x.lifecycle.id, stageGrantId: nextId };
+    if (point === "armed") x.state.stageIntent.grantId = nextId;
+    if (point === "bound") {
+      x.grant.run.requestKey = nextId;
+      x.state.activeTickets[x.lifecycle.id].grantId = nextId;
+    }
+  }
+  return { x, old, request, nextId };
+}
+
+test("an exact durable stopped-review authorization permits one bound successor", () => {
+  for (const point of ["preview", "armed", "bound"])
+    assert.equal(make()(stoppedRetry(point).x), proof, point);
+});
+
+test("stopped-review authorization cannot be reused or borrowed for a different source or grant", () => {
+  for (const change of [
+    ({ x, request }) => delete x.state.mutations[request],
+    ({ x, request }) => {
+      x.state.mutations[request].digest = "4".repeat(64);
+    },
+    ({ x, request }) => {
+      x.state.mutations[request].lifecycleId = "lc-" + "0".repeat(64);
+    },
+    ({ x }) => {
+      x.lifecycle.head = "5".repeat(40);
+      x.grant.identity.head = x.lifecycle.head;
+    },
+    ({ x, old }) => {
+      x.lifecycle.runnerBudget.grants[old].tokenCoverage = "complete";
+    },
+    ({ x }) => {
+      x.grant.identity.requestKey = "pickup:" + "6".repeat(64);
+    },
+    ({ x, nextId }) => {
+      x.lifecycle.normalReviewGrantId = nextId;
+      x.lifecycle.runnerBudget.grants[nextId] = { phase: "review", status: "settled" };
+    },
+  ]) {
+    const input = stoppedRetry("preview");
+    change(input);
+    assert.equal(make()(input.x), null);
+  }
+});
+
+test("a protected stop before dispatch carries the same retry forward without reusing its grant", () => {
+  const { x, nextId } = stoppedRetry("preview");
+  x.lifecycle.normalReviewGrantId = nextId;
+  x.lifecycle.runnerBudget.grants[nextId] = {
+    ...x.grant,
+    identity: { ...x.grant.identity },
+    status: "unsent",
+    unsentReason: "OWNER_STOP",
+  };
+  const mutation = "stage-unsent:" + c.hash([x.lifecycle.id, nextId]);
+  const digest = "f".repeat(64);
+  x.state.mutations[mutation] = {
+    lifecycleId: x.lifecycle.id, operation: "update", digest,
+    path: "mutations/" + c.hash(mutation) + ".json",
+  };
+  x.grant.identity.requestKey = "pickup:" + c.hash([nextId, digest]);
+  assert.equal(make()(x), proof);
+  x.lifecycle.runnerBudget.grants[nextId].unsentReason = "SOURCE_EVIDENCE_CHANGED";
+  assert.equal(make()(x), null);
+  x.lifecycle.runnerBudget.grants[nextId].unsentReason = "OWNER_STOP";
+  delete x.state.mutations[mutation];
+  assert.equal(make()(x), null);
+});
