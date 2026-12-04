@@ -130,7 +130,18 @@ async function readTerminalCI({ api, lifecycle, grantId, provenance, requireSucc
       (requireSuccess && actual.conclusion !== "success")
     )
       return hold("HOLD_CI_PROVENANCE");
-    roster = await api.request("GET", path + "/jobs?per_page=100");
+    try {
+      roster = await api.request("GET", path + "/jobs?per_page=100");
+    } catch (error) {
+      if (![502, 503, 504].includes(error?.status) || typeof api.readPage !== "function")
+        throw error;
+      const all = await api.readPage(
+        ROOT + "/actions/runs/" + run.runId + "/jobs?filter=all&per_page=100"
+      );
+      if (all?.link !== null) return hold("HOLD_CI_EVIDENCE_UNAVAILABLE");
+      // The exact-attempt roster validator below must accept the whole page.
+      roster = all.value;
+    }
   } catch {
     return hold("HOLD_CI_EVIDENCE_UNAVAILABLE");
   }

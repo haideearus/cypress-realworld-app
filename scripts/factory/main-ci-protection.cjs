@@ -81,7 +81,7 @@ async function observeFirstMainCI({ read, store, found, runId, spec, checkCost }
     target.workflowSha !== head || target.pullRequest !== null || target.workflowBlob !== ix.CI_WORKFLOW_BLOB ||
     target.actorId !== String(actorId) || target.repositoryId !== String(repositoryId) ||
     binding.runId !== runId || binding.pullRequest !== null || binding.workflowId !== String(workflowId) ||
-    binding.actorId !== String(actorId) || binding.triggeringActorId !== String(actorId) ||
+    binding.triggeringActorId !== String(actorId) ||
     !grant || grant.phase !== "ci" || grant.status !== "reserved" ||
     grant.run?.runId !== runId || grant.run.runAttempt !== 1 || grant.run.head !== head ||
     job?.timeoutMinutes !== ix.CI_TIMEOUTS[spec.job] || job.cleanupMs < ix.CI_CLEANUP_MS || job.recordsTokens ||

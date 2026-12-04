@@ -1180,8 +1180,10 @@ class LifecycleStore {
     this.assertWritable();
     const observed = require("./stage-transport.cjs").stoppedStageEvidence(proof, this);
     if (!observed) c.fail("Unverified stopped stage evidence");
-    const { expectedRef, owner, phase, evidence, conclusion, tokens, quotaResult, pendingQuota } =
-      observed;
+    const {
+      expectedRef, owner, phase, evidence, conclusion, tokens, quotaResult, pendingQuota,
+      failedReviewRunnerId,
+    } = observed;
     const { lifecycleId: id, grantId, runId, runAttempt, dispatch } = owner;
     const snapshot = await this.read();
     if (snapshot.legacy || !snapshot.state.stopped)
@@ -1223,12 +1225,29 @@ class LifecycleStore {
     if (!exact) return { ok: false, reason: "HOLD_STAGE_OWNER" };
     const { lifecycle } = await this.load(id, snapshot);
     const grant = lifecycle.runnerBudget?.grants[grantId];
+    // A failed review can consume runner time without producing a review receipt.
+    const stoppedNormalReview =
+      bound &&
+      phase === "review" &&
+      lifecycle.legacy === null &&
+      !lifecycle.observationTrial &&
+      lifecycle.normalReviewGrantId === grantId &&
+      conclusion === "failure" &&
+      !tokens &&
+      Number.isSafeInteger(failedReviewRunnerId) &&
+      failedReviewRunnerId > 0 &&
+      evidence.jobs.some(
+        ({ key, conclusion, runnerless }) => key === "stage" && conclusion === "failure" && !runnerless
+      ) &&
+      evidence.jobs.some(({ key, conclusion }) => key === "observe" && conclusion === "skipped") &&
+      require("./normal-review-context.cjs").normalReviewRoute(snapshot.state, lifecycle);
     if (
       lifecycle.phase !== phase ||
       (phase !== "triage" &&
         !(phase === "plan" && lifecycle.kind === "plan") &&
         !require("./functional-stage.cjs").isFunctionalLifecycle(lifecycle) &&
-        !require("./dependency-stage.cjs").isDependencyReview(lifecycle)) ||
+        !require("./dependency-stage.cjs").isDependencyReview(lifecycle) &&
+        !stoppedNormalReview) ||
       grant?.phase !== phase ||
       grant.identity.head !== lifecycle.head ||
       (bound ? lifecycle.status !== "running" : lifecycle.status !== "queued" || grant.run !== null)
@@ -1254,11 +1273,25 @@ class LifecycleStore {
       : settled.lifecycle;
     const next = {
       ...metered,
-      status: "queued",
+      status: stoppedNormalReview ? "held-evidence" : "queued",
       reason: "OWNER_STOP",
       nextEligibleAt: null,
     };
-    let completed = next;
+    const companion = stoppedNormalReview ? snapshot.state.meteredCompletion : undefined;
+    const pairedGrant = companion && lifecycle.runnerBudget.grants[companion.grantId];
+    const completionContract = companion && require("./metered-completion-contract.cjs");
+    const unusedCompanion =
+      companion?.lifecycleId === id &&
+      companion.stageGrantId === grantId &&
+      companion.grantId === completionContract.companionId(grantId) &&
+      companion.dispatch === null &&
+      pairedGrant?.phase === "completion" &&
+      pairedGrant.status === "reserved" &&
+      pairedGrant.run === null &&
+      c.json(pairedGrant.identity) === c.json(completionContract.receiverIdentity(grant.identity));
+    let completed = unusedCompanion
+      ? resource.withdrawUnsentGrant(next, companion.grantId, "OWNER_STOP")
+      : next;
     let dependencyReview = quotaArchive;
     if (quotaArchive) {
       completed = {
@@ -1300,6 +1333,7 @@ class LifecycleStore {
     }
     const saved = await this.#persist(snapshot, completed, mutationId, "update", {
       ...(bound ? { activeTickets: {} } : { stageIntent: null }),
+      ...(unusedCompanion ? { meteredCompletion: null } : {}),
       interruption,
       intentDigest,
       dependencyReview,
@@ -1421,7 +1455,7 @@ class LifecycleStore {
       if (
         entry.dispatch !== null ||
         grant.run ||
-        (checkArmCommit && snapshot.state.stopped) ||
+        snapshot.state.stopped ||
         owner?.grantId !== entry.stageGrantId ||
         !require("./stage-dispatch-contract.cjs").validDispatch(mark)
       )
@@ -1452,6 +1486,7 @@ class LifecycleStore {
     } else if (action === "retry") {
       if (
         lifecycle.observationTrial ||
+        snapshot.state.stopped ||
         grant.status !== "settled" ||
         owner?.grantId !== entry.stageGrantId ||
         !grant.run
