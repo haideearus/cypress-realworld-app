@@ -171,6 +171,18 @@ async function readAuthenticatedNormalReview({ api, lifecycle, grant, evidence, 
   }
 }
 
+async function readAuthenticatedNormalReviewUsage({ api, lifecycle, grant, evidence, worker }) {
+  const stage = evidence.jobs.find(({ key }) => key === "stage");
+  if (stage?.conclusion !== "failure") return null;
+  try {
+    return require("./normal-review-evidence.cjs").readNormalReviewUsage({
+      log: await api.readJobLog(stage.jobId), lifecycle, grant, evidence, worker,
+    });
+  } catch {
+    return null;
+  }
+}
+
 async function readWorkerBlob(api, run, dispatch) {
   const file = await read(api, "/contents/" + STAGE_WORKFLOW + "?ref=" + run.workflowSha);
   return (
@@ -1329,6 +1341,9 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       const normalResult = normalWorker
         ? await readAuthenticatedNormalReview({ api, lifecycle, grant, evidence, witness, worker })
         : null;
+      const failureUsage = normalWorker && !normalResult && raw.conclusion === "failure"
+        ? await readAuthenticatedNormalReviewUsage({ api, lifecycle, grant, evidence, worker })
+        : null;
       let codeResult;
       const codeStage =
         includeOutcome &&
@@ -1376,7 +1391,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
         normalReviewProofs.set(normalReviewProof, {
           store,
           api,
-          data: { ref: fresh.ref, owner, evidence, result: normalResult, witness },
+          data: { ref: fresh.ref, owner, evidence, result: normalResult, witness, failureUsage },
         });
         return { ok: true, evidence, ref: fresh.ref, normalReviewProof };
       }

@@ -109,12 +109,11 @@ test("normal review completion rejects an arbitrary log entry, duplicate marker 
   assert.equal(readNormalReview({ ...inputs, log: marker + "{invalid" }), null);
 });
 
-test("the protected ordinary producer and credential-free observer bind one included metered review", async () => {
+function normalReviewStageFixture() {
   const runtime = require("./helpers/runtime-fixture.cjs");
   const { ROOT } = require("../factory/github.cjs");
   const { runDependencyReviewStage } = require("../factory/stage-child.cjs");
   const { boundStageFingerprint } = require("../factory/stage-dispatch-contract.cjs");
-  const { marker, readNormalReview } = require("../factory/normal-review-evidence.cjs");
   const normalRun = {
     ...run,
     workflowPath: ".github/workflows/factory-lifecycle-stage.yml",
@@ -188,6 +187,28 @@ test("the protected ordinary producer and credential-free observer bind one incl
     summary:
       "Checked the exact product changes against the accepted issue behavior and found no regression in existing outcomes.",
   };
+  return {
+    runtime,
+    runDependencyReviewStage,
+    normalGrant,
+    root,
+    jobs,
+    start,
+    finish,
+    cost,
+    input,
+    review,
+    beginObservation() {
+      observing = true;
+      time = windows.start + 4000;
+    },
+  };
+}
+
+test("the protected ordinary producer and credential-free observer bind one included metered review", async () => {
+  const { marker, readNormalReview } = require("../factory/normal-review-evidence.cjs");
+  const { runtime, runDependencyReviewStage, normalGrant, root, jobs, start, finish, cost, input,
+    review, beginObservation } = normalReviewStageFixture();
   let requests = 0;
   const produced = await runDependencyReviewStage({
     ...input,
@@ -218,8 +239,7 @@ test("the protected ordinary producer and credential-free observer bind one incl
   });
   assert.equal(produced.ok, true, produced.reason);
   assert.equal(requests, 1);
-  observing = true;
-  time = windows.start + 4000;
+  beginObservation();
   const { CLAUDE_CODE_OAUTH_TOKEN, ...withoutModelCredentials } = cost.env;
   const observer = {
     ...input,
@@ -265,4 +285,69 @@ test("the protected ordinary producer and credential-free observer bind one incl
   });
   assert.equal(result?.receipts.at(-1)?.complete, true);
   assert.equal(result?.receipts.at(-1)?.values.inputTokens, 19);
+});
+
+test("an ordinary review with no valid verdict emits only authenticated multi-turn usage", async () => {
+  const { runDependencyReviewStage, runtime, cost, input, review, root } = normalReviewStageFixture();
+  const emitted = [];
+  let queries = 0;
+  const outcome = await runDependencyReviewStage({
+    ...input,
+    mode: "normal-review",
+    env: { ...cost.env, GITHUB_JOB: "stage" },
+    prepareInput: async () => ({ title: "Synthetic", criteria: "Synthetic exact acceptance", files: [] }),
+    emitNormalUsage(packet) { emitted.push(packet); },
+    runtimeOptions: {
+      capability: runtime.capability(),
+      sessionIdFactory: () => runtime.sessionId,
+      scanOutput: async () => ({ clean: true }),
+      async *query() {
+        queries++;
+        yield runtime.assistant("first-review-turn", 4);
+        yield runtime.assistant("second-review-turn", 9);
+        yield runtime.result(19, { structured_output: { ...review, head: base } });
+      },
+    },
+  });
+  assert.equal(queries, 1);
+  assert.deepEqual(outcome, { ok: false, reason: "HOLD_NORMAL_REVIEW_VERDICT" });
+  assert.equal(emitted.length, 1);
+  const [usage] = emitted;
+  assert.deepEqual(usage && Object.keys(usage).sort(), ["reason", "receipts"]);
+  assert.equal(usage.reason, outcome.reason);
+  assert.deepEqual(usage.receipts.map(({ kind }) => kind), ["snapshot", "snapshot", "final"]);
+  assert.deepEqual(usage.receipts.map(({ values }) => values.inputTokens), [4, 9, 6]);
+  assert.equal(usage.receipts.at(-1).reportedComplete, true);
+  for (const receipt of usage.receipts) {
+    assert.equal(receipt.lifecycleId, root.id);
+    assert.equal(receipt.grantId, run.requestKey);
+    assert.equal(receipt.identity.jobId, "60");
+    assert.equal(receipt.identity.head, head);
+  }
+  assert.equal(JSON.stringify(usage).includes(review.summary), false);
+});
+
+test("an ordinary review retains valid usage when the post-model scanner throws", async () => {
+  const { runDependencyReviewStage, runtime, cost, input, review } = normalReviewStageFixture();
+  const emitted = [];
+  const outcome = await runDependencyReviewStage({
+    ...input,
+    mode: "normal-review",
+    env: { ...cost.env, GITHUB_JOB: "stage" },
+    prepareInput: async () => ({ title: "Synthetic", criteria: "Synthetic exact acceptance", files: [] }),
+    async scan(files) {
+      if (files[0].path === "review.json") throw Error("Synthetic protected scan failure");
+      return { clean: true };
+    },
+    emitNormalUsage(packet) { emitted.push(packet); },
+    runtimeOptions: {
+      capability: runtime.capability(),
+      sessionIdFactory: () => runtime.sessionId,
+      scanOutput: async () => ({ clean: true }),
+      async *query() { yield runtime.result(19, { structured_output: review }); },
+    },
+  });
+  assert.deepEqual(outcome, { ok: false, reason: "HOLD_NORMAL_REVIEW_SCAN" });
+  assert.equal(emitted.length, 1);
+  assert.equal(emitted[0].receipts.at(-1).values.inputTokens, 19);
 });
