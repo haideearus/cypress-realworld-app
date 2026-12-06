@@ -64,3 +64,35 @@ hours. A single continuously running instance uses at most 744 hours in a
 [GitHub schedule limits](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
 · [GitHub webhook delivery failures](https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries)
 · [Render Free limits](https://render.com/docs/free#monthly-usage-limits)
+
+## Stage the optional Neon clock fallback
+
+The Neon relay sends a signed POST to the same Render service two minutes into
+each existing GitHub clock window. Both sources use the same hosted supervisor
+and durable reservation. The relay has no GitHub credentials or production
+database access.
+
+1. Verify the isolated Neon project's Free plan, supported Functions region,
+   usage limits and no-payment configuration. Check Render's shared free hours,
+   bandwidth and build controls. Keep ordinary pickup and deployment held.
+2. Deploy `ops/neon-clock/relay.mjs` as a Neon Function using Node.js 24 in
+   the isolated project. Create a **disabled** schedule trigger on `/schedule`
+   with `5,15,25,35,45,55 * * * *` UTC. Set `FACTORY_NEON_TRIGGER_ID` to its
+   exact ID. Set `FACTORY_HOSTED_NEON_CLOCK_SECRET` to a new random 64-character
+   lowercase hex value through the provider's secret configuration.
+3. Use **Save only** to stage the matching secret in Render. For the
+   owner-approved exact code release, apply `FACTORY_HOSTED_NEON_CLOCK_ENABLED=true`
+   alongside the existing hosted supervision settings. Keep the GitHub App
+   signing secret separate. Verify Render's release and Neon readiness after
+   deployment.
+4. Let the Render service idle for more than 15 minutes, avoiding app health
+   probes during that interval. Enable the Neon trigger and wait for a real
+   scheduled occurrence. On both providers match the supported invocation ID
+   and original UTC timestamp in the relay and receiver logs. Confirm the
+   Render background decision is held and check for zero new runner allocations,
+   artifacts or model calls. The relay does not retry an uncertain send into a
+   later window. Keep the trigger disabled if its quota or transport is unverified.
+
+[Neon scheduled triggers](https://neon.com/docs/compute/functions/triggers/schedule)
+· [Neon Functions deployment](https://neon.com/docs/compute/functions/deploy)
+· [Neon Free plan limits](https://neon.com/docs/introduction/plans)

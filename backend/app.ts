@@ -34,7 +34,7 @@ import { avatarRoutes } from "./avatar-routes";
 import { avatarSession } from "./avatar-session";
 import { factoryObservationRoutes, FactoryObservationRuntime } from "./factory-observation-routes";
 import { createObservationTrialFault } from "./factory-observation-trial-fault";
-import { githubClockPath } from "./factory-supervision-route";
+import { githubClockPath, neonClockPath } from "./factory-supervision-route";
 
 const schema = loadSchemaSync(join(__dirname, "./graphql/schema.graphql"), {
   loaders: [new GraphQLFileLoader()],
@@ -54,7 +54,10 @@ export function createApp(
   const observationPath = "/api/factory/observations";
   if (config.production) app.set("trust proxy", 1);
   if (config.production) {
-    app.all(githubClockPath, supervision ?? ((_req, res) => void res.sendStatus(404)));
+    app.all(
+      [githubClockPath, neonClockPath],
+      supervision ?? ((_req, res) => void res.sendStatus(404))
+    );
   }
   app.get("/healthz", (_req, res) => res.json({ status: "ok", release: config.release }));
   app.get("/readyz", async (_req, res) => {

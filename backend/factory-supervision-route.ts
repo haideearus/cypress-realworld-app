@@ -3,6 +3,13 @@ import { RequestHandler, Request } from "express";
 
 type SupervisionResult = { status: number; code: string };
 export const githubClockPath = "/_factory/supervision/github-clock";
+export const neonClockPath = "/_factory/supervision/neon-clock";
+
+type ClockInput = { headers: Request["headers"]; rawBody: Buffer };
+type ClockReceiver = {
+  (input: ClockInput & { signal: AbortSignal }): Promise<SupervisionResult>;
+  authenticate(input: ClockInput): SupervisionResult & { receipt?: string };
+};
 
 export function createHostedSupervisionRoute(env: NodeJS.ProcessEnv): RequestHandler | undefined {
   if (env.FACTORY_HOSTED_SUPERVISION_ENABLED !== "true") return undefined;
@@ -15,48 +22,94 @@ export function createHostedSupervisionRoute(env: NodeJS.ProcessEnv): RequestHan
     const { createGitHubClockReceiver, maxClockWebhookBytes } = require(
       join(root, "hosted-github-clock.cjs")
     );
+    const { createHostedClockRunner, createNeonClockReceiver, maxNeonClockBytes } = require(
+      join(root, "hosted-neon-clock.cjs")
+    );
     const { makeHostedClients } = require(join(root, "hosted-supervision-github.cjs"));
     const sponsorPrivateKey = env.FACTORY_HOSTED_SPONSOR_PRIVATE_KEY;
     const quotaPrivateKey = env.FACTORY_HOSTED_QUOTA_PRIVATE_KEY;
-    const runTick = createHostedSupervisor({
-      policy: JSON.parse(env.FACTORY_HOSTED_ZERO_COST_POLICY ?? ""),
-      binding: JSON.parse(env.FACTORY_HOSTED_PROTECTION_BINDING ?? ""),
-      sponsorPrivateKey,
-      quotaPrivateKey,
-    });
-    const receive = createGitHubClockReceiver({
-      secret: env.FACTORY_GITHUB_CLOCK_WEBHOOK_SECRET,
-      installationId: 181647118,
-      workflowId: Number(env.FACTORY_GITHUB_CLOCK_WORKFLOW_ID),
-      async makeReader({ signal }: { signal: AbortSignal }) {
-        const { reader } = await makeHostedClients(
-          { sponsorPrivateKey, quotaPrivateKey },
-          { signal }
+    const runTick = createHostedClockRunner(
+      createHostedSupervisor({
+        policy: JSON.parse(env.FACTORY_HOSTED_ZERO_COST_POLICY ?? ""),
+        binding: JSON.parse(env.FACTORY_HOSTED_PROTECTION_BINDING ?? ""),
+        sponsorPrivateKey,
+        quotaPrivateKey,
+      })
+    );
+    const handlers = new Map<string, RequestHandler>();
+    try {
+      const receive = createGitHubClockReceiver({
+        secret: env.FACTORY_GITHUB_CLOCK_WEBHOOK_SECRET,
+        installationId: 181647118,
+        workflowId: Number(env.FACTORY_GITHUB_CLOCK_WORKFLOW_ID),
+        async makeReader({ signal }: { signal: AbortSignal }) {
+          const { reader } = await makeHostedClients(
+            { sponsorPrivateKey, quotaPrivateKey },
+            { signal }
+          );
+          return reader;
+        },
+        runTick,
+      });
+      handlers.set(
+        githubClockPath,
+        createClockHandler(
+          githubClockPath,
+          "GitHub",
+          maxClockWebhookBytes,
+          receive,
+          (req) =>
+            ["workflow_run", "ping"].includes(req.get("x-github-event") ?? "") &&
+            /^sha256=[a-f0-9]{64}$/.test(req.get("x-hub-signature-256") ?? "")
+        )
+      );
+    } catch {
+      console.error("Hosted GitHub clock is held by its configuration");
+    }
+    if (env.FACTORY_HOSTED_NEON_CLOCK_ENABLED === "true") {
+      try {
+        const secret = env.FACTORY_HOSTED_NEON_CLOCK_SECRET;
+        if (secret === env.FACTORY_GITHUB_CLOCK_WEBHOOK_SECRET)
+          throw Error("Neon clock requires a dedicated key");
+        handlers.set(
+          neonClockPath,
+          createClockHandler(
+            neonClockPath,
+            "Neon",
+            maxNeonClockBytes,
+            createNeonClockReceiver({ secret, runTick }),
+            (req) => /^sha256=[a-f0-9]{64}$/.test(req.get("x-factory-neon-signature") ?? "")
+          )
         );
-        return reader;
-      },
-      runTick,
-    });
-    return createGitHubClockHandler(receive, maxClockWebhookBytes);
+      } catch {
+        console.error("Hosted Neon clock is held by its configuration");
+      }
+    }
+    if (handlers.size === 0) return undefined;
+    return (req, res, next) => {
+      const handle = handlers.get(req.path);
+      if (handle) return handle(req, res, next);
+      res.sendStatus(404);
+    };
   } catch {
     console.error("Hosted factory supervision is held by its configuration");
     return undefined;
   }
 }
 
-type GitHubClockInput = { headers: Request["headers"]; rawBody: Buffer };
-type GitHubClockReceiver = {
-  (input: GitHubClockInput & { signal: AbortSignal }): Promise<SupervisionResult>;
-  authenticate(input: GitHubClockInput): SupervisionResult;
-};
-
-function createGitHubClockHandler(receive: GitHubClockReceiver, maxBytes: number): RequestHandler {
+function createClockHandler(
+  path: string,
+  source: "GitHub" | "Neon",
+  maxBytes: number,
+  receive: ClockReceiver,
+  hasSignature: (req: Request) => boolean
+): RequestHandler {
   let busy = false;
   let reading = 0;
   return async (req, res) => {
     const send = (status: number, code: string) =>
       res.status(status).set("Cache-Control", "no-store").json({ code });
-    if (req.method !== "POST" || req.originalUrl !== githubClockPath) {
+    if (req.method !== "POST" || req.originalUrl !== path) {
       send(404, "NOT_FOUND");
       return;
     }
@@ -64,10 +117,7 @@ function createGitHubClockHandler(receive: GitHubClockReceiver, maxBytes: number
       send(415, "UNSUPPORTED_CONTENT_TYPE");
       return;
     }
-    if (
-      !["workflow_run", "ping"].includes(req.get("x-github-event") ?? "") ||
-      !/^sha256=[a-f0-9]{64}$/.test(req.get("x-hub-signature-256") ?? "")
-    ) {
+    if (!hasSignature(req)) {
       send(403, "UNTRUSTED_WAKE");
       return;
     }
@@ -77,7 +127,8 @@ function createGitHubClockHandler(receive: GitHubClockReceiver, maxBytes: number
     }
     const chunks: Buffer[] = [];
     let length = 0;
-    let input: GitHubClockInput;
+    let input: ClockInput;
+    let receipt: string | undefined;
     reading++;
     const deadline = setTimeout(() => {
       if (!res.headersSent) send(408, "WAKE_READ_TIMEOUT");
@@ -99,6 +150,7 @@ function createGitHubClockHandler(receive: GitHubClockReceiver, maxBytes: number
         send(authenticated.status, authenticated.code);
         return;
       }
+      receipt = authenticated.receipt;
     } catch {
       if (!res.headersSent) send(400, "INVALID_WAKE");
       return;
@@ -114,8 +166,9 @@ function createGitHubClockHandler(receive: GitHubClockReceiver, maxBytes: number
     setImmediate(() => {
       void receive({ ...input, signal: AbortSignal.timeout(65_000) })
         .then(
-          ({ code }) => console.info("Factory GitHub clock " + code),
-          () => console.error("Factory GitHub clock held")
+          ({ code }) =>
+            console.info(`Factory ${source} clock ${code}${receipt ? " " + receipt : ""}`),
+          () => console.error(`Factory ${source} clock held`)
         )
         .finally(() => {
           busy = false;
