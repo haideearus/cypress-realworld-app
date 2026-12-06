@@ -56,19 +56,40 @@ function codeIdentity(lifecycle, grant, jobId) {
 }
 
 function validatePacket(packet, identity, run, start, end, policyDigest) {
-  const waiting = Object.hasOwn(packet ?? {}, "providerWait");
+  const kind = Object.hasOwn(packet ?? {}, "providerWait")
+    ? "providerWait"
+    : Object.hasOwn(packet ?? {}, "runnerTimeout")
+      ? "runnerTimeout"
+      : "bundle";
   if (
-    !c.exact(packet, [...Object.keys(identity), waiting ? "providerWait" : "bundle", "receipts"]) ||
+    !c.exact(packet, [...Object.keys(identity), kind, "receipts"]) ||
     !Object.entries(identity).every(([key, value]) => packet[key] === value) ||
     Buffer.byteLength(JSON.stringify(packet)) > maxPacketBytes
   )
     return false;
-  if (waiting) {
+  if (kind === "providerWait") {
     return (
       verifyReviewProviderWait(packet.providerWait, start, end) &&
-      verifyReviewUsage(packet.receipts, identity, run, start, Date.parse(packet.providerWait.observedAt), {
+      verifyReviewUsage(
+        packet.receipts,
+        identity,
+        run,
+        start,
+        Date.parse(packet.providerWait.observedAt),
+        {
+          policyDigest,
+          partial: true,
+        }
+      )
+    );
+  }
+  if (kind === "runnerTimeout") {
+    return (
+      packet.runnerTimeout === true &&
+      Array.isArray(packet.receipts) &&
+      verifyReviewUsage(packet.receipts, identity, run, start, end, {
         policyDigest,
-        partial: true,
+        partial: packet.receipts.at(-1)?.kind !== "final",
       })
     );
   }
@@ -248,7 +269,7 @@ async function runTicketCode({
         controllerSha: run.workflowSha,
         now: now(),
       });
-    const refresh = async () => {
+    const refresh = async ({ timeoutEvidence = false } = {}) => {
       const current = await authorize();
       if (!current.ok) return current;
       const [issue, main, active] = await Promise.all([
@@ -280,7 +301,10 @@ async function runTicketCode({
       if (fresh.legacy || fresh.state.stopped) return hold("FACTORY_STOPPED");
       if (boundStageFingerprint(fresh, lifecycle.id) !== permission.ownership)
         return hold("HOLD_STAGE_CHANGED");
-      if (now() >= job.jobDeadline - job.jobCleanupMs) return hold("RUNNER_RESOURCES_EXHAUSTED");
+      const evidenceDeadline = timeoutEvidence
+        ? job.jobDeadline
+        : job.jobDeadline - job.jobCleanupMs;
+      if (now() >= evidenceDeadline) return hold("RUNNER_RESOURCES_EXHAUSTED");
       const currentCost = assertZeroCostConfig({
         env,
         services,
@@ -383,7 +407,12 @@ async function runTicketCode({
       }
     );
     const observed = readProviderWait(result);
-    if (result.status !== "completed" && !observed)
+    const runnerTimeout =
+      result.status === "held-resources" &&
+      result.reason === "RUNNER_RESOURCES_EXHAUSTED" &&
+      result.usageComplete === false &&
+      result.reservedRetained === true;
+    if (result.status !== "completed" && !observed && !runnerTimeout)
       return hold(result.reason || "HOLD_ORDINARY_CODE_RESULT");
     const output = observed
       ? {
@@ -394,7 +423,9 @@ async function runTicketCode({
             resetAt: observed.resetAt,
           },
         }
-      : { bundle: collectCode({ cwd, grantId: run.requestKey, head }) };
+      : runnerTimeout
+        ? { runnerTimeout: true }
+        : { bundle: collectCode({ cwd, grantId: run.requestKey, head }) };
     const packet = { ...identity, ...output, receipts };
     if (
       receiptBytes > maxPacketBytes ||
@@ -402,7 +433,8 @@ async function runTicketCode({
       (packet.bundle && !(await screenedBundle(packet.bundle, scan)))
     )
       return hold("HOLD_ORDINARY_CODE_RESULT");
-    const confirmed = await refresh();
+    // The model has stopped. Use the existing cleanup window to authenticate its usage evidence.
+    const confirmed = await refresh({ timeoutEvidence: runnerTimeout });
     return confirmed.ok ? { ok: true, packet } : confirmed;
   } catch (error) {
     return hold(

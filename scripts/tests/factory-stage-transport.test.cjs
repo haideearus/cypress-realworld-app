@@ -384,7 +384,7 @@ async function ordinaryCodingQuota(t, { unknownReset = false, totalRunnerMs } = 
   };
   s.state.terminal = true;
   s.clock.value = now + 14000;
-  return { s, worker, owner, running, providerWait, reset };
+  return { s, worker, owner, running, providerWait, reset, packet };
 }
 
 test("hosted ordinary coding quota records partial usage and retries the same ticket only after reset", async t => {
@@ -484,6 +484,35 @@ test("Stop preserves authenticated coding quota and partial usage, releasing onl
   assert.deepEqual(lifecycle.consumed, waiting.consumed);
 });
 
+test("Stop releases exact ordinary coding timeout with authenticated partial usage and no retry", async (t) => {
+  const { s, worker, owner, running, packet } = await ordinaryCodingQuota(t);
+  const { completionId, initial } = await stopReviewWithCompanion(s, owner, running);
+  const receipt = { ...packet, runnerTimeout: true };
+  delete receipt.providerWait;
+  s.inputs.api.readJobLog = async (id) => {
+    assert.equal(id, "72");
+    return require("../factory/stage-ticket-code.cjs").encodeCodeReceipt(receipt);
+  };
+  const input = { store: s.store, api: s.inputs.api, runId: owner.runId, workflowSha: hostHead,
+    repositoryId: String(repo.id), transport: worker };
+  const settled = await require("../factory/lifecycle-recovery.cjs").reconcileStoppedStage(input);
+  assert.equal(settled.ok, true, settled.reason);
+  const snapshot = await s.store.read();
+  const { lifecycle } = await s.store.load(owner.lifecycleId, snapshot);
+  assert.equal(snapshot.state.stopped, true);
+  assert.deepEqual(snapshot.state.activeTickets, {});
+  assert.equal(snapshot.state.meteredCompletion, undefined);
+  assert.equal(lifecycle.reason, "OWNER_STOP");
+  assert.equal(lifecycle.status, "held-evidence");
+  assert.equal(lifecycle.nextEligibleAt, null);
+  assert.equal(lifecycle.stageFailure, undefined);
+  assert.equal(lifecycle.runnerBudget.grants[completionId].status, "unsent");
+  assert.equal(lifecycle.runnerBudget.grants[owner.grantId].tokenCoverage, "incomplete");
+  assert.equal(lifecycle.consumed.runnerMs - initial.consumed.runnerMs, 8998);
+  assert.equal(lifecycle.consumed.inputTokens - initial.consumed.inputTokens, 19);
+  assert.equal(s.state.posts, 1);
+});
+
 async function stoppedCodingRun(t, { lostResponse, stageResult, observerResult }) {
     const s = await setup({ witnessed: true, ordinaryCode: true, head: hostHead });
     const runtime = require("./helpers/runtime-fixture.cjs");
@@ -494,7 +523,9 @@ async function stoppedCodingRun(t, { lostResponse, stageResult, observerResult }
     assert.equal(dispatched.ok, !lostResponse);
     if (lostResponse) assert.equal(dispatched.reason, "HOLD_STAGE_DISPATCH_UNCONFIRMED");
     s.state.terminal = true;
-    s.state.runOverrides = { conclusion: stageResult === "cancelled" ? "cancelled" : "failure" };
+    s.state.runOverrides = {
+      conclusion: ["cancelled", "timed_out"].includes(stageResult) ? stageResult : "failure",
+    };
     s.state.jobOverrides = { conclusion: stageResult, runner_id: 17 };
     s.state.observerOverrides = observerResult === "skipped"
       ? { conclusion: "skipped", started_at: null, completed_at: null, runner_id: null, steps: [] }
@@ -522,6 +553,118 @@ async function stoppedCodingRun(t, { lostResponse, stageResult, observerResult }
     });
   return { s, invoke, observerReads: () => observerReads };
 }
+
+async function assertUnobservedOrdinaryCodeSettles(t, conclusion) {
+  const s = await setup({ witnessed: true, ordinaryCode: true, head: hostHead });
+  const runtime = require("./helpers/runtime-fixture.cjs");
+  t.mock.method(require("../factory/runtime-authority.cjs"), "installedRoleCapability", () => runtime.capability());
+  const worker = s.create();
+  const dispatched = await worker.dispatch(s.inputs);
+  assert.equal(dispatched.ok, true, dispatched.reason);
+  const { owner } = dispatched;
+  s.state.terminal = true;
+  s.state.runOverrides = { conclusion };
+  s.state.jobOverrides = { conclusion, runner_id: 17 };
+  s.state.observerOverrides = { conclusion: "skipped", started_at: null, completed_at: null, runner_id: null, steps: [] };
+  s.inputs.api.readJobLog = async () => assert.fail("A runnerless observer has no authentic result log");
+  const input = { store: s.store, api: s.inputs.api, transport: worker, owner,
+    codePublisher: { publishLifecycle: () => assert.fail("Unobserved terminal code must never publish") } };
+  const observed = await worker.readOutcome(input);
+  assert.equal(observed.codeProof, undefined);
+  assert.equal(transport().readCodeProof(observed.codeTimeoutProof, s.store), null);
+  const failure = transport().readCodeTimeoutProof(observed.codeTimeoutProof, s.store);
+  assert.ok(failure, observed.reason);
+  assert.equal(failure.unobservedFailure, true);
+  assert.equal(failure.result, null);
+  if (conclusion === "failure") {
+    // Match a companion that durably recorded the timing before it could release the slot.
+    await s.store.mutateLifecycle({
+      expectedRef: observed.ref,
+      id: owner.lifecycleId,
+      mutationId: "stage-timing:" + c.hash(owner.grantId),
+    }, ({ lifecycle }) => {
+      const debited = r.settleGrant({ lifecycle, grantId: owner.grantId, terminalEvidence: observed.evidence });
+      assert.equal(debited.settled, true);
+      assert.equal(debited.lifecycle.consumed.runnerMs, 4999);
+      return { lifecycle: debited.lifecycle };
+    });
+  }
+  const complete = () => require("../factory/stage-completion.cjs").completeOwnedStage(input);
+  const settled = await complete();
+  assert.equal(settled.ok, true, settled.reason);
+  const snapshot = await s.store.read();
+  assert.deepEqual(snapshot.state.activeTickets, {});
+  const { lifecycle } = await s.store.load(s.ticket.id, snapshot);
+  assert.equal(lifecycle.phase, "code");
+  assert.equal(lifecycle.status, "held-evidence");
+  assert.equal(lifecycle.reason, "HOLD_ORDINARY_CODE_OUTCOME");
+  assert.equal(lifecycle.head, hostHead);
+  assert.equal(lifecycle.consumed.runnerMs, 4999);
+  assert.equal(lifecycle.reserved.runnerMs, 0);
+  assert.equal(lifecycle.runnerBudget.grants[owner.grantId].tokenCoverage, "none");
+  assert.equal(lifecycle.providerWait, undefined);
+  assert.equal(engine.selectNextStage({ state: snapshot.state, queue: [lifecycle], now: new Date(now).toISOString() }).ok, false);
+  await complete();
+  assert.equal((await s.store.read()).ref, snapshot.ref, "a later reconciliation cannot charge again");
+  assert.equal(s.state.posts, 1);
+}
+
+test("terminal ordinary coding with a skipped runnerless observer settles without a published result or retry", async (t) => {
+  for (const conclusion of ["failure", "timed_out"])
+    await t.test(conclusion, (child) => assertUnobservedOrdinaryCodeSettles(child, conclusion));
+});
+
+test("an authenticated coding timeout receipt can settle partial usage but cannot authorize publication", async (t) => {
+  const { s, worker, owner, packet } = await ordinaryCodingQuota(t);
+  const receipt = { ...packet, runnerTimeout: true };
+  delete receipt.providerWait;
+  s.inputs.api.readJobLog = async (id) => {
+    assert.equal(id, "72");
+    return require("../factory/stage-ticket-code.cjs").encodeCodeReceipt(receipt);
+  };
+  const input = { store: s.store, api: s.inputs.api, transport: worker, owner,
+    codePublisher: { publishLifecycle: () => assert.fail("A timeout receipt must never authorize publication") } };
+  const observed = await worker.readOutcome(input);
+  assert.ok(observed.codeTimeoutProof, observed.reason);
+  assert.equal(observed.codeProof, undefined);
+  assert.equal(observed.codeWaitProof, undefined);
+  assert.equal(transport().readCodeProof(observed.codeTimeoutProof, s.store), null);
+  const proof = transport().readCodeTimeoutProof(observed.codeTimeoutProof, s.store);
+  assert.equal(proof.unobservedFailure, false);
+  const authenticated = { ...receipt };
+  delete authenticated.observerJobId;
+  assert.deepEqual(proof.result, authenticated);
+  const settled = await require("../factory/stage-completion.cjs").completeOwnedStage(input);
+  assert.equal(settled.ok, true, settled.reason);
+  const snapshot = await s.store.read();
+  const { lifecycle } = await s.store.load(owner.lifecycleId, snapshot);
+  assert.equal(lifecycle.status, "queued");
+  assert.equal(lifecycle.reason, "STAGE_RETRY_SCHEDULED");
+  assert.equal(lifecycle.stageFailure.errorCode, "CODE_RUNNER_TIMEOUT");
+  assert.ok(Date.parse(lifecycle.nextEligibleAt) > s.clock.value);
+  assert.equal(engine.selectNextStage({ state: snapshot.state, queue: [lifecycle], now: new Date(s.clock.value).toISOString() }).ok, false);
+  assert.equal(lifecycle.consumed.runnerMs, 8998);
+  assert.equal(lifecycle.consumed.inputTokens, 19);
+  assert.equal(lifecycle.runnerBudget.grants[owner.grantId].tokenCoverage, "incomplete");
+  assert.deepEqual(snapshot.state.activeTickets, {});
+  assert.equal(s.state.posts, 1);
+});
+
+test("terminal coding without exact allocated failure and runnerless skipped observer retains the outcome hold", async (t) => {
+  const { s, worker, owner } = await ordinaryCodingQuota(t);
+  s.state.runOverrides = { conclusion: "failure" };
+  s.state.jobOverrides = { conclusion: "failure", runner_id: 17 };
+  s.state.observerOverrides = { conclusion: "failure", runner_id: 18, steps: [] };
+  const input = { store: s.store, api: s.inputs.api, owner };
+  assert.equal((await worker.readOutcome(input)).reason, "HOLD_STAGE_OUTCOME_EVIDENCE");
+  s.state.observerOverrides = { conclusion: "skipped", started_at: null, completed_at: null, runner_id: null, steps: [] };
+  s.state.jobOverrides = { conclusion: "failure" };
+  assert.equal((await worker.readOutcome(input)).reason, "HOLD_STAGE_OUTCOME_EVIDENCE");
+  s.state.runOverrides = { conclusion: "cancelled" };
+  s.state.jobOverrides = { conclusion: "cancelled", runner_id: 17 };
+  assert.equal((await worker.readOutcome(input)).reason, "HOLD_STAGE_OUTCOME_EVIDENCE");
+  assert.deepEqual((await s.store.read()).state.activeTickets[owner.lifecycleId], owner);
+});
 
 test("protected Stop reconciles interrupted ordinary code before it can produce an observer receipt", async (t) => {
   for (const [label, lostResponse, stageResult, observerResult, runnerMs] of [
@@ -551,6 +694,33 @@ test("protected Stop reconciles interrupted ordinary code before it can produce 
     assert.equal((await invoke(true)).resumed, true);
     assert.equal(observerReads(), 0);
     assert.equal(s.state.posts, 1);
+  });
+});
+
+test("protected Stop keeps exact terminal unobserved coding failures held after Resume", async (t) => {
+  for (const stageResult of ["failure", "timed_out"]) await t.test(stageResult, async (child) => {
+    const { s, invoke, observerReads } = await stoppedCodingRun(child, {
+      lostResponse: false, stageResult, observerResult: "skipped",
+    });
+    const stopped = await invoke(false);
+    assert.equal(stopped.stopped, true);
+    assert.deepEqual(stopped.terminalRunIds, [45]);
+    const stoppedSnapshot = await s.store.read();
+    assert.deepEqual(stoppedSnapshot.state.activeTickets, {});
+    const { lifecycle: settled } = await s.store.load(s.ticket.id, stoppedSnapshot);
+    assert.equal(settled.phase, "code");
+    assert.equal(settled.reason, "OWNER_STOP");
+    assert.equal(settled.status, "held-evidence");
+    assert.equal(settled.nextEligibleAt, null);
+    assert.equal(settled.consumed.runnerMs, 4999);
+    assert.equal(settled.consumed.inputTokens, 0);
+    assert.equal(settled.runnerBudget.grants[grantId].tokenCoverage, "none");
+    assert.equal((await invoke(true)).resumed, true);
+    const resumed = await s.store.read();
+    const { lifecycle } = await s.store.load(s.ticket.id, resumed);
+    assert.equal(engine.selectNextStage({ state: resumed.state, queue: [lifecycle], now: new Date(now).toISOString() }).ok, false);
+    assert.equal(s.state.posts, 1);
+    assert.equal(observerReads(), 0);
   });
 });
 

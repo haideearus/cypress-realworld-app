@@ -241,7 +241,9 @@ test("a protected stop before dispatch carries the same retry forward without re
   const mutation = "stage-unsent:" + c.hash([x.lifecycle.id, nextId]);
   const digest = "f".repeat(64);
   x.state.mutations[mutation] = {
-    lifecycleId: x.lifecycle.id, operation: "update", digest,
+    lifecycleId: x.lifecycle.id,
+    operation: "update",
+    digest,
     path: "mutations/" + c.hash(mutation) + ".json",
   };
   x.grant.identity.requestKey = "pickup:" + c.hash([nextId, digest]);
@@ -251,4 +253,124 @@ test("a protected stop before dispatch carries the same retry forward without re
   x.lifecycle.runnerBudget.grants[nextId].unsentReason = "OWNER_STOP";
   delete x.state.mutations[mutation];
   assert.equal(make()(x), null);
+});
+
+function stoppedCodeContinuation(checkpoint) {
+  const input = fixture("code", checkpoint);
+  const { lifecycle, state } = input;
+  const priorHead = "3".repeat(40);
+  const stageGrantId = "pickup:" + "4".repeat(64);
+  const priorIdentity = {
+    workflowPath: stage,
+    workflowSha: priorHead,
+    head: priorHead,
+    requestKey: stageGrantId,
+  };
+  const completionIdentity = meter.receiverIdentity(priorIdentity);
+  function settled(phase, identity, runId, terminalDigest, actualRunnerMs) {
+    return {
+      phase,
+      identity,
+      status: "settled",
+      run: { ...identity, runId, runAttempt: 1 },
+      terminalDigest,
+      actualRunnerMs,
+    };
+  }
+  const permit = {
+    priorHead,
+    stageGrantId,
+    stageRunId: "1501",
+    stageActualMs: 602999,
+    stageTerminalDigest: "5".repeat(64),
+    completionRunId: "1502",
+    completionActualMs: 25999,
+    completionTerminalDigest: "6".repeat(64),
+    stopReceiptDigest: "7".repeat(64),
+  };
+  lifecycle.reason = "OWNER_STOP";
+  lifecycle.runnerBudget.grants[stageGrantId] = settled(
+    "code",
+    priorIdentity,
+    permit.stageRunId,
+    permit.stageTerminalDigest,
+    602999
+  );
+  lifecycle.runnerBudget.grants[completionIdentity.requestKey] = settled(
+    "completion",
+    completionIdentity,
+    permit.completionRunId,
+    permit.completionTerminalDigest,
+    25999
+  );
+  const stop = "stage-stop:" + c.hash([lifecycle.id, stageGrantId]);
+  state.mutations[stop] = {
+    lifecycleId: lifecycle.id,
+    operation: "update",
+    path: "mutations/" + c.hash(stop) + ".json",
+    digest: permit.stopReceiptDigest,
+  };
+  const rebase =
+    "pilot-code-rebase:" +
+    c.hash([lifecycle.id, permit.priorHead, lifecycle.head, permit.stopReceiptDigest]);
+  state.mutations[rebase] = {
+    lifecycleId: lifecycle.id,
+    operation: "update",
+    path: "mutations/" + c.hash(rebase) + ".json",
+    digest: "9".repeat(64),
+  };
+  const capability = { scope: { codeContinuation: permit } };
+  const select = from("pilot-stage").createPilotStageScope({
+    contract: c,
+    resources: r,
+    meter,
+    ordinary,
+    stageWorkflow: stage,
+    ordinaryWorker: from("stage-ticket-code").ordinaryWorker,
+    installedPilotCapability: () => capability,
+  });
+  return { input, select, capability, permit, stop, rebase };
+}
+
+test("a registered historical code failure permits a new first-attempt runner pair", () => {
+  for (const point of ["preview", "armed", "bound"]) {
+    const { input, select, capability } = stoppedCodeContinuation(point);
+    assert.equal(select(input), capability, point);
+  }
+});
+
+test("a code continuation holds on altered terminal charges, an altered Stop receipt, publication, or another code grant", () => {
+  for (const change of [
+    ({ input, permit }) => {
+      input.lifecycle.runnerBudget.grants[permit.stageGrantId].actualRunnerMs--;
+    },
+    ({ input, permit }) => {
+      input.lifecycle.runnerBudget.grants[permit.stageGrantId].run.runAttempt = 2;
+    },
+    ({ input, permit }) => {
+      input.lifecycle.runnerBudget.grants[meter.companionId(permit.stageGrantId)].terminalDigest =
+        "8".repeat(64);
+    },
+    ({ input, stop }) => {
+      input.state.mutations[stop].digest = "9".repeat(64);
+    },
+    ({ input, permit }) => {
+      input.state.nativeCI = {
+        old: { lifecycleId: input.lifecycle.id, publication: { grantId: permit.stageGrantId } },
+      };
+    },
+    ({ input }) => {
+      input.lifecycle.runnerBudget.grants.extra = { phase: "code", status: "unsent" };
+    },
+    ({ input, rebase }) => {
+      delete input.state.mutations[rebase];
+    },
+    ({ capability }) => {
+      delete capability.scope.codeContinuation;
+    },
+  ]) {
+    const setup = stoppedCodeContinuation("preview");
+    change(setup);
+    assert.equal(setup.select(setup.input), null);
+  }
 });

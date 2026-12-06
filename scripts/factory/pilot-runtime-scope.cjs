@@ -12,6 +12,37 @@ const utc = (value) =>
   Number.isFinite(Date.parse(value)) &&
   new Date(value).toISOString() === value;
 
+const codeRebaseNamespace = "pilot-code-rebase:";
+const codeRebaseId = (id, head, permit) =>
+  codeRebaseNamespace + c.hash([id, permit.priorHead, head, permit.stopReceiptDigest]);
+
+function validCodeContinuation(permit) {
+  return (
+    c.exact(permit, [
+      "priorHead",
+      "stageGrantId",
+      "stageRunId",
+      "stageActualMs",
+      "stageTerminalDigest",
+      "completionRunId",
+      "completionActualMs",
+      "completionTerminalDigest",
+      "stopReceiptDigest",
+    ]) &&
+    sha(permit.priorHead) &&
+    /^pickup:[a-f0-9]{64}$/.test(permit.stageGrantId) &&
+    numericId(permit.stageRunId) &&
+    numericId(permit.completionRunId) &&
+    permit.stageRunId !== permit.completionRunId &&
+    [permit.stageActualMs, permit.completionActualMs].every(
+      (elapsed) => ms(elapsed) && elapsed > 0
+    ) &&
+    [permit.stageTerminalDigest, permit.completionTerminalDigest, permit.stopReceiptDigest].every(
+      digest
+    )
+  );
+}
+
 function exactPilot(proof, role, { issue, criteriaHash, policyId, now }) {
   if (
     !["code", "review"].includes(role) ||
@@ -45,7 +76,14 @@ function exactPilot(proof, role, { issue, criteriaHash, policyId, now }) {
     return false;
   const { scope, hostedEvidence: hosted } = proof;
   return (
-    c.exact(scope, ["issue", "criteriaHash", "policyId", "expiresAt"]) &&
+    c.exact(scope, [
+      "issue",
+      "criteriaHash",
+      "policyId",
+      "expiresAt",
+      ...(Object.hasOwn(scope ?? {}, "codeContinuation") ? ["codeContinuation"] : []),
+    ]) &&
+    (!Object.hasOwn(scope, "codeContinuation") || validCodeContinuation(scope.codeContinuation)) &&
     scope.issue === issue &&
     digest(criteriaHash) &&
     scope.criteriaHash === criteriaHash &&
@@ -121,4 +159,10 @@ function pilotGrantMatches(proof, role, grant, env, policyDigest, now) {
   );
 }
 
-module.exports = { exactPilot, pilotGrantMatches };
+module.exports = {
+  exactPilot,
+  pilotGrantMatches,
+  validCodeContinuation,
+  codeRebaseId,
+  codeRebaseNamespace,
+};
