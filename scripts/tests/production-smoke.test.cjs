@@ -28,6 +28,24 @@ test("production does not expose test reset routes", async () => {
   }
 });
 
+test("disabled production clock routes return 404 before the origin guard", async () => {
+  const postWithoutOrigin = (route) =>
+    fetch(`${origin}${route}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+
+  const guarded = await postWithoutOrigin("/api/login");
+  assert.equal(guarded.status, 403);
+  assert.deepEqual(await guarded.json(), { error: "Untrusted request origin" });
+
+  for (const clock of ["github-clock", "neon-clock"]) {
+    const response = await postWithoutOrigin(`/_factory/supervision/${clock}`);
+    assert.equal(response.status, 404, clock);
+  }
+});
+
 test("unknown API paths return a JSON 404 instead of the frontend", async () => {
   const response = await fetch(`${origin}/api/not-a-route`);
   assert.equal(response.status, 404);
