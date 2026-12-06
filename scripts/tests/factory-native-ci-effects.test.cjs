@@ -871,6 +871,58 @@ test("merge release reserve exists before submission and materializes only the e
   assert.equal(recorded.state.nativeMerges["18"].releaseSha, release);
 });
 
+test("opt-in supervision materializes and binds only the reserved first-main run waiting after squash", async () => {
+  const s = await setup();
+  await s.store.mutateLifecycle(
+    { expectedRef: (await s.store.read()).ref, id: s.initial.id, mutationId: "at-merge" },
+    ({ lifecycle }) => ({ lifecycle: { ...lifecycle, phase: "merge", head: candidate } })
+  );
+  const claim = await load().claimSquashCI({
+    store: s.store, api: s.api, lifecycleId: s.initial.id, pullRequest: 18,
+    head: candidate, actorId: "900", repositoryId: "100",
+  });
+  assert.equal(claim.ok, true, claim.reason);
+  s.data.main = release;
+  s.data.pr = { ...pull, state: "closed", merged: true, merged_by: sender, merge_commit_sha: release };
+  const run = {
+    id: 501, run_attempt: 1, status: "waiting", conclusion: null, event: "push",
+    head_sha: release, head_branch: "main", workflow_id: 414781558, path: ix.CI_WORKFLOW,
+    repository: repo, head_repository: repo, actor: sender, triggering_actor: sender, pull_requests: [],
+  };
+  const api = {
+    async request(method, path) {
+      assert.equal(method, "GET");
+      if (path === ROOT + `/actions/workflows/factory-ci.yml/runs?event=push&head_sha=${release}&per_page=100`)
+        return { total_count: 1, workflow_runs: [structuredClone(run)] };
+      if (path === ROOT + "/actions/runs/501/attempts/1") return structuredClone(run);
+      if (path === ROOT + "/actions/workflows/factory-ci.yml")
+        return { id: run.workflow_id, path: ix.CI_WORKFLOW, state: "active" };
+      if (path === ROOT + "/actions/runs/501/attempts/1/jobs?per_page=100")
+        return { jobs: [{ id: 502, name: "admission", status: "waiting", runner_id: null }], total_count: 1 };
+      return s.api.request(method, path);
+    },
+  };
+  const reconcile = (options = {}) => ci.reconcileNativeCI({ store: s.store, api, ...options });
+  const before = await s.store.read();
+  assert.deepEqual(await reconcile(), { ok: false, reason: "HOLD_NATIVE_CI_RUNNING" });
+  assert.equal((await s.store.read()).ref, before.ref);
+  s.data.parent = prior;
+  assert.equal((await reconcile({ bindWaiting: true })).ok, false);
+  assert.equal((await s.store.read()).ref, before.ref);
+
+  s.data.parent = base;
+  assert.deepEqual(await reconcile({ bindWaiting: true }), { ok: true, settled: 0, bound: 1 });
+  const ledger = await s.store.read();
+  const key = ix.routeKey({ event: "push", head: release, headBranch: "main" });
+  const route = ledger.state.nativeCI[key];
+  assert.equal(ledger.state.nativeMerges["18"].releaseSha, release);
+  assert.equal(route.attempts[1].runId, "501");
+  const { lifecycle } = await s.store.load(route.lifecycleId, ledger);
+  assert.equal(lifecycle.runnerBudget.grants[ix.runnerGrantId(key, 1)].status, "reserved");
+  assert.equal(lifecycle.reserved.runnerMs, before.state.nativeMerges["18"].runnerMs);
+  assert.equal(lifecycle.consumed.runnerMs, 0);
+});
+
 function protectedContext() {
   const { AUTOMATIC_WORKFLOW_REF } = require("../factory/policy.cjs");
   return {

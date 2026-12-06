@@ -378,7 +378,7 @@ function createSupervisionFunding({
   checkCost = require("./cost-guard.cjs").assertZeroCostConfig,
   verifyEnvironment = (input) => require("./supervision-protection.cjs").verifyFundedSupervisionEnvironment(input),
 } = {}) {
-  async function request({ api, configApi = api, store, env, services, tick, signal }) {
+  async function request({ api, configApi = api, store, env, services, tick, signal, expectedControllerSha }) {
     let unsent;
     try {
       if (
@@ -429,7 +429,9 @@ function createSupervisionFunding({
         if (pickupWindowStart(now) !== tick) return "HOLD_SUPERVISION_WINDOW";
         if (source.snapshot.legacy) return "HOLD_SUPERVISION_MODE";
         if (source.snapshot.state.stopped !== false) return "FACTORY_STOPPED";
-        if (!source.head || source.head !== expectedHead) return "HOLD_SUPERVISION_AUTHORITY";
+        if (!source.head || source.head !== expectedHead ||
+          (expectedControllerSha !== undefined && source.head !== expectedControllerSha))
+          return "HOLD_SUPERVISION_AUTHORITY";
         if (!source.environmentReady || env.FACTORY_SUPERVISION_PROTECTION_BINDING !== bindingSetting)
           return "HOLD_SUPERVISION_ENVIRONMENT";
         if (env.CLAUDE_CODE_OAUTH_TOKEN) return "PAID_PATH_FORBIDDEN";
@@ -653,6 +655,8 @@ async function runSponsorTick({
   tick,
   controller = createSupervisionFunding(),
   signal,
+  recoverOnly = false,
+  expectedControllerSha,
 }) {
   if (env?.FACTORY_SUPERVISION_MODE !== "reserved" || pickupWindowStart(store.now()) !== tick)
     return hold("HOLD_SUPERVISION_WINDOW");
@@ -669,7 +673,9 @@ async function runSponsorTick({
       else if (result.reason !== "HOLD_RUNNER_OVERRUN") pending++;
     }
     if (signal?.aborted) return { ...hold("HOLD_SUPERVISION_DEADLINE"), settled, pending };
-    const requested = await controller.request({ store, api, configApi, env, services, tick, signal });
+    if (recoverOnly) return { ok: true, reason: "SUPERVISION_RECONCILED", settled, pending };
+    const requested = await controller.request({ store, api, configApi, env, services, tick, signal,
+      ...(expectedControllerSha === undefined ? {} : { expectedControllerSha }) });
     return { ...requested, settled, pending };
   } catch {
     return {

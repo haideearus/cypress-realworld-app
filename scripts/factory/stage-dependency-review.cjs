@@ -212,7 +212,6 @@ async function runDependencyReviewStage({
         const packet = priorPacket;
         const wait = packet?.providerWait;
         if (
-          (normal && wait) ||
           !c.exact(packet, [
             ...Object.keys(identity),
             wait ? "providerWait" : "review",
@@ -374,7 +373,6 @@ async function runDependencyReviewStage({
     const observedWait = readProviderWait(outcome);
     let providerWait;
     if (observedWait) {
-      if (normal) return failResult("PROVIDER_WAIT");
       const { scope, source, observedAt, resetAt } = observedWait;
       providerWait = { scope, source, observedAt, resetAt };
       if (!verifyReviewProviderWait(providerWait, job.modelStartedAt, now()))
@@ -383,7 +381,18 @@ async function runDependencyReviewStage({
       return failResult("RUNTIME", outcome.reason);
     }
     if (!providerWait && !review) return failResult("VERDICT");
-    if (bytes > usageLimit) return failResult("USAGE");
+    if (normal && providerWait) {
+      const observedPacket = {
+        ...identity,
+        observerJobId: String(Number.MAX_SAFE_INTEGER),
+        outcome: "failed",
+        providerWait,
+        receipts,
+      };
+      // Keep the quota event usable even when the partial token observations fill the packet.
+      while (receipts.length && Buffer.byteLength(normalMarker + JSON.stringify(observedPacket)) > maxResultBytes)
+        receipts.pop();
+    } else if (bytes > usageLimit) return failResult("USAGE");
     let usageValid;
     try {
       usageValid = checkUsage(
@@ -396,7 +405,7 @@ async function runDependencyReviewStage({
       return failResult("USAGE");
     }
     if (!usageValid) return failResult("USAGE");
-    if (normal) {
+    if (normal && review) {
       try {
         if ((await scan([{ path: "review.json", content: c.json(review) }]))?.clean !== true)
           return failResult("SCAN");
@@ -406,7 +415,7 @@ async function runDependencyReviewStage({
     }
     let confirmed;
     try {
-      confirmed = await refresh(providerWait ? allowed.dependencyCI : undefined);
+      confirmed = await refresh(providerWait && !normal ? allowed.dependencyCI : undefined);
     } catch (error) {
       if (!normal) throw error;
       const reason = ["HOLD_COST_CONFIGURATION", "PAID_PATH_FORBIDDEN"].includes(error?.code)

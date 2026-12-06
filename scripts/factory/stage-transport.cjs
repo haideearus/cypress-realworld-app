@@ -1373,20 +1373,29 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       )
         return hold("HOLD_STAGE_CHANGED");
       if (!includeOutcome) return { ok: true, evidence };
-      let codeProof;
+      let codeProof, codeWaitProof;
       if (codeResult) {
-        codeProof = Object.freeze({});
-        codeProofs.set(codeProof, {
+        const proof = Object.freeze({});
+        codeProofs.set(proof, {
           store,
           data: { ref: fresh.ref, owner, evidence, result: codeResult },
         });
+        if (codeResult.providerWait) codeWaitProof = proof;
+        else codeProof = proof;
       }
+      if (codeWaitProof) return { ok: true, evidence, ref: fresh.ref, codeWaitProof };
       if (codeStage && witness?.outcome === "passed" && !codeProof)
         return { ...hold("HOLD_ORDINARY_CODE_RESULT"), evidence, ref: fresh.ref };
       const knownFailure = witness?.outcome === "failed" && !witness.dependencyQuota;
       if (pendingId && !dependencyResult && !(reviewWorker && knownFailure))
         return hold("DEPENDENCY_REVIEW_RECEIPT_PENDING");
       if (normalWorker && terminalRunConclusions.has(raw.conclusion)) {
+        if (
+          !normalResult &&
+          jobs.every(({ conclusion }) => conclusion === "success") &&
+          require("./normal-review-evidence.cjs").normalReviewQuotaWitness(witness)
+        )
+          return hold("HOLD_NORMAL_REVIEW_PROVIDER_RECEIPT");
         const normalReviewProof = Object.freeze({});
         normalReviewProofs.set(normalReviewProof, {
           store,
@@ -1580,7 +1589,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       } catch {
         return hold("HOLD_STAGE_WORKFLOW_AUTHORITY");
       }
-      let tokens, quotaResult, pendingQuota;
+      let tokens, quotaResult, pendingQuota, normalQuota, codeQuota;
       if (coding || dependency || normal || (planner && planResult !== undefined)) {
         const witness = readOutcomeWitness({
           rawJob: observed.roster.jobs.find(({ name }) => name === worker.outcomeJob),
@@ -1605,6 +1614,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
                 );
                 return (
                   observer &&
+                  witness?.outcome === "passed" &&
                   require("./stage-ticket-code.cjs").readCodeReceipt({
                     ...resultInput,
                     log: await api.readJobLog(observer.jobId),
@@ -1620,6 +1630,8 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
               ? await readAuthenticatedNormalReview(resultInput)
               : await readVerifiedWeeklyResult({ ...resultInput, candidate: planResult });
         if (result) tokens = { receipts: result.receipts, resultDigest: c.hash(result) };
+        if (normal && result?.providerWait) normalQuota = result;
+        if (coding && result?.providerWait) codeQuota = result;
         if (dependency && witness?.dependencyQuota) {
           quotaResult = result;
           if (!quotaResult)
@@ -1658,6 +1670,8 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
           ...(tokens ? { tokens } : {}),
           ...(quotaResult ? { quotaResult } : {}),
           ...(pendingQuota ? { pendingQuota } : {}),
+          ...(normalQuota ? { normalQuota } : {}),
+          ...(codeQuota ? { codeQuota } : {}),
         },
       });
       return { ok: true, proof };

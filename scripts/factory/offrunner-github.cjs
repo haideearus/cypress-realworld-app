@@ -7,12 +7,38 @@ const { REPOSITORY } = require("./policy.cjs");
 
 const REPOSITORY_ID = 1453935262;
 const MAX_KEY_BYTES = 16384;
+const HOSTED_SPONSOR = { appId: 5746792, installationId: 181647118 };
+const QUOTA_APP = { appId: 6021221, installationId: 188163703 };
 const denied = () => Error("Scoped GitHub App authentication unavailable");
 
 const expectedPublicRepository = (repo) =>
   repo?.id === REPOSITORY_ID && repo.full_name === REPOSITORY && repo.private === false;
 
-async function appJwt(keyFile, appId, clock) {
+function signAppJwt(bytes, appId, clock) {
+  const key = createPrivateKey(bytes);
+  if (key.asymmetricKeyType !== "rsa" || key.asymmetricKeyDetails.modulusLength < 2048)
+    throw denied();
+  const encode = (part) => Buffer.from(JSON.stringify(part)).toString("base64url");
+  const now = Math.floor(clock / 1000);
+  const input =
+    encode({ alg: "RS256", typ: "JWT" }) +
+    "." +
+    encode({ iat: now - 60, exp: now + 540, iss: String(appId) });
+  return input + "." + sign("RSA-SHA256", Buffer.from(input), key).toString("base64url");
+}
+
+function appJwtFromEnvironment(privateKey, appId, clock) {
+  if (typeof privateKey !== "string" || privateKey.length === 0 ||
+      Buffer.byteLength(privateKey) > MAX_KEY_BYTES) throw denied();
+  const bytes = Buffer.from(privateKey);
+  try {
+    return signAppJwt(bytes, appId, clock);
+  } finally {
+    bytes.fill(0);
+  }
+}
+
+async function appJwtFromFile(keyFile, appId, clock) {
   const file = await open(keyFile, "r");
   const bytes = Buffer.alloc(MAX_KEY_BYTES + 1);
   try {
@@ -25,16 +51,7 @@ async function appJwt(keyFile, appId, clock) {
       length += bytesRead;
     }
     if (length !== info.size) throw denied();
-    const key = createPrivateKey(bytes.subarray(0, length));
-    if (key.asymmetricKeyType !== "rsa" || key.asymmetricKeyDetails.modulusLength < 2048)
-      throw denied();
-    const encode = (part) => Buffer.from(JSON.stringify(part)).toString("base64url");
-    const now = Math.floor(clock / 1000);
-    const input =
-      encode({ alg: "RS256", typ: "JWT" }) +
-      "." +
-      encode({ iat: now - 60, exp: now + 540, iss: String(appId) });
-    return input + "." + sign("RSA-SHA256", Buffer.from(input), key).toString("base64url");
+    return signAppJwt(bytes.subarray(0, length), appId, clock);
   } finally {
     bytes.fill(0);
     await file.close();
@@ -53,15 +70,29 @@ function validPermissions(permissions) {
 }
 
 function createOffRunnerGitHub(options) {
-  if (!validPermissions(options.permissions)) return Promise.reject(denied());
+  if (!validPermissions(options.permissions) || Object.hasOwn(options, "privateKey"))
+    return Promise.reject(denied());
   return mintRepositoryClient(options);
 }
 
 // The quota App cannot mutate the ledger. Only the callback uses its token.
 function createQuotaApprovalGitHub({ keyFile, fetch, now, signal }) {
   return mintRepositoryClient({
-    appId: 6021221, installationId: 188163703, permissions: { deployments: "write" },
+    ...QUOTA_APP, permissions: { deployments: "write" },
     keyFile, fetch, now, signal,
+  });
+}
+
+function createHostedSponsorGitHub({ privateKey, fetch, now, signal }) {
+  return mintRepositoryClient({
+    ...HOSTED_SPONSOR, privateKey, fetch, now, signal,
+    permissions: { actions: "write", contents: "write", pull_requests: "read", actions_variables: "read" },
+  });
+}
+
+function createHostedQuotaGitHub({ privateKey, fetch, now, signal }) {
+  return mintRepositoryClient({
+    ...QUOTA_APP, privateKey, fetch, now, signal, permissions: { deployments: "write" },
   });
 }
 
@@ -69,6 +100,7 @@ async function mintRepositoryClient({
   appId,
   installationId,
   keyFile,
+  privateKey,
   permissions,
   fetch = globalThis.fetch,
   now = Date.now,
@@ -76,12 +108,12 @@ async function mintRepositoryClient({
 }) {
   try {
     signal?.throwIfAborted();
+    const fromFile = keyFile !== undefined;
     if (
       ![appId, installationId].every((id) => numericId(String(id))) ||
-      typeof keyFile !== "string" ||
-      !isAbsolute(keyFile) ||
-      keyFile.length > 4096 ||
-      /^[\\/]{2}|[\x00-\x1f]/.test(keyFile)
+      fromFile === (privateKey !== undefined) ||
+      (fromFile && (typeof keyFile !== "string" || !isAbsolute(keyFile) ||
+        keyFile.length > 4096 || /^[\\/]{2}|[\x00-\x1f]/.test(keyFile)))
     )
       throw denied();
     const scope = { ...permissions };
@@ -95,7 +127,9 @@ async function mintRepositoryClient({
             : (signal ?? options.signal),
       });
     };
-    const jwt = await appJwt(keyFile, appId, now());
+    const jwt = fromFile
+      ? await appJwtFromFile(keyFile, appId, now())
+      : appJwtFromEnvironment(privateKey, appId, now());
     const response = await transport(
       new URL("https://api.github.com/app/installations/" + installationId + "/access_tokens"),
       {
@@ -135,4 +169,7 @@ async function mintRepositoryClient({
   }
 }
 
-module.exports = { createOffRunnerGitHub, createQuotaApprovalGitHub, expectedPublicRepository, REPOSITORY_ID };
+module.exports = {
+  createOffRunnerGitHub, createQuotaApprovalGitHub, createHostedSponsorGitHub, createHostedQuotaGitHub,
+  expectedPublicRepository, REPOSITORY_ID,
+};

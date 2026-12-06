@@ -1,6 +1,6 @@
 const c = require("./lifecycle-contract.cjs");
 const { numericId, STAGE_WORKFLOW } = require("./stage-dispatch-contract.cjs");
-const { verifyReviewUsage, maxResultBytes } = require("./dependency-review-evidence.cjs");
+const { verifyReviewUsage, verifyReviewProviderWait, maxResultBytes } = require("./dependency-review-evidence.cjs");
 const { identity: usageIdentity } = require("./usage-receipts.cjs");
 
 const marker = "Factory normal review result ";
@@ -14,7 +14,7 @@ const failureReasons = new Set([
   "HOLD_NORMAL_REVIEW_PROVIDER_WAIT",
 ]);
 const hostedTimestamp = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z)[ \t]+/;
-const fields = [
+const identityFields = [
   "version",
   "lifecycleId",
   "grantId",
@@ -29,10 +29,8 @@ const fields = [
   "runAttempt",
   "jobId",
   "observerJobId",
-  "outcome",
-  "reviewDigest",
-  "resultDigest",
 ];
+const fields = [...identityFields, "outcome", "reviewDigest", "resultDigest"];
 const positive = (value) => Number.isSafeInteger(value) && value > 0;
 
 function normalReviewIdentity({ lifecycle, grant, jobId, ci }) {
@@ -53,9 +51,8 @@ function normalReviewIdentity({ lifecycle, grant, jobId, ci }) {
   };
 }
 
-function validateNormalReviewResult(result, expected = {}) {
+function validNormalReviewIdentity(result, expected) {
   return (
-    c.exact(result, fields) &&
     result.version === 1 &&
     c.stringMatch(c.ID, result.lifecycleId) &&
     c.stringMatch(c.MUTATION, result.grantId) &&
@@ -64,11 +61,19 @@ function validateNormalReviewResult(result, expected = {}) {
     [result.pullRequest, result.ciRunAttempt, result.runAttempt].every(positive) &&
     [result.ciRunId, result.runId, result.jobId, result.observerJobId].every(numericId) &&
     result.jobId !== result.observerJobId &&
-    [result.criteriaHash, result.ciTerminalDigest, result.reviewDigest, result.resultDigest].every(
+    [result.criteriaHash, result.ciTerminalDigest].every(
       (value) => c.stringMatch(c.DIGEST, value)
     ) &&
-    ["passed", "rework"].includes(result.outcome) &&
     Object.entries(expected).every(([key, value]) => result[key] === value)
+  );
+}
+
+function validateNormalReviewResult(result, expected = {}) {
+  return (
+    c.exact(result, fields) &&
+    validNormalReviewIdentity(result, expected) &&
+    [result.reviewDigest, result.resultDigest].every((value) => c.stringMatch(c.DIGEST, value)) &&
+    ["passed", "rework"].includes(result.outcome)
   );
 }
 
@@ -155,11 +160,16 @@ function readNormalReviewUsage({ log, lifecycle, grant, evidence, worker }) {
   }
 }
 
+function normalReviewQuotaWitness(witness) {
+  return witness?.outcome === "failed" && witness.runConclusion === "success" && !witness.failure;
+}
+
 function readNormalReview({ log, lifecycle, grant, evidence, witness, worker }) {
+  const quota = normalReviewQuotaWitness(witness);
   if (
     typeof log !== "string" ||
     Buffer.byteLength(log) > 262144 ||
-    !["passed", "rework"].includes(witness?.outcome) ||
+    (!quota && !["passed", "rework"].includes(witness?.outcome)) ||
     worker.outcomeJob !== "observe" ||
     worker.jobs.length !== 2 ||
     !worker.jobs.some(({ key, recordsTokens }) => key === "stage" && recordsTokens === true) ||
@@ -176,7 +186,7 @@ function readNormalReview({ log, lifecycle, grant, evidence, witness, worker }) 
   if (lines.length !== 1 || Buffer.byteLength(lines[0]) > maxResultBytes) return null;
   try {
     const result = JSON.parse(lines[0].slice(marker.length));
-    if (!c.exact(result, [...fields.filter((field) => field !== "resultDigest"), "receipts"]))
+    if (!c.exact(result, [...identityFields, "outcome", quota ? "providerWait" : "reviewDigest", "receipts"]))
       return null;
     const expected = normalReviewIdentity({
       lifecycle,
@@ -190,17 +200,17 @@ function readNormalReview({ log, lifecycle, grant, evidence, witness, worker }) 
         terminalDigest: result.ciTerminalDigest,
       },
     });
-    if (
-      !validateNormalReviewResult(normalReviewSummary(result), {
-        ...expected,
-        observerJobId: observer.jobId,
-        outcome: witness.outcome,
-      })
-    )
+    if (!validNormalReviewIdentity(result, { ...expected, observerJobId: observer.jobId, outcome: witness.outcome }))
       return null;
     const start = Date.parse(model.startedAt);
     const end = Date.parse(model.completedAt) + (model.completedAt.length === 20 ? 999 : 0);
-    return verifyReviewUsage(result.receipts, expected, grant.run, start, end) ? result : null;
+    const valid = quota
+      ? verifyReviewProviderWait(result.providerWait, start, end)
+      : c.stringMatch(c.DIGEST, result.reviewDigest);
+    const usageEnd = quota ? Date.parse(result.providerWait?.observedAt) : end;
+    return valid && verifyReviewUsage(result.receipts, expected, grant.run, start, usageEnd, { partial: quota })
+      ? result
+      : null;
   } catch {
     return null;
   }
@@ -211,6 +221,7 @@ module.exports = {
   normalReviewIdentity,
   validateNormalReviewResult,
   normalReviewSummary,
+  normalReviewQuotaWitness,
   readNormalReview,
   encodeNormalReviewUsage,
   readNormalReviewUsage,

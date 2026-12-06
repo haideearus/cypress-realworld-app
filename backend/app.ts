@@ -1,4 +1,4 @@
-import express from "express";
+import express, { RequestHandler } from "express";
 import { readFileSync } from "fs";
 import { join } from "path";
 import logger from "morgan";
@@ -34,6 +34,7 @@ import { avatarRoutes } from "./avatar-routes";
 import { avatarSession } from "./avatar-session";
 import { factoryObservationRoutes, FactoryObservationRuntime } from "./factory-observation-routes";
 import { createObservationTrialFault } from "./factory-observation-trial-fault";
+import { githubClockPath } from "./factory-supervision-route";
 
 const schema = loadSchemaSync(join(__dirname, "./graphql/schema.graphql"), {
   loaders: [new GraphQLFileLoader()],
@@ -46,11 +47,15 @@ const schemaWithResolvers = addResolversToSchema({
 
 export function createApp(
   config: AppConfig,
-  persistence?: { pool: Pool; state: PostgresState; observations?: FactoryObservationRuntime }
+  persistence?: { pool: Pool; state: PostgresState; observations?: FactoryObservationRuntime },
+  supervision?: RequestHandler
 ) {
   const app = express();
   const observationPath = "/api/factory/observations";
   if (config.production) app.set("trust proxy", 1);
+  if (config.production) {
+    app.all(githubClockPath, supervision ?? ((_req, res) => void res.sendStatus(404)));
+  }
   app.get("/healthz", (_req, res) => res.json({ status: "ok", release: config.release }));
   app.get("/readyz", async (_req, res) => {
     try {

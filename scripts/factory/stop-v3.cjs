@@ -397,6 +397,7 @@ async function controlV3({
           const supported =
             lifecycle.phase === "triage" ||
             (lifecycle.phase === "plan" && lifecycle.kind === "plan") ||
+            (lifecycle.phase === "code" && require("./stage-ticket-code.cjs").ordinaryWorker(lifecycle)) ||
             require("./functional-stage.cjs").isFunctionalLifecycle(lifecycle) ||
             require("./dependency-stage.cjs").isDependencyReview(lifecycle) ||
             require("./normal-review-context.cjs").isNormalReview(lifecycle);
@@ -421,13 +422,19 @@ async function controlV3({
           });
           if (intent?.dispatch) pendingDispatchReason = recovered.ok ? null : recovered.reason;
           if (bound) pendingStageRecovery = recovered.ok ? null : recovered.reason;
-          if (recovered.ok || recovered.reason === "HOLD_STAGE_OWNER") {
+          if (recovered.ok || ["HOLD_STAGE_OWNER", "HOLD_RUNNER_OVERRUN"].includes(recovered.reason)) {
             const fresh = await store.read();
             durableStop = !fresh.legacy && fresh.state.stopped;
             if (!durableStop) break;
             pendingDispatch = Boolean(fresh.state.stageIntent);
             unresolvedSquash = pendingSquashes(fresh.state);
             if (bound && !fresh.state.activeTickets[bound.lifecycleId]) pendingStageRecovery = null;
+            if (
+              intent &&
+              recovered.reason === "HOLD_RUNNER_OVERRUN" &&
+              fresh.state.activeTickets[intent.lifecycleId]?.grantId === intent.grantId
+            )
+              pendingStageRecovery = recovered.reason;
           }
         } catch {
           errorCount++;
