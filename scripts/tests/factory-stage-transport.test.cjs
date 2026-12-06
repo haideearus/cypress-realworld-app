@@ -484,12 +484,7 @@ test("Stop preserves authenticated coding quota and partial usage, releasing onl
   assert.deepEqual(lifecycle.consumed, waiting.consumed);
 });
 
-test("protected Stop reconciles interrupted ordinary code before it can produce an observer receipt", async (t) => {
-  for (const [label, lostResponse, stageResult, observerResult, runnerMs] of [
-    ["cancelled model, skipped observer", false, "cancelled", "skipped", 4999],
-    ["successful model, failed observer", false, "success", "failure", 8998],
-    ["lost dispatch response, cancelled model", true, "cancelled", "skipped", 4999],
-  ]) await t.test(label, async (t) => {
+async function stoppedCodingRun(t, { lostResponse, stageResult, observerResult }) {
     const s = await setup({ witnessed: true, ordinaryCode: true, head: hostHead });
     const runtime = require("./helpers/runtime-fixture.cjs");
     t.mock.method(require("../factory/runtime-authority.cjs"), "installedRoleCapability", () => runtime.capability());
@@ -525,6 +520,16 @@ test("protected Stop reconciles interrupted ordinary code before it can produce 
       clock: () => tick, sleep: async ms => { tick += ms; }, started: tick,
       activeWorkflows: [], stageTransport: worker,
     });
+  return { s, invoke, observerReads: () => observerReads };
+}
+
+test("protected Stop reconciles interrupted ordinary code before it can produce an observer receipt", async (t) => {
+  for (const [label, lostResponse, stageResult, observerResult, runnerMs] of [
+    ["cancelled model, skipped observer", false, "cancelled", "skipped", 4999],
+    ["successful model, failed observer", false, "success", "failure", 8998],
+    ["lost dispatch response, cancelled model", true, "cancelled", "skipped", 4999],
+  ]) await t.test(label, async (t) => {
+    const { s, invoke, observerReads } = await stoppedCodingRun(t, { lostResponse, stageResult, observerResult });
     const stopped = await invoke(false);
     assert.equal(stopped.stopped, true);
     assert.deepEqual(stopped.terminalRunIds, [45]);
@@ -544,9 +549,63 @@ test("protected Stop reconciles interrupted ordinary code before it can produce 
     assert.deepEqual(lifecycle.approved, s.ticket.approved);
     assert.equal(engine.selectNextStage({ state: snapshot.state, queue: [lifecycle], now: new Date(now).toISOString() }).reason, "FACTORY_STOPPED");
     assert.equal((await invoke(true)).resumed, true);
-    assert.equal(observerReads, 0);
+    assert.equal(observerReads(), 0);
     assert.equal(s.state.posts, 1);
   });
+});
+
+test("protected Stop binds a lost-response coding overrun without freeing the owner or its companion", async t => {
+  const { s, invoke, observerReads } = await stoppedCodingRun(t, {
+    lostResponse: true, stageResult: "cancelled", observerResult: "skipped",
+  });
+  s.state.extraStageSeconds = 370;
+  s.clock.value += 384000;
+  const armed = await s.store.read();
+  const intent = armed.state.stageIntent;
+  const { lifecycle: pending } = await s.store.load(s.ticket.id, armed);
+  const { entry, initial } = await stopReviewWithCompanion(s, intent, pending);
+
+  const identity = s.state.runOverrides;
+  s.state.runOverrides = { ...identity, actor: { id: 601 } };
+  assert.equal((await invoke(false)).pendingDispatch, true);
+  const rejected = await s.store.read();
+  assert.deepEqual(rejected.state.stageIntent, intent);
+  assert.deepEqual(rejected.state.activeTickets, {});
+  assert.deepEqual(rejected.state.meteredCompletion, entry);
+  s.state.runOverrides = identity;
+
+  const stopped = await invoke(false);
+  assert.equal(stopped.stopped, false);
+  assert.equal(stopped.durableStop, true);
+  assert.deepEqual(stopped.terminalRunIds, [45]);
+  assert.equal(stopped.pendingStageRecovery, "HOLD_RUNNER_OVERRUN");
+  const snapshot = await s.store.read();
+  assert.equal(snapshot.state.stopped, true);
+  assert.equal(snapshot.state.stageIntent, null);
+  assert.deepEqual(snapshot.state.activeTickets[s.ticket.id], {
+    lifecycleId: s.ticket.id, grantId, runId: "45", runAttempt: 1, dispatch: intent.dispatch,
+  });
+  assert.deepEqual(snapshot.state.meteredCompletion, entry);
+  const { lifecycle } = await s.store.load(s.ticket.id, snapshot);
+  const overrun = lifecycle.runnerBudget.grants[grantId];
+  assert.equal(lifecycle.status, "running");
+  assert.equal(overrun.status, "overrun");
+  assert.equal(overrun.actualRunnerMs, 374999);
+  assert.equal(overrun.tokenCoverage, "none");
+  assert.equal(lifecycle.providerWait, undefined);
+  assert.deepEqual(lifecycle.approved, initial.approved);
+  assert.deepEqual(lifecycle.consumed, initial.consumed);
+  assert.deepEqual(lifecycle.reserved, initial.reserved);
+  const mutation = snapshot.state.mutations["stage-code-overrun:" + c.hash(grantId)];
+  const receipt = await s.store.readJson(mutation.path, snapshot.ref, mutation.digest);
+  assert.equal(receipt.interruption.runId, "45");
+  assert.equal(receipt.interruption.dispatchDigest, c.hash(intent.dispatch));
+  assert.equal(receipt.lifecycle.runnerBudget.grants[grantId].actualRunnerMs, 374999);
+  assert.equal((await invoke(false)).pendingStageRecovery, "HOLD_RUNNER_OVERRUN");
+  assert.deepEqual((await s.store.read()).state, snapshot.state);
+  await assert.rejects(invoke(true), /worker slot still needs terminal reconciliation/);
+  assert.equal(observerReads(), 0);
+  assert.equal(s.state.posts, 1);
 });
 
 test("an authenticated coding quota receipt does not free an overrun grant", async t => {

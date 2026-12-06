@@ -368,8 +368,45 @@ class LifecycleStore {
       )
         c.fail("Pending dispatch must retain its exact stage and head");
     }
+    // Replace an armed intent only with the same proven terminal run, keeping the lane held.
+    const stoppedOverrunBinding = extras.stoppedOverrunBinding === true;
+    if (stoppedOverrunBinding) {
+      const intent = snapshot.state.stageIntent;
+      const owner = state.activeTickets[lifecycle.id];
+      const grant = lifecycle.runnerBudget?.grants[intent?.grantId];
+      const interruption = extras.interruption;
+      if (
+        !snapshot.state.stopped ||
+        !state.stopped ||
+        state.stageIntent !== null ||
+        Object.keys(snapshot.state.activeTickets).length ||
+        Object.keys(state.activeTickets).length !== 1 ||
+        extras.meteredCompletion !== undefined ||
+        intent?.lifecycleId !== lifecycle.id ||
+        !intent.dispatch ||
+        intent.phase !== "code" ||
+        !ordinaryCodeWithoutPublication(snapshot.state, lifecycle, intent.grantId) ||
+        owner?.lifecycleId !== lifecycle.id ||
+        owner.grantId !== intent.grantId ||
+        c.json(owner.dispatch) !== c.json(intent.dispatch) ||
+        grant?.phase !== intent.phase ||
+        grant.status !== "overrun" ||
+        grant.identity.head !== lifecycle.head ||
+        grant.run?.runId !== owner.runId ||
+        grant.run.runAttempt !== owner.runAttempt ||
+        grant.run.head !== lifecycle.head ||
+        interruption?.reason !== "OWNER_STOP" ||
+        interruption.grantId !== owner.grantId ||
+        interruption.runId !== owner.runId ||
+        interruption.runAttempt !== owner.runAttempt ||
+        interruption.dispatchDigest !== c.hash(intent.dispatch) ||
+        mutationId !== "stage-code-overrun:" + c.hash(intent.grantId)
+      )
+        c.fail("Invalid stopped coding overrun binding");
+    }
     if (
       state.stopped &&
+      !stoppedOverrunBinding &&
       Object.entries(state.activeTickets).some(
         ([id, owner]) => c.json(owner) !== c.json(snapshot.state.activeTickets[id])
       )
@@ -1313,7 +1350,14 @@ class LifecycleStore {
       terminalEvidence: evidence,
     });
     if (stoppedCode && settled.reason === "HOLD_RUNNER_OVERRUN")
-      return this.#recordOrdinaryCodeOverrun(snapshot, lifecycle, settled.lifecycle, grantId, codeQuota);
+      return this.#recordOrdinaryCodeOverrun(
+        snapshot,
+        lifecycle,
+        settled.lifecycle,
+        grantId,
+        codeQuota,
+        bound ? undefined : { owner, interruption }
+      );
     if (!settled.settled) return { ok: false, reason: settled.reason || "HOLD_STAGE_TERMINAL" };
 
     let metered = settled.lifecycle;
@@ -2249,7 +2293,7 @@ class LifecycleStore {
       ? { ok: true, reason: "INITIAL_REVIEW_SETTLED" }
       : { ok: false, reason: result.reason || hold.reason };
   }
-  async #recordOrdinaryCodeOverrun(snapshot, before, measured, grantId, result) {
+  async #recordOrdinaryCodeOverrun(snapshot, before, measured, grantId, result, stoppedBinding) {
     const resource = require("./resource-policy.cjs");
     let metered = measured;
     const now = this.now();
@@ -2260,11 +2304,20 @@ class LifecycleStore {
         // The measured overrun still blocks the lane if partial usage cannot be totaled.
       }
     }
-    if (c.json(before) !== c.json(metered)) {
-      await this.#persist(snapshot, metered, "stage-code-overrun:" + c.hash(grantId), "update", {
-        intentDigest: c.hash({ terminal: measured.runnerBudget.grants[grantId].terminalDigest, result }),
+    const interruption = stoppedBinding?.interruption;
+    const next = stoppedBinding ? { ...metered, status: "running", reason: null } : metered;
+    if (c.json(before) !== c.json(next))
+      await this.#persist(snapshot, next, "stage-code-overrun:" + c.hash(grantId), "update", {
+        intentDigest: c.hash({ terminal: measured.runnerBudget.grants[grantId].terminalDigest, result, interruption }),
+        ...(stoppedBinding
+          ? {
+              stageIntent: null,
+              activeTickets: { [before.id]: stoppedBinding.owner },
+              interruption,
+              stoppedOverrunBinding: true,
+            }
+          : {}),
       });
-    }
     return { ok: false, reason: "HOLD_RUNNER_OVERRUN" };
   }
   async settleOrdinaryCodeWait(proof) {
