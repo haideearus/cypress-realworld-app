@@ -1,18 +1,14 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const { join } = require("node:path");
-const { mkdtempSync, rmSync, mkdirSync, writeFileSync } = require("node:fs");
+const { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { execFileSync } = require("node:child_process");
 const c = require("../factory/lifecycle-contract.cjs");
 const runtime = require("./helpers/runtime-fixture.cjs");
+const { runTicketCode, encodeCodeReceipt, readCodeReceipt } = require("../factory/stage-ticket-code.cjs");
 
-test("the ordinary coding worker witnesses a screened patch and its exact included usage", async (t) => {
-  const {
-    runTicketCode,
-    encodeCodeReceipt,
-    readCodeReceipt,
-  } = require("../factory/stage-ticket-code.cjs");
+function prepareCodingWorker(t) {
   const { criteriaHash } = require("../factory/controller.cjs");
   const { boundStageFingerprint } = require("../factory/stage-dispatch-contract.cjs");
   const root = mkdtempSync(join(tmpdir(), "factory-code-fixture-"));
@@ -77,11 +73,12 @@ test("the ordinary coding worker witnesses a screened patch and its exact includ
   const iso = (offset) => new Date(baseTime + offset).toISOString();
   let time = baseTime + 1000,
     observing = false,
+    start = 0,
     calls = 0;
   const job = (name, id, start, end = null) => ({
     name,
     id,
-    run_id: 50,
+    run_id: Number(run.runId),
     run_attempt: 1,
     head_sha: head,
     status: end ? "completed" : "in_progress",
@@ -101,9 +98,9 @@ test("the ordinary coding worker witnesses a screened patch and its exact includ
         assert.equal(method, "GET");
         if (name.endsWith("/issues/44")) return issue;
         if (name.endsWith("/git/ref/heads/main")) return { object: { sha: head } };
-        assert.match(name, /\/actions\/runs\/50\/attempts\/1\/jobs\?/);
-        const roster = [job("stage", 60, 0, observing ? 3000 : null)];
-        if (observing) roster.push(job("observe", 61, 4000));
+        assert.ok(name.includes(`/actions/runs/${run.runId}/attempts/1/jobs?`));
+        const roster = [job("stage", 60, start, observing ? start + 3000 : null)];
+        if (observing) roster.push(job("observe", 61, start + 4000));
         return { total_count: roster.length, jobs: roster };
       },
     },
@@ -113,7 +110,7 @@ test("the ordinary coding worker witnesses a screened patch and its exact includ
           ok: true,
           lifecycleId: lifecycle.id,
           phase: "code",
-          grantId: "code-f44",
+          grantId: run.requestKey,
           head,
           ownership: boundStageFingerprint(snapshot, lifecycle.id),
           jobs,
@@ -155,30 +152,48 @@ test("the ordinary coding worker witnesses a screened patch and its exact includ
   };
   const { CLAUDE_CODE_OAUTH_TOKEN, ...withoutOauth } = cost.env;
   const env = { ...withoutOauth, GITHUB_JOB: "stage", GITHUB_WORKSPACE: root };
+  return {
+    args, env, oauth: CLAUDE_CODE_OAUTH_TOKEN, lifecycle, grant, snapshot, iso, git,
+    calls: () => calls,
+    observe(prior) {
+      observing = true;
+      time = baseTime + start + 5000;
+      return { ...args, env: { ...env, GITHUB_JOB: "observe" }, mode: "observe-code", prior };
+    },
+    startNextAttempt(offset) {
+      start = offset;
+      observing = false;
+      time = baseTime + offset + 1000;
+      const { requestKey: previous } = run;
+      Object.assign(run, { runId: "51", requestKey: "code-f44-replay" });
+      delete lifecycle.runnerBudget.grants[previous];
+      lifecycle.runnerBudget.grants[run.requestKey] = grant;
+      snapshot.state.activeTickets[lifecycle.id] = { grantId: run.requestKey };
+      snapshot.state.lifecycleIndex[lifecycle.id].digest = c.hash(lifecycle);
+    },
+  };
+}
+
+test("the ordinary coding worker witnesses a screened patch and its exact included usage", async (t) => {
+  const { args, env, oauth, lifecycle, grant, snapshot, iso, calls, observe: observeAfterCode } =
+    prepareCodingWorker(t);
   const admitted = await runTicketCode({ ...args, env, mode: "code-evidence" });
   assert.equal(admitted.ok, true, admitted.reason);
-  assert.equal(calls, 0);
+  assert.equal(calls(), 0);
   const produced = await runTicketCode({
     ...args,
-    env: { ...env, CLAUDE_CODE_OAUTH_TOKEN },
+    env: { ...env, CLAUDE_CODE_OAUTH_TOKEN: oauth },
     mode: "code",
   });
   assert.equal(produced.ok, true, produced.reason);
-  assert.equal(calls, 1);
-  observing = true;
-  time = baseTime + 5000;
-  const observe = {
-    ...args,
-    env: { ...env, GITHUB_JOB: "observe" },
-    mode: "observe-code",
-    prior: JSON.stringify(produced.packet),
-  };
+  assert.equal(calls(), 1);
+  const observe = observeAfterCode(JSON.stringify(produced.packet));
   const witness = await runTicketCode(observe);
   assert.equal(witness.ok, true, witness.reason);
   const bad = { ...produced.packet, jobId: "62" };
   assert.equal((await runTicketCode({ ...observe, prior: JSON.stringify(bad) })).ok, false);
   assert.equal(
-    (await runTicketCode({ ...observe, env: { ...observe.env, CLAUDE_CODE_OAUTH_TOKEN } })).ok,
+    (await runTicketCode({ ...observe, env: { ...observe.env, CLAUDE_CODE_OAUTH_TOKEN: oauth } })).ok,
     false
   );
   const log = encodeCodeReceipt(witness.receipt);
@@ -203,4 +218,65 @@ test("the ordinary coding worker witnesses a screened patch and its exact includ
   assert.equal(readCodeReceipt({ ...completion, log: log + "\n" + log }), null);
   snapshot.state.stopped = true;
   assert.equal((await runTicketCode(observe)).reason, "FACTORY_STOPPED");
+});
+
+test("a coding worker interruption emits only partial usage and a fresh worker replays the accepted base", async (t) => {
+  const { args, env, oauth, lifecycle, iso, git, observe, startNextAttempt } = prepareCodingWorker(t);
+  const dirty = "unfinished private fixture patch";
+  const reset = 3600000;
+  const produce = (workspace, runtimeOptions) => runTicketCode({
+    ...args,
+    mode: "code",
+    env: { ...env, GITHUB_WORKSPACE: workspace, CLAUDE_CODE_OAUTH_TOKEN: oauth },
+    runtimeOptions: { ...args.runtimeOptions, ...runtimeOptions },
+  });
+  const interrupted = await produce(env.GITHUB_WORKSPACE, {
+    async *query({ options }) {
+      writeFileSync(join(options.cwd, "src", "sample.ts"), dirty);
+      yield runtime.assistant("before-coding-quota", 19);
+      yield {
+        type: "rate_limit_event", session_id: runtime.sessionId,
+        rate_limit_info: { status: "rejected", rateLimitType: "seven_day", resetsAt: Date.parse(iso(reset)) / 1000 },
+      };
+    },
+  });
+  assert.equal(interrupted.ok, true, interrupted.reason);
+  assert.deepEqual(interrupted.packet.providerWait, {
+    scope: "seven_day", source: "subscription-rate-limit", observedAt: iso(1000), resetAt: iso(reset),
+  });
+  assert.equal(interrupted.packet.bundle, undefined);
+  assert.equal(interrupted.packet.receipts.length, 1);
+  assert.equal(interrupted.packet.receipts[0].values.inputTokens, 19);
+  assert.equal(JSON.stringify(interrupted.packet).includes(dirty), false);
+  assert.equal(readFileSync(join(env.GITHUB_WORKSPACE, "src", "sample.ts"), "utf8"), dirty);
+  const witnessed = await runTicketCode(observe(JSON.stringify(interrupted.packet)));
+  assert.equal(witnessed.ok, true, witnessed.reason);
+  assert.equal(witnessed.receipt.observerJobId, "61");
+  const forged = structuredClone(interrupted.packet);
+  forged.receipts[0].kind = "final";
+  assert.equal((await runTicketCode(observe(JSON.stringify(forged)))).reason, "HOLD_ORDINARY_CODE_RESULT");
+
+  startNextAttempt(reset);
+  const replayQuery = async function* ({ options }) {
+    assert.equal(options.resume, undefined);
+    assert.equal(readFileSync(join(options.cwd, "src", "sample.ts"), "utf8").trim(), "export const value = 0;");
+    assert.equal(existsSync(join(options.cwd, ".factory-output", "evidence.md")), false);
+    writeFileSync(join(options.cwd, "src", "sample.ts"), "export const value = 1;\n");
+    writeFileSync(join(options.cwd, ".factory-output", "evidence.md"), "Verified the accepted arithmetic contract.");
+    yield { ...runtime.result(11), session_id: options.sessionId };
+  };
+  assert.equal((await produce(env.GITHUB_WORKSPACE, { query: replayQuery })).reason, "HOLD_ORDINARY_CODE_EVIDENCE");
+  const fresh = mkdtempSync(join(tmpdir(), "factory-code-replay-"));
+  t.after(() => rmSync(fresh, { force: true, recursive: true }));
+  git("clone", "-q", "--no-hardlinks", env.GITHUB_WORKSPACE, fresh);
+  const recovered = await produce(fresh, {
+    query: replayQuery,
+    sessionIdFactory: () => "04d9b21a-db20-4720-95c3-6037ecaa7f4e",
+  });
+  assert.equal(recovered.ok, true, recovered.reason);
+  assert.equal(recovered.packet.grantId, "code-f44-replay");
+  assert.equal(recovered.packet.runId, "51");
+  assert.equal(recovered.packet.bundle.base, lifecycle.head);
+  assert.equal(recovered.packet.bundle.files[0].content.trim(), "export const value = 1;");
+  assert.equal(recovered.packet.receipts.at(-1).values.inputTokens, 11);
 });

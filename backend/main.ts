@@ -11,6 +11,7 @@ import { FactoryObservationRuntime } from "./factory-observation-routes";
 import { createObservationGitHub, readObservationGitHubConfig } from "./factory-observation-github";
 import { FactoryObservationPublisher } from "./factory-observation-publisher";
 import { readObservationTrialFault } from "./factory-observation-trial-fault";
+import { createHostedSupervisionRoute } from "./factory-supervision-route";
 
 async function main() {
   const config = readConfig();
@@ -79,12 +80,17 @@ async function main() {
     }
     persistence = { pool, state, observations };
   }
-  const server = createApp(config, persistence).listen(config.port, config.host, () => {
-    console.log(
-      `Application listening on port ${config.port} (${config.production ? "production" : "development"})`
-    );
-    void observationPublisher?.wake();
-  });
+  const supervision = config.production ? createHostedSupervisionRoute(process.env) : undefined;
+  const server = createApp(config, persistence, supervision).listen(
+    config.port,
+    config.host,
+    () => {
+      console.log(
+        `Application listening on port ${config.port} (${config.production ? "production" : "development"})`
+      );
+      void observationPublisher?.wake();
+    }
+  );
   server.on("error", () => {
     console.error("Server failed to start");
     process.exit(1);

@@ -351,3 +351,65 @@ test("an ordinary review retains valid usage when the post-model scanner throws"
   assert.equal(emitted.length, 1);
   assert.equal(emitted[0].receipts.at(-1).values.inputTokens, 19);
 });
+
+test("the protected ordinary review observer attests authentic quota wait with partial usage and no verdict", async () => {
+  const { marker, readNormalReview } = require("../factory/normal-review-evidence.cjs");
+  for (const scenario of ["known", "unknown", "usage-overflow"]) {
+    const { runDependencyReviewStage, runtime, cost, input, start, finish, root, normalGrant,
+      jobs, beginObservation } = normalReviewStageFixture();
+    const knownReset = scenario !== "unknown";
+    const turns = { known: 1, unknown: 0, "usage-overflow": 50 }[scenario];
+    const reset = knownReset ? Date.parse(start) + 3600000 : null;
+    const observedAt = new Date(Date.parse(start) + 1000).toISOString();
+    const wait = knownReset
+      ? { scope: "seven_day", source: "subscription-rate-limit", observedAt, resetAt: new Date(reset).toISOString() }
+      : { scope: "unknown", source: "sdk-retry-429", observedAt, resetAt: null };
+    const produced = await runDependencyReviewStage({
+      ...input,
+      mode: "normal-review",
+      env: { ...cost.env, GITHUB_JOB: "stage" },
+      prepareInput: async () => ({ title: "Synthetic", criteria: "Synthetic acceptance", files: [] }),
+      runtimeOptions: {
+        capability: runtime.capability(),
+        sessionIdFactory: () => runtime.sessionId,
+        async *query() {
+          for (let turn = 0; turn < turns; turn++) yield runtime.assistant("before-quota-wait-" + turn, 12);
+          yield knownReset ? {
+            type: "rate_limit_event", uuid: "quota-fixture", session_id: runtime.sessionId,
+            rate_limit_info: { status: "rejected", rateLimitType: "seven_day", resetsAt: reset / 1000 },
+          } : { type: "system", subtype: "api_retry", error_status: 429, session_id: runtime.sessionId };
+        },
+      },
+    });
+    assert.equal(produced.ok, true, produced.reason);
+    assert.deepEqual(produced.packet.providerWait, wait);
+    assert.equal(Object.hasOwn(produced.packet, "review"), false);
+    assert.ok(produced.packet.receipts.every(({ kind }) => kind === "snapshot"));
+    if (scenario === "usage-overflow") {
+      assert.ok(produced.packet.receipts.length > 1 && produced.packet.receipts.length < turns);
+    } else assert.equal(produced.packet.receipts.length, turns);
+    beginObservation();
+    const { CLAUDE_CODE_OAUTH_TOKEN, ...withoutModelCredentials } = cost.env;
+    const observe = (packet) => runDependencyReviewStage({
+      ...input, mode: "observe-normal-review", prior: JSON.stringify(packet),
+      env: { ...withoutModelCredentials, GITHUB_JOB: "observe" },
+    });
+    assert.equal((await observe({ ...produced.packet, ciTerminalDigest: c.hash("different check") })).ok, false);
+    assert.equal((await observe({ ...produced.packet, providerWait: { ...wait, observedAt: new Date(Date.parse(finish) + 1000).toISOString() } })).ok, false);
+    const observed = await observe(produced.packet);
+    assert.equal(observed.ok, true, observed.reason);
+    assert.equal(observed.receipt.outcome, "failed");
+    assert.equal(Object.hasOwn(observed.receipt, "reviewDigest"), false);
+    const read = (outcome, runConclusion) => readNormalReview({
+      log: marker + JSON.stringify(observed.receipt), lifecycle: root, grant: normalGrant,
+      evidence: { jobs: [
+        { key: "stage", jobId: "60", conclusion: "success", startedAt: start, completedAt: finish },
+        { key: "observe", jobId: "61", conclusion: "success" },
+      ] },
+      worker: { outcomeJob: "observe", jobs }, witness: { outcome, runConclusion },
+    });
+    assert.deepEqual(read("failed", "success")?.providerWait, wait);
+    assert.equal(read("passed", "success"), null);
+    assert.equal(read("failed", "failure"), null);
+  }
+});

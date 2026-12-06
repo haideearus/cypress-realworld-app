@@ -1,0 +1,15 @@
+name: Factory hosted clock
+
+on:
+  schedule:
+    - cron: "3,13,23,33,43,53 * * * *"
+
+permissions: {}
+
+jobs:
+  tick:
+    if: ${{ false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: exit 1

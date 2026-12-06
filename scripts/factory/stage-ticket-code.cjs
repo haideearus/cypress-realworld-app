@@ -10,12 +10,12 @@ const { scanFiles } = require("./secret-scan.cjs");
 const { acceptedTicketIssue } = require("./feature-origin.cjs");
 const { allowsRelative } = require("./role-policy.cjs");
 const { collectCode, runtimeRoleFor } = require("./worker.cjs");
-const { runIncludedStage } = require("./model-runtime.cjs");
+const { runIncludedStage, readProviderWait } = require("./model-runtime.cjs");
 const { installedRoleCapability, controllerVersion } = require("./runtime-authority.cjs");
 const { createStageTransport } = require("./stage-transport.cjs");
 const { boundStageFingerprint, numericId } = require("./stage-dispatch-contract.cjs");
 const { identifyStageJobs } = require("./stage-read-job.cjs");
-const { verifyReviewUsage } = require("./dependency-review-evidence.cjs");
+const { verifyReviewUsage, verifyReviewProviderWait } = require("./dependency-review-evidence.cjs");
 
 const hold = (reason) => ({ ok: false, reason });
 const marker = "Factory ordinary coding receipt ";
@@ -56,12 +56,22 @@ function codeIdentity(lifecycle, grant, jobId) {
 }
 
 function validatePacket(packet, identity, run, start, end, policyDigest) {
+  const waiting = Object.hasOwn(packet ?? {}, "providerWait");
   if (
-    !c.exact(packet, [...Object.keys(identity), "bundle", "receipts"]) ||
+    !c.exact(packet, [...Object.keys(identity), waiting ? "providerWait" : "bundle", "receipts"]) ||
     !Object.entries(identity).every(([key, value]) => packet[key] === value) ||
     Buffer.byteLength(JSON.stringify(packet)) > maxPacketBytes
   )
     return false;
+  if (waiting) {
+    return (
+      verifyReviewProviderWait(packet.providerWait, start, end) &&
+      verifyReviewUsage(packet.receipts, identity, run, start, Date.parse(packet.providerWait.observedAt), {
+        policyDigest,
+        partial: true,
+      })
+    );
+  }
   const { bundle } = packet;
   const { toolPolicy } = runtimeRoleFor({ phase: "code", head: identity.head });
   return (
@@ -300,7 +310,7 @@ async function runTicketCode({
           job.modelEndedAt,
           cost.policyDigest
         ) ||
-        !(await screenedBundle(packet.bundle, scan))
+        (packet.bundle && !(await screenedBundle(packet.bundle, scan)))
       )
         return hold("HOLD_ORDINARY_CODE_RESULT");
       const confirmed = await refresh();
@@ -372,13 +382,24 @@ async function runTicketCode({
         },
       }
     );
-    if (result.status !== "completed") return hold(result.reason || "HOLD_ORDINARY_CODE_RESULT");
-    const bundle = collectCode({ cwd, grantId: run.requestKey, head });
-    const packet = { ...identity, bundle, receipts };
+    const observed = readProviderWait(result);
+    if (result.status !== "completed" && !observed)
+      return hold(result.reason || "HOLD_ORDINARY_CODE_RESULT");
+    const output = observed
+      ? {
+          providerWait: {
+            scope: observed.scope,
+            source: observed.source,
+            observedAt: observed.observedAt,
+            resetAt: observed.resetAt,
+          },
+        }
+      : { bundle: collectCode({ cwd, grantId: run.requestKey, head }) };
+    const packet = { ...identity, ...output, receipts };
     if (
       receiptBytes > maxPacketBytes ||
       !validatePacket(packet, identity, run, job.modelStartedAt, now(), cost.policyDigest) ||
-      !(await screenedBundle(bundle, scan))
+      (packet.bundle && !(await screenedBundle(packet.bundle, scan)))
     )
       return hold("HOLD_ORDINARY_CODE_RESULT");
     const confirmed = await refresh();

@@ -25,6 +25,17 @@ function normalReviewRoute(state, lifecycle) {
   return normalReviewPublicationMatches(lifecycle, route) ? route : null;
 }
 
+function settledNormalReviewCI(state, lifecycle, result) {
+  const route = normalReviewRoute(state, lifecycle);
+  const attempt = route?.attempts[result.ciRunAttempt];
+  if (attempt?.runId !== result.ciRunId || attempt?.pullRequest !== result.pullRequest) return false;
+  const grantId = ci.runnerGrantId(ci.routeKey(route.target), result.ciRunAttempt);
+  const grant = lifecycle.runnerBudget?.grants[grantId];
+  return grant?.phase === "ci" && grant.status === "settled" &&
+    grant.run?.runId === result.ciRunId && grant.run.runAttempt === result.ciRunAttempt &&
+    grant.terminalDigest === result.ciTerminalDigest;
+}
+
 async function normalReviewEvidence({ api, store, lifecycle, env }) {
   if (!isNormalReview(lifecycle)) return hold();
   try {
@@ -168,5 +179,6 @@ module.exports = {
   normalReviewEvidence,
   normalReviewPublicationMatches,
   normalReviewRoute,
+  settledNormalReviewCI,
   prepareNormalReviewInput,
 };

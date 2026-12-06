@@ -122,7 +122,8 @@ async function setup({
           jobs: data.previous.jobs,
           total_count: data.previous.jobs.length,
         });
-      if (endpoint === asPath(data.request.run_attempt)) return structuredClone(data.request);
+      if (endpoint === asPath(data.request.run_attempt))
+        return structuredClone(data.onAttempt?.() ?? data.request);
       if (endpoint === ROOT + "/actions/runs/123") return structuredClone(data.request);
       if (endpoint === asPath(data.request.run_attempt) + "/jobs?per_page=100") {
         await data.onJobs?.();
@@ -435,6 +436,69 @@ test("the funded supervisor settles exact bound CI even while stopped, once", as
     s.data.calls.some((endpoint) => endpoint.includes("/runs?")),
     false
   );
+});
+
+test("only opt-in supervision binds the reserved initial PR run while it waits for a runner", async () => {
+  const s = await setup();
+  assert.equal((await s.reserve()).ok, true);
+  s.data.request = { ...run, status: "waiting", conclusion: null };
+  s.data.jobs = [{
+    id: 200, name: "admission", run_id: 123, run_attempt: 1, head_sha: head,
+    status: "waiting", conclusion: null, runner_id: null, started_at: null, completed_at: null,
+  }];
+  const reconcile = (options = {}) =>
+    current().reconcileNativeCI({ store: s.store, api: s.nativeAPI, ...options });
+  const before = await s.store.read();
+  assert.deepEqual(await reconcile(), { ok: false, reason: "HOLD_NATIVE_CI_RUNNING" });
+  assert.equal((await s.store.read()).ref, before.ref);
+  assert.deepEqual(await reconcile({ bindWaiting: true }), { ok: true, settled: 0, bound: 1 });
+  const ledger = await s.store.read();
+  const index = require("../factory/native-ci-index.cjs");
+  const key = index.routeKey(target);
+  const grant = (await s.observe()).lifecycle.runnerBudget.grants[index.runnerGrantId(key, 1)];
+  assert.equal(ledger.state.nativeCI[key].attempts[1].runId, "123");
+  assert.equal(grant.status, "reserved");
+  assert.equal(grant.run.runId, "123");
+  assert.equal((await s.observe()).lifecycle.consumed.runnerMs, 0);
+  assert.deepEqual(await reconcile({ bindWaiting: true }), { ok: false, reason: "HOLD_NATIVE_CI_RUNNING" });
+  assert.equal((await s.store.read()).ref, ledger.ref);
+});
+
+test("waiting native binding holds on ambiguous, running, unreserved, and stopped PR evidence", async () => {
+  const s = await setup();
+  const waiting = { ...run, status: "waiting", conclusion: null };
+  s.data.request = waiting;
+  const reconcile = () => current().reconcileNativeCI({ store: s.store, api: s.nativeAPI, bindWaiting: true });
+  const unreserved = await s.store.read();
+  assert.equal((await reconcile()).ok, false);
+  assert.equal((await s.store.read()).ref, unreserved.ref);
+
+  assert.equal((await s.reserve()).ok, true);
+  const reserved = await s.store.read();
+  s.data.listed = [waiting, { ...waiting, id: 124 }];
+  assert.deepEqual(await reconcile(), { ok: false, reason: "HOLD_NATIVE_CI_DISCOVERY" });
+  s.data.listed = undefined;
+  s.data.request = { ...waiting, status: "in_progress" };
+  assert.deepEqual(await reconcile(), { ok: false, reason: "HOLD_NATIVE_CI_RUNNING" });
+  assert.equal((await s.store.read()).ref, reserved.ref);
+  await s.store.save({ ...reserved.state, stopped: true }, {}, reserved.ref);
+  const stopped = await s.store.read();
+  s.data.request = waiting;
+  assert.equal((await reconcile()).ok, false);
+  assert.equal((await s.store.read()).ref, stopped.ref);
+});
+
+test("the native binder rereads waiting status before it binds a nominated run", async () => {
+  const s = await setup();
+  assert.equal((await s.reserve()).ok, true);
+  s.data.request = { ...run, status: "waiting", conclusion: null };
+  let reads = 0;
+  s.data.onAttempt = () =>
+    ++reads === 1 ? s.data.request : { ...s.data.request, status: "in_progress" };
+  const before = await s.store.read();
+  const result = await current().reconcileNativeCI({ store: s.store, api: s.nativeAPI, bindWaiting: true });
+  assert.equal(result.ok, false);
+  assert.equal((await s.store.read()).ref, before.ref);
 });
 
 test("the supervisor refuses ambiguous native history and settles only a latest exact denial", async () => {

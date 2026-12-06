@@ -21,6 +21,17 @@ function waitingForProvider(lifecycle, wait, state) {
     providerWait: wait,
   };
 }
+
+function ordinaryCodeWithoutPublication(state, lifecycle, grantId) {
+  return (
+    lifecycle.phase === "code" &&
+    require("./stage-ticket-code.cjs").ordinaryWorker(lifecycle) &&
+    !Object.values(state.nativeCI || {}).some(
+      (route) => route.lifecycleId === lifecycle.id && route.publication?.grantId === grantId
+    )
+  );
+}
+
 // Only trusted controllers may instantiate with writes enabled. No workflow uses
 // this new store until compatible readers, accounting and cutover gates exist.
 class LifecycleStore {
@@ -357,8 +368,45 @@ class LifecycleStore {
       )
         c.fail("Pending dispatch must retain its exact stage and head");
     }
+    // Replace an armed intent only with the same proven terminal run, keeping the lane held.
+    const stoppedOverrunBinding = extras.stoppedOverrunBinding === true;
+    if (stoppedOverrunBinding) {
+      const intent = snapshot.state.stageIntent;
+      const owner = state.activeTickets[lifecycle.id];
+      const grant = lifecycle.runnerBudget?.grants[intent?.grantId];
+      const interruption = extras.interruption;
+      if (
+        !snapshot.state.stopped ||
+        !state.stopped ||
+        state.stageIntent !== null ||
+        Object.keys(snapshot.state.activeTickets).length ||
+        Object.keys(state.activeTickets).length !== 1 ||
+        extras.meteredCompletion !== undefined ||
+        intent?.lifecycleId !== lifecycle.id ||
+        !intent.dispatch ||
+        intent.phase !== "code" ||
+        !ordinaryCodeWithoutPublication(snapshot.state, lifecycle, intent.grantId) ||
+        owner?.lifecycleId !== lifecycle.id ||
+        owner.grantId !== intent.grantId ||
+        c.json(owner.dispatch) !== c.json(intent.dispatch) ||
+        grant?.phase !== intent.phase ||
+        grant.status !== "overrun" ||
+        grant.identity.head !== lifecycle.head ||
+        grant.run?.runId !== owner.runId ||
+        grant.run.runAttempt !== owner.runAttempt ||
+        grant.run.head !== lifecycle.head ||
+        interruption?.reason !== "OWNER_STOP" ||
+        interruption.grantId !== owner.grantId ||
+        interruption.runId !== owner.runId ||
+        interruption.runAttempt !== owner.runAttempt ||
+        interruption.dispatchDigest !== c.hash(intent.dispatch) ||
+        mutationId !== "stage-code-overrun:" + c.hash(intent.grantId)
+      )
+        c.fail("Invalid stopped coding overrun binding");
+    }
     if (
       state.stopped &&
+      !stoppedOverrunBinding &&
       Object.entries(state.activeTickets).some(
         ([id, owner]) => c.json(owner) !== c.json(snapshot.state.activeTickets[id])
       )
@@ -1107,6 +1155,37 @@ class LifecycleStore {
     const release = await this.readJson(pointer.path, snapshot.ref, pointer.digest);
     const grant = lifecycle.runnerBudget?.grants[wait?.grantId];
     const archived = release.dependencyReview;
+    const stoppedAttempt =
+      waitId === "stage-stop:" + c.hash([lifecycle.id, wait?.grantId]) &&
+      release.interruption?.reason === "OWNER_STOP" &&
+      release.interruption.grantId === wait?.grantId &&
+      release.interruption.runId === grant?.run?.runId &&
+      release.interruption.runAttempt === grant?.run?.runAttempt &&
+      release.interruption.tokenEvidenceDigest === wait?.evidenceDigest;
+    const stoppedNormalWait =
+      stoppedAttempt &&
+      release.interruption.conclusion === "success" &&
+      lifecycle.normalReviewGrantId === wait?.grantId &&
+      require("./normal-review-context.cjs").isNormalReview(lifecycle);
+    const stoppedCodeWait =
+      stoppedAttempt &&
+      release.interruption.conclusion === "success" &&
+      grant?.phase === "code" &&
+      ordinaryCodeWithoutPublication(snapshot.state, lifecycle, wait?.grantId);
+    const dependencyWait =
+      lifecycle.dependencyOrigin &&
+      (waitId === "dependency-review-receipt:" + c.hash(wait?.grantId) || stoppedAttempt) &&
+      archived?.outcome === "failed" &&
+      archived.grantId === wait?.grantId &&
+      archived.runId === grant?.run?.runId &&
+      archived.runAttempt === grant?.run?.runAttempt &&
+      archived.resultDigest === wait?.evidenceDigest &&
+      c.json(archived.providerWait) === c.json({
+        scope: wait?.scope,
+        source: wait?.source,
+        observedAt: wait?.observedAt,
+        resetAt: wait?.resetAt,
+      });
     const sameAttempt =
       waitId === "stage-release:" + c.hash(wait?.grantId)
         ? release.completion?.outcome === "failed" &&
@@ -1115,26 +1194,7 @@ class LifecycleStore {
             runId: grant?.run?.runId,
             runAttempt: grant?.run?.runAttempt,
           })
-        : lifecycle.dependencyOrigin &&
-          (waitId === "dependency-review-receipt:" + c.hash(wait?.grantId) ||
-            (waitId === "stage-stop:" + c.hash([lifecycle.id, wait?.grantId]) &&
-              release.interruption?.reason === "OWNER_STOP" &&
-              release.interruption.grantId === wait?.grantId &&
-              release.interruption.runId === grant?.run?.runId &&
-              release.interruption.runAttempt === grant?.run?.runAttempt &&
-              release.interruption.tokenEvidenceDigest === wait?.evidenceDigest)) &&
-          archived?.outcome === "failed" &&
-          archived.grantId === wait?.grantId &&
-          archived.runId === grant?.run?.runId &&
-          archived.runAttempt === grant?.run?.runAttempt &&
-          archived.resultDigest === wait?.evidenceDigest &&
-          c.json(archived.providerWait) ===
-            c.json({
-              scope: wait?.scope,
-              source: wait?.source,
-              observedAt: wait?.observedAt,
-              resetAt: wait?.resetAt,
-            });
+        : stoppedNormalWait || stoppedCodeWait || dependencyWait;
     if (
       lifecycle.status !== "waiting-provider" ||
       lifecycle.reason !== "QUOTA_RESET_UNKNOWN" ||
@@ -1185,7 +1245,7 @@ class LifecycleStore {
     if (!observed) c.fail("Unverified stopped stage evidence");
     const {
       expectedRef, owner, phase, evidence, conclusion, tokens, quotaResult, pendingQuota,
-      failedReviewRunnerId,
+      failedReviewRunnerId, normalQuota, codeQuota,
     } = observed;
     const { lifecycleId: id, grantId, runId, runAttempt, dispatch } = owner;
     const snapshot = await this.read();
@@ -1228,13 +1288,23 @@ class LifecycleStore {
     if (!exact) return { ok: false, reason: "HOLD_STAGE_OWNER" };
     const { lifecycle } = await this.load(id, snapshot);
     const grant = lifecycle.runnerBudget?.grants[grantId];
-    // A failed review can consume runner time without producing a review receipt.
-    const stoppedNormalReview =
+    const reviewContext = require("./normal-review-context.cjs");
+    const normalReview =
       bound &&
       phase === "review" &&
       lifecycle.legacy === null &&
       !lifecycle.observationTrial &&
       lifecycle.normalReviewGrantId === grantId &&
+      reviewContext.isNormalReview(lifecycle);
+    const stoppedNormalQuota =
+      normalReview &&
+      normalQuota &&
+      conclusion === "success" &&
+      normalQuota.base === grant?.run?.workflowSha &&
+      reviewContext.settledNormalReviewCI(snapshot.state, lifecycle, normalQuota);
+    // A failed review can consume runner time without producing a review receipt.
+    const stoppedNormalFailure =
+      normalReview &&
       conclusion === "failure" &&
       !tokens &&
       Number.isSafeInteger(failedReviewRunnerId) &&
@@ -1243,14 +1313,28 @@ class LifecycleStore {
         ({ key, conclusion, runnerless }) => key === "stage" && conclusion === "failure" && !runnerless
       ) &&
       evidence.jobs.some(({ key, conclusion }) => key === "observe" && conclusion === "skipped") &&
-      require("./normal-review-context.cjs").normalReviewRoute(snapshot.state, lifecycle);
+      reviewContext.normalReviewRoute(snapshot.state, lifecycle);
+    const stoppedNormalReview = stoppedNormalQuota || stoppedNormalFailure;
+    const unpublishingCode = ordinaryCodeWithoutPublication(snapshot.state, lifecycle, grantId);
+    const stoppedCodeQuota =
+      bound && codeQuota && conclusion === "success" && unpublishingCode;
+    // A stopped code worker has no publication authority until an observer
+    // succeeds. An unsuccessful observer can establish timing, but no usage or wait.
+    const stoppedCodeInterruption =
+      unpublishingCode &&
+      ((["cancelled", "failure", "timed_out"].includes(conclusion) &&
+        evidence.jobs.some(({ key, conclusion }) =>
+          key === "observe" && ["cancelled", "failure", "skipped", "timed_out"].includes(conclusion))) ||
+        (conclusion === "skipped" && evidence.jobs.every(({ conclusion }) => conclusion === "skipped")));
+    const stoppedCode = stoppedCodeQuota || stoppedCodeInterruption;
     if (
       lifecycle.phase !== phase ||
       (phase !== "triage" &&
         !(phase === "plan" && lifecycle.kind === "plan") &&
         !require("./functional-stage.cjs").isFunctionalLifecycle(lifecycle) &&
         !require("./dependency-stage.cjs").isDependencyReview(lifecycle) &&
-        !stoppedNormalReview) ||
+        !stoppedNormalReview &&
+        !stoppedCode) ||
       grant?.phase !== phase ||
       grant.identity.head !== lifecycle.head ||
       (bound ? lifecycle.status !== "running" : lifecycle.status !== "queued" || grant.run !== null)
@@ -1265,22 +1349,34 @@ class LifecycleStore {
       grantId,
       terminalEvidence: evidence,
     });
+    if (stoppedCode && settled.reason === "HOLD_RUNNER_OVERRUN")
+      return this.#recordOrdinaryCodeOverrun(
+        snapshot,
+        lifecycle,
+        settled.lifecycle,
+        grantId,
+        codeQuota,
+        bound ? undefined : { owner, interruption }
+      );
     if (!settled.settled) return { ok: false, reason: settled.reason || "HOLD_STAGE_TERMINAL" };
 
-    const metered = tokens
-      ? resource.recordTokenReceipts({
-          lifecycle: settled.lifecycle,
-          grantId,
-          receipts: tokens.receipts,
-        })
-      : settled.lifecycle;
+    let metered = settled.lifecycle;
+    if (tokens) {
+      try {
+        metered = resource.recordTokenReceipts({ lifecycle: metered, grantId, receipts: tokens.receipts });
+      } catch (error) {
+        if (!stoppedNormalQuota && !stoppedCodeQuota) throw error;
+      }
+    }
     const next = {
       ...metered,
       status: stoppedNormalReview ? "held-evidence" : "queued",
       reason: "OWNER_STOP",
       nextEligibleAt: null,
     };
-    const companion = stoppedNormalReview ? snapshot.state.meteredCompletion : undefined;
+    if (stoppedCode) delete next.codeCheckpoint;
+    const companion =
+      stoppedNormalReview || stoppedCode ? snapshot.state.meteredCompletion : undefined;
     const pairedGrant = companion && lifecycle.runnerBudget.grants[companion.grantId];
     const completionContract = companion && require("./metered-completion-contract.cjs");
     const unusedCompanion =
@@ -1333,6 +1429,20 @@ class LifecycleStore {
         resultDigest: tokens.resultDigest,
         reason: completed.reason,
       };
+    }
+    const verifiedQuota = stoppedNormalQuota ? normalQuota : stoppedCodeQuota ? codeQuota : undefined;
+    if (verifiedQuota) {
+      const observedAt = this.now();
+      const wait = verifiedQuota.providerWait;
+      if (
+        !Number.isFinite(observedAt) ||
+        Date.parse(wait.observedAt) > observedAt ||
+        !settled.lifecycle.runnerBudget.grants[grantId].terminalModelJobIds.includes(verifiedQuota.jobId)
+      )
+        return { ok: false, reason: "HOLD_PROVIDER_WAIT_EVIDENCE" };
+      completed = waitingForProvider(completed, {
+        ...wait, grantId, evidenceDigest: tokens.resultDigest,
+      }, snapshot.state);
     }
     const saved = await this.#persist(snapshot, completed, mutationId, "update", {
       ...(bound ? { activeTickets: {} } : { stageIntent: null }),
@@ -2183,6 +2293,113 @@ class LifecycleStore {
       ? { ok: true, reason: "INITIAL_REVIEW_SETTLED" }
       : { ok: false, reason: result.reason || hold.reason };
   }
+  async #recordOrdinaryCodeOverrun(snapshot, before, measured, grantId, result, stoppedBinding) {
+    const resource = require("./resource-policy.cjs");
+    let metered = measured;
+    const now = this.now();
+    if (result && Number.isFinite(now) && Date.parse(result.providerWait.observedAt) <= now) {
+      try {
+        metered = resource.recordTokenReceipts({ lifecycle: measured, grantId, receipts: result.receipts });
+      } catch {
+        // The measured overrun still blocks the lane if partial usage cannot be totaled.
+      }
+    }
+    const interruption = stoppedBinding?.interruption;
+    const next = stoppedBinding ? { ...metered, status: "running", reason: null } : metered;
+    if (c.json(before) !== c.json(next))
+      await this.#persist(snapshot, next, "stage-code-overrun:" + c.hash(grantId), "update", {
+        intentDigest: c.hash({ terminal: measured.runnerBudget.grants[grantId].terminalDigest, result, interruption }),
+        ...(stoppedBinding
+          ? {
+              stageIntent: null,
+              activeTickets: { [before.id]: stoppedBinding.owner },
+              interruption,
+              stoppedOverrunBinding: true,
+            }
+          : {}),
+      });
+    return { ok: false, reason: "HOLD_RUNNER_OVERRUN" };
+  }
+  async settleOrdinaryCodeWait(proof) {
+    this.assertWritable();
+    const hold = (reason) => ({ ok: false, reason });
+    const accepted = require("./stage-transport.cjs").readCodeProof(proof, this);
+    if (!accepted?.result.providerWait) return hold("HOLD_ORDINARY_CODE_RESULT");
+    const { ref, owner, result, evidence } = accepted;
+    const snapshot = await this.read();
+    if (snapshot.legacy || snapshot.state.stopped) return hold("FACTORY_STOPPED");
+    if (
+      snapshot.ref !== ref ||
+      c.json(snapshot.state.activeTickets[owner.lifecycleId]) !== c.json(owner)
+    )
+      return hold("HOLD_STAGE_CHANGED");
+    const { lifecycle } = await this.load(owner.lifecycleId, snapshot);
+    const grant = lifecycle.runnerBudget?.grants[owner.grantId];
+    if (
+      !ordinaryCodeWithoutPublication(snapshot.state, lifecycle, owner.grantId) ||
+      lifecycle.status !== "running" ||
+      grant?.phase !== "code" ||
+      grant.run?.runId !== owner.runId ||
+      grant.run.runAttempt !== owner.runAttempt ||
+      grant.identity.head !== lifecycle.head
+    )
+      return hold("HOLD_ORDINARY_CODE_RESULT");
+    const resource = require("./resource-policy.cjs");
+    const terminal = resource.settleGrant({
+      lifecycle,
+      grantId: owner.grantId,
+      terminalEvidence: evidence,
+    });
+    if (terminal.reason === "HOLD_RUNNER_OVERRUN")
+      return this.#recordOrdinaryCodeOverrun(snapshot, lifecycle, terminal.lifecycle, owner.grantId, result);
+    if (!terminal.settled) return hold(terminal.reason || "HOLD_STAGE_TERMINAL");
+    const now = this.now();
+    if (
+      !Number.isFinite(now) ||
+      Date.parse(result.providerWait.observedAt) > now ||
+      !terminal.lifecycle.runnerBudget.grants[owner.grantId].terminalModelJobIds.includes(result.jobId)
+    )
+      return hold("HOLD_PROVIDER_WAIT_EVIDENCE");
+
+    let metered = terminal.lifecycle;
+    try {
+      metered = resource.recordTokenReceipts({
+        lifecycle: metered,
+        grantId: owner.grantId,
+        receipts: result.receipts,
+      });
+    } catch {
+      // Timing and the authenticated provider rejection remain usable when the
+      // partial token observations cannot be totaled.
+    }
+    // The coding marker attests to the observer's verification. This receipt
+    // classifies the coding attempt as a provider wait, with no publication.
+    delete metered.codeCheckpoint;
+    const wait = { ...result.providerWait, grantId: owner.grantId, evidenceDigest: c.hash(result) };
+    const completed = waitingForProvider(metered, wait, snapshot.state);
+    const mutationId = "stage-release:" + c.hash(owner.grantId);
+    const effectDigest = c.hash({ kind: "no-publication", head: lifecycle.head });
+    try {
+      const saved = await this.#persist(snapshot, completed, mutationId, "update", {
+        intentDigest: c.hash({ mutationId, wait, effectDigest }),
+        activeTickets: {},
+        completion: {
+          outcome: "failed",
+          outcomeDigest: wait.evidenceDigest,
+          effectDigest,
+          grantId: owner.grantId,
+          runId: owner.runId,
+          runAttempt: owner.runAttempt,
+        },
+        providerWait: completed.status === "waiting-provider",
+      });
+      return { ok: true, lifecycle: saved.lifecycle, ref: saved.ref, reason: completed.reason };
+    } catch (error) {
+      if (error?.code === "REF_CONFLICT") return hold("HOLD_STAGE_CHANGED");
+      throw error;
+    }
+  }
+
   async settleNormalReview(proof) {
     this.assertWritable();
     const hold = (reason) => ({ ok: false, reason });
@@ -2215,6 +2432,13 @@ class LifecycleStore {
       terminalEvidence: evidence,
     });
     if (!terminal.settled) return hold(terminal.reason || "HOLD_STAGE_TERMINAL");
+    const wait = result?.providerWait;
+    const observed = this.now();
+    const confirmedWait =
+      wait &&
+      Number.isFinite(observed) &&
+      Date.parse(wait.observedAt) <= observed &&
+      terminal.lifecycle.runnerBudget.grants[owner.grantId].terminalModelJobIds.includes(result.jobId);
     const receipts = result?.receipts ?? failureUsage?.receipts;
     let metered = terminal.lifecycle;
     if (receipts) {
@@ -2225,12 +2449,12 @@ class LifecycleStore {
           receipts,
         });
       } catch (error) {
-        if (result) throw error;
+        if (result && !wait) throw error;
         // A failed review can release its measured runner even if usage cannot be totaled.
       }
     }
     const summary =
-      result && resource.hasReportedModelUsage(metered.runnerBudget.grants[owner.grantId])
+      result && !wait && resource.hasReportedModelUsage(metered.runnerBudget.grants[owner.grantId])
         ? require("./normal-review-evidence.cjs").normalReviewSummary(result)
         : null;
     const stale = "HOLD_NORMAL_REVIEW_EVIDENCE";
@@ -2238,21 +2462,21 @@ class LifecycleStore {
       const current = await normalReviewEvidence({ api, store: this, lifecycle });
       if (
         !current.ok ||
-        current.base !== summary.base ||
-        current.pullRequest !== summary.pullRequest ||
-        current.runId !== summary.ciRunId ||
-        current.runAttempt !== summary.ciRunAttempt ||
-        current.terminalDigest !== summary.ciTerminalDigest ||
+        current.base !== result.base ||
+        current.pullRequest !== result.pullRequest ||
+        current.runId !== result.ciRunId ||
+        current.runAttempt !== result.ciRunAttempt ||
+        current.terminalDigest !== result.ciTerminalDigest ||
         (await this.read()).ref !== ref
       )
         c.fail("Exact PR review evidence changed before settlement", stale);
     };
     const mutationId = "stage-release:" + c.hash(owner.grantId);
-    const save = async (reason) => {
+    const save = async (reason, providerWait) => {
       const normalReview = reason ? null : summary;
       const outcome = normalReview?.outcome ?? "failed";
       const effectDigest = c.hash(
-        normalReview ?? { reason, evidenceDigest: evidence.evidenceDigest }
+        normalReview ?? providerWait ?? { reason, evidenceDigest: evidence.evidenceDigest }
       );
       const next = {
         ...metered,
@@ -2261,32 +2485,40 @@ class LifecycleStore {
         reason,
         nextEligibleAt: null,
       };
-      const saved = await this.#persist(snapshot, next, mutationId, "update", {
+      const completed = providerWait ? waitingForProvider(next, providerWait, snapshot.state) : next;
+      const saved = await this.#persist(snapshot, completed, mutationId, "update", {
         intentDigest: c.hash({ mutationId, effectDigest }),
         activeTickets: {},
         completion: {
           outcome,
-          outcomeDigest: normalReview ? witness.outcomeDigest : effectDigest,
+          outcomeDigest: normalReview || providerWait ? witness.outcomeDigest : effectDigest,
           effectDigest,
           grantId: owner.grantId,
           runId: owner.runId,
           runAttempt: owner.runAttempt,
         },
         ...(normalReview ? { normalReview, checkNormalReview: check } : {}),
+        ...(providerWait
+          ? { providerWait: completed.status === "waiting-provider", checkNormalReview: check }
+          : {}),
       });
-      return { ok: true, lifecycle: saved.lifecycle, ref: saved.ref, reason };
+      return { ok: true, lifecycle: saved.lifecycle, ref: saved.ref, reason: completed.reason };
     };
     try {
-      if (summary) {
+      if (summary || confirmedWait) {
         try {
           await check();
+          if (confirmedWait)
+            return await save(wait.resetAt ? "PROVIDER_QUOTA_EXHAUSTED" : "QUOTA_RESET_UNKNOWN", {
+              ...wait, grantId: owner.grantId, evidenceDigest: c.hash(result),
+            });
           return await save(null);
         } catch (error) {
           if (error?.code !== stale) throw error;
         }
         if ((await this.read()).ref !== ref) return hold("HOLD_STAGE_CHANGED");
       }
-      return await save(summary ? stale : "NORMAL_REVIEW_RESULT_UNAVAILABLE");
+      return await save(summary || confirmedWait ? stale : "NORMAL_REVIEW_RESULT_UNAVAILABLE");
     } catch (error) {
       if (error?.code === "REF_CONFLICT") return hold("HOLD_STAGE_CHANGED");
       throw error;
