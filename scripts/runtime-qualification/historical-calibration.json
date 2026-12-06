@@ -1,0 +1,150 @@
+{
+  "repository": "haideearus/cypress-realworld-app",
+  "repositoryId": 1453935262,
+  "baseSha": "fcca996cafa06f5bc2876f348b7742877c98eb26",
+  "headSha": "d866a04ef33bf0ea294b0d6f8a88f904e3f0a475",
+  "branch": "factory-calibration/v3-runner-20261202",
+  "workflowName": "Factory v3 hosted runner calibration 20261202",
+  "workflowPath": ".github/workflows/factory-v3-hosted-runner-calibration.yml",
+  "workflowBlob": "d9d783dac5445a2c1f51d91b527787a53046d258",
+  "workflowId": 437969695,
+  "runId": 46829102213,
+  "attempt": 1,
+  "runUrl": "https://github.com/haideearus/cypress-realworld-app/actions/runs/46829102213",
+  "event": "push",
+  "runConclusion": "cancelled",
+  "createdAt": "2026-12-02T07:00:20Z",
+  "runStartedAt": "2026-12-02T07:00:20Z",
+  "collectedAt": "2026-12-02T07:03:03.7646110Z",
+  "exactAttemptJobsUrl": "https://api.github.com/repos/haideearus/cypress-realworld-app/actions/runs/46829102213/attempts/1/jobs?per_page=100",
+  "artifacts": 0,
+  "sumAllocatedElapsedMs": 72000.0,
+  "jobs": [
+    {
+      "jobId": 143281442411,
+      "url": "https://github.com/haideearus/cypress-realworld-app/actions/runs/46829102213/job/143281442411",
+      "name": "Calibration tooling and gate fixture",
+      "conclusion": "success",
+      "runnerAssigned": true,
+      "runnerId": 1000009547,
+      "runnerGroup": "GitHub Actions",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "declaredTimeoutMs": 120000,
+      "startedAt": "2026-12-02T07:00:23Z",
+      "completedAt": "2026-12-02T07:00:33Z",
+      "allocatedElapsedMs": 10000,
+      "elapsedBeyondDeclaredMs": 0,
+      "steps": [
+        {
+          "name": "Set up job",
+          "number": 1,
+          "conclusion": "success",
+          "startedAt": "2026-12-02T07:00:24Z",
+          "completedAt": "2026-12-02T07:00:24Z"
+        },
+        {
+          "name": "Check out sparse immutable calibration revision",
+          "number": 2,
+          "conclusion": "success",
+          "startedAt": "2026-12-02T07:00:24Z",
+          "completedAt": "2026-12-02T07:00:26Z"
+        },
+        {
+          "name": "Set up the factory Node version",
+          "number": 3,
+          "conclusion": "success",
+          "startedAt": "2026-12-02T07:00:26Z",
+          "completedAt": "2026-12-02T07:00:30Z"
+        },
+        {
+          "name": "Record synthetic admission result",
+          "number": 4,
+          "conclusion": "success",
+          "startedAt": "2026-12-02T07:00:30Z",
+          "completedAt": "2026-12-02T07:00:31Z"
+        },
+        {
+          "name": "Post Set up the factory Node version",
+          "number": 7,
+          "conclusion": "success",
+          "startedAt": "2026-12-02T07:00:31Z",
+          "completedAt": "2026-12-02T07:00:31Z"
+        },
+        {
+          "name": "Post Check out sparse immutable calibration revision",
+          "number": 8,
+          "conclusion": "success",
+          "startedAt": "2026-12-02T07:00:31Z",
+          "completedAt": "2026-12-02T07:00:31Z"
+        },
+        {
+          "name": "Complete job",
+          "number": 9,
+          "conclusion": "success",
+          "startedAt": "2026-12-02T07:00:31Z",
+          "completedAt": "2026-12-02T07:00:31Z"
+        }
+      ]
+    },
+    {
+      "jobId": 143281549803,
+      "url": "https://github.com/haideearus/cypress-realworld-app/actions/runs/46829102213/job/143281549803",
+      "name": "Calibration fixture denied before allocation",
+      "conclusion": "skipped",
+      "runnerAssigned": false,
+      "runnerId": null,
+      "runnerGroup": null,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "declaredTimeoutMs": 0,
+      "startedAt": "2026-12-02T07:00:34Z",
+      "completedAt": "2026-12-02T07:00:33Z",
+      "allocatedElapsedMs": 0,
+      "elapsedBeyondDeclaredMs": 0,
+      "steps": []
+    },
+    {
+      "jobId": 143281546767,
+      "url": "https://github.com/haideearus/cypress-realworld-app/actions/runs/46829102213/job/143281546767",
+      "name": "Calibration one-minute hosted timeout",
+      "conclusion": "cancelled",
+      "runnerAssigned": true,
+      "runnerId": 1000009548,
+      "runnerGroup": "GitHub Actions",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "declaredTimeoutMs": 60000,
+      "startedAt": "2026-12-02T07:00:36Z",
+      "completedAt": "2026-12-02T07:01:38Z",
+      "allocatedElapsedMs": 62000,
+      "elapsedBeyondDeclaredMs": 2000,
+      "steps": [
+        {
+          "name": "Set up job",
+          "number": 1,
+          "conclusion": "success",
+          "startedAt": "2026-12-02T07:00:37Z",
+          "completedAt": "2026-12-02T07:00:37Z"
+        },
+        {
+          "name": "Observe the hosted timeout signal",
+          "number": 2,
+          "conclusion": "cancelled",
+          "startedAt": "2026-12-02T07:00:37Z",
+          "completedAt": "2026-12-02T07:01:37Z"
+        },
+        {
+          "name": "Complete job",
+          "number": 3,
+          "conclusion": "success",
+          "startedAt": "2026-12-02T07:01:37Z",
+          "completedAt": "2026-12-02T07:01:37Z"
+        }
+      ]
+    }
+  ]
+}
