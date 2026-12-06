@@ -600,15 +600,16 @@ async function materializeSignedSquash({ store, api, runId, raw, notification })
   });
 }
 
-async function bindNativeCI({ store, api, runId, runAttempt, notification }) {
+async function bindNativeCI({ store, api, runId, runAttempt, notification, waitingOnly = false }) {
   if (!nativeInputs(runId, runAttempt)) return hold("HOLD_CI_PROVENANCE");
   try {
+    const statuses = waitingOnly ? ["waiting"] : isPending;
     const request = {
       store,
       api,
       runId,
       runAttempt,
-      statuses: isPending,
+      statuses,
       notification,
     };
     const signedMain = Boolean(notification?.event === "push" && runAttempt === 1);
@@ -628,7 +629,8 @@ async function bindNativeCI({ store, api, runId, runAttempt, notification }) {
         raw.path === WORKFLOW &&
         matchesId(raw.id, runId) &&
         raw.run_attempt === runAttempt &&
-        isPending.includes(raw.status) &&
+        statuses.includes(raw.status) &&
+        (!waitingOnly || raw.conclusion === null) &&
         sameRepository(raw.repository, String(raw.repository?.id)) &&
         sameRepository(raw.head_repository, String(raw.repository?.id)) &&
         raw.actor?.id === raw.triggering_actor?.id
@@ -639,8 +641,7 @@ async function bindNativeCI({ store, api, runId, runAttempt, notification }) {
           head: raw.head_sha,
           actorId: String(raw.actor?.id),
         });
-        if (setup.ok)
-          found = await currentRequest({ store, api, runId, runAttempt, statuses: isPending });
+        if (setup.ok) found = await currentRequest(request);
         else if (setup.reason === "HOLD_CI_LEDGER_CHANGED") return setup;
       }
     }
@@ -648,7 +649,7 @@ async function bindNativeCI({ store, api, runId, runAttempt, notification }) {
       const recovered = await recoverFirstMainCI({ store, api, runId });
       if (recovered) return recovered;
     }
-    if (!found) return hold("HOLD_CI_RESERVATION");
+    if (!found || (waitingOnly && found.raw.conclusion !== null)) return hold("HOLD_CI_RESERVATION");
     const { snapshot, route, key, binding, lifecycle, grantId, identity, boundRun } = found;
     if (notification && lifecycle.runnerBudget?.grants?.[grantId]?.status !== "reserved")
       return hold("HOLD_CI_RESERVATION");
@@ -1016,16 +1017,29 @@ async function findReservedNativeRun(api, target) {
   return matches.length === 1 ? String(matches[0].id) : null;
 }
 
-async function settleReservedAttempt({ store, api, runId, runAttempt }) {
+async function settleReservedAttempt({ store, api, runId, runAttempt, bindWaiting = false }) {
   if (!runId) return hold("HOLD_NATIVE_CI_DISCOVERY");
   const raw = await exactAttempt(api, runId, runAttempt);
+  if (
+    bindWaiting === true &&
+    runAttempt === 1 &&
+    raw?.run_attempt === 1 &&
+    matchesId(raw.id, runId) &&
+    raw.status === "waiting" &&
+    raw.conclusion === null
+  ) {
+    // The provider listing only nominates an attempt. The protected binder rechecks
+    // its source, existing reservation and current Stop before writing the ledger.
+    const result = await bindNativeCI({ store, api, runId, runAttempt, waitingOnly: true });
+    return result.ok ? { ...result, bound: true } : result;
+  }
   if (raw?.status !== "completed") return hold("HOLD_NATIVE_CI_RUNNING");
   // The attempt lookup only nominates work. Settlement independently validates
   // the attempt, protected workflow, ledger ownership and complete job roster.
   return settleNativeCI({ store, api, runId, runAttempt });
 }
 
-async function settleIndexedRoute({ store, api, snapshot, key, route }) {
+async function settleIndexedRoute({ store, api, snapshot, key, route, bindWaiting }) {
   const { lifecycle } = await store.load(route.lifecycleId, snapshot);
   const grants = lifecycle.runnerBudget?.grants;
   const latest = Math.max(0, ...Object.keys(route.attempts).map(Number));
@@ -1038,9 +1052,16 @@ async function settleIndexedRoute({ store, api, snapshot, key, route }) {
       runAttempt: latest,
     });
   if (snapshot.state.stopped) return null;
-  if (grants?.[index.runnerGrantId(key, latest + 1)]?.status === "reserved") {
+  const nextGrant = grants?.[index.runnerGrantId(key, latest + 1)];
+  if (nextGrant?.status === "reserved") {
     const runId = route.attempts[latest]?.runId ?? (await findReservedNativeRun(api, route.target));
-    return settleReservedAttempt({ store, api, runId, runAttempt: latest + 1 });
+    return settleReservedAttempt({
+      store,
+      api,
+      runId,
+      runAttempt: latest + 1,
+      bindWaiting: bindWaiting === true && latest === 0 && nextGrant.run === null,
+    });
   }
   if (status !== "settled") return null;
   const pullWaiting = lifecycle.phase === "ci" && lifecycle.status === "waiting-ci";
@@ -1065,7 +1086,7 @@ async function settleIndexedRoute({ store, api, snapshot, key, route }) {
   return null;
 }
 
-async function settleUnrecordedSquash({ store, api, number, claim }) {
+async function settleUnrecordedSquash({ store, api, number, claim, bindWaiting }) {
   const pull = await read(api, "/pulls/" + number);
   const head = pull?.merge_commit_sha;
   if (
@@ -1082,10 +1103,10 @@ async function settleUnrecordedSquash({ store, api, number, claim }) {
     repositoryId: claim.repositoryId,
     actorId: claim.actorId,
   });
-  return settleReservedAttempt({ store, api, runId, runAttempt: 1 });
+  return settleReservedAttempt({ store, api, runId, runAttempt: 1, bindWaiting });
 }
 
-async function reconcileNativeCI({ store, api }) {
+async function reconcileNativeCI({ store, api, bindWaiting = false }) {
   try {
     const snapshot = await store.read();
     if (snapshot.legacy) return hold("NO_SUPERVISED_NATIVE_CI");
@@ -1100,9 +1121,11 @@ async function reconcileNativeCI({ store, api }) {
     const deadline = performance.now() + 25000;
     let settled = 0;
     let advanced = 0;
+    let bound = 0;
     let reason;
     const record = (result) => {
       if (result?.ok && result.handoff) advanced += 1;
+      else if (result?.ok && result.bound) bound += 1;
       else if (result?.ok) settled += 1;
       else if (result?.reason) reason = result.reason;
     };
@@ -1114,18 +1137,19 @@ async function reconcileNativeCI({ store, api }) {
       );
       if (merges.length === 1) {
         const [number, claim] = merges[0];
-        await settle(settleUnrecordedSquash({ store, api, number, claim }));
+        await settle(settleUnrecordedSquash({ store, api, number, claim, bindWaiting }));
       }
     }
     for (const [key, route] of routes.slice(offset, offset + batchSize)) {
       if (performance.now() >= deadline) break;
-      await settle(settleIndexedRoute({ store, api, snapshot, key, route }));
+      await settle(settleIndexedRoute({ store, api, snapshot, key, route, bindWaiting }));
     }
-    if (settled || advanced)
+    if (settled || advanced || bound)
       return {
         ok: true,
         settled,
         ...(advanced ? { advanced } : {}),
+        ...(bound ? { bound } : {}),
         ...(reason ? { holdReason: reason } : {}),
       };
     return hold(reason || "NO_SUPERVISED_NATIVE_CI");

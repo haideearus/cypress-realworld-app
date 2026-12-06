@@ -397,6 +397,7 @@ async function controlV3({
           const supported =
             lifecycle.phase === "triage" ||
             (lifecycle.phase === "plan" && lifecycle.kind === "plan") ||
+            (lifecycle.phase === "code" && require("./stage-ticket-code.cjs").ordinaryWorker(lifecycle)) ||
             require("./functional-stage.cjs").isFunctionalLifecycle(lifecycle) ||
             require("./dependency-stage.cjs").isDependencyReview(lifecycle) ||
             require("./normal-review-context.cjs").isNormalReview(lifecycle);

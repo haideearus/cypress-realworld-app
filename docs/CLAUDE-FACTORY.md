@@ -40,8 +40,9 @@ does not establish ongoing unattended operation. Later monitoring, dependency an
 production-deployment installations are recorded in the current acceptance index.
 The [weekly feature rollout guide](factory/WEEKLY-FEATURES.md) covers the
 read-only preview, guarded pilot and live planner controls.
-The [Cloudflare pickup setup](factory/CLOUDFLARE-PICKUP.md) covers the opt-in
-ten-minute queue check.
+The [GitHub and Render scheduler guide](factory/GITHUB-RENDER-SCHEDULER.md)
+covers the V3 ten-minute queue check. The earlier opt-in timer has a separate
+[Cloudflare setup guide](factory/CLOUDFLARE-PICKUP.md).
 
 ## Subscription and spending
 

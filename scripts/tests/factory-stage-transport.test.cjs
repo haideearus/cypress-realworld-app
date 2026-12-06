@@ -62,6 +62,7 @@ async function setup({
   phase = "code",
   witnessed = false,
   publication = false,
+  ordinaryCode = false,
   head,
   releaseProfile,
   totalRunnerMs,
@@ -80,6 +81,7 @@ async function setup({
             ...profile,
             reviewReserveMs: 721998,
             totalRunnerMs: totalRunnerMs ?? (publication ? 10000000 : profile.totalRunnerMs),
+            ...(ordinaryCode ? { firstMainReserveMs: 200000 } : {}),
             jobs: {
               ...profile.jobs,
               [phase]: ["stage", "observe"].map((key) =>
@@ -343,6 +345,250 @@ async function setup({
     transport().createStageTransport({ lookupWorker: () => worker, now: () => clock.value });
   return { ...fixture, ticket, inputs, state, create, clock };
 }
+
+async function ordinaryCodingQuota(t, { unknownReset = false, totalRunnerMs } = {}) {
+  const s = await setup({ witnessed: true, ordinaryCode: true, head: hostHead, totalRunnerMs });
+  const runtime = require("./helpers/runtime-fixture.cjs");
+  const capability = runtime.capability();
+  t.mock.method(require("../factory/runtime-authority.cjs"), "installedRoleCapability", () => capability);
+  const worker = s.create();
+  const dispatched = await worker.dispatch(s.inputs);
+  assert.equal(dispatched.ok, true, dispatched.reason);
+  const { owner } = dispatched;
+  const { lifecycle: running } = await s.store.load(s.ticket.id);
+  const { run } = running.runnerBudget.grants[owner.grantId];
+  const observed = now + 7000;
+  const reset = now + 3600000;
+  const receipt = require("../factory/usage-receipts.cjs").normalizeUsage({
+    event: runtime.assistant("coding-before-quota", 19),
+    scope: runtime.scope({ id: owner.grantId, lifecycleId: running.id, identity: { ...runtime.identity,
+      runId: run.runId, workflowPath, workflowSha: hostHead, head: hostHead, jobId: "71" } }),
+    seen: new Map(),
+  });
+  const providerWait = {
+    scope: "seven_day",
+    source: "subscription-rate-limit",
+    observedAt: new Date(observed).toISOString(),
+    resetAt: unknownReset ? null : new Date(reset).toISOString(),
+  };
+  const packet = {
+    version: 1, lifecycleId: running.id, grantId: owner.grantId, head: hostHead,
+    criteriaHash: running.criteriaHash, runId: run.runId, runAttempt: run.runAttempt, jobId: "71",
+    observerJobId: "72", providerWait,
+    receipts: [{ ...receipt, values: receipt.delta, observedAt: new Date(observed - 1).toISOString(),
+      accounting: "delta", policyDigest: c.hash("fixture coding policy") }],
+  };
+  s.inputs.api.readJobLog = async id => {
+    assert.equal(id, "72");
+    return require("../factory/stage-ticket-code.cjs").encodeCodeReceipt(packet);
+  };
+  s.state.terminal = true;
+  s.clock.value = now + 14000;
+  return { s, worker, owner, running, providerWait, reset };
+}
+
+test("hosted ordinary coding quota records partial usage and retries the same ticket only after reset", async t => {
+  const { s, worker, owner, running, providerWait, reset } = await ordinaryCodingQuota(t);
+  const complete = () => require("../factory/stage-completion.cjs").completeOwnedStage({
+    store: s.store, api: s.inputs.api, transport: worker, owner,
+    codePublisher: { publishLifecycle: () => assert.fail("Interrupted code must never publish") },
+  });
+  const readLog = s.inputs.api.readJobLog;
+  s.inputs.api.readJobLog = async () => "observer log has not arrived";
+  const delayed = await complete();
+  assert.equal(delayed.reason, "HOLD_ORDINARY_CODE_RESULT");
+  assert.deepEqual((await s.store.read()).state.activeTickets[running.id], owner);
+  const { lifecycle: measured } = await s.store.load(running.id);
+  assert.equal(measured.consumed.runnerMs, 8998);
+  assert.equal(measured.consumed.inputTokens, 0);
+
+  s.inputs.api.readJobLog = readLog;
+  const settled = await complete();
+  assert.equal(settled.ok, true, settled.reason);
+  const snapshot = await s.store.read();
+  const { lifecycle } = await s.store.load(running.id, snapshot);
+  assert.equal(lifecycle.phase, "code");
+  assert.equal(lifecycle.status, "waiting-provider");
+  assert.equal(lifecycle.nextEligibleAt, providerWait.resetAt);
+  assert.equal(lifecycle.consumed.inputTokens, 19);
+  assert.equal(lifecycle.consumed.runnerMs, 8998);
+  assert.equal(lifecycle.runnerBudget.grants[owner.grantId].tokenCoverage, "incomplete");
+  assert.deepEqual(lifecycle.approved, running.approved);
+  assert.deepEqual(snapshot.state.activeTickets, {});
+  assert.equal(snapshot.state.providerBlocks.seven_day.resetAt, providerWait.resetAt);
+  assert.equal(lifecycle.codeCheckpoint, undefined);
+  const release = snapshot.state.mutations["stage-release:" + c.hash(owner.grantId)];
+  assert.equal((await s.store.readJson(release.path, snapshot.ref, release.digest)).completion.outcome, "failed");
+  const selectAt = at => engine.selectNextStage({ state: snapshot.state, queue: [lifecycle], now: new Date(at).toISOString() });
+  assert.equal(selectAt(reset - 1).ok, false);
+  const selection = selectAt(reset);
+  assert.equal(selection.ok, true);
+  s.clock.value = reset;
+  const replacement = "ordinary-coding-recovery";
+  const claim = await engine.claimStage({
+    store: s.store, selection, expectedRef: snapshot.ref, grantId: replacement, now: reset,
+    identity: { workflowPath, workflowSha: hostHead, head: hostHead, requestKey: replacement },
+  });
+  assert.equal(claim.ok, true, claim.reason);
+  const resumed = (await s.store.load(running.id)).lifecycle;
+  assert.equal(resumed.providerWait, undefined);
+  assert.deepEqual(resumed.approved, running.approved);
+  assert.deepEqual(resumed.consumed, lifecycle.consumed);
+});
+
+test("Stop preserves authenticated coding quota and partial usage, releasing only the unused companion", async t => {
+  const { s, worker, owner, running, providerWait } = await ordinaryCodingQuota(t, { unknownReset: true });
+  const { completionId, initial } = await stopReviewWithCompanion(s, owner, running);
+  const input = { store: s.store, api: s.inputs.api, runId: owner.runId, workflowSha: hostHead,
+    repositoryId: String(repo.id), transport: worker };
+  const reconcile = () => require("../factory/lifecycle-recovery.cjs").reconcileStoppedStage(input);
+  const readLog = s.inputs.api.readJobLog;
+  s.inputs.api.readJobLog = async () => "unverified coding receipt";
+  const missing = await reconcile();
+  assert.equal(missing.ok, false);
+  assert.deepEqual(Object.values((await s.store.read()).state.activeTickets), [owner]);
+
+  s.inputs.api.readJobLog = readLog;
+  const settled = await reconcile();
+  assert.equal(settled.ok, true, settled.reason);
+  const snapshot = await s.store.read();
+  const { lifecycle: waiting } = await s.store.load(running.id, snapshot);
+  const waitId = snapshot.state.providerBlocks.seven_day.mutationId;
+  assert.equal(snapshot.state.stopped, true);
+  assert.deepEqual(snapshot.state.activeTickets, {});
+  assert.equal(snapshot.state.meteredCompletion, undefined);
+  assert.equal(waitId, "stage-stop:" + c.hash([running.id, owner.grantId]));
+  assert.equal(waiting.status, "waiting-provider");
+  assert.equal(waiting.reason, "QUOTA_RESET_UNKNOWN");
+  assert.equal(waiting.providerWait.observedAt, providerWait.observedAt);
+  assert.equal(waiting.runnerBudget.grants[completionId].status, "unsent");
+  assert.equal(waiting.runnerBudget.grants[owner.grantId].tokenCoverage, "incomplete");
+  assert.equal(waiting.consumed.runnerMs - initial.consumed.runnerMs, 8998);
+  assert.equal(waiting.consumed.inputTokens - initial.consumed.inputTokens, 19);
+
+  const cli = ownerQuotaCommand(s);
+  const resume = () => cli.run(["--scope", "seven_day", "--wait", waitId, "--execute"]);
+  assert.equal((await resume()).reason, "FACTORY_STOPPED");
+  const restarted = await require("../factory/stop-v3.cjs").controlV3({
+    ...input, snapshot, resume: true, execute: true, activeWorkflows: [], clock: () => 0, started: 0,
+  });
+  assert.equal(restarted.resumed, true);
+  const resumed = await resume();
+  assert.equal(resumed.ok, true, resumed.reason);
+  assert.equal(resumed.status, "queued");
+  const after = await s.store.read();
+  assert.equal(after.state.stopped, false);
+  assert.equal(after.state.providerBlocks?.seven_day, undefined);
+  const { lifecycle } = await s.store.load(running.id, after);
+  assert.deepEqual(lifecycle.approved, waiting.approved);
+  assert.deepEqual(lifecycle.consumed, waiting.consumed);
+});
+
+test("protected Stop reconciles interrupted ordinary code before it can produce an observer receipt", async (t) => {
+  for (const [label, lostResponse, stageResult, observerResult, runnerMs] of [
+    ["cancelled model, skipped observer", false, "cancelled", "skipped", 4999],
+    ["successful model, failed observer", false, "success", "failure", 8998],
+    ["lost dispatch response, cancelled model", true, "cancelled", "skipped", 4999],
+  ]) await t.test(label, async (t) => {
+    const s = await setup({ witnessed: true, ordinaryCode: true, head: hostHead });
+    const runtime = require("./helpers/runtime-fixture.cjs");
+    t.mock.method(require("../factory/runtime-authority.cjs"), "installedRoleCapability", () => runtime.capability());
+    const worker = s.create();
+    if (lostResponse) s.state.response = null;
+    const dispatched = await worker.dispatch(s.inputs);
+    assert.equal(dispatched.ok, !lostResponse);
+    if (lostResponse) assert.equal(dispatched.reason, "HOLD_STAGE_DISPATCH_UNCONFIRMED");
+    s.state.terminal = true;
+    s.state.runOverrides = { conclusion: stageResult === "cancelled" ? "cancelled" : "failure" };
+    s.state.jobOverrides = { conclusion: stageResult, runner_id: 17 };
+    s.state.observerOverrides = observerResult === "skipped"
+      ? { conclusion: "skipped", started_at: null, completed_at: null, runner_id: null, steps: [] }
+      : { conclusion: "failure", runner_id: 18, steps: [] };
+    const attemptPath = ROOT + "/actions/runs/45/attempts/1";
+    let observerReads = 0;
+    const api = {
+      async request(method, path) {
+        assert.equal(method, "GET", "terminal reconciliation cannot make a GitHub side effect");
+        if (path === ROOT + "/actions/runs/45") return s.inputs.api.request("GET", attemptPath);
+        if (path.startsWith(ROOT + "/actions/workflows/12/runs?")) {
+          const run = await s.inputs.api.request("GET", attemptPath);
+          return { total_count: 1, workflow_runs: [run] };
+        }
+        return s.inputs.api.request(method, path);
+      },
+      async readJobLog() { observerReads++; return "no verified observer receipt"; },
+    };
+    const { controlV3 } = require("../factory/stop-v3.cjs");
+    let tick = 0;
+    const invoke = async (resume) => controlV3({
+      api, store: s.store, snapshot: await s.store.read(), execute: true, resume,
+      clock: () => tick, sleep: async ms => { tick += ms; }, started: tick,
+      activeWorkflows: [], stageTransport: worker,
+    });
+    const stopped = await invoke(false);
+    assert.equal(stopped.stopped, true);
+    assert.deepEqual(stopped.terminalRunIds, [45]);
+    const snapshot = await s.store.read();
+    assert.equal(snapshot.state.stopped, true);
+    assert.deepEqual(snapshot.state.activeTickets, {});
+    assert.equal(snapshot.state.stageIntent, null);
+    const { lifecycle } = await s.store.load(s.ticket.id, snapshot);
+    assert.equal(lifecycle.phase, "code");
+    assert.equal(lifecycle.status, "queued");
+    assert.equal(lifecycle.reason, "OWNER_STOP");
+    assert.equal(lifecycle.providerWait, undefined);
+    assert.equal(lifecycle.codeCheckpoint, undefined);
+    assert.equal(lifecycle.consumed.runnerMs, runnerMs);
+    assert.equal(lifecycle.consumed.inputTokens, 0);
+    assert.equal(lifecycle.runnerBudget.grants[grantId].tokenCoverage, "none");
+    assert.deepEqual(lifecycle.approved, s.ticket.approved);
+    assert.equal(engine.selectNextStage({ state: snapshot.state, queue: [lifecycle], now: new Date(now).toISOString() }).reason, "FACTORY_STOPPED");
+    assert.equal((await invoke(true)).resumed, true);
+    assert.equal(observerReads, 0);
+    assert.equal(s.state.posts, 1);
+  });
+});
+
+test("an authenticated coding quota receipt does not free an overrun grant", async t => {
+  const { s, worker, owner, running } = await ordinaryCodingQuota(t);
+  s.state.extraStageSeconds = 370;
+  s.clock.value += 370000;
+  const complete = () => require("../factory/stage-completion.cjs").completeOwnedStage({
+    store: s.store, api: s.inputs.api, transport: worker, owner,
+  });
+  assert.equal((await complete()).reason, "HOLD_RUNNER_OVERRUN");
+  const snapshot = await s.store.read();
+  const { lifecycle } = await s.store.load(running.id, snapshot);
+  assert.equal(lifecycle.runnerBudget.grants[owner.grantId].status, "overrun");
+  assert.equal(lifecycle.runnerBudget.grants[owner.grantId].actualRunnerMs, 378998);
+  assert.equal(lifecycle.runnerBudget.grants[owner.grantId].tokenCoverage, "incomplete");
+  assert.equal(lifecycle.consumed.inputTokens, 19);
+  assert.deepEqual(lifecycle.approved, running.approved);
+  assert.deepEqual(lifecycle.reserved, running.reserved);
+  assert.deepEqual(snapshot.state.activeTickets[running.id], owner);
+  assert.equal(lifecycle.providerWait, undefined);
+  assert.equal((await complete()).reason, "HOLD_RUNNER_OVERRUN");
+  assert.equal((await s.store.read()).ref, snapshot.ref);
+});
+
+test("the provider reset cannot renew an exhausted coding allowance", async t => {
+  const { timeoutMinutes, cleanupMs } = job("stage");
+  const startBudget = 2 * (timeoutMinutes * 60000 + cleanupMs) + 721998 + 200000;
+  const { s, worker, owner, running, reset } = await ordinaryCodingQuota(t, { totalRunnerMs: startBudget });
+  const settled = await require("../factory/stage-completion.cjs").completeOwnedStage({
+    store: s.store, api: s.inputs.api, transport: worker, owner,
+  });
+  assert.equal(settled.ok, true, settled.reason);
+  s.clock.value = reset;
+  const snapshot = await s.store.read();
+  const { lifecycle } = await s.store.load(running.id, snapshot);
+  assert.equal(lifecycle.approved.runnerMs, startBudget);
+  assert.equal(lifecycle.consumed.runnerMs, 8998);
+  assert.equal(r.available(lifecycle, "code"), r.stageRunnerMs(lifecycle, "code") - 8998);
+  const next = engine.selectNextStage({ state: snapshot.state, queue: [lifecycle], now: new Date(reset).toISOString() });
+  assert.equal(next.reason, "NO_ELIGIBLE_STAGE");
+  assert.equal(s.state.posts, 1);
+});
 
 test("dispatch preflight leaves the ledger untouched and rejects an invalid host or paid controls", async () => {
   const s = await setup();
@@ -1876,7 +2122,10 @@ test("a durable stop during publication recovery prevents release", async () => 
   assert.deepEqual(snapshot.state.activeTickets[s.ticket.id], owner);
 });
 
-async function exerciseNormalReview(completeUsage, completeHelperUsage = true, { stopBeforeModel = false, failedUsage = false, overflow = false } = {}) {
+async function exerciseNormalReview(completeUsage, completeHelperUsage = true, {
+  stopBeforeModel = false, failedUsage = false, overflow = false, quota = null, stopWithQuota = false,
+  delayQuotaReceipt = false,
+} = {}) {
   const { s, candidate, finish } = await lostPublication();
   assert.equal((await finish()).status, "waiting-ci");
   const key = native.routeKey({
@@ -1986,7 +2235,7 @@ async function exerciseNormalReview(completeUsage, completeHelperUsage = true, {
   });
   assert.equal(claimReview.ok, true, claimReview.reason);
   s.state.terminal = false;
-  s.state.outcome = "passed";
+  s.state.outcome = quota ? "failed" : "passed";
   s.state.runId = stopBeforeModel ? 47236306620 : 46;
   s.state.response = { workflow_run_id: s.state.runId };
   const worker = s.create();
@@ -2043,6 +2292,13 @@ async function exerciseNormalReview(completeUsage, completeHelperUsage = true, {
     values,
     delta: values,
   };
+  const providerWait = quota && {
+    scope: quota === "known" ? "seven_day" : "unknown",
+    source: quota === "known" ? "subscription-rate-limit" : "sdk-retry-429",
+    observedAt: new Date(s.clock.value + 7000).toISOString(),
+    resetAt: quota === "known" ? new Date(s.clock.value + 3600000).toISOString() : null,
+  };
+  let quotaLogUnavailable = delayQuotaReceipt;
   stageAPI.readJobLog = async (jobId) => {
     if (failedUsage) {
       assert.equal(jobId, modelJob);
@@ -2057,6 +2313,17 @@ async function exerciseNormalReview(completeUsage, completeHelperUsage = true, {
       });
     }
     assert.equal(jobId, "74");
+    if (providerWait) {
+      if (quotaLogUnavailable) throw Error("Synthetic delay delivering the exact observer log");
+      s.clock.value += 14000;
+      return marker + JSON.stringify({
+        ...identity,
+        observerJobId: "74",
+        outcome: "failed",
+        providerWait,
+        receipts: [{ ...receipt, kind: "snapshot", reportedComplete: false, complete: false }],
+      });
+    }
     return (
       marker +
       JSON.stringify({
@@ -2075,13 +2342,90 @@ async function exerciseNormalReview(completeUsage, completeHelperUsage = true, {
     s.state.observerOverrides = { conclusion: "skipped", started_at: null, completed_at: null,
       runner_id: null, runner_group_id: null, runner_name: null, runner_group_name: null, steps: [] };
   }
-  const done = await require("../factory/stage-completion.cjs").completeOwnedStage({
-    store: s.store,
-    api: stageAPI,
-    owner: bound.owner,
-    transport: worker,
+  const reconcile = require("../factory/lifecycle-recovery.cjs").reconcileStoppedStage;
+  const companion = stopWithQuota ? await stopReviewWithCompanion(s, bound.owner, running) : null;
+  const settle = () => require("../factory/stage-completion.cjs").completeOwnedStage({
+    store: s.store, api: stageAPI, owner: bound.owner, transport: worker,
   });
+  if (delayQuotaReceipt) {
+    assert.equal((await settle()).reason, "HOLD_NORMAL_REVIEW_PROVIDER_RECEIPT");
+    const waiting = await s.store.read();
+    assert.deepEqual(waiting.state.activeTickets[running.id], bound.owner);
+    assert.equal(waiting.state.providerBlocks?.[providerWait.scope], undefined);
+    quotaLogUnavailable = false;
+  }
+  const done = stopWithQuota
+    ? await reconcile({ store: s.store, api: stageAPI, runId: bound.owner.runId,
+      workflowSha: hostHead, repositoryId: String(repo.id), transport: worker })
+    : await settle();
   assert.equal(done.ok, true, done.reason);
+  if (providerWait) {
+    const snapshot = await s.store.read();
+    const releaseId = stopWithQuota ? "stage-stop:" + c.hash([running.id, reviewGrantId]) :
+      "stage-release:" + c.hash(reviewGrantId);
+    const pointer = snapshot.state.mutations[releaseId];
+    const archived = await s.store.readJson(pointer.path, snapshot.ref, pointer.digest);
+    const durable = done.lifecycle;
+    assert.equal(durable.phase, "review");
+    assert.equal(durable.status, "waiting-provider", done.reason);
+    assert.equal(durable.reason, quota === "known" ? "PROVIDER_QUOTA_EXHAUSTED" : "QUOTA_RESET_UNKNOWN");
+    assert.equal(durable.nextEligibleAt, providerWait.resetAt);
+    assert.deepEqual(durable.approved, running.approved);
+    assert.equal(durable.consumed.inputTokens, 19);
+    assert.ok(durable.consumed.runnerMs > running.consumed.runnerMs);
+    assert.equal(durable.runnerBudget.grants[reviewGrantId].tokenCoverage, "incomplete");
+    assert.equal(archived.normalReview, undefined);
+    if (stopWithQuota) {
+      assert.equal(snapshot.state.stopped, true);
+      assert.equal(snapshot.state.meteredCompletion, undefined);
+      assert.equal(archived.interruption.tokenEvidenceDigest, durable.providerWait.evidenceDigest);
+      assert.equal(durable.runnerBudget.grants[companion.completionId].status, "unsent");
+    } else assert.equal(archived.completion.outcome, "failed");
+    assert.deepEqual(archived.lifecycle.providerWait, durable.providerWait);
+    assert.deepEqual(snapshot.state.activeTickets, {});
+    assert.deepEqual(snapshot.state.providerBlocks[providerWait.scope], {
+      lifecycleId: running.id, mutationId: releaseId, resetAt: providerWait.resetAt,
+    });
+    const check = await require("../factory/normal-review-gate.cjs").verifyNormalPRReview({
+      api: stageAPI, store: s.store, context: { number: pr.number, head: candidate, base: hostHead },
+    });
+    assert.equal(check.ok, false);
+    const select = (time) => engine.selectNextStage({ state: snapshot.state, queue: [durable], now: new Date(time).toISOString() });
+    if (providerWait.resetAt) {
+      const reset = Date.parse(providerWait.resetAt);
+      assert.equal(select(reset - 1).ok, false);
+      const selection = select(reset);
+      assert.equal(selection.phase, "review");
+      const resumeGrant = "ordinary-review-after-provider-reset";
+      const claim = () => engine.claimStage({ store: s.store, selection, expectedRef: snapshot.ref,
+        grantId: resumeGrant, now: reset,
+        identity: { workflowPath, workflowSha: hostHead, head: candidate, requestKey: resumeGrant },
+      });
+      assert.equal((await claim()).ok, false);
+      s.clock.value = reset;
+      assert.equal((await claim()).ok, true);
+    } else {
+      const cli = ownerQuotaCommand(s);
+      const preview = await cli.run();
+      assert.deepEqual(preview.waits, [{ scope: "unknown", waitId: releaseId, lifecycleId: running.id, resetAt: null }]);
+      assert.equal((await s.store.read()).ref, snapshot.ref);
+      const approve = () => cli.run(["--scope", "unknown", "--wait", releaseId, "--execute"]);
+      if (stopWithQuota) {
+        assert.equal(select(s.clock.value + 86400000).reason, "FACTORY_STOPPED");
+        assert.equal((await approve()).reason, "FACTORY_STOPPED");
+        await s.store.save({ ...snapshot.state, stopped: false }, {}, snapshot.ref);
+      } else assert.equal(select(s.clock.value + 86400000).reason, "QUOTA_RESET_UNKNOWN");
+      assert.equal((await approve()).ok, true);
+    }
+    const resumed = (await s.store.load(durable.id)).lifecycle;
+    assert.equal(resumed.id, durable.id);
+    assert.equal(resumed.phase, "review");
+    assert.equal(resumed.status, "queued");
+    assert.equal(resumed.providerWait, undefined);
+    assert.deepEqual(resumed.approved, durable.approved);
+    assert.deepEqual(resumed.consumed, durable.consumed);
+    return;
+  }
   assert.equal(done.lifecycle.phase, completeUsage ? "merge" : "review");
   assert.equal(done.lifecycle.consumed.inputTokens, completeUsage || failedUsage && !overflow ? 19 : 0);
   if (completeUsage && !completeHelperUsage)
@@ -2136,10 +2480,20 @@ test("a failed ordinary verdict preserves authenticated usage without opening th
 test("out-of-range failed review usage cannot block terminal runner settlement", () =>
   exerciseNormalReview(false, true, { failedUsage: true, overflow: true }));
 
-async function stoppedNormalReview({ armed = false, runner = { runner_id: 17 } } = {}) {
-  const { s, worker, owner } = await exerciseNormalReview(false, true, { stopBeforeModel: true });
+test("ordinary review releases its runner and waits in the same budget for an authenticated provider reset", () =>
+  exerciseNormalReview(false, true, { quota: "known" }));
+
+test("an ordinary review with unknown provider capacity stays paused and cannot open the review gate", () =>
+  exerciseNormalReview(false, true, { quota: "unknown" }));
+
+test("Stop preserves an already verified ordinary quota wait and frees the unused companion", () =>
+  exerciseNormalReview(false, true, { quota: "unknown", stopWithQuota: true }));
+
+test("a delayed ordinary quota receipt keeps its owner until authenticated evidence arrives", () =>
+  exerciseNormalReview(false, true, { quota: "known", delayQuotaReceipt: true }));
+
+async function stopReviewWithCompanion(s, owner, running, armed = false) {
   const snapshot = await s.store.read();
-  const { lifecycle: running } = await s.store.load(s.ticket.id, snapshot);
   const { companionId, receiverIdentity } = require("../factory/metered-completion-contract.cjs");
   const completionId = companionId(owner.grantId);
   const profile = structuredClone(running.runnerBudget.profile);
@@ -2159,6 +2513,13 @@ async function stoppedNormalReview({ armed = false, runner = { runner_id: 17 } }
   await s.store.save({ ...snapshot.state, stopped: true, meteredCompletion: entry,
     lifecycleIndex: { ...snapshot.state.lifecycleIndex, [running.id]: { path, digest: c.hash(content) } } },
   { [path]: content }, snapshot.ref);
+  return { completionId, entry, initial: paired.lifecycle };
+}
+
+async function stoppedNormalReview({ armed = false, runner = { runner_id: 17 } } = {}) {
+  const { s, worker, owner } = await exerciseNormalReview(false, true, { stopBeforeModel: true });
+  const { lifecycle: running } = await s.store.load(s.ticket.id);
+  const { completionId, entry, initial } = await stopReviewWithCompanion(s, owner, running, armed);
   s.state.terminal = true;
   s.state.runOverrides = { conclusion: "failure" };
   s.state.jobOverrides = { id: 144716253020, conclusion: "failure", steps: [], ...runner,
@@ -2179,7 +2540,7 @@ async function stoppedNormalReview({ armed = false, runner = { runner_id: 17 } }
     activeWorkflows: [], clock: () => 0, started: 0,
     sleep: () => assert.fail("terminal runner must settle without another poll"), ...options,
   });
-  return { s, owner, completionId, entry, initial: paired.lifecycle, proof: observed.proof,
+  return { s, owner, completionId, entry, initial, proof: observed.proof,
     posts: s.state.posts, reconcile, control };
 }
 
