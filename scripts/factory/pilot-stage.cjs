@@ -1,5 +1,6 @@
 const { matchesRetryClaim } = require("./stopped-review-retry.cjs");
-const { validCodeContinuation, codeRebaseId, heldCodeContinuation, heldCodeOutcome, heldCodeQueuedReason } =
+const { validCodeContinuation, codeRebaseId, scopedCodeContinuation, watchdogCodeContinuation,
+  watchdogRetryQueued, heldCodeOutcome, heldCodeQueuedReason } =
   require("./pilot-runtime-scope.cjs");
 const c = require("./lifecycle-contract.cjs");
 const meter = require("./metered-completion-contract.cjs");
@@ -20,7 +21,7 @@ function heldCodeReceiptIds(stageGrantId) {
 }
 
 function heldCodeSuccessor(state, lifecycle, controllerSha, permit) {
-  if (!validCodeContinuation(permit) || !heldCodeContinuation(permit) || lifecycle.head !== controllerSha ||
+  if (!validCodeContinuation(permit) || !scopedCodeContinuation(permit) || lifecycle.head !== controllerSha ||
     lifecycle.reason !== heldCodeQueuedReason || !c.stringMatch(c.SHA, controllerSha) ||
     controllerSha === permit.priorHead) return null;
   const rebase = codeRebaseId(lifecycle.id, controllerSha, permit);
@@ -34,6 +35,8 @@ function heldCodePickupGrant(state, lifecycle, controllerSha, now) {
   const permit = require("./runtime-authority.cjs").installedPilotCapability("code", {
     issue: lifecycle.issue, criteriaHash: lifecycle.criteriaHash, policyId: lifecycle.policyId, now,
   })?.scope.codeContinuation;
+  if (watchdogCodeContinuation(permit) && (!c.isCanonicalDate(lifecycle.nextEligibleAt) ||
+      now < Date.parse(lifecycle.nextEligibleAt))) return null;
   const next = heldCodeSuccessor(state, lifecycle, controllerSha, permit);
   return next && !Object.hasOwn(lifecycle.runnerBudget.grants, next) &&
     matchesCodeContinuation({ state, lifecycle, permit, successorId: next }) ? next : null;
@@ -46,13 +49,19 @@ function matchesCodeContinuation({ state, lifecycle, permit, successorId }) {
     successorId === permit.stageGrantId
   )
     return false;
-  const held = heldCodeContinuation(permit);
-  if (held ? (successorId === undefined
-    ? lifecycle.status !== "held-evidence" || lifecycle.reason !== heldCodeOutcome
+  const scoped = scopedCodeContinuation(permit);
+  const watchdog = watchdogCodeContinuation(permit);
+  const eligiblePredecessor = watchdog ? watchdogRetryQueued(lifecycle) :
+    lifecycle.status === "held-evidence" && lifecycle.reason === heldCodeOutcome;
+  if (scoped ? (successorId === undefined
+    ? !eligiblePredecessor
     : heldCodeSuccessor(state, lifecycle, lifecycle.head, permit) !== successorId)
     : lifecycle.reason !== "OWNER_STOP") return false;
+  if (watchdog && (lifecycle.stageFailure?.errorCode !== "CODE_RUNNER_TIMEOUT" ||
+      lifecycle.stageFailure.grantId !== permit.stageGrantId ||
+      lifecycle.stageFailure.evidenceDigest !== permit.timeoutOutcomeDigest)) return false;
   const { grants } = lifecycle.runnerBudget;
-  if (held) {
+  if (scoped) {
     const companionId = successorId && meter.companionId(successorId);
     const previous = Object.fromEntries(Object.entries(grants).filter(([id]) =>
       id !== successorId && id !== companionId));
@@ -255,6 +264,8 @@ function createPilotStageScope({
       if (!capability || phase === "review") return capability || null;
       const permit = capability.scope?.codeContinuation;
       if (!permit) return previousPhase || lifecycle.reason === heldCodeQueuedReason ? null : capability;
+      if (watchdogCodeContinuation(permit) && (!c.isCanonicalDate(lifecycle.nextEligibleAt) ||
+          now < Date.parse(lifecycle.nextEligibleAt))) return null;
       const rebase = codeRebaseId(lifecycle.id, controllerSha, permit);
       const pointer = state.mutations[rebase];
       return permit.priorHead !== controllerSha &&

@@ -1399,6 +1399,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
             grant,
             evidence,
             witness,
+            publication: { state: snapshot.state, owner },
             dispatchNonce: owner.dispatch?.nonce,
             log: await api.readJobLog(observer.jobId),
           });
@@ -1435,7 +1436,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
         });
         return { ok: true, evidence, ref: fresh.ref, codeTimeoutProof };
       }
-      if (unpublishedCode && codeResult?.publicationHold === "HOLD_ORDINARY_CODE_PACKET_LIMIT") {
+      if (unpublishedCode && require("./stage-ticket-code.cjs").isCodePublicationHold(codeResult?.publicationHold)) {
         const codeWithheldProof = Object.freeze({});
         codeWithheldProofs.set(codeWithheldProof, {
           store,
@@ -1704,7 +1705,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
         if (normal && result?.providerWait) normalQuota = result;
         if (coding && result?.providerWait) codeQuota = result;
         if (coding && result?.runnerTimeout === true) codeTimeout = result;
-        if (coding && result?.publicationHold === "HOLD_ORDINARY_CODE_PACKET_LIMIT") codeWithheld = result;
+        if (coding && require("./stage-ticket-code.cjs").isCodePublicationHold(result?.publicationHold)) codeWithheld = result;
         if (dependency && witness?.dependencyQuota) {
           quotaResult = result;
           if (!quotaResult)

@@ -18,6 +18,7 @@ const { boundStageFingerprint, numericId } = require("./stage-dispatch-contract.
 const { identifyStageJobs } = require("./stage-read-job.cjs");
 const { verifyReviewUsage, verifyReviewProviderWait } = require("./dependency-review-evidence.cjs");
 const { heldCodeQueuedReason } = require("./pilot-runtime-scope.cjs");
+const seed = require("./seeded-ticket-code.cjs");
 
 const hold = (reason) => ({ ok: false, reason });
 const marker = "Factory ordinary coding receipt ";
@@ -28,6 +29,7 @@ const maxPacketBytes = 96000;
 const maxDecodedCodeBytes = 6 * (500000 + 20000 + 50 * 240) + maxPacketBytes + 8192;
 const gzipHeader = Buffer.from("1f8b08000000000000", "hex");
 const packetLimit = "HOLD_ORDINARY_CODE_PACKET_LIMIT";
+const isCodePublicationHold = (reason) => reason === packetLimit || reason === seed.seedHold;
 const chunkBytes = 3000;
 const maxChunks = Math.ceil((maxPacketBytes * 4) / (3 * chunkBytes));
 const maxObserverJobId = String(Number.MAX_SAFE_INTEGER);
@@ -112,7 +114,7 @@ function validatePacket(packet, identity, run, start, end, policyDigest, maxByte
     );
   }
   if (kind === "publicationHold") {
-    return maxBytes === maxDecodedCodeBytes && packet.publicationHold === packetLimit &&
+    return maxBytes === maxDecodedCodeBytes && isCodePublicationHold(packet.publicationHold) &&
       verifyReviewUsage(packet.receipts, identity, run, start, end, { policyDigest });
   }
   const { bundle } = packet;
@@ -221,7 +223,7 @@ function encodeCodeReceipt(receipt) {
   return chunks.map((part, i) => `${marker}${i + 1}/${chunks.length} ${part}`).join("\n");
 }
 
-function readCodeReceipt({ log, lifecycle, grant, evidence, witness, dispatchNonce }) {
+function readCodeReceipt({ log, lifecycle, grant, evidence, witness, dispatchNonce, publication }) {
   const model = evidence.jobs.find(({ key }) => key === "stage");
   const observer = evidence.jobs.find(({ key }) => key === "observe");
   if (
@@ -265,7 +267,12 @@ function readCodeReceipt({ log, lifecycle, grant, evidence, witness, dispatchNon
     if (observerJobId !== observer.jobId) return null;
     const packet = decodeCodePacket(wire, dispatchNonce);
     const maxBytes = wire.version === 2 ? maxDecodedCodeBytes : maxPacketBytes;
-    return packet && validatePacket(packet, identity, grant.run, Date.parse(model.startedAt), end, undefined, maxBytes)
+    return packet && validatePacket(packet, identity, grant.run, Date.parse(model.startedAt), end, undefined, maxBytes) &&
+      (packet.publicationHold !== seed.seedHold || seed.matchesSeedContext(lifecycle, grant)) &&
+      ((packet.publicationHold !== seed.seedHold && !seed.usesSeedEvidence(packet.bundle)) ||
+        seed.hasReportedSeedUsage(packet.receipts)) &&
+      (!packet.bundle || !seed.usesSeedEvidence(packet.bundle) ||
+        seed.verifySeedBundle(packet.bundle, seed.seedReceiptContext(lifecycle, grant, publication), grant))
       ? packet : null;
   } catch {
     return null;
@@ -353,7 +360,7 @@ async function runTicketCode({
     if (!job) return hold("HOLD_STAGE_JOB_PROVENANCE");
     const identity = codeIdentity(lifecycle, grant, job.jobId);
     const cost = assertZeroCostConfig({ env, services, requiresModel: usesModel, now: now() });
-    const pilot = (state) =>
+    const pilot = (state, at = now()) =>
       require("./pilot-stage.cjs").firstPassStage({
         checkpoint: "bound",
         state,
@@ -361,7 +368,7 @@ async function runTicketCode({
         grant,
         env,
         controllerSha: run.workflowSha,
-        now: now(),
+        now: at,
       });
     const refresh = async ({ timeoutEvidence = false } = {}) => {
       const current = await authorize();
@@ -419,6 +426,9 @@ async function runTicketCode({
       const wire = JSON.parse(prior);
       if (wire?.version === 2 && JSON.stringify(wire) !== prior) return hold("HOLD_ORDINARY_CODE_RESULT");
       const packet = decodeCodePacket(wire, dispatchNonce);
+      const historicalCapability = seed.matchesSeedContext(lifecycle, grant)
+        ? pilot(snapshot.state, job.modelStartedAt) : null;
+      const seeded = seed.seedFor(lifecycle, grant, historicalCapability);
       if (
         !packet || !validatePacket(
           packet,
@@ -429,7 +439,13 @@ async function runTicketCode({
           cost.policyDigest,
           wire.version === 2 ? maxDecodedCodeBytes : maxPacketBytes
         ) ||
-        (packet.bundle && !(await screenedBundle(packet.bundle, scan)))
+        (packet.publicationHold === seed.seedHold && !seeded) ||
+        ((packet.publicationHold === seed.seedHold || seed.usesSeedEvidence(packet.bundle)) &&
+          !seed.hasReportedSeedUsage(packet.receipts)) ||
+        (packet.bundle &&
+          ((seed.matchesSeedContext(lifecycle, grant) && !historicalCapability) ||
+            !seed.verifySeedBundle(packet.bundle, lifecycle, grant, seeded) ||
+            !(await screenedBundle(packet.bundle, scan))))
       )
         return hold("HOLD_ORDINARY_CODE_RESULT");
       const confirmed = await refresh();
@@ -444,9 +460,18 @@ async function runTicketCode({
       ? pilot(snapshot.state)
       : runtimeOptions?.capability ?? installedRoleCapability("code") ?? pilot(snapshot.state);
     if (!capability) return hold("HOLD_RUNTIME_CAPABILITY");
+    const seeded = seed.seedFor(lifecycle, grant, capability);
+    const seedRunway = () => {
+      const handoff = require("./ordinary-handoff.cjs").readHandoff(env);
+      return seed.hasSeedRunway(lifecycle, capability, services, now(),
+        handoff ? Date.parse(handoff.expiresAt) : Infinity);
+    };
+    if (seeded && !seedRunway()) return hold("HOLD_ORDINARY_CODE_SEED_RUNWAY");
     if (!usesModel) return { ok: true };
-    const runnerDeadlineAt =
+    let runnerDeadlineAt =
       job.jobDeadline - 999 - Math.max(0, job.jobCleanupMs - capability.cleanupReserveMs);
+    if (seeded)
+      runnerDeadlineAt = Math.min(runnerDeadlineAt, now() + capability.cleanupReserveMs + seed.validationMs);
     const remaining = runnerDeadlineAt - now();
     if (remaining <= capability.cleanupReserveMs) return hold("RUNNER_RESOURCES_EXHAUSTED");
     const input = c.json({ title: ready.issue.title, body: ready.issue.body || "" });
@@ -458,11 +483,14 @@ async function runTicketCode({
       return hold("HOLD_ORDINARY_CODE_SOURCE");
     const cwd = env.GITHUB_WORKSPACE;
     writeIssueInput(cwd, lifecycle.head, ready.issue);
-    const { toolPolicy, prompt } = runtimeRoleFor({ phase: "code", head: lifecycle.head });
+    const { toolPolicy, prompt } = seeded
+      ? seed.seedRole(lifecycle.head, seed.applySeed(cwd, lifecycle.head))
+      : runtimeRoleFor({ phase: "code", head: lifecycle.head });
     const { workflowPath, workflowSha, runId, runAttempt, head } = run;
     const receipts = [];
     let receiptBytes = 0;
     let droppedReceipts = false;
+    let seedVerdict;
     const result = await runIncludedStage(
       {
         role: "code",
@@ -495,13 +523,13 @@ async function runTicketCode({
         env,
         services,
         now,
+        ...(seeded ? { onStructuredOutput(output) { seedVerdict = seed.validateSeedVerdict(output); } } : {}),
         async authorizeLaunch() {
           const current = await refresh();
           if (!current.ok || capability.version !== 3) return current;
           const fresh = await store.read();
-          return c.json(pilot(fresh.state)) === c.json(capability)
-            ? current
-            : hold("HOLD_RUNTIME_CAPABILITY");
+          if (c.json(pilot(fresh.state)) !== c.json(capability)) return hold("HOLD_RUNTIME_CAPABILITY");
+          return seeded && !seedRunway() ? hold("HOLD_ORDINARY_CODE_SEED_RUNWAY") : current;
         },
       }
     );
@@ -511,31 +539,43 @@ async function runTicketCode({
       result.reason === "RUNNER_RESOURCES_EXHAUSTED" &&
       result.usageComplete === false &&
       result.reservedRetained === true;
-    if (result.status !== "completed" && !observed && !runnerTimeout)
+    const seedResult = seeded && !observed && !runnerTimeout;
+    const invalidSeedOutput = seedResult && result.reason === "HOLD_OUTPUT_EVIDENCE";
+    if (result.status !== "completed" && !observed && !runnerTimeout && !invalidSeedOutput)
       return hold(result.reason || "HOLD_ORDINARY_CODE_RESULT");
     if (!runnerTimeout && droppedReceipts) return hold("HOLD_ORDINARY_CODE_RECEIPT_LIMIT");
-    const packet = runnerTimeout
-      ? watchdogPacket(identity, receipts, droppedReceipts)
-      : {
-          ...identity,
-          ...(observed
-            ? {
-                providerWait: {
-                  scope: observed.scope,
-                  source: observed.source,
-                  observedAt: observed.observedAt,
-                  resetAt: observed.resetAt,
-                },
-              }
-            : { bundle: collectCode({ cwd, grantId: run.requestKey, head }) }),
-          receipts,
-        };
-    const pack = losslessCodePacket(packet) && observedPacketBytes(packet) > maxPacketBytes;
+    if (seedResult && !seed.hasReportedSeedUsage(receipts)) return hold("HOLD_ORDINARY_CODE_USAGE");
+    let seedBundle;
+    if (seedResult && result.status === "completed" && seedVerdict) {
+      try {
+        fs.writeFileSync(path.join(cwd, ".factory-output", "evidence.md"), seed.seedEvidence(seedVerdict),
+          { flag: "wx", mode: 0o600 });
+        const bundle = collectCode({ cwd, grantId: run.requestKey, head });
+        if (seed.verifySeedBundle(bundle, lifecycle, grant, true) && await screenedBundle(bundle, scan))
+          seedBundle = bundle;
+      } catch {
+        // Keep the genuine complete usage receipt even when the candidate cannot be published.
+      }
+    }
+    let packet;
+    if (runnerTimeout) {
+      packet = watchdogPacket(identity, receipts, droppedReceipts);
+    } else if (observed) {
+      const { scope, source, observedAt, resetAt } = observed;
+      packet = { ...identity, providerWait: { scope, source, observedAt, resetAt }, receipts };
+    } else if (seedResult && !seedBundle) {
+      packet = { ...identity, publicationHold: seed.seedHold, receipts };
+    } else {
+      const bundle = seedBundle ?? collectCode({ cwd, grantId: run.requestKey, head });
+      packet = { ...identity, bundle, receipts };
+    }
+    const pack = packet.publicationHold === seed.seedHold ||
+      (losslessCodePacket(packet) && observedPacketBytes(packet) > maxPacketBytes);
     const maxBytes = pack ? maxDecodedCodeBytes : maxPacketBytes;
     if (packetBytes(packet) > maxBytes) return hold(packetLimit);
     if (
       !validatePacket(packet, identity, run, job.modelStartedAt, now(), cost.policyDigest, maxBytes) ||
-      (packet.bundle && !(await screenedBundle(packet.bundle, scan)))
+      (packet.bundle && !seeded && !(await screenedBundle(packet.bundle, scan)))
     )
       return hold(runnerTimeout ? "HOLD_ORDINARY_CODE_TIMEOUT_EVIDENCE" : "HOLD_ORDINARY_CODE_RESULT");
     let wire = pack ? compressCodePacket(packet, dispatchNonce) : packet;
@@ -559,6 +599,7 @@ async function runTicketCode({
 module.exports = {
   ordinaryTicket,
   ordinaryWorker,
+  isCodePublicationHold,
   runTicketCode,
   encodeCodeReceipt,
   readCodeReceipt,
