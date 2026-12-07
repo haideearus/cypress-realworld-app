@@ -20,7 +20,10 @@ const { drillIssueReason, criteriaHash } = require("./controller.cjs");
 const { selectNextStage } = require("./lifecycle-engine.cjs");
 const { verifyWeeklyTestedMain } = require("./feature-run.cjs");
 const { productionIncident } = require("./feature-priority.cjs");
-const { installedRoleCapability } = require("./runtime-authority.cjs");
+const { installedRoleCapability, installedPilotCapability } = require("./runtime-authority.cjs");
+const { readHandoff, readPredecessor, verifyHandoff, scopedLifecycles, stagedPrimaryCurrent } =
+  require("./ordinary-handoff.cjs");
+const { heldCodeQueuedReason } = require("./pilot-runtime-scope.cjs");
 
 const expected = {
   FACTORY_ENABLED: "true",
@@ -85,22 +88,36 @@ async function settings(configApi) {
   })));
 }
 
-async function eligibleOrdinary({ reader, store, view, env, head, now, signal }) {
+function eligiblePhase(lifecycle, phase, now) {
+  if (!["code", "review"].includes(phase)) return true;
+  if (lifecycle.reason !== heldCodeQueuedReason && installedRoleCapability(phase)) return true;
+  return Boolean(installedPilotCapability(phase, {
+    issue: lifecycle.issue, criteriaHash: lifecycle.criteriaHash, policyId: lifecycle.policyId, now,
+  }));
+}
+
+async function eligibleOrdinary({ reader, store, view, env, head, now, signal, staged }) {
   if (!(await verifyWeeklyTestedMain(reader, head)).ok) return false;
+  if (staged) {
+    if (!(await readPredecessor({ plan: staged, store, snapshot: view }))) return false;
+    const handoff = await verifyHandoff({ plan: staged, store, api: reader, snapshot: view, head, now });
+    if (handoff) return !(await productionIncident(reader)) && !(await drillIssueReason(reader, handoff.issue));
+  }
   let incident;
   for (let page = 1; page <= MAX_QUEUE_PAGES; page++) {
     signal.throwIfAborted();
     const rows = await readReadyIssues(reader, page);
     for (const issue of rows) {
-      if (!ownerIssue(issue, Number(env.FACTORY_ACTIVITY_ISSUE_NUMBER))) continue;
+      if ((staged && (issue.number !== staged.predecessor || criteriaHash(issue) !== staged.predecessorCriteriaHash)) ||
+          !ownerIssue(issue, Number(env.FACTORY_ACTIVITY_ISSUE_NUMBER))) continue;
       const id = view.state.sources["issue:" + issue.number];
       if (id) {
         if (!Object.hasOwn(view.state.lifecycleIndex, id)) continue;
         const { lifecycle } = await store.load(id, view);
-        if (lifecycle.criteriaHash === criteriaHash(issue) &&
-          selectNextStage({ state: view.state, now: new Date(now()).toISOString(), queue: [lifecycle] }).ok)
-          return true;
-      } else {
+        const selection = selectNextStage({ state: view.state, now: new Date(now()).toISOString(), queue: [lifecycle] });
+        if (lifecycle.criteriaHash === criteriaHash(issue) && selection.ok &&
+            (!staged || eligiblePhase(lifecycle, selection.phase, now()))) return true;
+      } else if (!staged) {
         incident ??= await productionIncident(reader);
         if (!incident && !(await drillIssueReason(reader, issue))) return true;
       }
@@ -145,9 +162,12 @@ function createHostedSupervisor(host) {
     const { api: provider, reader, configApi, openApproval, ensureStageTag } =
       await makeHostedClients({ sponsorPrivateKey, quotaPrivateKey }, { signal, now });
     const live = await settings(configApi);
-    if (!Object.entries(expected).every(([name, value]) =>
-      ["FACTORY_ENABLED", "FACTORY_AUTOMATION_ENABLED"].includes(name) ? ["true", "false"].includes(live[name]) : live[name] === value
-    ) ||
+    const staged = readHandoff(live);
+    if (!Object.entries(expected).every(([name, value]) => {
+      if (["FACTORY_ENABLED", "FACTORY_AUTOMATION_ENABLED"].includes(name)) return ["true", "false"].includes(live[name]);
+      if (staged && ["FACTORY_ORDINARY_PICKUP_ENABLED", "FACTORY_ORDINARY_PILOT_ISSUE"].includes(name)) return true;
+      return live[name] === value;
+    }) ||
       !["true", "false"].includes(live.FACTORY_AUTOMERGE_ENABLED)) return { code: "HOLD_SUPERVISION_MODE" };
     const main = await reader.request("GET", ROOT + "/branches/main");
     if (main?.name !== "main" || main.protected !== true || !/^[a-f0-9]{40}$/.test(main?.commit?.sha ?? ""))
@@ -168,22 +188,32 @@ function createHostedSupervisor(host) {
       }
     };
     const current = () => !signal.aborted && pickupWindowStart(now()) === tick && costCurrent();
-    const api = { ...provider, request(method, path, body, options) {
-      if (method === "POST" && path.endsWith("/dispatches") && !current())
-        throw Error("Hosted workflow dispatch authorization ended");
+    const confirmStaged = async () => !staged || (await Promise.all(
+      ["FACTORY_ORDINARY_PILOT_ISSUE", "FACTORY_ORDINARY_PICKUP_ENABLED", "FACTORY_DEPLOYMENT_HOLD",
+        "FACTORY_ENABLED", "FACTORY_AUTOMATION_ENABLED"].map(async name => {
+        const row = await configApi.request("GET", ROOT + "/actions/variables/" + name);
+        return row?.name === name && row.value === live[name];
+      })
+    )).every(Boolean);
+    const allowed = view => scopedLifecycles(view, staged);
+    const api = { ...provider, async request(method, path, body, options) {
+      if (method === "POST" && path.endsWith("/dispatches") &&
+          (!(await scopedForward()) || !current())) throw Error("Hosted workflow dispatch authorization ended");
       return provider.request(method, path, body, options);
     } };
     const store = new LifecycleStore(api, { writeEnabled: true, now });
+    const scopedForward = async snapshot => !staged ||
+      (await confirmStaged() && await stagedPrimaryCurrent({ plan: staged, store, snapshot: snapshot ?? await store.read() }));
     const decisionApi = { ...reader, request(method, path, body) {
       return method === "GET" ? reader.request(method, path, body) : api.request(method, path, body);
     } };
     const decision = ({ runId, role }) => decideProtection({
       api: decisionApi, store, runId, role, mode: "approve", env, signal,
       async openApproval() {
-        if (!current()) throw Error("Hosted approval authorization ended");
+        if (!(await scopedForward()) || !current()) throw Error("Hosted approval authorization ended");
         const approve = await openApproval({ runId, environment: scopes.get(role) });
-        return (path, body) => {
-          if (!current()) throw Error("Hosted approval authorization ended");
+        return async (path, body) => {
+          if (!(await scopedForward()) || !current()) throw Error("Hosted approval authorization ended");
           return approve(path, body);
         };
       },
@@ -203,13 +233,16 @@ function createHostedSupervisor(host) {
     };
     const sponsorInput = { api, configApi, store, env, services, tick, signal, expectedControllerSha: main.commit.sha };
     const transport = createStageTransport();
+    const eligible = view => eligibleOrdinary({ reader, store, view, env, head: main.commit.sha, now, signal, staged });
     return superviseHostedWindow({
       current, snapshot: () => store.read(), fundedRun,
       async reconcile() {
         await runSponsorTick({ ...sponsorInput, recoverOnly: true });
         const freshCost = costCurrent();
         const enabled = live.FACTORY_ENABLED === "true" && live.FACTORY_AUTOMATION_ENABLED === "true";
-        await reconcileNativeCI({ store, api: decisionApi, bindWaiting: enabled && freshCost });
+        const before = await store.read();
+        await reconcileNativeCI({ store, api: decisionApi, bindWaiting: enabled && freshCost && await scopedForward(before),
+          lifecycleIds: scopedLifecycles(before, staged, false) });
         const view = await store.read();
         const active = !view.state.stopped && enabled;
         const entry = view.state.meteredCompletion;
@@ -218,28 +251,42 @@ function createHostedSupervisor(host) {
         const accountingOnly = companion?.run &&
           (companion.status === "reserved" ||
             (companion.status === "settled" && !view.state.activeTickets[entry.lifecycleId]));
-        if (entry && ((active && freshCost) || accountingOnly))
+        if (entry && (!staged || allowed(view).has(entry.lifecycleId)) &&
+            (accountingOnly || (active && freshCost && await scopedForward(view))))
           await superviseCompletion({ store, api, readApi: decisionApi, env, services, expectedActorId: actorId,
             transport });
         if (view.state.stopped || !active) return { code: "STOPPED" };
         if (!freshCost) return { code: "HOLD_COST_CONFIGURATION" };
-        if (!installedRoleCapability("code") || !installedRoleCapability("review"))
+        if (!staged && (!installedRoleCapability("code") || !installedRoleCapability("review")))
           return { code: "HOLD_RUNTIME_CAPABILITY" };
-        const pending = await bindPendingStage({ store, api: decisionApi, reader, view: await store.read(), transport });
+        const reconciled = await store.read();
+        if (!(await scopedForward(reconciled))) return { code: "HOLD_SCOPED_SUPERVISION" };
+        const pending = !staged || allowed(reconciled).has(reconciled.state.stageIntent?.lifecycleId)
+          ? await bindPendingStage({ store, api: decisionApi, reader, view: reconciled, transport }) : null;
         if (pending && !pending.ok) return { code: pending.reason };
-        const scan = await scanOnce({ store, api: reader, decide: decision, signal });
+        const scanView = await store.read();
+        if (!(await scopedForward(scanView))) return { code: "HOLD_SCOPED_SUPERVISION" };
+        const scan = await scanOnce({ store, api: reader, decide: decision, signal,
+          lifecycleIds: scopedLifecycles(scanView, staged, false), trialLifecycleIds: allowed(scanView) });
         if (scan.status >= 400) return { code: "HOLD_PROTECTION_SCAN_EVIDENCE" };
       },
-      eligible: view => eligibleOrdinary({ reader, store, view, env, head: main.commit.sha, now, signal }),
+      eligible,
       async sponsor(view) {
-        if (!current()) return { ok: false, reason: "HOLD_SUPERVISION_WINDOW" };
+        if (!(await scopedForward(view)) || !current()) return { ok: false, reason: "HOLD_SUPERVISION_WINDOW" };
         await ensureStageTag(main.commit.sha);
         const latest = await store.read();
         if (!current() || latest.ref !== view.ref || latest.state.stopped || openWork(latest.state))
           return { ok: false, reason: "HOLD_SUPERVISION_LEDGER_CHANGED" };
         return runSponsorTick(sponsorInput);
       },
-      approveFunded: runId => decision({ runId, role: "supervision-pickup" }),
+      async approveFunded(runId) {
+        if (staged) {
+          const view = await store.read();
+          if (openWork(view.state) || !(await confirmStaged()) || !(await eligible(view)) || !current() ||
+              (await store.read()).ref !== view.ref) return { status: 503, code: "HOLD_SCOPED_SUPERVISION" };
+        }
+        return decision({ runId, role: "supervision-pickup" });
+      },
       async waitForFunded() {
         while (current()) {
           const runId = await fundedRun(await store.read());
@@ -252,4 +299,4 @@ function createHostedSupervisor(host) {
   };
 }
 
-module.exports = { createHostedSupervisor, superviseHostedWindow, waitingForStamp };
+module.exports = { createHostedSupervisor, superviseHostedWindow, waitingForStamp, eligiblePhase, scopedLifecycles };

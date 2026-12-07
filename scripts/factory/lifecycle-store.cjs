@@ -584,6 +584,7 @@ class LifecycleStore {
         ref: await this.save(state, files, snapshot.ref, {
           beforeRef:
             extras.checkOrdinaryAdmission ??
+            extras.checkStagedPickup ??
             extras.checkWeeklyPlan ??
             extras.checkFeatureAdmission ??
             extras.checkFunctionalAdmission ??
@@ -3001,7 +3002,7 @@ class LifecycleStore {
   }
 
   async mutateLifecycle(
-    { expectedRef, id, mutationId, beforeFeatureDispatch, observationGuard, observationRerunProof },
+    { expectedRef, id, mutationId, beforeFeatureDispatch, observationGuard, observationRerunProof, stagedPickup },
     fn
   ) {
     this.assertWritable();
@@ -3326,6 +3327,20 @@ class LifecycleStore {
     }
     if (observationRerunProof !== undefined && !checkObservationCIRerun)
       c.fail("Observation CI rerun requires protected evidence", "HOLD_OBSERVATION_REPAIR");
+    let checkStagedPickup;
+    if (stagedPickup !== undefined) {
+      const { stagedPickupCurrent, readPickupSource } = require("./stage-pickup.cjs");
+      const { proof, api, env } = stagedPickup;
+      const scope = readPickupSource(proof, this, api);
+      if (!scope?.staged || !change.stageIntent || pending || change.stageIntent.lifecycleId !== id ||
+          scope.ordinaryScope !== before.issue || (scope.handoff && before.phase !== "triage"))
+        c.fail("Stage requires the exact funded pickup scope", "HOLD_SCOPE_WITNESS");
+      checkStagedPickup = async () => {
+        if (!(await stagedPickupCurrent({ proof, store: this, api, env, snapshot })))
+          c.fail("Funded pickup scope changed before the reservation", "HOLD_SCOPE_WITNESS");
+      };
+      await checkStagedPickup();
+    }
     const armingFeature = arming && (before.featureOrigin || before.functionalOrigin);
     if (
       armingFeature
@@ -3523,6 +3538,7 @@ class LifecycleStore {
       providerWait: next.status === "waiting-provider" && providerWait,
       previousLifecycle: before,
       checkFeatureDispatch: beforeFeatureDispatch,
+      checkStagedPickup,
       checkObservationRepair,
       checkObservationCIRerun,
       checkDependencyReview,

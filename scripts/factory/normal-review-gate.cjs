@@ -204,4 +204,4 @@ async function verifyNormalPRReview({
   }
 }
 
-module.exports = { verifyNormalPRReview };
+module.exports = { verifyNormalPRReview, validReviewReceipt };

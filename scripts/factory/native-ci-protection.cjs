@@ -80,10 +80,15 @@ async function approveNativeCI({
           binding.triggeringActorId !== route.target.actorId ||
           !normalReviewPublicationMatches(lifecycle, route) ||
           typeof checkMainCost !== "function" || !checkMainCost(store.now()))) return null;
+    let stagedDeadline;
     const [main, pull, latest, mode] = await Promise.all([
       read(`${ROOT}/branches/main`), read(`${ROOT}/pulls/${binding.pullRequest}`), read(runPath),
       requiresCost ? offRunnerCISettingsMatch(read, {
         issue: lifecycle.issue, requireDeploymentHold: reviewRebind,
+        verifyPrimary: plan => {
+          stagedDeadline = Date.parse(plan.expiresAt);
+          return require("./ordinary-handoff.cjs").stagedPrimaryCurrent({ plan, store, snapshot });
+        },
       }) :
         read(`${ROOT}/actions/variables/FACTORY_LIFECYCLE_MODE`).then(
           (setting) => setting?.name === "FACTORY_LIFECYCLE_MODE" && setting.value === "runner-time"
@@ -114,6 +119,7 @@ async function approveNativeCI({
       head: lifecycle.head, base, merge, pull: binding.pullRequest, actorId: appPublication ? FACTORY_BOT_ID : OWNER_ID,
       pullAuthorId: pull.user.id,
       runId, runAttempt: 1, environment: spec.environment, environmentId: spec.id,
+      ...(stagedDeadline === undefined ? {} : { stagedDeadline }),
       runnerMs: job.timeoutMinutes * 60000 + job.cleanupMs,
     };
     return { snapshot, identity, scope, requiresCost };
@@ -152,7 +158,13 @@ async function approveNativeCI({
       scope, role, spec, identity, runPath, claimPath, observeBound, store, read, signal,
       readWaitingJob, approveWaitingProtection, inspectOnly,
       matchesDeploymentCreator: first.scope?.creators.deployment,
-      requestApproval(path, body) {
+      async requestApproval(path, body) {
+        if (identity.stagedDeadline !== undefined) {
+          const latest = await observeBound();
+          if (!latest || c.json(latest.identity) !== c.json(identity) || store.now() >= identity.stagedDeadline)
+            throw Error("Staged primary authority changed before runner approval");
+        }
+        signal?.throwIfAborted();
         if (first.requiresCost && !checkMainCost(store.now()))
           throw Error("The billing evidence expired before runner approval");
         return requestApproval(path, body);

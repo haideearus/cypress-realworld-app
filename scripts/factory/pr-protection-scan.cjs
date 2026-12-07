@@ -75,15 +75,16 @@ async function findCandidates(api, routes, signal) {
 
 // Listings only suggest candidates. Each decision rebinds the provider run,
 // waiting job, deployment, actual reservation and current stop state independently.
-async function scanOnce({ store, api, decide, signal }) {
+async function scanOnce({ store, api, decide, signal, lifecycleIds, trialLifecycleIds = lifecycleIds }) {
   const decisions = [];
   try {
     signal?.throwIfAborted();
     const snapshot = await store.read();
     if (snapshot.legacy) return result(503, "HOLD_LEGACY_LEDGER", decisions);
     if (snapshot.state.stopped) return result(503, "FACTORY_STOPPED", decisions);
-    const trials = await trialCandidates(store, snapshot);
-    const routes = snapshot.state.nativeCI ?? {};
+    const trials = await trialCandidates(store, snapshot, trialLifecycleIds);
+    const routes = Object.fromEntries(Object.entries(snapshot.state.nativeCI ?? {}).filter(([, route]) =>
+      !lifecycleIds || lifecycleIds.has(route.lifecycleId)));
     const hasRoutes = Object.keys(routes).length > 0;
     if (!hasRoutes && trials.length === 0) return result(200, "NO_PR_ROUTES", decisions);
     const mode = await api.request("GET", ROOT + "/actions/variables/FACTORY_LIFECYCLE_MODE");

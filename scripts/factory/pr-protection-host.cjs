@@ -114,11 +114,11 @@ function ordinaryCostDeadline(env, now) {
   }
 }
 
-function ordinarySupervisionGate({ api, env }) {
+function ordinarySupervisionGate({ api, env, store }) {
   if (readObservationTrialPolicy(env) !== undefined) return null;
   return {
     current: (_funded, now) => ordinaryCostDeadline(env, now) !== null,
-    async verify() {
+    async verify(funded, now) {
       const readVariable = async (name) => {
         try {
           const value = await api.request("GET", `${ROOT}/actions/variables/${name}`);
@@ -135,15 +135,15 @@ function ordinarySupervisionGate({ api, env }) {
         readVariable("FACTORY_AUTOMATION_ENABLED"),
         readVariable("FACTORY_OBSERVATION_TRIAL_POLICY"),
       ]);
-      return (
-        enabled === "true" &&
-        automatic === "true" &&
-        scoped === "" &&
-        require("./ordinary-admission.cjs").ordinaryScope({
-          FACTORY_ORDINARY_PILOT_ISSUE: pin,
-          FACTORY_ORDINARY_PICKUP_ENABLED: broad,
-        }) !== null
-      );
+      const selector = { FACTORY_ORDINARY_PILOT_ISSUE: pin, FACTORY_ORDINARY_PICKUP_ENABLED: broad };
+      if (enabled !== "true" || automatic !== "true" || scoped !== "" ||
+          require("./ordinary-admission.cjs").ordinaryScope(selector) === null) return false;
+      const { readHandoff, scopeWitness } = require("./ordinary-handoff.cjs");
+      const plan = readHandoff(selector);
+      if (!plan) return true;
+      if (await readVariable("FACTORY_DEPLOYMENT_HOLD") !== "true" ||
+          !(await require("./ordinary-handoff.cjs").stagedPrimaryCurrent({ plan, store, snapshot: await store.read() }))) return false;
+      return scopeWitness({ plan, selector: pin, tick: funded.tick, now });
     },
   };
 }
@@ -197,7 +197,7 @@ async function decideProtection({
     try {
       const trialGate =
         observationTrialGate({ api, env, verifyRelease, verifyTag: true }) ??
-        ordinarySupervisionGate({ api, env });
+        ordinarySupervisionGate({ api, env, store });
       if (!trialGate) return hold("HOLD_COST_CONFIGURATION");
       return approveFundedSupervisionProtection({ ...input, trialGate, openApproval });
     } catch (error) {
