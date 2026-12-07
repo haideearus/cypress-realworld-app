@@ -1106,13 +1106,13 @@ async function settleUnrecordedSquash({ store, api, number, claim, bindWaiting }
   return settleReservedAttempt({ store, api, runId, runAttempt: 1, bindWaiting });
 }
 
-async function reconcileNativeCI({ store, api, bindWaiting = false }) {
+async function reconcileNativeCI({ store, api, bindWaiting = false, lifecycleIds }) {
   try {
     const snapshot = await store.read();
     if (snapshot.legacy) return hold("NO_SUPERVISED_NATIVE_CI");
-    const routes = Object.entries(snapshot.state.nativeCI || {}).sort(([a], [b]) =>
-      a.localeCompare(b)
-    );
+    const routes = Object.entries(snapshot.state.nativeCI || {})
+      .filter(([, route]) => !lifecycleIds || lifecycleIds.has(route.lifecycleId))
+      .sort(([a], [b]) => a.localeCompare(b));
     const { pickupWindowStart, PICKUP_WINDOW_MS } = require("./wake-contract.cjs");
     const batchSize = 6;
     const window = Math.floor(pickupWindowStart(store.now()) / PICKUP_WINDOW_MS);
@@ -1133,7 +1133,8 @@ async function reconcileNativeCI({ store, api, bindWaiting = false }) {
       record(await operation.catch(() => hold("HOLD_CI_EVIDENCE_UNAVAILABLE")));
     if (!snapshot.state.stopped) {
       const merges = Object.entries(snapshot.state.nativeMerges || {}).filter(
-        ([, claim]) => claim.releaseSha === null && claim.resolution === null
+        ([, claim]) => claim.releaseSha === null && claim.resolution === null &&
+          (!lifecycleIds || lifecycleIds.has(claim.ticketId))
       );
       if (merges.length === 1) {
         const [number, claim] = merges[0];

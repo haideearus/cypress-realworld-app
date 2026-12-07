@@ -144,7 +144,7 @@ function createPilotStageScope({
         !ordinaryWorker(lifecycle) ||
         !Number.isSafeInteger(lifecycle.issue) ||
         lifecycle.issue < 1 ||
-        env.FACTORY_ORDINARY_PILOT_ISSUE !== String(lifecycle.issue) ||
+        ordinary.ordinaryScope(env) !== lifecycle.issue ||
         !["code", "review"].includes(lifecycle.phase) ||
         !hash.test(lifecycle.criteriaHash) ||
         lifecycle.id !== "lc-" + c.hash(lifecycle.sourceKey) ||

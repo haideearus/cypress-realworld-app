@@ -163,6 +163,8 @@ async function claimStage({
     Object.assign(reserved.lifecycle, { status: "queued", reason: null, nextEligibleAt: null });
   }
   const stageIntent = { lifecycleId: lifecycle.id, grantId, phase: lifecycle.phase };
+  const stagedPickup = env && require("./ordinary-handoff.cjs").readHandoff(env)
+    ? { proof: pickupProof, api, env } : undefined;
   try {
     const result = await store.mutateLifecycle(
       {
@@ -170,6 +172,7 @@ async function claimStage({
         id: lifecycle.id,
         mutationId: mutation("claim", grantId),
         ...(observationGuard ? { observationGuard } : {}),
+        ...(stagedPickup ? { stagedPickup } : {}),
       },
       () => ({
         lifecycle: reserved.lifecycle,

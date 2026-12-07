@@ -155,7 +155,7 @@ function pilotGrantMatches(proof, role, grant, env, policyDigest, now) {
     workflowPath === STAGE_WORKFLOW &&
     runAttempt === 1 &&
     env.FACTORY_LIFECYCLE_MODE === "runner-time" &&
-    env.FACTORY_ORDINARY_PILOT_ISSUE === String(issue) &&
+    require("./ordinary-admission.cjs").ordinaryScope(env) === issue &&
     [undefined, "", "false"].includes(env.FACTORY_ORDINARY_PICKUP_ENABLED) &&
     env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
     env.GITHUB_JOB === "stage" &&

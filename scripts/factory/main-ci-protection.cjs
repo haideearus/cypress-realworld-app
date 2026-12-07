@@ -19,7 +19,7 @@ const configuration = {
   FACTORY_NATIVE_CI_SETTLEMENT: "supervised",
   FACTORY_METERED_COMPLETION: "reserved",
 };
-async function offRunnerCISettingsMatch(read, { issue, requireDeploymentHold = false }) {
+async function offRunnerCISettingsMatch(read, { issue, requireDeploymentHold = false, verifyPrimary }) {
   const variables = Object.entries({
     ...configuration,
     FACTORY_ENABLED: "true",
@@ -45,10 +45,10 @@ async function offRunnerCISettingsMatch(read, { issue, requireDeploymentHold = f
       !variables.every(([name, value], at) => settings[at]?.name === name && settings[at].value === value))
     return false;
   const { ordinaryScope, scopeAllows } = require("./ordinary-admission.cjs");
-  return scopeAllows(ordinaryScope({
-    FACTORY_ORDINARY_PILOT_ISSUE: pin,
-    FACTORY_ORDINARY_PICKUP_ENABLED: enabled,
-  }), issue);
+  const selector = { FACTORY_ORDINARY_PILOT_ISSUE: pin, FACTORY_ORDINARY_PICKUP_ENABLED: enabled };
+  const staged = require("./ordinary-handoff.cjs").readHandoff(selector);
+  return scopeAllows(ordinaryScope(selector), issue) &&
+    (!staged || (typeof verifyPrimary === "function" && await verifyPrimary(staged)));
 }
 function factoryDeploymentScope() {
   if (witness.version !== 1 || !ix.numericId(witness.evidenceRunId) ||
@@ -102,13 +102,19 @@ async function observeFirstMainCI({ read, store, found, runId, spec, checkCost }
     return null;
   const pull = Number(number);
   const runPath = ROOT + "/actions/runs/" + runId;
+  let stagedDeadline;
   const [main, latest, providerPull, commit, file, offRunner] = await Promise.all([
     read(ROOT + "/branches/main"),
     read(runPath),
     read(ROOT + "/pulls/" + number),
     read(ROOT + "/git/commits/" + head),
     read(ROOT + "/contents/" + ix.CI_WORKFLOW + "?ref=" + head),
-    offRunnerCISettingsMatch(read, { issue: ticket.issue, requireDeploymentHold: true }),
+    offRunnerCISettingsMatch(read, { issue: ticket.issue, requireDeploymentHold: true,
+      verifyPrimary: plan => {
+        stagedDeadline = Date.parse(plan.expiresAt);
+        return require("./ordinary-handoff.cjs").stagedPrimaryCurrent({ plan, store, snapshot });
+      },
+    }),
   ]);
   const scope = factoryDeploymentScope();
   if (
@@ -131,6 +137,7 @@ async function observeFirstMainCI({ read, store, found, runId, spec, checkCost }
       mergeGrantId: merge.mergeGrantId, ticketId: merge.ticketId,
       runId, runAttempt: 1, checkSuiteId: raw.check_suite_id,
       environment: spec.environment, environmentId: spec.id,
+      ...(stagedDeadline === undefined ? {} : { stagedDeadline }),
       runnerMs: job.timeoutMinutes * 60000 + job.cleanupMs,
     },
     scope: { ...scope, isPr: false },

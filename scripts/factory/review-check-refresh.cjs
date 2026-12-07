@@ -570,12 +570,14 @@ async function superviseReviewCheck({
   env,
   services,
   allowRequests,
+  lifecycleIds,
   driver = createReviewCheckRefresh(),
 }) {
   try {
     const snapshot = await store.read();
     if (snapshot.legacy) return hold();
-    const routes = Object.entries(snapshot.state.nativeCI ?? {});
+    const routes = Object.entries(snapshot.state.nativeCI ?? {}).filter(([, route]) =>
+      !lifecycleIds || lifecycleIds.has(route.lifecycleId));
     const initial = require("./initial-review-check.cjs");
     const initialOutstanding = routes.filter(
       ([, route]) =>
