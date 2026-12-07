@@ -16,12 +16,16 @@ const { createStageTransport } = require("./stage-transport.cjs");
 const { boundStageFingerprint, numericId } = require("./stage-dispatch-contract.cjs");
 const { identifyStageJobs } = require("./stage-read-job.cjs");
 const { verifyReviewUsage, verifyReviewProviderWait } = require("./dependency-review-evidence.cjs");
+const { heldCodeQueuedReason } = require("./pilot-runtime-scope.cjs");
 
 const hold = (reason) => ({ ok: false, reason });
 const marker = "Factory ordinary coding receipt ";
 const maxPacketBytes = 96000;
 const chunkBytes = 3000;
 const maxChunks = Math.ceil((maxPacketBytes * 4) / (3 * chunkBytes));
+const maxObserverJobId = String(Number.MAX_SAFE_INTEGER);
+const packetBytes = (packet) => Buffer.byteLength(JSON.stringify(packet));
+const observedPacketBytes = (packet) => packetBytes({ ...packet, observerJobId: maxObserverJobId });
 
 function ordinaryTicket(lifecycle) {
   return (
@@ -61,10 +65,13 @@ function validatePacket(packet, identity, run, start, end, policyDigest) {
     : Object.hasOwn(packet ?? {}, "runnerTimeout")
       ? "runnerTimeout"
       : "bundle";
+  const truncated = kind === "runnerTimeout" && Object.hasOwn(packet, "receiptsTruncated");
+  const fields = [...Object.keys(identity), kind, "receipts"];
+  if (truncated) fields.push("receiptsTruncated");
   if (
-    !c.exact(packet, [...Object.keys(identity), kind, "receipts"]) ||
+    !c.exact(packet, fields) ||
     !Object.entries(identity).every(([key, value]) => packet[key] === value) ||
-    Buffer.byteLength(JSON.stringify(packet)) > maxPacketBytes
+    packetBytes(packet) > maxPacketBytes
   )
     return false;
   if (kind === "providerWait") {
@@ -87,9 +94,10 @@ function validatePacket(packet, identity, run, start, end, policyDigest) {
     return (
       packet.runnerTimeout === true &&
       Array.isArray(packet.receipts) &&
+      (!truncated || packet.receiptsTruncated === true) &&
       verifyReviewUsage(packet.receipts, identity, run, start, end, {
         policyDigest,
-        partial: packet.receipts.at(-1)?.kind !== "final",
+        partial: truncated || packet.receipts.at(-1)?.kind !== "final",
       })
     );
   }
@@ -111,6 +119,21 @@ function validatePacket(packet, identity, run, start, end, policyDigest) {
     ) &&
     verifyReviewUsage(packet.receipts, identity, run, start, end, { policyDigest })
   );
+}
+
+function watchdogPacket(identity, receipts, droppedReceipts) {
+  const packet = { ...identity, runnerTimeout: true, receipts };
+  if (!droppedReceipts && observedPacketBytes(packet) <= maxPacketBytes) return packet;
+
+  const bounded = { ...packet, receiptsTruncated: true, receipts: [] };
+  let bytes = observedPacketBytes(bounded);
+  // Keep the contiguous prefix. A final receipt cannot cover usage across an omitted event.
+  for (const receipt of receipts) {
+    bytes += packetBytes(receipt) + (bounded.receipts.length ? 1 : 0);
+    if (bytes > maxPacketBytes || receipt.kind === "final") break;
+    bounded.receipts.push(receipt);
+  }
+  return bounded;
 }
 
 async function screenedBundle(bundle, scan) {
@@ -318,12 +341,10 @@ async function runTicketCode({
     const ready = await refresh();
     if (!ready.ok) return ready;
     if (observe) {
-      if (
-        typeof prior !== "string" ||
-        Buffer.byteLength(prior) > maxPacketBytes ||
-        secretLike(prior)
-      )
-        return hold("HOLD_ORDINARY_CODE_RESULT");
+      if (typeof prior !== "string") return hold("HOLD_ORDINARY_CODE_RESULT");
+      if (Buffer.byteLength(prior) > maxPacketBytes)
+        return hold("HOLD_ORDINARY_CODE_OBSERVER_PACKET_LIMIT");
+      if (secretLike(prior)) return hold("HOLD_ORDINARY_CODE_RESULT");
       const packet = JSON.parse(prior);
       if (
         !validatePacket(
@@ -340,13 +361,14 @@ async function runTicketCode({
       const confirmed = await refresh();
       if (!confirmed.ok) return confirmed;
       const receipt = { ...packet, observerJobId: job.currentJobId };
-      if (Buffer.byteLength(JSON.stringify(receipt)) > maxPacketBytes)
-        return hold("HOLD_ORDINARY_CODE_RESULT");
+      if (packetBytes(receipt) > maxPacketBytes)
+        return hold("HOLD_ORDINARY_CODE_OBSERVER_PACKET_LIMIT");
       return { ok: true, receipt };
     }
 
-    const capability =
-      runtimeOptions?.capability ?? installedRoleCapability("code") ?? pilot(snapshot.state);
+    const capability = lifecycle.reason === heldCodeQueuedReason
+      ? pilot(snapshot.state)
+      : runtimeOptions?.capability ?? installedRoleCapability("code") ?? pilot(snapshot.state);
     if (!capability) return hold("HOLD_RUNTIME_CAPABILITY");
     if (!usesModel) return { ok: true };
     const runnerDeadlineAt =
@@ -366,6 +388,7 @@ async function runTicketCode({
     const { workflowPath, workflowSha, runId, runAttempt, head } = run;
     const receipts = [];
     let receiptBytes = 0;
+    let droppedReceipts = false;
     const result = await runIncludedStage(
       {
         role: "code",
@@ -386,8 +409,10 @@ async function runTicketCode({
           toolPolicyDigest: c.hash(toolPolicy),
         },
         onReceipt(receipt) {
-          receiptBytes += Buffer.byteLength(c.json(receipt));
-          if (receiptBytes <= maxPacketBytes) receipts.push(receipt);
+          if (droppedReceipts) return;
+          receiptBytes += packetBytes(receipt) + (receipts.length ? 1 : 0);
+          if (receiptBytes > maxPacketBytes) droppedReceipts = true;
+          else receipts.push(receipt);
         },
       },
       {
@@ -414,25 +439,29 @@ async function runTicketCode({
       result.reservedRetained === true;
     if (result.status !== "completed" && !observed && !runnerTimeout)
       return hold(result.reason || "HOLD_ORDINARY_CODE_RESULT");
-    const output = observed
-      ? {
-          providerWait: {
-            scope: observed.scope,
-            source: observed.source,
-            observedAt: observed.observedAt,
-            resetAt: observed.resetAt,
-          },
-        }
-      : runnerTimeout
-        ? { runnerTimeout: true }
-        : { bundle: collectCode({ cwd, grantId: run.requestKey, head }) };
-    const packet = { ...identity, ...output, receipts };
+    if (!runnerTimeout && droppedReceipts) return hold("HOLD_ORDINARY_CODE_RECEIPT_LIMIT");
+    const packet = runnerTimeout
+      ? watchdogPacket(identity, receipts, droppedReceipts)
+      : {
+          ...identity,
+          ...(observed
+            ? {
+                providerWait: {
+                  scope: observed.scope,
+                  source: observed.source,
+                  observedAt: observed.observedAt,
+                  resetAt: observed.resetAt,
+                },
+              }
+            : { bundle: collectCode({ cwd, grantId: run.requestKey, head }) }),
+          receipts,
+        };
+    if (packetBytes(packet) > maxPacketBytes) return hold("HOLD_ORDINARY_CODE_PACKET_LIMIT");
     if (
-      receiptBytes > maxPacketBytes ||
       !validatePacket(packet, identity, run, job.modelStartedAt, now(), cost.policyDigest) ||
       (packet.bundle && !(await screenedBundle(packet.bundle, scan)))
     )
-      return hold("HOLD_ORDINARY_CODE_RESULT");
+      return hold(runnerTimeout ? "HOLD_ORDINARY_CODE_TIMEOUT_EVIDENCE" : "HOLD_ORDINARY_CODE_RESULT");
     // The model has stopped. Use the existing cleanup window to authenticate its usage evidence.
     const confirmed = await refresh({ timeoutEvidence: runnerTimeout });
     return confirmed.ok ? { ok: true, packet } : confirmed;

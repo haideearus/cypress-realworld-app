@@ -317,7 +317,7 @@ for (const role of ["trial-stage", "trial-observe", "trial-complete"]) {
   });
 }
 
-test("the ordinary trial gate approves only the exact pinned issue before the zero-cost deadline", async () => {
+test("the ordinary trial gate approves only the exact pinned issue before the zero-cost deadline", async (t) => {
   const makeOrdinary = () => {
     const f = fixture("trial-stage");
     const { lifecycle, endpoints } = f;
@@ -356,6 +356,36 @@ test("the ordinary trial gate approves only the exact pinned issue before the ze
   expired.behavior.now = costDeadline;
   assert.equal((await approveTrialJob(expired.input)).code, "HOLD_TRIAL_RESERVATION");
   assert.equal(expired.posts.length, 0);
+
+  const makeHeld = () => {
+    const held = makeOrdinary();
+    const profile = held.lifecycle.runnerBudget.profile;
+    profile.jobs.code = profile.jobs.triage;
+    held.lifecycle.phase = "code";
+    held.lifecycle.reason = "PILOT_CODE_CONTINUATION";
+    held.lifecycle.runnerBudget.grants[grantId].phase = "code";
+    held.lifecycle.policyId = c.hash(profile);
+    return held;
+  };
+  const held = makeHeld();
+  t.mock.method(require("../factory/runtime-authority.cjs"), "installedRoleCapability", () => ({ version: 2 }));
+  const proof = t.mock.method(require("../factory/pilot-stage.cjs"), "firstPassStage", () => null);
+  assert.equal((await approveTrialJob(held.input)).code, "HOLD_TRIAL_RESERVATION");
+  assert.equal(proof.mock.callCount(), 1);
+  assert.equal(held.posts.length, 0);
+
+  const late = makeHeld();
+  const deadline = costDeadline - 1000;
+  proof.mock.mockImplementation(() => ({ scope: { expiresAt: new Date(deadline).toISOString() } }));
+  const readJson = late.input.store.readJson;
+  late.input.store.readJson = async (path, ref, digest) => {
+    const stored = await readJson(path, ref, digest);
+    if (digest) late.behavior.now = deadline;
+    return stored;
+  };
+  assert.notEqual((await approveTrialJob(late.input)).code, "APPROVED");
+  assert.equal(late.claimed.size, 1);
+  assert.equal(late.posts.length, 0);
 });
 
 for (const role of ["trial-stage", "trial-observe"]) {

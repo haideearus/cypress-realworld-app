@@ -697,8 +697,15 @@ async function pickup({
       const retryGrantId = retry.retryPickupGrant(view.state, lifecycle, env.GITHUB_WORKFLOW_SHA);
       if (lifecycle.reason === retry.queuedReason && !retryGrantId)
         return hold("HOLD_STOPPED_REVIEW_RETRY");
+      const { heldCodeQueuedReason } = require("./pilot-runtime-scope.cjs");
+      const codeGrantId = lifecycle.reason === heldCodeQueuedReason
+        ? require("./pilot-stage.cjs").heldCodePickupGrant(view.state, lifecycle, env.GITHUB_WORKFLOW_SHA, now())
+        : null;
+      if (lifecycle.reason === heldCodeQueuedReason && !codeGrantId)
+        return hold("HOLD_PILOT_CODE_REBASE");
       const grantId =
         retryGrantId ||
+        codeGrantId ||
         "pickup:" +
           c.hash({
             id: lifecycle.id,

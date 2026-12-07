@@ -1,22 +1,72 @@
 const { matchesRetryClaim } = require("./stopped-review-retry.cjs");
-const { validCodeContinuation, codeRebaseId } = require("./pilot-runtime-scope.cjs");
+const { validCodeContinuation, codeRebaseId, heldCodeContinuation, heldCodeOutcome, heldCodeQueuedReason } =
+  require("./pilot-runtime-scope.cjs");
 const c = require("./lifecycle-contract.cjs");
 const meter = require("./metered-completion-contract.cjs");
 const { STAGE_WORKFLOW } = require("./stage-dispatch-contract.cjs");
+
+function mutationPointer(state, lifecycle, id, digest) {
+  const pointer = state.mutations[id];
+  return pointer?.lifecycleId === lifecycle.id && pointer.operation === "update" &&
+    pointer.path === "mutations/" + c.hash(id) + ".json" && c.stringMatch(c.DIGEST, pointer.digest) &&
+    (digest === undefined || pointer.digest === digest) ? pointer : null;
+}
+
+function heldCodeReceiptIds(stageGrantId) {
+  return {
+    release: "stage-release:" + c.hash(stageGrantId),
+    completion: "completion-settle:" + c.hash(meter.companionId(stageGrantId)),
+  };
+}
+
+function heldCodeSuccessor(state, lifecycle, controllerSha, permit) {
+  if (!validCodeContinuation(permit) || !heldCodeContinuation(permit) || lifecycle.head !== controllerSha ||
+    lifecycle.reason !== heldCodeQueuedReason || !c.stringMatch(c.SHA, controllerSha) ||
+    controllerSha === permit.priorHead) return null;
+  const rebase = codeRebaseId(lifecycle.id, controllerSha, permit);
+  const pointer = mutationPointer(state, lifecycle, rebase);
+  return pointer ? "pickup:" + c.hash([rebase, pointer.digest]) : null;
+}
+
+function heldCodePickupGrant(state, lifecycle, controllerSha, now) {
+  if (lifecycle.phase !== "code" || lifecycle.status !== "queued" || lifecycle.reason !== heldCodeQueuedReason)
+    return null;
+  const permit = require("./runtime-authority.cjs").installedPilotCapability("code", {
+    issue: lifecycle.issue, criteriaHash: lifecycle.criteriaHash, policyId: lifecycle.policyId, now,
+  })?.scope.codeContinuation;
+  const next = heldCodeSuccessor(state, lifecycle, controllerSha, permit);
+  return next && !Object.hasOwn(lifecycle.runnerBudget.grants, next) &&
+    matchesCodeContinuation({ state, lifecycle, permit, successorId: next }) ? next : null;
+}
 
 function matchesCodeContinuation({ state, lifecycle, permit, successorId }) {
   if (
     !validCodeContinuation(permit) ||
     lifecycle.phase !== "code" ||
-    lifecycle.reason !== "OWNER_STOP" ||
     successorId === permit.stageGrantId
   )
     return false;
+  const held = heldCodeContinuation(permit);
+  if (held ? (successorId === undefined
+    ? lifecycle.status !== "held-evidence" || lifecycle.reason !== heldCodeOutcome
+    : heldCodeSuccessor(state, lifecycle, lifecycle.head, permit) !== successorId)
+    : lifecycle.reason !== "OWNER_STOP") return false;
   const { grants } = lifecycle.runnerBudget;
-  const previous = Object.entries(grants).filter(
-    ([id, grant]) => id !== successorId && grant.phase === "code"
-  );
-  if (previous.length !== 1 || previous[0][0] !== permit.stageGrantId) return false;
+  if (held) {
+    const companionId = successorId && meter.companionId(successorId);
+    const previous = Object.fromEntries(Object.entries(grants).filter(([id]) =>
+      id !== successorId && id !== companionId));
+    const receipts = heldCodeReceiptIds(permit.stageGrantId);
+    if (lifecycle.consumed.runnerMs !== permit.consumedRunnerMs || c.hash(previous) !== permit.historyDigest ||
+      Object.values(previous).some(({ status }) => !["settled", "unsent"].includes(status)) ||
+      !mutationPointer(state, lifecycle, receipts.release, permit.stageReleaseDigest) ||
+      !mutationPointer(state, lifecycle, receipts.completion, permit.completionSettleDigest)) return false;
+  } else {
+    const previous = Object.entries(grants).filter(([id, grant]) => id !== successorId && grant.phase === "code");
+    if (previous.length !== 1 || previous[0][0] !== permit.stageGrantId ||
+      !mutationPointer(state, lifecycle, "stage-stop:" + c.hash([lifecycle.id, permit.stageGrantId]), permit.stopReceiptDigest))
+      return false;
+  }
   const oldIdentity = {
     workflowPath: STAGE_WORKFLOW,
     workflowSha: permit.priorHead,
@@ -35,13 +85,7 @@ function matchesCodeContinuation({ state, lifecycle, permit, successorId }) {
       c.json(grant.run) === c.json({ ...identity, runId, runAttempt: 1 })
     );
   }
-  const mutation = "stage-stop:" + c.hash([lifecycle.id, permit.stageGrantId]);
-  const pointer = state.mutations[mutation];
   return (
-    pointer?.lifecycleId === lifecycle.id &&
-    pointer.operation === "update" &&
-    pointer.path === "mutations/" + c.hash(mutation) + ".json" &&
-    pointer.digest === permit.stopReceiptDigest &&
     matchesGrant(
       "code",
       oldIdentity,
@@ -210,7 +254,7 @@ function createPilotStageScope({
       });
       if (!capability || phase === "review") return capability || null;
       const permit = capability.scope?.codeContinuation;
-      if (!permit) return previousPhase ? null : capability;
+      if (!permit) return previousPhase || lifecycle.reason === heldCodeQueuedReason ? null : capability;
       const rebase = codeRebaseId(lifecycle.id, controllerSha, permit);
       const pointer = state.mutations[rebase];
       return permit.priorHead !== controllerSha &&
@@ -231,4 +275,6 @@ function createPilotStageScope({
     }
   };
 }
-module.exports = { createPilotStageScope, firstPassStage, matchesCodeContinuation };
+module.exports = {
+  createPilotStageScope, firstPassStage, matchesCodeContinuation, heldCodeReceiptIds, heldCodePickupGrant,
+};
