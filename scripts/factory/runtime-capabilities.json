@@ -316,7 +316,7 @@
       }
     },
     {
-      "digest": "93a2fb09afed103fdcfbedc7351d7fb5415c90e2987c2db47010af83b43b8c41",
+      "digest": "24cee8e41631c30726c1cb636f9989bc4c86a475c8de64a5ee17ab02834c1d68",
       "proof": {
         "version": 3,
         "kind": "ordinary-first-pass-pilot",
@@ -334,7 +334,7 @@
           "issue": 372,
           "criteriaHash": "92640a7ab667abe77e8fe74ce171ded92b22b93028fe8564c15629070f8125c2",
           "policyId": "bf323cd2965fe13b72ebb3060c2c1f82a78f1b24e092f5f9b0b26627181f7721",
-          "expiresAt": "2026-12-08T00:41:59.196Z",
+          "expiresAt": "2026-12-09T07:05:21.896Z",
           "codeContinuation": {
             "kind": "watchdog-timeout",
             "priorHead": "1f0e981e7dd3551b174340248394d899db741442",
@@ -365,7 +365,7 @@
           "workflowBlob": "020cbf9742d9e7f121e6dca68ab14e72aad88d86",
           "observedAt": "2026-12-07T20:39:21.000Z",
           "terminalDigest": "4248dcce738327687cb45fb6a8275d465629e363359ea67712a1d1daccb1fa7f",
-          "costPolicyDigest": "e060babee0edd02a72e0fcd17c33e0ebbfeb4239451979e2fcce680523f546d7",
+          "costPolicyDigest": "770e32f75b7fa7550ddf93c3356fa2f1c78cba3f7fd1d20a8682f8ccd1b3b9e9",
           "normalCloseMs": 38,
           "abortProcessExitMs": 25
         }
