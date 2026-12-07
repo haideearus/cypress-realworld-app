@@ -314,6 +314,62 @@
           "abortProcessExitMs": 15
         }
       }
+    },
+    {
+      "digest": "93a2fb09afed103fdcfbedc7351d7fb5415c90e2987c2db47010af83b43b8c41",
+      "proof": {
+        "version": 3,
+        "kind": "ordinary-first-pass-pilot",
+        "runtime": "factory-supervisor-sdk@0.3.322",
+        "verified": true,
+        "helperCoverage": "unknown",
+        "cleanupReserveMs": 300999,
+        "controllerVersion": "21d39c4f5606dafd4439e35d1ec91d8da988076255e99bbc38ac66a1f40b2288",
+        "sdkLockDigest": "adcb4a8512f74eef2066e1cd036dde112e36057af8126392ada6a9f3556ccf29",
+        "roles": [
+          "code",
+          "review"
+        ],
+        "scope": {
+          "issue": 372,
+          "criteriaHash": "92640a7ab667abe77e8fe74ce171ded92b22b93028fe8564c15629070f8125c2",
+          "policyId": "bf323cd2965fe13b72ebb3060c2c1f82a78f1b24e092f5f9b0b26627181f7721",
+          "expiresAt": "2026-12-08T00:41:59.196Z",
+          "codeContinuation": {
+            "kind": "watchdog-timeout",
+            "priorHead": "1f0e981e7dd3551b174340248394d899db741442",
+            "stageGrantId": "pickup:849931796d6a6164d74789e4e09e379bd927411248e97ace21f0def0ee20fcf4",
+            "stageRunId": "47901754869",
+            "stageActualMs": 629998,
+            "stageTerminalDigest": "53fcf749165d6e571c0d654dfce3bdc5ac7c23f7c4f48a6b3fa99d1ca28b69b0",
+            "completionRunId": "47907267483",
+            "completionActualMs": 26999,
+            "completionTerminalDigest": "23a0681202ff51ddf69a98fd479aaecbfcd2e292c7792c9e55a91df2178d6d1b",
+            "historyDigest": "dfe295f561f80e98830d14ba499871872c6d024de4147fba2dbad66054ca3f04",
+            "consumedRunnerMs": 2363988,
+            "stageReleaseDigest": "a259724978817612186ade35b80989534c1f3a4e41ead24d05f2faa9c38f0a7b",
+            "completionSettleDigest": "81bf2a9a0980b3486b8bd69602e42ae3a60b5375473e3bfb350211a51058e553",
+            "timeoutOutcomeDigest": "f87262611b81a9e8303ca37f0d279d3b20cc6fe7cd2958fa36e0130743c1077a",
+            "seedDigest": "25fa00df23b47519b4b64cf9e614fea635d8498315f2e766c2eefccced4db85c"
+          }
+        },
+        "hostedEvidence": {
+          "repositoryId": "1453935262",
+          "workflowId": "440151886",
+          "runId": "47913566419",
+          "jobId": "146957248357",
+          "environmentId": "29906404989",
+          "protectionRuleId": "75637517",
+          "runAttempt": 1,
+          "checkout": "2affe63f9acbe0fced95aca7b45403591f1e0c81",
+          "workflowBlob": "020cbf9742d9e7f121e6dca68ab14e72aad88d86",
+          "observedAt": "2026-12-07T20:39:21.000Z",
+          "terminalDigest": "4248dcce738327687cb45fb6a8275d465629e363359ea67712a1d1daccb1fa7f",
+          "costPolicyDigest": "e060babee0edd02a72e0fcd17c33e0ebbfeb4239451979e2fcce680523f546d7",
+          "normalCloseMs": 38,
+          "abortProcessExitMs": 25
+        }
+      }
     }
   ]
 }

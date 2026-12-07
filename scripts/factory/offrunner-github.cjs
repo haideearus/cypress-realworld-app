@@ -86,7 +86,9 @@ function createQuotaApprovalGitHub({ keyFile, fetch, now, signal }) {
 function createHostedSponsorGitHub({ privateKey, fetch, now, signal }) {
   return mintRepositoryClient({
     ...HOSTED_SPONSOR, privateKey, fetch, now, signal,
-    permissions: { actions: "write", contents: "write", pull_requests: "read", actions_variables: "read" },
+    permissions: {
+      actions: "write", contents: "write", pull_requests: "read", actions_variables: "read", issues: "read",
+    },
   });
 }
 

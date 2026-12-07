@@ -284,6 +284,172 @@ function heldFixture(t) {
   return { ...x, releaseId, settleId, receipts };
 }
 
+function watchdogFixture(t) {
+  const x = heldFixture(t);
+  const { lifecycle, permit, receipts, releaseId, settleId } = x;
+  const { progressFingerprint } = require("../factory/lifecycle-recovery.cjs");
+  const stage = lifecycle.runnerBudget.grants[permit.stageGrantId];
+  const companion = receiverIdentity(stage.identity);
+  const workflowBlob = "a".repeat(40);
+  permit.kind = "watchdog-timeout";
+  permit.timeoutOutcomeDigest = receipts[releaseId].completion.outcomeDigest;
+  permit.seedDigest = "25fa00df23b47519b4b64cf9e614fea635d8498315f2e766c2eefccced4db85c";
+  const errorCode = "CODE_RUNNER_TIMEOUT";
+  lifecycle.status = "queued";
+  lifecycle.reason = "STAGE_RETRY_SCHEDULED";
+  lifecycle.nextEligibleAt = "2026-12-07T19:31:03.129Z";
+  lifecycle.stageFailure = {
+    grantId: permit.stageGrantId, errorCode, evidenceDigest: permit.timeoutOutcomeDigest, workflowBlob,
+    fingerprint: progressFingerprint({ phase: "code", head: lifecycle.head, criteria: lifecycle.criteriaHash,
+      evidence: permit.timeoutOutcomeDigest, errorCode, workflowBlob }),
+    deterministicFingerprint: null, delayTier: 0,
+  };
+  stage.terminalModelJobIds = ["123"];
+  stage.tokenCoverage = "incomplete";
+  stage.tokenEvents = { [c.hash("authenticated watchdog event")]: {
+    digest: c.hash("receipt"), jobId: "123", sessionId: c.hash("sdk session"),
+    kind: "snapshot", complete: false, values: { inputTokens: 12 },
+  } };
+  const receiver = lifecycle.runnerBudget.grants[companion.requestKey];
+  receiver.runnerMs = 420999;
+  permit.historyDigest = c.hash(lifecycle.runnerBudget.grants);
+  const release = receipts[releaseId];
+  release.lifecycle = structuredClone(lifecycle);
+  release.lifecycle.consumed.runnerMs -= permit.completionActualMs;
+  release.lifecycle.reserved.runnerMs = receiver.runnerMs;
+  release.lifecycle.runnerBudget.grants[companion.requestKey] = {
+    ...receiver, status: "reserved", actualRunnerMs: null, terminalDigest: null,
+    tokenCoverage: null, terminalModelJobIds: null, tokenEvents: {},
+  };
+  release.intentDigest = c.hash({ mutationId: releaseId,
+    outcomeDigest: release.completion.outcomeDigest, effectDigest: release.completion.effectDigest });
+  receipts[settleId].lifecycle = structuredClone(lifecycle);
+  return x;
+}
+
+test("an authenticated queued watchdog rebase preserves its wait, partial usage and one-use grant", async t => {
+  const x = watchdogFixture(t);
+  const result = await preparePilotCodeRebase(x.input);
+  assert.equal(result.ok, true, result.reason);
+  const proof = readPilotCodeRebase(result.proof, x.store);
+  assert.deepEqual(proof.lifecycle, { ...x.lifecycle, head: x.head, reason: "PILOT_CODE_CONTINUATION" });
+  await proof.check();
+  x.snapshot.state.mutations[proof.mutationId] = { lifecycleId: x.lifecycle.id, operation: "update",
+    path: "mutations/" + c.hash(proof.mutationId) + ".json", digest: "9".repeat(64) };
+  assert.equal((await preparePilotCodeRebase(x.input)).ok, false);
+  const { heldCodePickupGrant } = require("../factory/pilot-stage.cjs");
+  const due = Date.parse(x.lifecycle.nextEligibleAt);
+  assert.equal(heldCodePickupGrant(x.snapshot.state, proof.lifecycle, x.head, due - 1), null);
+  const next = heldCodePickupGrant(x.snapshot.state, proof.lifecycle, x.head, due);
+  assert.match(next, /^pickup:[a-f0-9]{64}$/);
+  proof.lifecycle.runnerBudget.grants[next] = { status: "settled", phase: "code" };
+  assert.equal(heldCodePickupGrant(x.snapshot.state, proof.lifecycle, x.head, due), null);
+});
+
+test("watchdog continuation rejects wrong timeout, missing receipts, uncleared slots and stale sources", async t => {
+  const cases = {
+    "wrong queued reason": x => { x.lifecycle.reason = "OWNER_STOP"; },
+    "different failure code": x => { x.lifecycle.stageFailure.errorCode = "CHECK_FAILED"; },
+    "different archived evidence": x => { x.receipts[x.releaseId].completion.outcomeDigest = "9".repeat(64); },
+    "different archived failure": x => { x.receipts[x.releaseId].lifecycle.stageFailure.grantId = "other"; },
+    "unbound seed": x => { delete x.permit.seedDigest; },
+    "missing release": x => { delete x.snapshot.state.mutations[x.releaseId]; },
+    "missing companion settlement": x => { delete x.snapshot.state.mutations[x.settleId]; },
+    "unreleased companion": x => { x.snapshot.state.meteredCompletion = { grantId: "still-reserved" }; },
+    "changed token journal": x => { x.lifecycle.runnerBudget.grants[x.permit.stageGrantId].tokenEvents = {}; },
+    "changed consumed time": x => { x.lifecycle.consumed.runnerMs++; },
+    "not stopped": x => { x.snapshot.state.stopped = false; },
+    "stale issue": x => { x.provider.issue = { ...x.issue, body: "Changed criteria" }; },
+    "stale main": x => { x.provider.main.commit.sha = "2".repeat(40); },
+  };
+  for (const [label, change] of Object.entries(cases)) await t.test(label, async sub => {
+    const x = watchdogFixture(sub);
+    change(x);
+    assert.deepEqual(await preparePilotCodeRebase(x.input), { ok: false, reason: "HOLD_PILOT_CODE_REBASE" });
+  });
+});
+
+test("the stock stopped ledger CAS keeps the watchdog's settled debits and partial token journal", async t => {
+  const { setup } = require("./helpers/lifecycle-fixture.cjs");
+  const resource = require("../factory/resource-policy.cjs");
+  const x = watchdogFixture(t);
+  const { lifecycle: before, permit, receipts, releaseId, settleId } = x;
+  const { store } = await setup({ now: () => Date.parse("2026-12-07T20:00:00.000Z") });
+  const snapshot = await store.read();
+  const profile = resource.selectProfile("ticket").profile;
+  const companion = receiverIdentity(before.runnerBudget.grants[permit.stageGrantId].identity);
+  const restored = row => {
+    row.policyId = c.hash(profile);
+    row.runnerBudget.profile = profile;
+    row.approved = { ...c.zero(), runnerMs: profile.totalRunnerMs };
+    row.reviewReserve = { ...c.zero(), runnerMs: profile.reviewReserveMs };
+    row.reserved = { ...c.zero(), runnerMs: row.reserved.runnerMs };
+    row.consumed = { ...c.zero(), runnerMs: row.consumed.runnerMs, inputTokens: 12 };
+    row.amendments = [];
+    for (const [id, grant] of Object.entries(row.runnerBudget.grants)) {
+      grant.runnerMs = resource.stageRunnerMs(row, grant.phase);
+      grant.drawnReviewMs = 0;
+      if (id === permit.stageGrantId || grant.status === "reserved") continue;
+      grant.terminalModelJobIds = grant.phase === "code" ? ["122"] : [];
+      grant.tokenCoverage = grant.phase === "code" ? "none" : "not-applicable";
+      grant.tokenEvents = {};
+    }
+    c.validateLifecycle(row);
+  };
+  restored(before);
+  restored(receipts[releaseId].lifecycle);
+  receipts[settleId].lifecycle = structuredClone(before);
+  assert.equal(receipts[releaseId].lifecycle.runnerBudget.grants[companion.requestKey].status, "reserved");
+  permit.historyDigest = c.hash(before.runnerBudget.grants);
+
+  const path = "lifecycles/" + before.id + ".json";
+  const admission = "ordinary-admit:" + c.hash(before.sourceKey);
+  const files = { [path]: c.json(before) };
+  const pointers = {};
+  for (const [id, row] of Object.entries({ ...receipts,
+    [admission]: { mutationId: admission, operation: "admit", lifecycle: before },
+  })) {
+    const receiptPath = "mutations/" + c.hash(id) + ".json";
+    files[receiptPath] = c.json(row);
+    pointers[id] = { lifecycleId: before.id, operation: row.operation, path: receiptPath, digest: c.hash(files[receiptPath]) };
+  }
+  permit.stageReleaseDigest = pointers[releaseId].digest;
+  permit.completionSettleDigest = pointers[settleId].digest;
+  const originalRef = await store.save({ ...snapshot.state, lifecycleIndex: {
+    ...snapshot.state.lifecycleIndex, [before.id]: { path, digest: c.hash(files[path]) },
+  }, sources: { ...snapshot.state.sources, [before.sourceKey]: before.id },
+  mutations: { ...snapshot.state.mutations, ...pointers } }, files, snapshot.ref);
+
+  const proof = await preparePilotCodeRebase({ ...x.input, store });
+  assert.equal(proof.ok, true, proof.reason);
+  assert.equal(proof.recordedAt, originalRef);
+  const landed = await store.recordPilotCodeRebase(proof.proof);
+  assert.equal(landed.ok, true, landed.reason);
+  const after = await store.load(before.id);
+  assert.equal(after.ref, landed.ref);
+  assert.deepEqual(after.lifecycle, { ...before, head: x.head, reason: "PILOT_CODE_CONTINUATION" });
+  assert.equal(after.lifecycle.approved.runnerMs, 19700979);
+  const current = await store.read();
+  assert.equal(current.state.stopped, true);
+  assert.deepEqual(current.state.activeTickets, {});
+  await assert.rejects(store.recordPilotCodeRebase(proof.proof), { code: "REF_CONFLICT" });
+  assert.equal((await preparePilotCodeRebase({ ...x.input, store })).ok, false);
+
+  const { firstPassStage, heldCodePickupGrant } = require("../factory/pilot-stage.cjs");
+  const active = { ...current.state, stopped: false };
+  const due = Date.parse(after.lifecycle.nextEligibleAt);
+  const grantId = heldCodePickupGrant(active, after.lifecycle, x.head, due);
+  assert.match(grantId, /^pickup:[a-f0-9]{64}$/);
+  const identity = { workflowPath: STAGE_WORKFLOW, head: x.head, workflowSha: x.head, requestKey: grantId };
+  const reserved = resource.reserveStage({ lifecycle: after.lifecycle, phase: "code", grantId, identity });
+  assert.equal(reserved.decision.ok, true);
+  const stage = { checkpoint: "preview", state: active, lifecycle: after.lifecycle, grant: reserved.grant,
+    env: { FACTORY_LIFECYCLE_MODE: "runner-time", FACTORY_ENABLED: "true", FACTORY_AUTOMATION_ENABLED: "true",
+      FACTORY_ORDINARY_PICKUP_ENABLED: "false", FACTORY_ORDINARY_PILOT_ISSUE: "372" }, controllerSha: x.head };
+  assert.equal(firstPassStage({ ...stage, now: due - 1 }), null);
+  assert.equal(firstPassStage({ ...stage, now: due })?.scope.codeContinuation.seedDigest, permit.seedDigest);
+});
+
 test("held code rebases with two terminal predecessors and the exact companion settlement", async (t) => {
   const x = heldFixture(t);
   const result = await preparePilotCodeRebase(x.input);
