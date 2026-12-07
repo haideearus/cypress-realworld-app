@@ -156,6 +156,56 @@
           "abortProcessExitMs": 20
         }
       }
+    },
+    {
+      "digest": "2ff69bf252069f00bd51cb31ec1fb3fc32b4621723ed26af6d11689a3688de4d",
+      "proof": {
+        "version": 3,
+        "kind": "ordinary-first-pass-pilot",
+        "runtime": "factory-supervisor-sdk@0.3.322",
+        "verified": true,
+        "helperCoverage": "unknown",
+        "cleanupReserveMs": 300999,
+        "controllerVersion": "97ae215a0ca88b614559529fb7f357b1236f2a1832cb7ea5d8fab23ab60d78ec",
+        "sdkLockDigest": "adcb4a8512f74eef2066e1cd036dde112e36057af8126392ada6a9f3556ccf29",
+        "roles": [
+          "code",
+          "review"
+        ],
+        "scope": {
+          "issue": 372,
+          "criteriaHash": "92640a7ab667abe77e8fe74ce171ded92b22b93028fe8564c15629070f8125c2",
+          "policyId": "bf323cd2965fe13b72ebb3060c2c1f82a78f1b24e092f5f9b0b26627181f7721",
+          "expiresAt": "2026-12-07T12:11:41.619Z",
+          "codeContinuation": {
+            "priorHead": "86c367c83a92c1f8ad4724c6e54c17f1c097e610",
+            "stageGrantId": "pickup:efba7af774d0e2a60034bf5cc92719b27a5754f3f07b8f04086ea33afecff792",
+            "stageRunId": "47699779059",
+            "stageActualMs": 602999,
+            "stageTerminalDigest": "daeefd4ca9d8a352fe5acd42d3345e100347a043479c66dfe099d5f548ba0687",
+            "completionRunId": "47701000666",
+            "completionActualMs": 25999,
+            "completionTerminalDigest": "38598eccd383f6b524948c3fca5d6c8b84ef8e603a92d2e8e3d3b942c24a2b93",
+            "stopReceiptDigest": "8620a9871c31763b697cd96c2ed049cc337d9377db25b78433b5ba09052e7f16"
+          }
+        },
+        "hostedEvidence": {
+          "repositoryId": "1453935262",
+          "workflowId": "440151886",
+          "runId": "47778417840",
+          "jobId": "146491193311",
+          "environmentId": "29828778805",
+          "protectionRuleId": "75548017",
+          "runAttempt": 1,
+          "checkout": "bc3d03d77244e2b20ae80495c9ccc2ecc19faa89",
+          "workflowBlob": "481276fc4a3ff5a74d9c9d0e3a8eb70d03d5301e",
+          "observedAt": "2026-12-07T08:15:00.000Z",
+          "terminalDigest": "fe60bf94880dbaf9a6bcec2754456b1f8962b5cd3cde5e8a1cf6989b33c5c9cf",
+          "costPolicyDigest": "0a8b43e3a35d86f19adba3e550828fc1d1f1e7fec5637a32279ed60fdd9d2245",
+          "normalCloseMs": 35,
+          "abortProcessExitMs": 20
+        }
+      }
     }
   ]
 }
