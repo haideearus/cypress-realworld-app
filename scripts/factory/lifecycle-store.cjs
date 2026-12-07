@@ -22,7 +22,7 @@ function waitingForProvider(lifecycle, wait, state) {
   };
 }
 
-const codePacketLimit = "HOLD_ORDINARY_CODE_PACKET_LIMIT";
+const codeWithheldReason = (reason) => require("./stage-ticket-code.cjs").isCodePublicationHold(reason);
 
 function ordinaryCodeWithoutPublication(state, lifecycle, grantId) {
   return (
@@ -1333,7 +1333,7 @@ class LifecycleStore {
     const stoppedCodeTimeout =
       bound && codeTimeout?.runnerTimeout === true && conclusion === "success" && unpublishingCode;
     const stoppedCodeWithheld =
-      bound && codeWithheld?.publicationHold === codePacketLimit && conclusion === "success" && unpublishingCode;
+      bound && codeWithheldReason(codeWithheld?.publicationHold) && conclusion === "success" && unpublishingCode;
     const stoppedCodeUnobservedFailure = stoppedCodeInterruption && codeUnobservedFailure === true;
     const stoppedCode = stoppedCodeQuota || stoppedCodeInterruption || stoppedCodeTimeout || stoppedCodeWithheld;
     if (
@@ -2212,13 +2212,13 @@ class LifecycleStore {
     const { readPilotCodeRebase, rebasedCodeLifecycle } = require("./pilot-code-rebase.cjs");
     const accepted = readPilotCodeRebase(proof, this);
     if (!accepted) return hold;
-    const { expectedRef, lifecycle, mutationId, intentDigest, check, held } = accepted;
+    const { expectedRef, lifecycle, mutationId, intentDigest, check, scoped } = accepted;
     const snapshot = await this.read();
     if (snapshot.legacy || !snapshot.state.stopped) return hold;
     this.checkRef(snapshot, expectedRef);
     const { lifecycle: before } = await this.load(lifecycle.id, snapshot);
     if (Object.hasOwn(snapshot.state.mutations, mutationId) || before.head === lifecycle.head ||
-      c.json(lifecycle) !== c.json(rebasedCodeLifecycle(before, lifecycle.head, held))) return hold;
+      c.json(lifecycle) !== c.json(rebasedCodeLifecycle(before, lifecycle.head, scoped))) return hold;
     const saved = await this.#persist(snapshot, lifecycle, mutationId, "update", {
       intentDigest,
       checkPilotCodeRebase: check,
@@ -2337,7 +2337,7 @@ class LifecycleStore {
     if (
       result &&
       Number.isFinite(now) &&
-      (result.runnerTimeout === true || result.publicationHold === codePacketLimit ||
+      (result.runnerTimeout === true || codeWithheldReason(result.publicationHold) ||
         Date.parse(result.providerWait?.observedAt) <= now)
     ) {
       try {
@@ -2375,7 +2375,7 @@ class LifecycleStore {
   }
   async settleOrdinaryCodeWithheld(proof) {
     const accepted = require("./stage-transport.cjs").readCodeWithheldProof(proof, this);
-    if (accepted?.result?.publicationHold !== codePacketLimit)
+    if (!codeWithheldReason(accepted?.result?.publicationHold))
       return { ok: false, reason: "HOLD_ORDINARY_CODE_RESULT" };
     return this.#settleOrdinaryCodeTerminal(accepted);
   }
@@ -2419,8 +2419,8 @@ class LifecycleStore {
       return hold(wait ? "HOLD_PROVIDER_WAIT_EVIDENCE" : "HOLD_ORDINARY_CODE_RESULT");
 
     let metered = terminal.lifecycle;
-    const withheld = result?.publicationHold === codePacketLimit;
-    let withheldReason = codePacketLimit;
+    const withheld = codeWithheldReason(result?.publicationHold);
+    let withheldReason = result?.publicationHold;
     if (result?.receipts.length) {
       try {
         metered = resource.recordTokenReceipts({

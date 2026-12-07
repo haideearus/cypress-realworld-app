@@ -398,6 +398,7 @@ async function approveTrialJob({
         read(ROOT + "/actions/workflows/" + marker.workflowId),
         read(ROOT + "/contents/" + run.workflowPath + "?ref=" + run.workflowSha),
         immutableStageTag(api, run.workflowSha, worker.rulesetId, {
+          ordinary: !scopedTrial,
           trialPolicy: policy,
           requireReviewedOwner: scopedTrial,
         }),

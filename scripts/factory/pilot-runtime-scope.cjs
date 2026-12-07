@@ -16,13 +16,19 @@ const codeRebaseNamespace = "pilot-code-rebase:";
 const heldCodeOutcome = "HOLD_ORDINARY_CODE_OUTCOME";
 const heldCodeQueuedReason = "PILOT_CODE_CONTINUATION";
 const heldCodeContinuation = (permit) => permit?.kind === "held-outcome";
+const watchdogCodeContinuation = (permit) => permit?.kind === "watchdog-timeout";
+const scopedCodeContinuation = (permit) => heldCodeContinuation(permit) || watchdogCodeContinuation(permit);
+const watchdogRetryQueued = (lifecycle) => lifecycle.phase === "code" && lifecycle.status === "queued" &&
+  lifecycle.reason === "STAGE_RETRY_SCHEDULED" && c.isCanonicalDate(lifecycle.nextEligibleAt) &&
+  lifecycle.stageFailure?.errorCode === "CODE_RUNNER_TIMEOUT";
 const codeRebaseId = (id, head, permit) =>
   codeRebaseNamespace + c.hash([
-    id, permit.priorHead, head, heldCodeContinuation(permit) ? c.hash(permit) : permit.stopReceiptDigest,
+    id, permit.priorHead, head, scopedCodeContinuation(permit) ? c.hash(permit) : permit.stopReceiptDigest,
   ]);
 
 function validCodeContinuation(permit) {
-  const held = heldCodeContinuation(permit);
+  const scoped = scopedCodeContinuation(permit);
+  const watchdog = watchdogCodeContinuation(permit);
   return (
     c.exact(permit, [
       "priorHead",
@@ -33,8 +39,9 @@ function validCodeContinuation(permit) {
       "completionRunId",
       "completionActualMs",
       "completionTerminalDigest",
-      ...(held ? ["kind", "historyDigest", "consumedRunnerMs", "stageReleaseDigest",
+      ...(scoped ? ["kind", "historyDigest", "consumedRunnerMs", "stageReleaseDigest",
         "completionSettleDigest"] : ["stopReceiptDigest"]),
+      ...(watchdog ? ["timeoutOutcomeDigest", "seedDigest"] : []),
     ]) &&
     sha(permit.priorHead) &&
     /^pickup:[a-f0-9]{64}$/.test(permit.stageGrantId) &&
@@ -45,7 +52,8 @@ function validCodeContinuation(permit) {
       (elapsed) => ms(elapsed) && elapsed > 0
     ) &&
     [permit.stageTerminalDigest, permit.completionTerminalDigest].every(digest) &&
-    (held
+    (!watchdog || (digest(permit.timeoutOutcomeDigest) && digest(permit.seedDigest))) &&
+    (scoped
       ? [permit.historyDigest, permit.stageReleaseDigest, permit.completionSettleDigest].every(digest) &&
         ms(permit.consumedRunnerMs) && permit.consumedRunnerMs >= permit.stageActualMs + permit.completionActualMs
       : digest(permit.stopReceiptDigest))
@@ -175,6 +183,9 @@ module.exports = {
   codeRebaseId,
   codeRebaseNamespace,
   heldCodeContinuation,
+  watchdogCodeContinuation,
+  scopedCodeContinuation,
+  watchdogRetryQueued,
   heldCodeOutcome,
   heldCodeQueuedReason,
 };

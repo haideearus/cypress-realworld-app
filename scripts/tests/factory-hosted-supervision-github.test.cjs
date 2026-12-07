@@ -11,7 +11,9 @@ const now = Date.parse("2026-12-04T13:04:00.000Z");
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const pem = privateKey.export({ type: "pkcs1", format: "pem" });
 const config = { sponsorPrivateKey: pem, quotaPrivateKey: pem };
-const sponsor = { actions: "write", contents: "write", pull_requests: "read", actions_variables: "read" };
+const sponsor = {
+  actions: "write", contents: "write", pull_requests: "read", actions_variables: "read", issues: "read",
+};
 const quota = { deployments: "write" };
 const repo = { id: 1453935262, full_name: "haideearus/cypress-realworld-app", private: false };
 const sha = "a".repeat(40);
@@ -131,6 +133,8 @@ test("the sponsor can only dispatch the two funded routes and advance the ledger
 test("missing read permission, broader returned permission, and invalid PEM fail closed", async () => {
   for (const permissions of [
     (owner, requested) => owner === "5746792" ? { ...requested, actions_variables: undefined } : requested,
+    (owner, requested) => owner === "5746792" ? { ...requested, issues: undefined } : requested,
+    (owner, requested) => owner === "5746792" ? { ...requested, issues: "write" } : requested,
     (owner, requested) => owner === "6021221" ? { ...requested, contents: "write" } : requested,
   ]) {
     const f = fixture(permissions);

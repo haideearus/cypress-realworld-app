@@ -19,9 +19,10 @@ and record token usage. The production deployment hold stays on.
 1. Register the reviewed clock workflow on protected `main` and verify its exact
    numeric workflow ID. Keep ordinary queue pickup off during the transport test.
 2. Verify that the GitHub App installation `181647118` is scoped to the factory
-   repository and has `Variables: read`. Check the registration for an existing
-   webhook consumer before changing its URL. The quota App keeps its own key and
-   existing deployment protection rules.
+   repository and has `Variables: read`. Verify that the same installation has
+   `Issues: read` so the sponsor can find queued tickets. Check the registration
+   for an existing webhook consumer before changing its URL. The quota App
+   keeps its own key and existing deployment protection rules.
 3. Use **Save only** in the existing Render service to stage the values below.
    Keep the policy bound to the reviewed release and its account evidence. They
    must show no Cloudflare service in use, GitHub's applicable spending controls,

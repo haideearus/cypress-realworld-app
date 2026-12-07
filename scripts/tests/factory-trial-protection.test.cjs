@@ -317,30 +317,54 @@ for (const role of ["trial-stage", "trial-observe", "trial-complete"]) {
   });
 }
 
+function makeOrdinary(role = "trial-stage") {
+  const f = fixture(role);
+  const { lifecycle, endpoints } = f;
+  delete lifecycle.observationTrial;
+  Object.assign(lifecycle, { sourceKey: "issue:44", issue: 44, legacy: null });
+  const { profile } = lifecycle.runnerBudget;
+  delete profile.scope;
+  profile.firstMainReserveMs = 4743996;
+  lifecycle.policyId = c.hash(profile);
+  f.snapshot.state.mutations = { ["ordinary-admit:" + c.hash("issue:44")]: true };
+  f.input.store.selectRunnerProfile = () => ({ ok: true, profile, digest: lifecycle.policyId });
+  for (const [name, value] of Object.entries({
+    FACTORY_ORDINARY_PILOT_ISSUE: "44",
+    FACTORY_ORDINARY_PICKUP_ENABLED: "false",
+    FACTORY_ENABLED: "true",
+    FACTORY_AUTOMATION_ENABLED: "true",
+    FACTORY_AUTOMERGE_ENABLED: "true",
+    FACTORY_OBSERVATION_TRIAL_POLICY: "",
+  }))
+    endpoints[ROOT + "/actions/variables/" + name] = { name, value };
+  f.input.ordinaryCostDeadline = (time) => (time < costDeadline ? costDeadline : null);
+  return f;
+}
+
+for (const role of ["trial-stage", "trial-observe"]) {
+  test(role + " can use the exact reviewed ruleset when the ordinary App cannot see bypass actors", async () => {
+    const f = makeOrdinary(role);
+    delete f.endpoints[ROOT + "/rulesets/" + trialRulesetId].bypass_actors;
+    assert.equal((await approveTrialJob(f.input)).code, "APPROVED");
+    assert.equal(f.posts.length, 1);
+  });
+}
+
+test("the ordinary App holds on an unreviewed ruleset revision or an explicit bypass actor", async () => {
+  const path = ROOT + "/rulesets/" + trialRulesetId;
+  const changed = makeOrdinary();
+  delete changed.endpoints[path].bypass_actors;
+  changed.endpoints[path].updated_at = "2026-12-02T16:01:52.847Z";
+  const bypass = makeOrdinary();
+  bypass.endpoints[path].bypass_actors = [{ actor_id: 1 }];
+  for (const f of [changed, bypass]) {
+    assert.equal((await approveTrialJob(f.input)).code, "HOLD_TRIAL_RESERVATION");
+    assert.equal(f.claimed.size, 0);
+    assert.equal(f.posts.length, 0);
+  }
+});
+
 test("the ordinary trial gate approves only the exact pinned issue before the zero-cost deadline", async (t) => {
-  const makeOrdinary = () => {
-    const f = fixture("trial-stage");
-    const { lifecycle, endpoints } = f;
-    delete lifecycle.observationTrial;
-    Object.assign(lifecycle, { sourceKey: "issue:44", issue: 44, legacy: null });
-    const { profile } = lifecycle.runnerBudget;
-    delete profile.scope;
-    profile.firstMainReserveMs = 4743996;
-    lifecycle.policyId = c.hash(profile);
-    f.snapshot.state.mutations = { ["ordinary-admit:" + c.hash("issue:44")]: true };
-    f.input.store.selectRunnerProfile = () => ({ ok: true, profile, digest: lifecycle.policyId });
-    for (const [name, value] of Object.entries({
-      FACTORY_ORDINARY_PILOT_ISSUE: "44",
-      FACTORY_ORDINARY_PICKUP_ENABLED: "false",
-      FACTORY_ENABLED: "true",
-      FACTORY_AUTOMATION_ENABLED: "true",
-      FACTORY_AUTOMERGE_ENABLED: "true",
-      FACTORY_OBSERVATION_TRIAL_POLICY: "",
-    }))
-      endpoints[ROOT + "/actions/variables/" + name] = { name, value };
-    f.input.ordinaryCostDeadline = (time) => (time < costDeadline ? costDeadline : null);
-    return f;
-  };
   const f = makeOrdinary();
   assert.deepEqual(await trialCandidates(f.input.store, f.snapshot), [
     { runId: "91", roles: ["trial-stage", "trial-observe"] },
