@@ -41,8 +41,34 @@ const functionalReceiptProofs = new WeakMap();
 const dependencyReviewProofs = new WeakMap();
 const normalReviewProofs = new WeakMap();
 const codeProofs = new WeakMap();
+const codeTimeoutProofs = new WeakMap();
+function terminalUnobservedCodeFailure({ raw, roster, evidence }) {
+  // The pinned coding workflow has read-only GitHub credentials. A failed
+  // producer and scheduler-skipped observer can prove failure, never a repair.
+  return (
+    ["failure", "timed_out"].includes(raw.conclusion) &&
+    evidence.jobs.some(
+      (job) =>
+        job.key === "stage" &&
+        job.conclusion === raw.conclusion &&
+        !job.runnerless &&
+        roster.jobs.some((row) =>
+          String(row.id) === job.jobId && Number.isSafeInteger(row.runner_id) && row.runner_id > 0
+        )
+    ) &&
+    evidence.jobs.some(
+      (job) =>
+        job.key === "observe" && job.conclusion === "skipped" &&
+        job.startedAt === null && job.completedAt === null
+    )
+  );
+}
 function readCodeProof(proof, store) {
   const entry = codeProofs.get(proof);
+  return entry?.store === store ? structuredClone(entry.data) : null;
+}
+function readCodeTimeoutProof(proof, store) {
+  const entry = codeTimeoutProofs.get(proof);
   return entry?.store === store ? structuredClone(entry.data) : null;
 }
 function readNormalReviewProof(proof, store) {
@@ -1373,8 +1399,28 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       )
         return hold("HOLD_STAGE_CHANGED");
       if (!includeOutcome) return { ok: true, evidence };
+      const unpublishedCode =
+        codeStage &&
+        !pendingId &&
+        !fresh.state.stopped &&
+        lifecycle.status === "running" &&
+        ["reserved", "settled"].includes(grant.status) &&
+        lifecycle.head === grant.identity.head &&
+        !Object.values(fresh.state.nativeCI || {}).some(
+          (route) => route.lifecycleId === lifecycle.id && route.publication?.grantId === owner.grantId
+        );
+      const unobservedFailure =
+        unpublishedCode && !witness && terminalUnobservedCodeFailure({ raw, roster, evidence });
+      if (unpublishedCode && (codeResult?.runnerTimeout === true || unobservedFailure)) {
+        const codeTimeoutProof = Object.freeze({});
+        codeTimeoutProofs.set(codeTimeoutProof, {
+          store,
+          data: { ref: fresh.ref, owner, evidence, result: codeResult ?? null, unobservedFailure },
+        });
+        return { ok: true, evidence, ref: fresh.ref, codeTimeoutProof };
+      }
       let codeProof, codeWaitProof;
-      if (codeResult) {
+      if (codeResult?.providerWait || codeResult?.bundle) {
         const proof = Object.freeze({});
         codeProofs.set(proof, {
           store,
@@ -1589,7 +1635,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       } catch {
         return hold("HOLD_STAGE_WORKFLOW_AUTHORITY");
       }
-      let tokens, quotaResult, pendingQuota, normalQuota, codeQuota;
+      let tokens, quotaResult, pendingQuota, normalQuota, codeQuota, codeTimeout;
       if (coding || dependency || normal || (planner && planResult !== undefined)) {
         const witness = readOutcomeWitness({
           rawJob: observed.roster.jobs.find(({ name }) => name === worker.outcomeJob),
@@ -1632,6 +1678,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
         if (result) tokens = { receipts: result.receipts, resultDigest: c.hash(result) };
         if (normal && result?.providerWait) normalQuota = result;
         if (coding && result?.providerWait) codeQuota = result;
+        if (coding && result?.runnerTimeout === true) codeTimeout = result;
         if (dependency && witness?.dependencyQuota) {
           quotaResult = result;
           if (!quotaResult)
@@ -1672,6 +1719,8 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
           ...(pendingQuota ? { pendingQuota } : {}),
           ...(normalQuota ? { normalQuota } : {}),
           ...(codeQuota ? { codeQuota } : {}),
+          ...(codeTimeout ? { codeTimeout } : {}),
+          ...(coding && terminalUnobservedCodeFailure(observed) ? { codeUnobservedFailure: true } : {}),
         },
       });
       return { ok: true, proof };
@@ -1710,6 +1759,7 @@ module.exports = {
   readDependencyReviewProof,
   readNormalReviewProof,
   readCodeProof,
+  readCodeTimeoutProof,
   readUnsentWeeklyDispatch,
   immutableStageTag,
   observationTrialTagPolicy,

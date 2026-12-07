@@ -7,10 +7,11 @@ const ERROR_CODES = ["CHECK_FAILED", "INFRASTRUCTURE_UNAVAILABLE"];
 // delay is a scheduling bound; the runner balance alone limits retries.
 const RETRY_WINDOWS = [1, 2, 4];
 
-function validStageFailure(failure) {
+function validStageFailure(failure, { codeRunnerTimeout = false } = {}) {
   return (
     c.exact(failure, ["errorCode", "evidenceDigest"]) &&
-    ERROR_CODES.includes(failure.errorCode) &&
+    (ERROR_CODES.includes(failure.errorCode) ||
+      (codeRunnerTimeout && failure.errorCode === "CODE_RUNNER_TIMEOUT")) &&
     c.stringMatch(c.DIGEST, failure.evidenceDigest)
   );
 }
@@ -31,7 +32,10 @@ function validateStageFailure(history, lifecycle) {
       "deterministicFingerprint",
       "delayTier",
     ]) ||
-    !validStageFailure({ errorCode: history.errorCode, evidenceDigest: history.evidenceDigest }) ||
+    !validStageFailure(
+      { errorCode: history.errorCode, evidenceDigest: history.evidenceDigest },
+      { codeRunnerTimeout: grant?.phase === "code" }
+    ) ||
     !c.stringMatch(c.SHA, history.workflowBlob) ||
     grant?.status !== "settled" ||
     !grant.run ||

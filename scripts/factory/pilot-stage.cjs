@@ -1,4 +1,66 @@
 const { matchesRetryClaim } = require("./stopped-review-retry.cjs");
+const { validCodeContinuation, codeRebaseId } = require("./pilot-runtime-scope.cjs");
+const c = require("./lifecycle-contract.cjs");
+const meter = require("./metered-completion-contract.cjs");
+const { STAGE_WORKFLOW } = require("./stage-dispatch-contract.cjs");
+
+function matchesCodeContinuation({ state, lifecycle, permit, successorId }) {
+  if (
+    !validCodeContinuation(permit) ||
+    lifecycle.phase !== "code" ||
+    lifecycle.reason !== "OWNER_STOP" ||
+    successorId === permit.stageGrantId
+  )
+    return false;
+  const { grants } = lifecycle.runnerBudget;
+  const previous = Object.entries(grants).filter(
+    ([id, grant]) => id !== successorId && grant.phase === "code"
+  );
+  if (previous.length !== 1 || previous[0][0] !== permit.stageGrantId) return false;
+  const oldIdentity = {
+    workflowPath: STAGE_WORKFLOW,
+    workflowSha: permit.priorHead,
+    head: permit.priorHead,
+    requestKey: permit.stageGrantId,
+  };
+  const completionIdentity = meter.receiverIdentity(oldIdentity);
+  function matchesGrant(phase, identity, runId, actualRunnerMs, terminalDigest) {
+    const grant = grants[identity.requestKey];
+    return (
+      grant?.phase === phase &&
+      grant.status === "settled" &&
+      grant.terminalDigest === terminalDigest &&
+      grant.actualRunnerMs === actualRunnerMs &&
+      c.json(grant.identity) === c.json(identity) &&
+      c.json(grant.run) === c.json({ ...identity, runId, runAttempt: 1 })
+    );
+  }
+  const mutation = "stage-stop:" + c.hash([lifecycle.id, permit.stageGrantId]);
+  const pointer = state.mutations[mutation];
+  return (
+    pointer?.lifecycleId === lifecycle.id &&
+    pointer.operation === "update" &&
+    pointer.path === "mutations/" + c.hash(mutation) + ".json" &&
+    pointer.digest === permit.stopReceiptDigest &&
+    matchesGrant(
+      "code",
+      oldIdentity,
+      permit.stageRunId,
+      permit.stageActualMs,
+      permit.stageTerminalDigest
+    ) &&
+    matchesGrant(
+      "completion",
+      completionIdentity,
+      permit.completionRunId,
+      permit.completionActualMs,
+      permit.completionTerminalDigest
+    ) &&
+    !Object.values(state.nativeCI ?? {}).some(
+      (route) => route.lifecycleId === lifecycle.id && route.publication
+    )
+  );
+}
 
 function firstPassStage(input) {
   return createPilotStageScope({
@@ -79,9 +141,9 @@ function createPilotStageScope({
         ([id, previous]) => id !== key && previous.phase === phase
       );
       if (
+        phase === "review" &&
         previousPhase &&
-        (phase !== "review" ||
-          !matchesRetryClaim({ checkpoint, state, lifecycle, controllerSha, requestKey: key }))
+        !matchesRetryClaim({ checkpoint, state, lifecycle, controllerSha, requestKey: key })
       )
         return null;
 
@@ -140,17 +202,33 @@ function createPilotStageScope({
             return null;
         }
       }
-      return (
-        installedPilotCapability(phase, {
-          issue: lifecycle.issue,
-          criteriaHash: lifecycle.criteriaHash,
-          policyId: lifecycle.policyId,
-          now,
-        }) || null
-      );
+      const capability = installedPilotCapability(phase, {
+        issue: lifecycle.issue,
+        criteriaHash: lifecycle.criteriaHash,
+        policyId: lifecycle.policyId,
+        now,
+      });
+      if (!capability || phase === "review") return capability || null;
+      const permit = capability.scope?.codeContinuation;
+      if (!permit) return previousPhase ? null : capability;
+      const rebase = codeRebaseId(lifecycle.id, controllerSha, permit);
+      const pointer = state.mutations[rebase];
+      return permit.priorHead !== controllerSha &&
+        pointer?.lifecycleId === lifecycle.id &&
+        pointer.operation === "update" &&
+        pointer.path === "mutations/" + c.hash(rebase) + ".json" &&
+        c.stringMatch(c.DIGEST, pointer.digest) &&
+        matchesCodeContinuation({
+          state,
+          lifecycle,
+          permit,
+          successorId: key,
+        })
+        ? capability
+        : null;
     } catch {
       return null;
     }
   };
 }
-module.exports = { createPilotStageScope, firstPassStage };
+module.exports = { createPilotStageScope, firstPassStage, matchesCodeContinuation };

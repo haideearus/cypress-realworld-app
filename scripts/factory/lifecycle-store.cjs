@@ -593,6 +593,7 @@ class LifecycleStore {
             extras.checkNormalReviewCI ??
             extras.checkNormalReview ??
             extras.checkRetrySource ??
+            extras.checkPilotCodeRebase ??
             extras.checkReviewCheckReservation ??
             extras.checkCompletionArm ??
             extras.checkFeatureDispatch ??
@@ -1245,7 +1246,7 @@ class LifecycleStore {
     if (!observed) c.fail("Unverified stopped stage evidence");
     const {
       expectedRef, owner, phase, evidence, conclusion, tokens, quotaResult, pendingQuota,
-      failedReviewRunnerId, normalQuota, codeQuota,
+      failedReviewRunnerId, normalQuota, codeQuota, codeTimeout, codeUnobservedFailure,
     } = observed;
     const { lifecycleId: id, grantId, runId, runAttempt, dispatch } = owner;
     const snapshot = await this.read();
@@ -1326,7 +1327,10 @@ class LifecycleStore {
         evidence.jobs.some(({ key, conclusion }) =>
           key === "observe" && ["cancelled", "failure", "skipped", "timed_out"].includes(conclusion))) ||
         (conclusion === "skipped" && evidence.jobs.every(({ conclusion }) => conclusion === "skipped")));
-    const stoppedCode = stoppedCodeQuota || stoppedCodeInterruption;
+    const stoppedCodeTimeout =
+      bound && codeTimeout?.runnerTimeout === true && conclusion === "success" && unpublishingCode;
+    const stoppedCodeUnobservedFailure = stoppedCodeInterruption && codeUnobservedFailure === true;
+    const stoppedCode = stoppedCodeQuota || stoppedCodeInterruption || stoppedCodeTimeout;
     if (
       lifecycle.phase !== phase ||
       (phase !== "triage" &&
@@ -1355,22 +1359,24 @@ class LifecycleStore {
         lifecycle,
         settled.lifecycle,
         grantId,
-        codeQuota,
+        codeQuota ?? codeTimeout,
         bound ? undefined : { owner, interruption }
       );
     if (!settled.settled) return { ok: false, reason: settled.reason || "HOLD_STAGE_TERMINAL" };
 
+    if (stoppedCodeTimeout && !settled.lifecycle.runnerBudget.grants[grantId].terminalModelJobIds.includes(codeTimeout.jobId))
+      return { ok: false, reason: "HOLD_ORDINARY_CODE_RESULT" };
     let metered = settled.lifecycle;
     if (tokens) {
       try {
         metered = resource.recordTokenReceipts({ lifecycle: metered, grantId, receipts: tokens.receipts });
       } catch (error) {
-        if (!stoppedNormalQuota && !stoppedCodeQuota) throw error;
+        if (!stoppedNormalQuota && !stoppedCodeQuota && !stoppedCodeTimeout) throw error;
       }
     }
     const next = {
       ...metered,
-      status: stoppedNormalReview ? "held-evidence" : "queued",
+      status: stoppedNormalReview || stoppedCodeTimeout || stoppedCodeUnobservedFailure ? "held-evidence" : "queued",
       reason: "OWNER_STOP",
       nextEligibleAt: null,
     };
@@ -2189,6 +2195,25 @@ class LifecycleStore {
       : { ok: true, ref, grantId };
   }
 
+  async recordPilotCodeRebase(proof) {
+    this.assertWritable();
+    const hold = { ok: false, reason: "HOLD_PILOT_CODE_REBASE" };
+    const accepted = require("./pilot-code-rebase.cjs").readPilotCodeRebase(proof, this);
+    if (!accepted) return hold;
+    const { expectedRef, lifecycle, mutationId, intentDigest, check } = accepted;
+    const snapshot = await this.read();
+    if (snapshot.legacy || !snapshot.state.stopped) return hold;
+    this.checkRef(snapshot, expectedRef);
+    const { lifecycle: before } = await this.load(lifecycle.id, snapshot);
+    if (Object.hasOwn(snapshot.state.mutations, mutationId) || before.head === lifecycle.head ||
+      c.json(lifecycle) !== c.json({ ...before, head: lifecycle.head })) return hold;
+    const saved = await this.#persist(snapshot, lifecycle, mutationId, "update", {
+      intentDigest,
+      checkPilotCodeRebase: check,
+    });
+    return { ok: true, ref: saved.ref };
+  }
+
   async persistReviewCheckReservation(proof) {
     this.assertWritable();
     const hold = { ok: false, reason: "HOLD_NATIVE_REVIEW_REFRESH" };
@@ -2297,7 +2322,11 @@ class LifecycleStore {
     const resource = require("./resource-policy.cjs");
     let metered = measured;
     const now = this.now();
-    if (result && Number.isFinite(now) && Date.parse(result.providerWait.observedAt) <= now) {
+    if (
+      result &&
+      Number.isFinite(now) &&
+      (result.runnerTimeout === true || Date.parse(result.providerWait?.observedAt) <= now)
+    ) {
       try {
         metered = resource.recordTokenReceipts({ lifecycle: measured, grantId, receipts: result.receipts });
       } catch {
@@ -2321,11 +2350,19 @@ class LifecycleStore {
     return { ok: false, reason: "HOLD_RUNNER_OVERRUN" };
   }
   async settleOrdinaryCodeWait(proof) {
+    const accepted = require("./stage-transport.cjs").readCodeProof(proof, this);
+    if (!accepted?.result.providerWait) return { ok: false, reason: "HOLD_ORDINARY_CODE_RESULT" };
+    return this.#settleOrdinaryCodeTerminal(accepted);
+  }
+  async settleOrdinaryCodeTimeout(proof) {
+    const accepted = require("./stage-transport.cjs").readCodeTimeoutProof(proof, this);
+    if (!accepted || (accepted.result?.runnerTimeout !== true && accepted.unobservedFailure !== true))
+      return { ok: false, reason: "HOLD_ORDINARY_CODE_RESULT" };
+    return this.#settleOrdinaryCodeTerminal(accepted);
+  }
+  async #settleOrdinaryCodeTerminal({ ref, owner, result, evidence }) {
     this.assertWritable();
     const hold = (reason) => ({ ok: false, reason });
-    const accepted = require("./stage-transport.cjs").readCodeProof(proof, this);
-    if (!accepted?.result.providerWait) return hold("HOLD_ORDINARY_CODE_RESULT");
-    const { ref, owner, result, evidence } = accepted;
     const snapshot = await this.read();
     if (snapshot.legacy || snapshot.state.stopped) return hold("FACTORY_STOPPED");
     if (
@@ -2354,38 +2391,62 @@ class LifecycleStore {
       return this.#recordOrdinaryCodeOverrun(snapshot, lifecycle, terminal.lifecycle, owner.grantId, result);
     if (!terminal.settled) return hold(terminal.reason || "HOLD_STAGE_TERMINAL");
     const now = this.now();
+    const wait = result?.providerWait;
     if (
       !Number.isFinite(now) ||
-      Date.parse(result.providerWait.observedAt) > now ||
-      !terminal.lifecycle.runnerBudget.grants[owner.grantId].terminalModelJobIds.includes(result.jobId)
+      (wait && Date.parse(wait.observedAt) > now) ||
+      (result && !terminal.lifecycle.runnerBudget.grants[owner.grantId].terminalModelJobIds.includes(result.jobId))
     )
-      return hold("HOLD_PROVIDER_WAIT_EVIDENCE");
+      return hold(wait ? "HOLD_PROVIDER_WAIT_EVIDENCE" : "HOLD_ORDINARY_CODE_RESULT");
 
     let metered = terminal.lifecycle;
-    try {
-      metered = resource.recordTokenReceipts({
+    if (result?.receipts.length) {
+      try {
+        metered = resource.recordTokenReceipts({
+          lifecycle: metered,
+          grantId: owner.grantId,
+          receipts: result.receipts,
+        });
+      } catch {
+        // The authenticated terminal timing still holds if usage cannot be totaled.
+      }
+    }
+    metered = { ...metered };
+    delete metered.codeCheckpoint;
+    const outcomeDigest = result ? c.hash(result) : evidence.evidenceDigest;
+    let completed;
+    if (wait) {
+      completed = waitingForProvider(
+        metered, { ...wait, grantId: owner.grantId, evidenceDigest: outcomeDigest }, snapshot.state
+      );
+    } else if (result?.runnerTimeout) {
+      completed = require("./lifecycle-recovery.cjs").planRecovery({
         lifecycle: metered,
         grantId: owner.grantId,
-        receipts: result.receipts,
+        failure: { errorCode: "CODE_RUNNER_TIMEOUT", evidenceDigest: outcomeDigest },
+        workflowBlob: owner.dispatch.workflowBlob,
+        // The protected observer rechecked the source. Pickup rechecks the
+        // live source and admission before any new grant may run.
+        sourceCurrent: true,
+        now,
       });
-    } catch {
-      // Timing and the authenticated provider rejection remain usable when the
-      // partial token observations cannot be totaled.
+    } else {
+      completed = {
+        ...metered,
+        status: "held-evidence",
+        reason: "HOLD_ORDINARY_CODE_OUTCOME",
+        nextEligibleAt: null,
+      };
     }
-    // The coding marker attests to the observer's verification. This receipt
-    // classifies the coding attempt as a provider wait, with no publication.
-    delete metered.codeCheckpoint;
-    const wait = { ...result.providerWait, grantId: owner.grantId, evidenceDigest: c.hash(result) };
-    const completed = waitingForProvider(metered, wait, snapshot.state);
     const mutationId = "stage-release:" + c.hash(owner.grantId);
     const effectDigest = c.hash({ kind: "no-publication", head: lifecycle.head });
     try {
       const saved = await this.#persist(snapshot, completed, mutationId, "update", {
-        intentDigest: c.hash({ mutationId, wait, effectDigest }),
+        intentDigest: c.hash({ mutationId, outcomeDigest, effectDigest }),
         activeTickets: {},
         completion: {
           outcome: "failed",
-          outcomeDigest: wait.evidenceDigest,
+          outcomeDigest,
           effectDigest,
           grantId: owner.grantId,
           runId: owner.runId,
@@ -2928,6 +2989,8 @@ class LifecycleStore {
     )
       c.fail("Invalid mutation identity");
     const reviewRetry = require("./stopped-review-retry.cjs");
+    if (mutationId.startsWith(require("./pilot-runtime-scope.cjs").codeRebaseNamespace))
+      c.fail("Pilot code rebase requires its protected source proof", "HOLD_PILOT_CODE_REBASE");
     if (mutationId.startsWith(reviewRetry.namespace) || mutationId.startsWith(reviewRetry.heldNamespace) ||
         mutationId.startsWith("stage-unsent:"))
       c.fail("Stopped review requires protected retry evidence", "HOLD_STOPPED_REVIEW_RETRY");
@@ -2967,6 +3030,11 @@ class LifecycleStore {
     )
       c.fail("Invalid lifecycle mutation result");
     const after = c.validateLifecycle(change.lifecycle);
+    if (
+      before.head !== after.head &&
+      before.phase === "code" && before.status === "queued" && before.reason === "OWNER_STOP" &&
+      require("./stage-ticket-code.cjs").ordinaryWorker(before)
+    ) c.fail("Pilot code rebase requires its protected source proof", "HOLD_PILOT_CODE_REBASE");
     const retryReady = reviewRetry.nativeCIReady(snapshot.state, before);
     if (
       ((reviewRetry.isStoppedReview(before) || reviewRetry.isHeldReview(before)) &&
