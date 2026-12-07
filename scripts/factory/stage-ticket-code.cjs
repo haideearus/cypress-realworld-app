@@ -2,6 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const { setTimeout: delay } = require("node:timers/promises");
+const { crc32, gzipSync, inflateRawSync } = require("node:zlib");
 const c = require("./lifecycle-contract.cjs");
 const { ROOT } = require("./github.cjs");
 const { assertZeroCostConfig } = require("./cost-guard.cjs");
@@ -21,6 +22,12 @@ const { heldCodeQueuedReason } = require("./pilot-runtime-scope.cjs");
 const hold = (reason) => ({ ok: false, reason });
 const marker = "Factory ordinary coding receipt ";
 const maxPacketBytes = 96000;
+// JSON can expand each byte of bundle text and each path code unit to six bytes.
+// Bound decompression by the existing file/evidence limits and receipt collection cap,
+// with space for file metadata and the fixed packet identities.
+const maxDecodedCodeBytes = 6 * (500000 + 20000 + 50 * 240) + maxPacketBytes + 8192;
+const gzipHeader = Buffer.from("1f8b08000000000000", "hex");
+const packetLimit = "HOLD_ORDINARY_CODE_PACKET_LIMIT";
 const chunkBytes = 3000;
 const maxChunks = Math.ceil((maxPacketBytes * 4) / (3 * chunkBytes));
 const maxObserverJobId = String(Number.MAX_SAFE_INTEGER);
@@ -59,19 +66,23 @@ function codeIdentity(lifecycle, grant, jobId) {
   };
 }
 
-function validatePacket(packet, identity, run, start, end, policyDigest) {
+function validatePacket(packet, identity, run, start, end, policyDigest, maxBytes = maxPacketBytes) {
   const kind = Object.hasOwn(packet ?? {}, "providerWait")
     ? "providerWait"
     : Object.hasOwn(packet ?? {}, "runnerTimeout")
       ? "runnerTimeout"
-      : "bundle";
+      : Object.hasOwn(packet ?? {}, "publicationHold")
+        ? "publicationHold"
+        : "bundle";
   const truncated = kind === "runnerTimeout" && Object.hasOwn(packet, "receiptsTruncated");
   const fields = [...Object.keys(identity), kind, "receipts"];
   if (truncated) fields.push("receiptsTruncated");
   if (
     !c.exact(packet, fields) ||
     !Object.entries(identity).every(([key, value]) => packet[key] === value) ||
-    packetBytes(packet) > maxPacketBytes
+    packetBytes(packet) > maxBytes ||
+    !Array.isArray(packet.receipts) ||
+    (maxBytes !== maxPacketBytes && packetBytes(packet.receipts) - 2 > maxPacketBytes)
   )
     return false;
   if (kind === "providerWait") {
@@ -93,13 +104,16 @@ function validatePacket(packet, identity, run, start, end, policyDigest) {
   if (kind === "runnerTimeout") {
     return (
       packet.runnerTimeout === true &&
-      Array.isArray(packet.receipts) &&
       (!truncated || packet.receiptsTruncated === true) &&
       verifyReviewUsage(packet.receipts, identity, run, start, end, {
         policyDigest,
         partial: truncated || packet.receipts.at(-1)?.kind !== "final",
       })
     );
+  }
+  if (kind === "publicationHold") {
+    return maxBytes === maxDecodedCodeBytes && packet.publicationHold === packetLimit &&
+      verifyReviewUsage(packet.receipts, identity, run, start, end, { policyDigest });
   }
   const { bundle } = packet;
   const { toolPolicy } = runtimeRoleFor({ phase: "code", head: identity.head });
@@ -119,6 +133,60 @@ function validatePacket(packet, identity, run, start, end, policyDigest) {
     ) &&
     verifyReviewUsage(packet.receipts, identity, run, start, end, { policyDigest })
   );
+}
+
+function losslessCodePacket(packet) {
+  return packet?.version === 1 &&
+    (!Object.hasOwn(packet, "runnerTimeout") &&
+      ["bundle", "providerWait", "publicationHold"].some(key => Object.hasOwn(packet, key)));
+}
+
+function compressCodePacket(packet, dispatchNonce) {
+  if (!c.stringMatch(c.DIGEST, dispatchNonce)) return null;
+  const raw = JSON.stringify(packet);
+  const wire = {
+    version: 2,
+    codec: "gzip",
+    nonce: dispatchNonce,
+    decodedBytes: Buffer.byteLength(raw),
+    decodedDigest: c.hash(raw),
+    payload: gzipSync(raw).toString("base64"),
+  };
+  // The observer adds this field outside the compressed body, so its space is exact.
+  return observedPacketBytes(wire) <= maxPacketBytes ? wire : null;
+}
+
+function decodeCodePacket(wire, dispatchNonce) {
+  if (wire?.version !== 2) return wire;
+  if (
+    !c.exact(wire, ["version", "codec", "nonce", "decodedBytes", "decodedDigest", "payload"]) ||
+    wire.codec !== "gzip" ||
+    !c.stringMatch(c.DIGEST, dispatchNonce) || wire.nonce !== dispatchNonce ||
+    !c.stringMatch(c.DIGEST, wire.decodedDigest) ||
+    !Number.isSafeInteger(wire.decodedBytes) ||
+    wire.decodedBytes <= 0 || wire.decodedBytes > maxDecodedCodeBytes ||
+    typeof wire.payload !== "string" || wire.payload.length > maxPacketBytes
+  ) return null;
+  const compressed = Buffer.from(wire.payload, "base64");
+  if (
+    compressed.toString("base64") !== wire.payload ||
+    compressed.length < 20 ||
+    !compressed.subarray(0, gzipHeader.length).equals(gzipHeader) ||
+    compressed.readUInt32LE(compressed.length - 4) !== wire.decodedBytes
+  ) return null;
+  try {
+    // Reject gzip metadata, concatenated members and trailing opaque bytes. The OS byte may vary.
+    const body = compressed.subarray(10, -8);
+    const { buffer: bytes, engine } = inflateRawSync(body, { info: true, maxOutputLength: wire.decodedBytes });
+    if (engine.bytesWritten !== body.length || bytes.length !== wire.decodedBytes ||
+      crc32(bytes) !== compressed.readUInt32LE(compressed.length - 8)) return null;
+    const raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    if (c.hash(raw) !== wire.decodedDigest || secretLike(raw)) return null;
+    const packet = JSON.parse(raw);
+    return losslessCodePacket(packet) && JSON.stringify(packet) === raw ? packet : null;
+  } catch {
+    return null;
+  }
 }
 
 function watchdogPacket(identity, receipts, droppedReceipts) {
@@ -153,7 +221,7 @@ function encodeCodeReceipt(receipt) {
   return chunks.map((part, i) => `${marker}${i + 1}/${chunks.length} ${part}`).join("\n");
 }
 
-function readCodeReceipt({ log, lifecycle, grant, evidence, witness }) {
+function readCodeReceipt({ log, lifecycle, grant, evidence, witness, dispatchNonce }) {
   const model = evidence.jobs.find(({ key }) => key === "stage");
   const observer = evidence.jobs.find(({ key }) => key === "observe");
   if (
@@ -188,15 +256,17 @@ function readCodeReceipt({ log, lifecycle, grant, evidence, witness }) {
     const encoded = pieces.join("");
     const bytes = Buffer.from(encoded, "base64");
     if (bytes.length > maxPacketBytes || bytes.toString("base64") !== encoded) return null;
-    const { observerJobId, ...packet } = JSON.parse(
-      new TextDecoder("utf-8", { fatal: true }).decode(bytes)
-    );
+    const raw = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    const receipt = JSON.parse(raw);
+    if (receipt?.version === 2 && JSON.stringify(receipt) !== raw) return null;
+    const { observerJobId, ...wire } = receipt;
     const identity = codeIdentity(lifecycle, grant, model.jobId);
     const end = Date.parse(model.completedAt) + (model.completedAt.length === 20 ? 999 : 0);
-    return observerJobId === observer.jobId &&
-      validatePacket(packet, identity, grant.run, Date.parse(model.startedAt), end)
-      ? packet
-      : null;
+    if (observerJobId !== observer.jobId) return null;
+    const packet = decodeCodePacket(wire, dispatchNonce);
+    const maxBytes = wire.version === 2 ? maxDecodedCodeBytes : maxPacketBytes;
+    return packet && validatePacket(packet, identity, grant.run, Date.parse(model.startedAt), end, undefined, maxBytes)
+      ? packet : null;
   } catch {
     return null;
   }
@@ -266,6 +336,7 @@ async function runTicketCode({
     const snapshot = await store.read();
     if (snapshot.legacy || snapshot.state.stopped) return hold("FACTORY_STOPPED");
     const { lifecycle } = await store.load(permission.lifecycleId, snapshot);
+    const dispatchNonce = snapshot.state.activeTickets[lifecycle.id]?.dispatch?.nonce;
     const grant = lifecycle.runnerBudget?.grants?.[permission.grantId];
     const run = grant?.run;
     if (
@@ -345,22 +416,25 @@ async function runTicketCode({
       if (Buffer.byteLength(prior) > maxPacketBytes)
         return hold("HOLD_ORDINARY_CODE_OBSERVER_PACKET_LIMIT");
       if (secretLike(prior)) return hold("HOLD_ORDINARY_CODE_RESULT");
-      const packet = JSON.parse(prior);
+      const wire = JSON.parse(prior);
+      if (wire?.version === 2 && JSON.stringify(wire) !== prior) return hold("HOLD_ORDINARY_CODE_RESULT");
+      const packet = decodeCodePacket(wire, dispatchNonce);
       if (
-        !validatePacket(
+        !packet || !validatePacket(
           packet,
           identity,
           run,
           job.modelStartedAt,
           job.modelEndedAt,
-          cost.policyDigest
+          cost.policyDigest,
+          wire.version === 2 ? maxDecodedCodeBytes : maxPacketBytes
         ) ||
         (packet.bundle && !(await screenedBundle(packet.bundle, scan)))
       )
         return hold("HOLD_ORDINARY_CODE_RESULT");
       const confirmed = await refresh();
       if (!confirmed.ok) return confirmed;
-      const receipt = { ...packet, observerJobId: job.currentJobId };
+      const receipt = { ...wire, observerJobId: job.currentJobId };
       if (packetBytes(receipt) > maxPacketBytes)
         return hold("HOLD_ORDINARY_CODE_OBSERVER_PACKET_LIMIT");
       return { ok: true, receipt };
@@ -456,15 +530,23 @@ async function runTicketCode({
             : { bundle: collectCode({ cwd, grantId: run.requestKey, head }) }),
           receipts,
         };
-    if (packetBytes(packet) > maxPacketBytes) return hold("HOLD_ORDINARY_CODE_PACKET_LIMIT");
+    const pack = losslessCodePacket(packet) && observedPacketBytes(packet) > maxPacketBytes;
+    const maxBytes = pack ? maxDecodedCodeBytes : maxPacketBytes;
+    if (packetBytes(packet) > maxBytes) return hold(packetLimit);
     if (
-      !validatePacket(packet, identity, run, job.modelStartedAt, now(), cost.policyDigest) ||
+      !validatePacket(packet, identity, run, job.modelStartedAt, now(), cost.policyDigest, maxBytes) ||
       (packet.bundle && !(await screenedBundle(packet.bundle, scan)))
     )
       return hold(runnerTimeout ? "HOLD_ORDINARY_CODE_TIMEOUT_EVIDENCE" : "HOLD_ORDINARY_CODE_RESULT");
+    let wire = pack ? compressCodePacket(packet, dispatchNonce) : packet;
+    if (!wire && packet.bundle) {
+      // A screened repair that cannot travel losslessly may authenticate usage, never publication.
+      wire = compressCodePacket({ ...identity, publicationHold: packetLimit, receipts }, dispatchNonce);
+    }
+    if (!wire) return hold(packetLimit);
     // The model has stopped. Use the existing cleanup window to authenticate its usage evidence.
     const confirmed = await refresh({ timeoutEvidence: runnerTimeout });
-    return confirmed.ok ? { ok: true, packet } : confirmed;
+    return confirmed.ok ? { ok: true, packet: wire } : confirmed;
   } catch (error) {
     return hold(
       ["HOLD_COST_CONFIGURATION", "PAID_PATH_FORBIDDEN"].includes(error?.code)

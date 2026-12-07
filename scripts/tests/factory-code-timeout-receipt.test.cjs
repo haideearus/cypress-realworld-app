@@ -1,9 +1,10 @@
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
-const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { test } = require("node:test");
+const { gzipSync } = require("node:zlib");
 const c = require("../factory/lifecycle-contract.cjs");
 const { criteriaHash } = require("../factory/controller.cjs");
 const { boundStageFingerprint } = require("../factory/stage-dispatch-contract.cjs");
@@ -13,6 +14,8 @@ const {
   runTicketCode,
 } = require("../factory/stage-ticket-code.cjs");
 const runtime = require("./helpers/runtime-fixture.cjs");
+
+const dispatchNonce = "b".repeat(64);
 
 function fixture(t, { observerJobId = 61, reason } = {}) {
   const cwd = mkdtempSync(join(tmpdir(), "factory-code-timeout-fixture-"));
@@ -70,7 +73,7 @@ function fixture(t, { observerJobId = 61, reason } = {}) {
     state: {
       stopped: false,
       lifecycleIndex: { [lifecycle.id]: { digest: c.hash(lifecycle) } },
-      activeTickets: { [lifecycle.id]: { grantId: "code-f44" } },
+      activeTickets: { [lifecycle.id]: { grantId: "code-f44", dispatch: { nonce: dispatchNonce } } },
     },
   };
   const jobs = [
@@ -137,6 +140,8 @@ function fixture(t, { observerJobId = 61, reason } = {}) {
       expiredJob = false,
       finish = false,
       finishBeforeWatchdog = false,
+      providerWait = false,
+      sourceContent,
       stopped = false,
     } = {}) {
       const ownerStop = new AbortController();
@@ -154,7 +159,14 @@ function fixture(t, { observerJobId = 61, reason } = {}) {
           },
           async *query({ options }) {
             queryCount++;
-            writeFileSync(join(options.cwd, "unfinished.txt"), "PRIVATE unfinished patch");
+            if (sourceContent === undefined) {
+              writeFileSync(join(options.cwd, "unfinished.txt"), "PRIVATE unfinished patch");
+            } else {
+              mkdirSync(join(options.cwd, "src"), { recursive: true });
+              writeFileSync(join(options.cwd, "src", "selected.ts"), sourceContent);
+              writeFileSync(join(options.cwd, ".factory-output", "evidence.md"),
+                "Locally exercised a synthetic fixture.");
+            }
             if (snapshots) {
               const assistant = runtime.assistant("published-before-timeout", 19);
               yield assistant;
@@ -162,6 +174,11 @@ function fixture(t, { observerJobId = 61, reason } = {}) {
             }
             for (const [index, tokens] of snapshotTokenCounts.entries()) {
               yield runtime.assistant(`timeout-snapshot-${index}`, tokens);
+            }
+            if (providerWait) {
+              yield { type: "rate_limit_event", uuid: "quota", session_id: runtime.sessionId,
+                rate_limit_info: { status: "rejected", rateLimitType: "seven_day", resetsAt: (at + 60000) / 1000 } };
+              return;
             }
             if (finishBeforeWatchdog) {
               yield runtime.result(24 + extraSnapshots);
@@ -202,9 +219,10 @@ function fixture(t, { observerJobId = 61, reason } = {}) {
       });
     },
     queryCount: () => queryCount,
-    read(receipt, status = "success") {
+    read(receipt, status = "success", nonce = dispatchNonce) {
       return readCodeReceipt({
         log: encodeCodeReceipt(receipt),
+        dispatchNonce: nonce,
         lifecycle,
         grant,
         witness: { outcome: "passed" },
@@ -274,6 +292,154 @@ test("an ordinary completed model result with oversized usage cannot publish tru
   const s = fixture(t);
   const outcome = await s.launch({ extraSnapshots: 120, finishBeforeWatchdog: true });
   assert.deepEqual(outcome, { ok: false, reason: "HOLD_ORDINARY_CODE_RECEIPT_LIMIT" });
+});
+
+test("a valid completed bundle and every usage receipt survive a packet above the legacy limit", async (t) => {
+  const sourceContent = "// fixture line that represents a source file body\n".repeat(900);
+  const s = fixture(t, { observerJobId: Number.MAX_SAFE_INTEGER });
+  const produced = await s.launch({ extraSnapshots: 60, finishBeforeWatchdog: true, sourceContent });
+  assert.equal(produced.ok, true, produced.reason);
+  assert.equal(produced.packet.version, 2);
+  assert.ok(Buffer.byteLength(JSON.stringify(produced.packet)) < 96000);
+
+  const observed = await s.observe(produced.packet);
+  assert.equal(observed.ok, true, observed.reason);
+  assert.equal(observed.receipt.payload, produced.packet.payload);
+  assert.ok(Buffer.byteLength(JSON.stringify(observed.receipt)) <= 96000);
+  const original = s.read(observed.receipt);
+  assert.equal(original.bundle.files[0].content, sourceContent);
+  assert.equal(original.receipts.length, 62);
+  assert.equal(original.receipts.at(-1).kind, "final");
+  assert.equal(original.receipts.at(-1).reportedComplete, true);
+  assert.equal(original.receipts.at(-1).complete, false);
+  assert.equal(original.receipts.reduce((total, row) => total + row.values.inputTokens, 0), 84);
+  assert.ok(Buffer.byteLength(JSON.stringify(original)) > 96000);
+  assert.equal(s.queryCount(), 1);
+});
+
+test("compressed coding packets hold corrupted, misbound and oversized evidence", async (t) => {
+  const s = fixture(t);
+  const produced = await s.launch({ extraSnapshots: 60, finishBeforeWatchdog: true,
+    sourceContent: "// a bounded test file\n".repeat(2000) });
+  assert.equal(produced.ok, true, produced.reason);
+  const { packet } = produced;
+  assert.equal(packet.version, 2);
+  const observed = await s.observe(packet);
+  assert.equal(observed.ok, true, observed.reason);
+  const original = s.read(observed.receipt);
+  assert.ok(original);
+
+  const gzip = raw => {
+    const packed = gzipSync(raw);
+    packed[9] = 255;
+    return packed;
+  };
+  const replaceRaw = raw => ({ decodedBytes: Buffer.byteLength(raw), decodedDigest: c.hash(raw),
+    payload: gzip(raw).toString("base64") });
+  const replaceBody = change => {
+    const altered = structuredClone(original);
+    change(altered);
+    return replaceRaw(JSON.stringify(altered));
+  };
+  const gzipBytes = Buffer.from(packet.payload, "base64");
+  const withComment = Buffer.concat([gzipBytes.subarray(0, 10), Buffer.from("opaque comment\0"), gzipBytes.subarray(10)]);
+  withComment[3] = 16;
+  for (const change of [
+    { codec: "br" }, { nonce: "c".repeat(64) }, { decodedDigest: "a".repeat(64) },
+    { decodedBytes: packet.decodedBytes - 1 }, { decodedBytes: packet.decodedBytes + 1 },
+    { decodedBytes: 4 * 1024 * 1024 }, { extra: true },
+    { payload: packet.payload.slice(0, -4) }, { payload: packet.payload + "=" },
+    { payload: withComment.toString("base64") },
+    { payload: Buffer.concat([gzipBytes, Buffer.alloc(8)]).toString("base64") },
+    { payload: Buffer.concat([gzipBytes, gzip("")]).toString("base64") },
+    replaceRaw(JSON.stringify(original).replace('"version":1', '"version":1,"version":1')),
+    replaceBody(value => { value.jobId = "999"; }),
+    replaceBody(value => { value.receipts.pop(); }),
+    replaceBody(value => {
+      const snapshots = Array.from({ length: 60 }, (_, index) => ({ ...value.receipts[0],
+        eventId: c.hash("overflow fixture " + index) }));
+      value.receipts.splice(-1, 0, ...snapshots);
+      assert.ok(Buffer.byteLength(JSON.stringify(value.receipts)) - 2 > 96000);
+    }),
+    replaceBody(value => { value.receipts[0].policyDigest = "0".repeat(64); }),
+    replaceBody(value => { value.bundle.files[0].content = "sk-ant-api1-" + "a".repeat(24); }),
+    replaceBody(value => { delete value.bundle; value.runnerTimeout = true; }),
+  ]) {
+    assert.equal((await s.observe({ ...packet, ...change })).ok, false);
+    assert.equal(s.read({ ...observed.receipt, ...change }), null);
+  }
+  assert.equal(s.read(observed.receipt, "success", "c".repeat(64)), null);
+  assert.equal(s.read({ ...observed.receipt, observerJobId: "62" }), null);
+  assert.equal(s.read(observed.receipt, "failure"), null);
+  assert.deepEqual(await s.observe({ ...packet, payload: "A".repeat(96000) }),
+    { ok: false, reason: "HOLD_ORDINARY_CODE_OBSERVER_PACKET_LIMIT" });
+});
+
+test("a valid provider wait and every snapshot survive a packet above the legacy limit", async (t) => {
+  const counts = [1, 10, 100, 1000, 10000, 1000000, 10000000000];
+  const bytes = value => Buffer.byteLength(JSON.stringify(value));
+  const example = await fixture(t).launch({ snapshots: false, snapshotTokenCounts: counts, providerWait: true });
+  assert.equal(example.ok, true, example.reason);
+  assert.equal(example.packet.version, 1);
+  const overhead = bytes({ ...example.packet, receipts: [] });
+  const sizes = example.packet.receipts.map(row => bytes(row) + 1);
+  const targetBytes = 96030;
+  const numberOfReceipts = Math.floor((targetBytes - overhead + 1) / sizes[0]);
+  let packetSize = overhead + numberOfReceipts * sizes[0] - 1;
+  const snapshotTokenCounts = Array.from({ length: numberOfReceipts }, () => {
+    const index = sizes.findLastIndex(size => packetSize + size - sizes[0] <= targetBytes);
+    packetSize += sizes[index] - sizes[0];
+    return counts[index];
+  });
+  assert.ok(packetSize > 96000 && packetSize - overhead <= 96000);
+  const s = fixture(t);
+  const produced = await s.launch({ snapshots: false, snapshotTokenCounts, providerWait: true });
+  assert.equal(produced.ok, true, produced.reason);
+  assert.equal(produced.packet.version, 2);
+  const observed = await s.observe(produced.packet);
+  assert.equal(observed.ok, true, observed.reason);
+  const result = s.read(observed.receipt);
+  assert.deepEqual(result.providerWait, example.packet.providerWait);
+  assert.equal(result.bundle, undefined);
+  assert.equal(result.runnerTimeout, undefined);
+  assert.equal(result.receipts.length, numberOfReceipts);
+  assert.ok(result.receipts.every(row => row.kind === "snapshot"));
+  assert.equal(result.receipts.reduce((total, row) => total + row.values.inputTokens, 0),
+    snapshotTokenCounts.reduce((sum, value) => sum + value, 0));
+});
+
+test("small completed coding packets preserve the legacy format and data", async (t) => {
+  const s = fixture(t);
+  const sourceContent = "// Small fixture\n";
+  const produced = await s.launch({ finishBeforeWatchdog: true, sourceContent });
+  assert.equal(produced.ok, true, produced.reason);
+  assert.equal(produced.packet.version, 1);
+  const observed = await s.observe(produced.packet);
+  assert.equal(observed.ok, true, observed.reason);
+  assert.equal(observed.receipt.version, 1);
+  assert.deepEqual(s.read(observed.receipt), produced.packet);
+  assert.equal(produced.packet.bundle.files[0].content, sourceContent);
+});
+
+test("irreducible coding packet overflow attests complete usage with publication withheld", async (t) => {
+  const sourceContent = Array.from({ length: 2700 }, (_, index) => "// " + c.hash(String(index)) + "\n").join("");
+  const s = fixture(t);
+  const produced = await s.launch({ finishBeforeWatchdog: true, sourceContent });
+  assert.equal(produced.ok, true, produced.reason);
+  assert.equal(produced.packet.version, 2);
+  const observed = await s.observe(produced.packet);
+  assert.equal(observed.ok, true, observed.reason);
+  const result = s.read(observed.receipt);
+  assert.equal(result.publicationHold, "HOLD_ORDINARY_CODE_PACKET_LIMIT");
+  assert.equal(result.bundle, undefined);
+  assert.equal(result.runnerTimeout, undefined);
+  assert.equal(result.providerWait, undefined);
+  assert.equal(result.receipts.length, 2);
+  assert.equal(result.receipts.at(-1).kind, "final");
+  assert.equal(result.receipts.at(-1).reportedComplete, true);
+  assert.equal(result.receipts.reduce((total, row) => total + row.values.inputTokens, 0), 24);
+  assert.equal((await s.observe(result)).ok, false);
+  assert.equal(s.queryCount(), 1);
 });
 
 test("the watchdog also trims usage when only adding the protected observer ID would overflow", async (t) => {

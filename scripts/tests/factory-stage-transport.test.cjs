@@ -650,6 +650,147 @@ test("an authenticated truncated coding timeout settles partial usage without au
   assert.equal(s.state.posts, 1);
 });
 
+async function codingWithheld(t) {
+  const { s, worker, owner, running, packet } = await ordinaryCodingQuota(t);
+  const runtime = require("./helpers/runtime-fixture.cjs");
+  const { run } = running.runnerBudget.grants[owner.grantId];
+  const usage = require("../factory/usage-receipts.cjs").normalizeUsage({
+    event: runtime.result(23),
+    scope: runtime.scope({ id: owner.grantId, lifecycleId: running.id, helperCoverage: "unknown",
+      identity: { ...runtime.identity, runId: run.runId, runAttempt: run.runAttempt,
+        workflowPath, workflowSha: hostHead, head: hostHead, jobId: "71" } }),
+    seen: new Map(),
+  });
+  assert.equal(usage.kind, "final");
+  assert.equal(usage.reportedComplete, true);
+  const receipt = { ...packet, publicationHold: "HOLD_ORDINARY_CODE_PACKET_LIMIT", receipts: [
+    { ...usage, values: usage.delta, accounting: "delta", observedAt: new Date(now + 6000).toISOString(),
+      policyDigest: c.hash("fixture coding policy") },
+  ] };
+  delete receipt.providerWait;
+  s.inputs.api.readJobLog = async id => {
+    assert.equal(id, "72");
+    const { observerJobId, ...body } = receipt;
+    const raw = JSON.stringify(body);
+    const wire = { version: 2, codec: "gzip", nonce: owner.dispatch.nonce, decodedBytes: Buffer.byteLength(raw),
+      decodedDigest: c.hash(raw), payload: require("node:zlib").gzipSync(raw).toString("base64"), observerJobId };
+    return require("../factory/stage-ticket-code.cjs").encodeCodeReceipt(wire);
+  };
+  const input = { store: s.store, api: s.inputs.api, transport: worker, owner,
+    codePublisher: { publishLifecycle: () => assert.fail("A receipt-only coding result must never publish") } };
+  return { s, worker, owner, running, input, receipt };
+}
+
+function assertWithheldUsage(lifecycle, grantId) {
+  const grant = lifecycle.runnerBudget.grants[grantId];
+  assert.equal(grant.tokenCoverage, "incomplete");
+  assert.equal(Object.keys(grant.tokenEvents).length, 1);
+  for (const key of ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"])
+    assert.equal(lifecycle.consumed[key], 23);
+  assert.equal(lifecycle.stageFailure, undefined);
+  assert.equal(lifecycle.providerWait, undefined);
+}
+
+test("receipt-only ordinary coding settles reported usage without publication or an automatic retry", async (t) => {
+  const { s, worker, owner, input } = await codingWithheld(t);
+  const observed = await worker.readOutcome(input);
+  assert.ok(observed.codeWithheldProof, observed.reason);
+  assert.equal(observed.codeProof, undefined);
+  assert.equal(observed.codeTimeoutProof, undefined);
+  assert.equal(transport().readCodeProof(observed.codeWithheldProof, s.store), null);
+  const completed = await require("../factory/stage-completion.cjs").completeOwnedStage(input);
+  assert.equal(completed.ok, true, completed.reason);
+  assert.equal(completed.reason, "HOLD_ORDINARY_CODE_PACKET_LIMIT");
+  const snapshot = await s.store.read();
+  const { lifecycle } = await s.store.load(owner.lifecycleId, snapshot);
+  assert.equal(lifecycle.status, "held-evidence");
+  assert.equal(lifecycle.reason, "HOLD_ORDINARY_CODE_OUTCOME");
+  assert.equal(lifecycle.nextEligibleAt, null);
+  assert.equal(lifecycle.consumed.runnerMs, 8998);
+  assertWithheldUsage(lifecycle, owner.grantId);
+  assert.deepEqual(snapshot.state.activeTickets, {});
+  const release = snapshot.state.mutations["stage-release:" + c.hash(owner.grantId)];
+  const record = await s.store.readJson(release.path, snapshot.ref, release.digest);
+  assert.equal(record.completion.outcome, "failed");
+  assert.equal(record.completion.effectDigest, c.hash({ kind: "no-publication", head: lifecycle.head }));
+  await require("../factory/stage-completion.cjs").completeOwnedStage(input);
+  assert.equal((await s.store.read()).ref, snapshot.ref);
+  assert.equal(s.state.posts, 1);
+});
+
+test("Stop retains the authenticated receipt-only usage without requeuing code", async (t) => {
+  const { s, worker, owner, running } = await codingWithheld(t);
+  const { completionId } = await stopReviewWithCompanion(s, owner, running);
+  const settled = await require("../factory/lifecycle-recovery.cjs").reconcileStoppedStage({
+    store: s.store, api: s.inputs.api, runId: owner.runId, workflowSha: hostHead,
+    repositoryId: String(repo.id), transport: worker,
+  });
+  assert.equal(settled.ok, true, settled.reason);
+  const snapshot = await s.store.read();
+  const { lifecycle } = await s.store.load(owner.lifecycleId, snapshot);
+  assert.equal(snapshot.state.stopped, true);
+  assert.deepEqual(snapshot.state.activeTickets, {});
+  assert.equal(snapshot.state.meteredCompletion, undefined);
+  assert.equal(lifecycle.status, "held-evidence");
+  assert.equal(lifecycle.reason, "OWNER_STOP");
+  assert.equal(lifecycle.nextEligibleAt, null);
+  assert.equal(lifecycle.consumed.runnerMs, 8998);
+  assertWithheldUsage(lifecycle, owner.grantId);
+  assert.equal(lifecycle.runnerBudget.grants[completionId].status, "unsent");
+  assert.equal(s.state.posts, 1);
+});
+
+test("receipt-only accounting conflicts preserve the runner debit and previously verified usage", async (t) => {
+  const { s, worker, owner, input, receipt } = await codingWithheld(t);
+  const final = receipt.receipts[0];
+  const values = { inputTokens: 19 };
+  const prior = { ...final, eventId: c.hash("prior verified token event"), kind: "snapshot",
+    values, delta: values, reportedComplete: false, complete: false, observedAt: new Date(now + 5000).toISOString() };
+  const observed = await worker.readOutcome(input);
+  assert.ok(observed.codeWithheldProof, observed.reason);
+  const written = await s.store.mutateLifecycle({ expectedRef: observed.ref, id: owner.lifecycleId,
+    mutationId: "fixture-prior-code-usage" }, ({ lifecycle }) => {
+    const terminal = r.settleGrant({ lifecycle, grantId: owner.grantId, terminalEvidence: observed.evidence });
+    assert.equal(terminal.settled, true);
+    return { lifecycle: r.recordTokenReceipts({ lifecycle: terminal.lifecycle, grantId: owner.grantId, receipts: [prior] }) };
+  });
+  const priorEvents = written.lifecycle.runnerBudget.grants[owner.grantId].tokenEvents;
+  const overflow = { inputTokens: Number.MAX_SAFE_INTEGER };
+  receipt.receipts.unshift({ ...prior, eventId: c.hash("overflow fixture event"), values: overflow, delta: overflow });
+  const result = await require("../factory/stage-completion.cjs").completeOwnedStage(input);
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.reason, "HOLD_ORDINARY_CODE_USAGE");
+  const snapshot = await s.store.read();
+  const { lifecycle } = await s.store.load(owner.lifecycleId, snapshot);
+  assert.equal(lifecycle.status, "held-evidence");
+  assert.equal(lifecycle.nextEligibleAt, null);
+  assert.equal(lifecycle.consumed.runnerMs, 8998);
+  assert.equal(lifecycle.consumed.inputTokens, 19);
+  assert.equal(lifecycle.consumed.outputTokens, 0);
+  assert.equal(lifecycle.runnerBudget.grants[owner.grantId].tokenCoverage, "incomplete");
+  assert.deepEqual(lifecycle.runnerBudget.grants[owner.grantId].tokenEvents, priorEvents);
+  assert.deepEqual(snapshot.state.activeTickets, {});
+});
+
+test("receipt-only overflow preserves authenticated usage on runner overrun without freeing the owner", async (t) => {
+  const { s, owner, running, input } = await codingWithheld(t);
+  s.state.extraStageSeconds = 370;
+  s.clock.value += 370000;
+  const complete = () => require("../factory/stage-completion.cjs").completeOwnedStage(input);
+  assert.equal((await complete()).reason, "HOLD_RUNNER_OVERRUN");
+  const snapshot = await s.store.read();
+  const { lifecycle } = await s.store.load(owner.lifecycleId, snapshot);
+  const grant = lifecycle.runnerBudget.grants[owner.grantId];
+  assert.equal(grant.status, "overrun");
+  assert.equal(grant.actualRunnerMs, 378998);
+  assertWithheldUsage(lifecycle, owner.grantId);
+  assert.deepEqual(lifecycle.approved, running.approved);
+  assert.deepEqual(lifecycle.reserved, running.reserved);
+  assert.deepEqual(snapshot.state.activeTickets[owner.lifecycleId], owner);
+  assert.equal((await complete()).reason, "HOLD_RUNNER_OVERRUN");
+  assert.equal((await s.store.read()).ref, snapshot.ref);
+});
+
 test("terminal coding without exact allocated failure and runnerless skipped observer retains the outcome hold", async (t) => {
   const { s, worker, owner } = await ordinaryCodingQuota(t);
   s.state.runOverrides = { conclusion: "failure" };
