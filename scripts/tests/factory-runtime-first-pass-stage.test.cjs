@@ -374,3 +374,51 @@ test("a code continuation holds on altered terminal charges, an altered Stop rec
     assert.equal(setup.select(setup.input), null);
   }
 });
+
+test("held code authorizes precisely the reserved continuation at preview, armed and bound", () => {
+  const { codeRebaseId, heldCodeQueuedReason } = from("pilot-runtime-scope");
+  const { heldCodeReceiptIds } = from("pilot-stage");
+  for (const point of ["preview", "armed", "bound"]) {
+    const { input, select, capability, permit, stop, rebase } = stoppedCodeContinuation(point);
+    const { lifecycle, state, grant } = input;
+    const grants = lifecycle.runnerBudget.grants;
+    const prior = "pickup:" + "1".repeat(64);
+    const priorIdentity = { workflowPath: stage, workflowSha: "2".repeat(40), head: "2".repeat(40), requestKey: prior };
+    grants[prior] = { phase: "code", status: "settled", identity: priorIdentity,
+      run: { ...priorIdentity, runId: "21", runAttempt: 1 }, actualRunnerMs: 16, terminalDigest: "3".repeat(64) };
+    const originalSuccessor = grant.identity.requestKey;
+    const originalCompanion = meter.companionId(originalSuccessor);
+    const { [originalSuccessor]: current, [originalCompanion]: receiver, ...history } = grants;
+    lifecycle.reason = heldCodeQueuedReason;
+    lifecycle.consumed = { runnerMs: 1316993 };
+    delete permit.stopReceiptDigest;
+    Object.assign(permit, { kind: "held-outcome", historyDigest: c.hash(history), consumedRunnerMs: 1316993,
+      stageReleaseDigest: "4".repeat(64), completionSettleDigest: "5".repeat(64) });
+    const receipts = heldCodeReceiptIds(permit.stageGrantId);
+    const newRebase = codeRebaseId(lifecycle.id, controller, permit);
+    delete state.mutations[stop];
+    delete state.mutations[rebase];
+    for (const [id, digest] of [[receipts.release, permit.stageReleaseDigest],
+      [receipts.completion, permit.completionSettleDigest], [newRebase, "6".repeat(64)]]) {
+      state.mutations[id] = { lifecycleId: lifecycle.id, operation: "update",
+        path: "mutations/" + c.hash(id) + ".json", digest };
+    }
+    const successor = "pickup:" + c.hash([newRebase, state.mutations[newRebase].digest]);
+    grant.identity.requestKey = successor;
+    if (grant.run) grant.run.requestKey = successor;
+    if (current) {
+      delete grants[originalSuccessor];
+      delete grants[originalCompanion];
+      grants[successor] = current;
+      const identity = meter.receiverIdentity(grant.identity);
+      grants[identity.requestKey] = { ...receiver, identity };
+      state.meteredCompletion.stageGrantId = successor;
+      state.meteredCompletion.grantId = identity.requestKey;
+      if (state.stageIntent) state.stageIntent.grantId = successor;
+      if (state.activeTickets[lifecycle.id]) state.activeTickets[lifecycle.id].grantId = successor;
+    }
+    assert.equal(select(input), capability, point);
+    grants.additional = { status: "settled", phase: "code" };
+    assert.equal(select(input), null, point + " rejects an extra runner");
+  }
+});

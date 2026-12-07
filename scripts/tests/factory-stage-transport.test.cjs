@@ -614,9 +614,9 @@ test("terminal ordinary coding with a skipped runnerless observer settles withou
     await t.test(conclusion, (child) => assertUnobservedOrdinaryCodeSettles(child, conclusion));
 });
 
-test("an authenticated coding timeout receipt can settle partial usage but cannot authorize publication", async (t) => {
+test("an authenticated truncated coding timeout settles partial usage without authorizing publication", async (t) => {
   const { s, worker, owner, packet } = await ordinaryCodingQuota(t);
-  const receipt = { ...packet, runnerTimeout: true };
+  const receipt = { ...packet, runnerTimeout: true, receiptsTruncated: true };
   delete receipt.providerWait;
   s.inputs.api.readJobLog = async (id) => {
     assert.equal(id, "72");
@@ -842,6 +842,22 @@ test("dispatch preflight leaves the ledger untouched and rejects an invalid host
   );
   assert.equal(s.state.posts, 0);
   assert.equal((await s.store.read()).ref, snapshot.ref);
+});
+
+test("a full code capability cannot preflight a held continuation with an expired scoped permit", async (t) => {
+  const s = await setup({ witnessed: true, ordinaryCode: true, head: hostHead });
+  const snapshot = await s.store.read();
+  const { lifecycle } = await s.store.load(s.ticket.id, snapshot);
+  const authority = require("../factory/runtime-authority.cjs");
+  t.mock.method(authority, "installedRoleCapability", () => ({ version: 2 }));
+  t.mock.method(require("../factory/pilot-stage.cjs"), "firstPassStage", () => null);
+  const worker = s.create();
+  const args = { ...s.inputs, state: snapshot.state, lifecycle, grant: lifecycle.runnerBudget.grants[grantId] };
+  assert.equal((await worker.preflight(args)).ok, true);
+  assert.equal((await worker.preflight({
+    ...args, lifecycle: { ...lifecycle, reason: "PILOT_CODE_CONTINUATION" },
+  })).reason, "HOLD_RUNTIME_CAPABILITY");
+  assert.equal(s.state.posts, 0);
 });
 
 test("two protected senders of one durable claim produce exactly one dispatch", async () => {

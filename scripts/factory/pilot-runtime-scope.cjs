@@ -13,10 +13,16 @@ const utc = (value) =>
   new Date(value).toISOString() === value;
 
 const codeRebaseNamespace = "pilot-code-rebase:";
+const heldCodeOutcome = "HOLD_ORDINARY_CODE_OUTCOME";
+const heldCodeQueuedReason = "PILOT_CODE_CONTINUATION";
+const heldCodeContinuation = (permit) => permit?.kind === "held-outcome";
 const codeRebaseId = (id, head, permit) =>
-  codeRebaseNamespace + c.hash([id, permit.priorHead, head, permit.stopReceiptDigest]);
+  codeRebaseNamespace + c.hash([
+    id, permit.priorHead, head, heldCodeContinuation(permit) ? c.hash(permit) : permit.stopReceiptDigest,
+  ]);
 
 function validCodeContinuation(permit) {
+  const held = heldCodeContinuation(permit);
   return (
     c.exact(permit, [
       "priorHead",
@@ -27,7 +33,8 @@ function validCodeContinuation(permit) {
       "completionRunId",
       "completionActualMs",
       "completionTerminalDigest",
-      "stopReceiptDigest",
+      ...(held ? ["kind", "historyDigest", "consumedRunnerMs", "stageReleaseDigest",
+        "completionSettleDigest"] : ["stopReceiptDigest"]),
     ]) &&
     sha(permit.priorHead) &&
     /^pickup:[a-f0-9]{64}$/.test(permit.stageGrantId) &&
@@ -37,9 +44,11 @@ function validCodeContinuation(permit) {
     [permit.stageActualMs, permit.completionActualMs].every(
       (elapsed) => ms(elapsed) && elapsed > 0
     ) &&
-    [permit.stageTerminalDigest, permit.completionTerminalDigest, permit.stopReceiptDigest].every(
-      digest
-    )
+    [permit.stageTerminalDigest, permit.completionTerminalDigest].every(digest) &&
+    (held
+      ? [permit.historyDigest, permit.stageReleaseDigest, permit.completionSettleDigest].every(digest) &&
+        ms(permit.consumedRunnerMs) && permit.consumedRunnerMs >= permit.stageActualMs + permit.completionActualMs
+      : digest(permit.stopReceiptDigest))
   );
 }
 
@@ -165,4 +174,7 @@ module.exports = {
   validCodeContinuation,
   codeRebaseId,
   codeRebaseNamespace,
+  heldCodeContinuation,
+  heldCodeOutcome,
+  heldCodeQueuedReason,
 };

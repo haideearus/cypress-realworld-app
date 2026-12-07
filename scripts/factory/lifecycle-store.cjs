@@ -2198,15 +2198,16 @@ class LifecycleStore {
   async recordPilotCodeRebase(proof) {
     this.assertWritable();
     const hold = { ok: false, reason: "HOLD_PILOT_CODE_REBASE" };
-    const accepted = require("./pilot-code-rebase.cjs").readPilotCodeRebase(proof, this);
+    const { readPilotCodeRebase, rebasedCodeLifecycle } = require("./pilot-code-rebase.cjs");
+    const accepted = readPilotCodeRebase(proof, this);
     if (!accepted) return hold;
-    const { expectedRef, lifecycle, mutationId, intentDigest, check } = accepted;
+    const { expectedRef, lifecycle, mutationId, intentDigest, check, held } = accepted;
     const snapshot = await this.read();
     if (snapshot.legacy || !snapshot.state.stopped) return hold;
     this.checkRef(snapshot, expectedRef);
     const { lifecycle: before } = await this.load(lifecycle.id, snapshot);
     if (Object.hasOwn(snapshot.state.mutations, mutationId) || before.head === lifecycle.head ||
-      c.json(lifecycle) !== c.json({ ...before, head: lifecycle.head })) return hold;
+      c.json(lifecycle) !== c.json(rebasedCodeLifecycle(before, lifecycle.head, held))) return hold;
     const saved = await this.#persist(snapshot, lifecycle, mutationId, "update", {
       intentDigest,
       checkPilotCodeRebase: check,
@@ -3030,11 +3031,46 @@ class LifecycleStore {
     )
       c.fail("Invalid lifecycle mutation result");
     const after = c.validateLifecycle(change.lifecycle);
+    const { heldCodeOutcome, heldCodeQueuedReason } = require("./pilot-runtime-scope.cjs");
+    const ordinaryCode = before.phase === "code" && require("./stage-ticket-code.cjs").ordinaryWorker(before);
+    const scopedCode = before.reason === heldCodeQueuedReason;
     if (
-      before.head !== after.head &&
-      before.phase === "code" && before.status === "queued" && before.reason === "OWNER_STOP" &&
-      require("./stage-ticket-code.cjs").ordinaryWorker(before)
+      (after.reason === heldCodeQueuedReason && !scopedCode) ||
+      (ordinaryCode && (
+        (before.status === "queued" && before.reason === "OWNER_STOP" && before.head !== after.head) ||
+        (before.status === "held-evidence" && before.reason === heldCodeOutcome &&
+          ["phase", "head", "status", "reason", "nextEligibleAt"].some(key => before[key] !== after[key]))
+      ))
     ) c.fail("Pilot code rebase requires its protected source proof", "HOLD_PILOT_CODE_REBASE");
+    if (scopedCode) {
+      const owner = snapshot.state.activeTickets[id];
+      const pending = snapshot.state.stageIntent;
+      const terminalRelease = before.phase === "code" && before.status === "running" &&
+        after.status !== "running" && after.reason !== heldCodeQueuedReason && owner?.dispatch &&
+        mutationId === "stage-release:" + c.hash(owner.grantId) && c.exact(change.activeTickets, []) &&
+        after.runnerBudget?.grants[owner.grantId]?.status === "settled" &&
+        require("./stage-outcome-evidence.cjs").validCompletion(change.completion, owner);
+      if (!terminalRelease) {
+        const binding = before.status === "queued" && after.status === "running" &&
+          pending?.lifecycleId === id && pending.phase === "code" && change.stageIntent === null &&
+          change.activeTickets?.[id]?.grantId === pending.grantId;
+        // The native CI index independently checks this new publication against the settled code and CI grants.
+        const publication = before.status === "running" && before.head !== after.head && owner &&
+          Object.entries(change.nativeCI ?? {}).some(([key, route]) =>
+            !snapshot.state.nativeCI?.[key] && route.lifecycleId === id &&
+            route.target?.head === after.head && route.publication?.grantId === owner.grantId);
+        if (["phase", "reason", "nextEligibleAt"].some(key => before[key] !== after[key]) ||
+          (before.status !== after.status && !binding) || (before.head !== after.head && !publication))
+          c.fail("Pilot code continuation cannot change outside its protected transition", "HOLD_PILOT_CODE_REBASE");
+      }
+    }
+    if (
+      ordinaryCode && before.status === "queued" && before.reason === heldCodeQueuedReason &&
+      change.stageIntent?.lifecycleId === id && !snapshot.state.stageIntent &&
+      change.stageIntent.grantId !== require("./pilot-stage.cjs").heldCodePickupGrant(
+        snapshot.state, before, after.runnerBudget?.grants[change.stageIntent.grantId]?.identity.workflowSha, this.now()
+      )
+    ) c.fail("Pilot code continuation requires its reserved identity", "HOLD_PILOT_CODE_REBASE");
     const retryReady = reviewRetry.nativeCIReady(snapshot.state, before);
     if (
       ((reviewRetry.isStoppedReview(before) || reviewRetry.isHeldReview(before)) &&

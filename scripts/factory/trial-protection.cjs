@@ -180,6 +180,7 @@ async function approveTrialJob({
     if (!scopedTrial && !ordinary(store, snapshot, lifecycle)) return null;
     const policy = scopedTrial ? parseObservationTrialPolicy(lifecycle.observationTrial) : null;
     let approvalDeadlineMs;
+    let ordinaryDeadlineMs;
     let ordinaryScopeEnv;
     if (scopedTrial) {
       if (
@@ -193,6 +194,7 @@ async function approveTrialJob({
       approvalDeadlineMs = ordinaryCostDeadline?.(store.now());
       if (!Number.isSafeInteger(approvalDeadlineMs) || store.now() >= approvalDeadlineMs)
         return null;
+      ordinaryDeadlineMs = approvalDeadlineMs;
       const [pin, broad, enabled, automatic, automerge, scoped] = await Promise.all([
         variable("FACTORY_ORDINARY_PILOT_ISSUE", true),
         variable("FACTORY_ORDINARY_PICKUP_ENABLED", true),
@@ -298,12 +300,15 @@ async function approveTrialJob({
       ![latest, attempt].every(match)
     )
       return null;
+    const scopedCode = lifecycle.phase === "code" &&
+      lifecycle.reason === require("./pilot-runtime-scope.cjs").heldCodeQueuedReason;
     if (
       ordinaryScopeEnv &&
       role === "trial-stage" &&
       ["code", "review"].includes(lifecycle.phase) &&
-      !require("./runtime-authority.cjs").installedRoleCapability(lifecycle.phase) &&
-      !require("./pilot-stage.cjs").firstPassStage({
+      (scopedCode || !require("./runtime-authority.cjs").installedRoleCapability(lifecycle.phase))
+    ) {
+      const pilot = require("./pilot-stage.cjs").firstPassStage({
         checkpoint: "bound",
         state: snapshot.state,
         lifecycle,
@@ -311,9 +316,14 @@ async function approveTrialJob({
         env: { ...ordinaryScopeEnv, FACTORY_LIFECYCLE_MODE: mode },
         controllerSha: run.workflowSha,
         now: store.now(),
-      })
-    )
-      return null;
+      });
+      if (!pilot) return null;
+      if (scopedCode) {
+        const deadline = Date.parse(pilot.scope?.expiresAt);
+        if (!Number.isSafeInteger(deadline) || store.now() >= deadline) return null;
+        approvalDeadlineMs = Math.min(approvalDeadlineMs, deadline);
+      }
+    }
     if (completing) {
       const [completionMode, actorId, terminal, arm, currentPolicy] = await Promise.all([
         variable("FACTORY_METERED_COMPLETION"),
@@ -413,6 +423,7 @@ async function approveTrialJob({
       return null;
     return {
       snapshot,
+      ordinaryDeadlineMs,
       identity: {
         lifecycleId: lifecycle.id,
         policyId: lifecycle.policyId,
@@ -441,7 +452,7 @@ async function approveTrialJob({
     const { identity } = first;
     const approvalWindowOpen = () =>
       store.now() < identity.approvalDeadlineMs &&
-      (!identity.ordinary || ordinaryCostDeadline?.(store.now()) === identity.approvalDeadlineMs);
+      (!identity.ordinary || ordinaryCostDeadline?.(store.now()) === first.ordinaryDeadlineMs);
     const siblings = completing ? ["trial-complete"] : ["trial-stage", "trial-observe"];
     const expectedJobs = siblings.map((key) => trialRoles[key].job);
     const scope = {

@@ -6,10 +6,10 @@ const { isAdmitted, ownerIssue } = require("./ordinary-admission.cjs");
 const { criteriaHash } = require("./controller.cjs");
 const { verifyWeeklyTestedMain } = require("./feature-run.cjs");
 const { numericId, publicRepository } = require("./stage-dispatch-contract.cjs");
-const { matchesCodeContinuation } = require("./pilot-stage.cjs");
+const { heldCodeReceiptIds, matchesCodeContinuation } = require("./pilot-stage.cjs");
 const { CI_WORKFLOW, CI_WORKFLOW_BLOB } = require("./native-ci-index.cjs");
 
-const { codeRebaseId } = require("./pilot-runtime-scope.cjs");
+const { codeRebaseId, heldCodeContinuation, heldCodeOutcome, heldCodeQueuedReason } = require("./pilot-runtime-scope.cjs");
 const hold = () => ({ ok: false, reason: "HOLD_PILOT_CODE_REBASE" });
 const proofs = new WeakMap();
 const same = (left, right) => c.json(left) === c.json(right);
@@ -19,6 +19,48 @@ function readPilotCodeRebase(proof, store) {
   return entry?.store === store
     ? { ...entry.data, lifecycle: structuredClone(entry.data.lifecycle) }
     : null;
+}
+
+function rebasedCodeLifecycle(before, head, held) {
+  return held ? { ...before, head, status: "queued", reason: heldCodeQueuedReason } : { ...before, head };
+}
+
+async function continuationReceipt({ store, snapshot, lifecycle, permit }) {
+  const { state, ref } = snapshot;
+  const read = id => {
+    const pointer = state.mutations[id];
+    return store.readJson(pointer.path, ref, pointer.digest);
+  };
+  if (heldCodeContinuation(permit)) {
+    const ids = heldCodeReceiptIds(permit.stageGrantId);
+    const [released, completed] = await Promise.all([read(ids.release), read(ids.completion)]);
+    const completion = released?.completion;
+    const archived = released?.lifecycle;
+    if (
+      released?.mutationId !== ids.release || released.operation !== "update" ||
+      archived?.id !== lifecycle.id || archived.head !== permit.priorHead ||
+      archived.status !== "held-evidence" || archived.phase !== "code" || archived.reason !== heldCodeOutcome ||
+      !same(archived.runnerBudget?.grants?.[permit.stageGrantId], lifecycle.runnerBudget.grants[permit.stageGrantId]) ||
+      !require("./stage-outcome-evidence.cjs").validCompletion(completion, {
+        grantId: permit.stageGrantId, runId: permit.stageRunId, runAttempt: 1,
+      }) ||
+      completion.outcome !== "failed" || completion.disposition !== undefined || completion.failure !== undefined ||
+      completion.effectDigest !== c.hash({ kind: "no-publication", head: permit.priorHead }) ||
+      completed?.mutationId !== ids.completion || completed.operation !== "update" ||
+      !c.stringMatch(c.DIGEST, completed.intentDigest) || !same(completed.lifecycle, lifecycle)
+    ) return null;
+    return c.hash([permit.stageReleaseDigest, permit.completionSettleDigest, permit.historyDigest]);
+  }
+  const id = "stage-stop:" + c.hash([lifecycle.id, permit.stageGrantId]);
+  const receipt = await read(id);
+  const interruption = receipt?.interruption;
+  if (
+    receipt?.mutationId !== id || receipt.operation !== "update" ||
+    !same(receipt.lifecycle, lifecycle) || interruption?.reason !== "OWNER_STOP" ||
+    interruption.grantId !== permit.stageGrantId || interruption.runId !== permit.stageRunId ||
+    interruption.runAttempt !== 1 || interruption.conclusion !== "failure"
+  ) return null;
+  return state.mutations[id].digest;
 }
 
 async function preparePilotCodeRebase({ api, store, issue }) {
@@ -44,7 +86,8 @@ async function preparePilotCodeRebase({ api, store, issue }) {
     if (
       !ordinaryWorker(lifecycle) ||
       lifecycle.issue !== issue ||
-      lifecycle.status !== "queued" ||
+      !((lifecycle.status === "queued" && lifecycle.reason === "OWNER_STOP") ||
+        (lifecycle.status === "held-evidence" && lifecycle.reason === heldCodeOutcome)) ||
       lifecycle.codeCheckpoint ||
       lifecycle.reserved.runnerMs !== 0 ||
       Object.values(lifecycle.runnerBudget.grants).some(({ status }) => status === "overrun")
@@ -59,27 +102,16 @@ async function preparePilotCodeRebase({ api, store, issue }) {
       });
     const registered = capability();
     const permit = registered?.scope.codeContinuation;
+    const held = heldCodeContinuation(permit);
     if (
       !permit ||
+      held !== (lifecycle.status === "held-evidence") ||
       lifecycle.head !== permit.priorHead ||
       !matchesCodeContinuation({ state, lifecycle, permit })
     )
       return hold();
-    const priorMutation = "stage-stop:" + c.hash([id, permit.stageGrantId]);
-    const pointer = state.mutations[priorMutation];
-    const receipt = await store.readJson(pointer.path, snapshot.ref, pointer.digest);
-    const interruption = receipt?.interruption;
-    if (
-      receipt?.mutationId !== priorMutation ||
-      receipt.operation !== "update" ||
-      !same(receipt.lifecycle, lifecycle) ||
-      interruption?.reason !== "OWNER_STOP" ||
-      interruption.grantId !== permit.stageGrantId ||
-      interruption.runId !== permit.stageRunId ||
-      interruption.runAttempt !== 1 ||
-      interruption.conclusion !== "failure"
-    )
-      return hold();
+    const receipt = await continuationReceipt({ store, snapshot, lifecycle, permit });
+    if (!receipt) return hold();
 
     const get = (path) => api.request("GET", ROOT + path);
     const issueCurrent = async () => {
@@ -162,13 +194,13 @@ async function preparePilotCodeRebase({ api, store, issue }) {
     const verify = jobs.filter(({ name }) => name === "verify");
     if (verify.length !== 1 || verify[0].head_sha !== head || verify[0].conclusion !== "success")
       return hold();
-    const next = { ...lifecycle, head };
+    const next = rebasedCodeLifecycle(lifecycle, head, held);
     const intent = {
       id,
       head,
       priorHead: permit.priorHead,
       ciRunId: testedMain.ciRunId,
-      receipt: pointer.digest,
+      receipt,
     };
     const proof = Object.freeze({});
     proofs.set(proof, {
@@ -176,6 +208,7 @@ async function preparePilotCodeRebase({ api, store, issue }) {
       data: {
         expectedRef: snapshot.ref,
         lifecycle: next,
+        held,
         mutationId: codeRebaseId(id, head, permit),
         intentDigest: c.hash(intent),
         async check() {
@@ -210,4 +243,4 @@ async function preparePilotCodeRebase({ api, store, issue }) {
   }
 }
 
-module.exports = { preparePilotCodeRebase, readPilotCodeRebase };
+module.exports = { preparePilotCodeRebase, readPilotCodeRebase, rebasedCodeLifecycle };

@@ -208,12 +208,172 @@ function fixture(t) {
     head,
     issue,
     lifecycle,
+    permit,
     provider,
     snapshot,
     archived,
     input: { api, store, issue: issue.number },
   };
 }
+
+function heldFixture(t) {
+  const x = fixture(t);
+  const { lifecycle, permit, snapshot } = x;
+  const priorId = "pickup:" + "1".repeat(64);
+  const priorIdentity = { workflowPath: STAGE_WORKFLOW, workflowSha: "2".repeat(40),
+    head: "2".repeat(40), requestKey: priorId };
+  const priorCompanion = receiverIdentity(priorIdentity);
+  const grants = lifecycle.runnerBudget.grants;
+  const stage = grants[permit.stageGrantId];
+  const companion = receiverIdentity(stage.identity);
+  permit.stageRunId = "47800690449";
+  permit.stageActualMs = 603999;
+  stage.run.runId = permit.stageRunId;
+  stage.actualRunnerMs = permit.stageActualMs;
+  permit.completionRunId = "47802863930";
+  permit.completionActualMs = 23999;
+  grants[companion.requestKey].run.runId = permit.completionRunId;
+  grants[companion.requestKey].actualRunnerMs = permit.completionActualMs;
+  grants[priorId] = { phase: "code", identity: priorIdentity,
+    run: { ...priorIdentity, runId: "47699779050", runAttempt: 1 }, status: "settled",
+    actualRunnerMs: 602999, terminalDigest: "3".repeat(64), tokenEvents: { verified: { count: 6 } } };
+  grants[priorCompanion.requestKey] = { phase: "completion", identity: priorCompanion,
+    run: { ...priorCompanion, runId: "47701000660", runAttempt: 1 }, status: "settled",
+    actualRunnerMs: 25999, terminalDigest: "4".repeat(64), tokenEvents: {} };
+  const triageId = "pickup:" + "a".repeat(64);
+  const triage = { ...priorIdentity, requestKey: triageId };
+  grants[triageId] = { phase: "triage", identity: triage,
+    run: { ...triage, runId: "47695000000", runAttempt: 1 }, status: "settled",
+    actualRunnerMs: 59997, terminalDigest: "a".repeat(64), tokenEvents: {} };
+  lifecycle.status = "held-evidence";
+  lifecycle.reason = "HOLD_ORDINARY_CODE_OUTCOME";
+  lifecycle.consumed.runnerMs = 1316993;
+  lifecycle.approved = { runnerMs: 19700979 };
+  lifecycle.nextEligibleAt = null;
+  delete permit.stopReceiptDigest;
+  Object.assign(permit, {
+    kind: "held-outcome",
+    historyDigest: c.hash(grants),
+    consumedRunnerMs: lifecycle.consumed.runnerMs,
+    stageReleaseDigest: "5".repeat(64),
+    completionSettleDigest: "6".repeat(64),
+  });
+  const releaseId = "stage-release:" + c.hash(permit.stageGrantId);
+  const settleId = "completion-settle:" + c.hash(companion.requestKey);
+  const released = structuredClone(lifecycle);
+  released.consumed.runnerMs -= permit.completionActualMs;
+  released.runnerBudget.grants[companion.requestKey].status = "reserved";
+  const receipts = {
+    [releaseId]: { mutationId: releaseId, operation: "update", lifecycle: released,
+      completion: { outcome: "failed", grantId: permit.stageGrantId, runId: permit.stageRunId, runAttempt: 1,
+        outcomeDigest: "7".repeat(64), effectDigest: c.hash({ kind: "no-publication", head: lifecycle.head }) } },
+    [settleId]: { mutationId: settleId, operation: "update", lifecycle: structuredClone(lifecycle),
+      intentDigest: "8".repeat(64) },
+  };
+  for (const [id, digest] of [[releaseId, permit.stageReleaseDigest], [settleId, permit.completionSettleDigest]]) {
+    snapshot.state.mutations[id] = { lifecycleId: lifecycle.id, operation: "update",
+      path: "mutations/" + c.hash(id) + ".json", digest };
+  }
+  x.store.readJson = async (path, at, digest) => {
+    assert.equal(at, snapshot.ref);
+    const key = Object.keys(receipts).find(id => snapshot.state.mutations[id]?.path === path);
+    assert.ok(key);
+    assert.equal(snapshot.state.mutations[key].digest, digest);
+    return receipts[key];
+  };
+  return { ...x, releaseId, settleId, receipts };
+}
+
+test("held code rebases with two terminal predecessors and the exact companion settlement", async (t) => {
+  const x = heldFixture(t);
+  const result = await preparePilotCodeRebase(x.input);
+  assert.equal(result.ok, true);
+  const proof = readPilotCodeRebase(result.proof, x.store);
+  assert.deepEqual(proof.lifecycle, { ...x.lifecycle, head: x.head, status: "queued",
+    reason: "PILOT_CODE_CONTINUATION" });
+  await proof.check();
+  const { heldCodePickupGrant, matchesCodeContinuation } = require("../factory/pilot-stage.cjs");
+  assert.equal(typeof heldCodePickupGrant, "function");
+  x.snapshot.state.mutations[proof.mutationId] = { lifecycleId: x.lifecycle.id, operation: "update",
+    path: "mutations/" + c.hash(proof.mutationId) + ".json", digest: "9".repeat(64) };
+  const next = heldCodePickupGrant(x.snapshot.state, proof.lifecycle, x.head, x.store.now());
+  assert.match(next, /^pickup:[a-f0-9]{64}$/);
+  assert.equal(heldCodePickupGrant(x.snapshot.state, proof.lifecycle, x.head, x.store.now()), next);
+  assert.equal(matchesCodeContinuation({ state: x.snapshot.state, lifecycle: proof.lifecycle,
+    permit: x.permit, successorId: next }), true);
+  assert.equal(heldCodePickupGrant(x.snapshot.state, { ...proof.lifecycle, head: x.lifecycle.head },
+    x.lifecycle.head, x.store.now()), null);
+});
+
+test("held continuation rejects altered grants, missing settlement, forged publication state, and an older predecessor", async (t) => {
+  for (const change of [
+    x => { x.lifecycle.consumed.runnerMs -= 1; },
+    x => { x.receipts[x.releaseId].completion.effectDigest = "0".repeat(64); },
+    x => { delete x.snapshot.state.mutations[x.settleId]; },
+    x => { x.snapshot.state.nativeCI = { candidate: { lifecycleId: x.lifecycle.id, publication: {} } }; },
+    x => { x.receipts[x.settleId].lifecycle.runnerBudget.grants = {}; },
+  ]) await t.test("invalid held predicate", async (sub) => {
+    const x = heldFixture(sub);
+    change(x);
+    assert.deepEqual(await preparePilotCodeRebase(x.input), { ok: false, reason: "HOLD_PILOT_CODE_REBASE" });
+  });
+});
+
+test("the stock store protects the explicit held-code transition and carries the complete 1316993ms debit", async (t) => {
+  const x = heldFixture(t);
+  const resource = require("../factory/resource-policy.cjs");
+  const { setup } = require("./helpers/lifecycle-fixture.cjs");
+  const { store } = await setup({ now: x.store.now });
+  const original = (await store.read()).state;
+  const { lifecycle: before, snapshot, permit } = x;
+  const profile = resource.selectProfile("ticket").profile;
+  before.policyId = c.hash(profile);
+  before.runnerBudget.profile = profile;
+  before.approved = { ...c.zero(), runnerMs: profile.totalRunnerMs };
+  before.reviewReserve = { ...c.zero(), runnerMs: profile.reviewReserveMs };
+  before.reserved = c.zero();
+  before.consumed = { ...c.zero(), runnerMs: 1316993 };
+  before.amendments = [];
+  for (const grant of Object.values(before.runnerBudget.grants)) Object.assign(grant, {
+    runnerMs: resource.stageRunnerMs(before, grant.phase), drawnReviewMs: 0,
+    terminalModelJobIds: grant.phase === "code" ? ["123"] : [],
+    tokenEvents: {}, tokenCoverage: grant.phase === "code" ? "none" : "not-applicable",
+  });
+  permit.historyDigest = c.hash(before.runnerBudget.grants);
+  for (const row of Object.values(x.receipts)) row.lifecycle = structuredClone(before);
+  const id = before.id;
+  const admission = "ordinary-admit:" + c.hash(before.sourceKey);
+  Object.assign(snapshot.state, {
+    version: 3, repository: original.repository, migration: original.migration,
+    lifecycleIndex: { [id]: { path: "lifecycles/" + id + ".json", digest: c.hash(c.json(before)) } },
+  });
+  snapshot.state.mutations[admission] = { lifecycleId: id, operation: "admit",
+    path: "mutations/" + c.hash(admission) + ".json", digest: "9".repeat(64) };
+  t.mock.method(store, "read", x.store.read);
+  t.mock.method(store, "load", x.store.load);
+  t.mock.method(store, "readJson", x.store.readJson);
+  let saved;
+  t.mock.method(store, "save", async (state, files, parent, { beforeRef }) => {
+    assert.equal(parent, snapshot.ref);
+    await beforeRef();
+    saved = { state, files };
+    return "8".repeat(40);
+  });
+  await assert.rejects(store.mutateLifecycle({ expectedRef: snapshot.ref, id, mutationId: "unproven-queue" },
+    () => ({ lifecycle: { ...before, status: "queued", reason: null } })), { code: "HOLD_PILOT_CODE_REBASE" });
+  const approved = await preparePilotCodeRebase({ ...x.input, store });
+  assert.equal(approved.ok, true);
+  assert.deepEqual(await store.recordPilotCodeRebase(approved.proof), { ok: true, ref: "8".repeat(40) });
+  assert.deepEqual(JSON.parse(saved.files["lifecycles/" + id + ".json"]),
+    { ...before, head: x.head, status: "queued", reason: "PILOT_CODE_CONTINUATION" });
+  assert.equal(saved.state.stopped, true);
+  assert.deepEqual(saved.state.activeTickets, {});
+  const running = Object.assign(before, { head: x.head, status: "running", reason: "PILOT_CODE_CONTINUATION" });
+  snapshot.state.stopped = false;
+  snapshot.state.activeTickets[id] = { lifecycleId: id };
+  await assert.rejects(store.mutateLifecycle({ expectedRef: snapshot.ref, id, mutationId: "clear-live-code-marker" },
+    () => ({ lifecycle: { ...running, reason: null } })), { code: "HOLD_PILOT_CODE_REBASE" });
+});
 
 test("prepared rebase leaves the ledger idle and changes only the head under current proof", async (t) => {
   const x = fixture(t);
@@ -226,6 +386,86 @@ test("prepared rebase leaves the ledger idle and changes only the head under cur
   await proof.check();
   x.provider.main.commit.sha = "2".repeat(40);
   await assert.rejects(proof.check(), { code: "HOLD_PILOT_CODE_REBASE" });
+});
+
+test("the real bound scoped-code owner cannot hop phases, drop the marker, or change its active source", async () => {
+  const { setup, lifecycle } = require("./helpers/lifecycle-fixture.cjs");
+  const r = require("../factory/resource-policy.cjs");
+  const { store } = await setup();
+  const snapshot = await store.read();
+  const queued = r.initializeRunnerBudget(lifecycle("issue:372"), r.selectProfile("ticket").profile);
+  const grantId = "pickup:" + "1".repeat(64);
+  const identity = { workflowPath: STAGE_WORKFLOW, head: queued.head, workflowSha: queued.head, requestKey: grantId };
+  const reserved = r.reserveStage({ lifecycle: queued, phase: "code", grantId, identity });
+  assert.equal(reserved.decision.ok, true);
+  const bound = r.bindRunnerGrant(reserved.lifecycle, grantId, { ...identity, runId: "47800690449", runAttempt: 1 });
+  const running = { ...bound, status: "running", reason: "PILOT_CODE_CONTINUATION" };
+  const { id } = running;
+  const owner = { lifecycleId: id, grantId, runId: "47800690449", runAttempt: 1,
+    dispatch: { workflowId: "50", workflowBlob: "c".repeat(40), repositoryId: "1453935262",
+      actorId: "356310548", nonce: "d".repeat(64), requestedAt: "2026-12-07T10:00:00.000Z" } };
+  const path = "lifecycles/" + id + ".json";
+  const file = c.json(running);
+  const ref = await store.save({ ...snapshot.state, stopped: false, activeTickets: { [id]: owner },
+    sources: { ...snapshot.state.sources, [running.sourceKey]: id },
+    lifecycleIndex: { ...snapshot.state.lifecycleIndex, [id]: { path, digest: c.hash(file) } },
+  }, { [path]: file }, snapshot.ref);
+  const mutate = (name, change) => store.mutateLifecycle({ expectedRef: ref, id, mutationId: name },
+    ({ lifecycle: row }) => ({ lifecycle: { ...row, ...change } }));
+  for (const [name, change] of [
+    ["phase-hop", { phase: "review" }],
+    ["active-rehead", { head: "b".repeat(40) }],
+    ["active-requeue", { status: "queued" }],
+    ["active-delay", { nextEligibleAt: "2026-12-07T11:00:00.000Z" }],
+    ["active-marker-remove", { reason: null }],
+  ]) await assert.rejects(mutate(name, change), { code: "HOLD_PILOT_CODE_REBASE" });
+  assert.equal((await store.read()).ref, ref);
+  assert.deepEqual((await store.load(id)).lifecycle, running);
+
+  const run = running.runnerBudget.grants[grantId].run;
+  const terminalEvidence = {
+    run, evidenceDigest: c.hash("terminal scoped code fixture"),
+    jobs: running.runnerBudget.profile.jobs.code.map(({ key }, i) => ({
+      ...run, key, jobId: String(71 + i), status: "completed", conclusion: "success",
+      startedAt: "2026-12-07T10:01:00.000Z", completedAt: "2026-12-07T10:01:01.000Z",
+    })),
+  };
+  const settled = r.settleGrant({ lifecycle: running, grantId, terminalEvidence });
+  assert.equal(settled.settled, true);
+  await store.mutateLifecycle({ expectedRef: ref, id, mutationId: "scoped-terminal-timing" },
+    () => ({ lifecycle: settled.lifecycle }));
+  const { WORKFLOW: reviewWorkflow, WORKFLOW_BLOB: reviewBlob } = require("../factory/initial-review-check.cjs");
+  const nativeHead = "b".repeat(40);
+  const api = { async request(method, path) {
+    assert.equal(method, "GET");
+    if (path === ROOT + "/git/ref/heads/main") return { object: { sha: running.head } };
+    if (path === ROOT + "/contents/" + CI_WORKFLOW + "?ref=" + running.head)
+      return { type: "file", path: CI_WORKFLOW, sha: CI_WORKFLOW_BLOB };
+    if ([running.head, nativeHead].some(head => path === ROOT + "/contents/" + reviewWorkflow + "?ref=" + head))
+      return { type: "file", path: reviewWorkflow, sha: reviewBlob };
+    throw Error("Unexpected publication provider read " + path);
+  } };
+  const native = await require("../factory/ci-admission.cjs").reserveExpectedCI({
+    api, store, lifecycleId: id, expectedHead: running.head, owner,
+    target: { event: "pull_request", head: nativeHead, headBranch: "agent/factory-372",
+      pullRequest: null, repositoryId: owner.dispatch.repositoryId, actorId: owner.dispatch.actorId,
+      workflowSha: running.head, workflowBlob: CI_WORKFLOW_BLOB },
+  });
+  assert.equal(native.ok, true, native.reason);
+  const published = await store.load(id);
+  assert.equal(published.lifecycle.head, nativeHead);
+  assert.equal(published.lifecycle.reason, "PILOT_CODE_CONTINUATION");
+  const finished = await require("../factory/lifecycle-engine.cjs").releaseSlot({
+    store, owner, terminalEvidence, expectedRef: published.ref, effectsReconciled: true, outcome: "passed",
+    completion: { grantId, runId: run.runId, runAttempt: 1, outcome: "passed",
+      outcomeDigest: c.hash("scoped fixture outcome"), effectDigest: c.hash("scoped fixture effect") },
+  });
+  assert.equal(finished.ok, true, finished.reason);
+  assert.equal(finished.lifecycle.phase, "ci");
+  assert.deepEqual((await store.read()).state.activeTickets, {});
+  await assert.rejects(store.mutateLifecycle({ expectedRef: finished.ref, id, mutationId: "mint-in-ci" },
+    ({ lifecycle: row }) => ({ lifecycle: { ...row, reason: "PILOT_CODE_CONTINUATION" } })),
+  { code: "HOLD_PILOT_CODE_REBASE" });
 });
 
 test("rebase holds on a running ledger, source drift, incorrect ancestry, missing terminal or failed first-main", async (t) => {
