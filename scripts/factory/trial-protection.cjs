@@ -87,11 +87,11 @@ function ordinary(store, snapshot, lifecycle) {
   );
 }
 
-async function trialCandidates(store, snapshot) {
+async function trialCandidates(store, snapshot, lifecycleIds) {
   const candidates = [];
   if (snapshot.state.stopped) return candidates;
   const [owner] = Object.values(snapshot.state.activeTickets ?? {});
-  if (!owner?.dispatch || owner.runAttempt !== 1) return candidates;
+  if (!owner?.dispatch || owner.runAttempt !== 1 || (lifecycleIds && !lifecycleIds.has(owner.lifecycleId))) return candidates;
   const { lifecycle } = await store.load(owner.lifecycleId, snapshot);
   if (!trial(lifecycle) && !ordinary(store, snapshot, lifecycle)) return candidates;
   candidates.push({ runId: owner.runId, roles: ["trial-stage", "trial-observe"] });
@@ -182,6 +182,7 @@ async function approveTrialJob({
     let approvalDeadlineMs;
     let ordinaryDeadlineMs;
     let ordinaryScopeEnv;
+    let triageStartDeadlineMs;
     if (scopedTrial) {
       if (
         !observationTrialWindowOpen(policy, store.now()) ||
@@ -204,20 +205,6 @@ async function approveTrialJob({
         variable("FACTORY_OBSERVATION_TRIAL_POLICY", true),
       ]);
       const { ordinaryScope, scopeAllows } = require("./ordinary-admission.cjs");
-      if (
-        enabled !== "true" ||
-        automatic !== "true" ||
-        scoped !== "" ||
-        (lifecycle.phase === "merge" && automerge !== "true") ||
-        !scopeAllows(
-          ordinaryScope({
-            FACTORY_ORDINARY_PILOT_ISSUE: pin,
-            FACTORY_ORDINARY_PICKUP_ENABLED: broad,
-          }),
-          lifecycle.issue
-        )
-      )
-        return null;
       ordinaryScopeEnv = {
         FACTORY_ORDINARY_PILOT_ISSUE: pin,
         FACTORY_ORDINARY_PICKUP_ENABLED: broad,
@@ -225,6 +212,26 @@ async function approveTrialJob({
         FACTORY_AUTOMATION_ENABLED: automatic,
         FACTORY_OBSERVATION_TRIAL_POLICY: scoped,
       };
+      if (
+        enabled !== "true" ||
+        automatic !== "true" ||
+        scoped !== "" ||
+        (lifecycle.phase === "merge" && automerge !== "true")
+      ) return null;
+      const { readHandoff, stagedPrimaryCurrent, verifyHandoff, triageRunway, triageCeilingMs } = require("./ordinary-handoff.cjs");
+      const plan = readHandoff(ordinaryScopeEnv);
+      if (plan) {
+        if (await variable("FACTORY_DEPLOYMENT_HOLD") !== "true" ||
+            !(await stagedPrimaryCurrent({ plan, store, snapshot }))) return null;
+        approvalDeadlineMs = Math.min(approvalDeadlineMs, Date.parse(plan.expiresAt));
+      }
+      if (!scopeAllows(ordinaryScope(ordinaryScopeEnv), lifecycle.issue)) {
+        if (lifecycle.phase !== "triage" || plan?.successor !== lifecycle.issue ||
+            (role === "trial-stage" && !triageRunway(lifecycle.runnerBudget.profile, store.now(), approvalDeadlineMs)) ||
+            !(await verifyHandoff({ plan, store, api, snapshot, head: lifecycle.head }))) return null;
+        if (role === "trial-stage")
+          triageStartDeadlineMs = approvalDeadlineMs - triageCeilingMs(lifecycle.runnerBudget.profile);
+      }
     }
     const { grants, profile } = lifecycle.runnerBudget;
     const stage = grants[owner.grantId];
@@ -441,6 +448,7 @@ async function approveTrialJob({
         environmentId: spec.id,
         runnerMs: job.timeoutMinutes * 60000 + job.cleanupMs,
         approvalDeadlineMs,
+        ...(triageStartDeadlineMs === undefined ? {} : { triageStartDeadlineMs }),
         ...(scopedTrial ? {} : { ordinary: true }),
       },
     };
@@ -452,6 +460,7 @@ async function approveTrialJob({
     const { identity } = first;
     const approvalWindowOpen = () =>
       store.now() < identity.approvalDeadlineMs &&
+      (identity.triageStartDeadlineMs === undefined || store.now() <= identity.triageStartDeadlineMs) &&
       (!identity.ordinary || ordinaryCostDeadline?.(store.now()) === first.ordinaryDeadlineMs);
     const siblings = completing ? ["trial-complete"] : ["trial-stage", "trial-observe"];
     const expectedJobs = siblings.map((key) => trialRoles[key].job);

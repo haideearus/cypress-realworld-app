@@ -223,7 +223,8 @@ function decisionIdentity(observed, binding) {
   const { ref: _ref, ...funded } = observed.funded;
   return { ...funded, runId: observed.runId, runAttempt: 1, jobId: observed.jobId,
     deploymentId: observed.deploymentId, deploymentStatusId: observed.deploymentStatusId,
-    environment, environmentId: binding.id, ruleId: binding.ruleId, branchPolicyId: binding.branchPolicyId };
+    environment, environmentId: binding.id, ruleId: binding.ruleId, branchPolicyId: binding.branchPolicyId,
+    ...(observed.stagedScope ? { stagedScope: observed.stagedScope } : {}) };
 }
 
 async function approveFundedSupervisionProtection(input) {
@@ -238,8 +239,12 @@ async function approveFundedSupervisionProtection(input) {
   const observe = async () => {
     const observed = await evidence.observe();
     if (!observed || !currentTrial(observed.funded)) return null;
-    if (trialGate && (await trialGate.verify(observed.funded)) !== true) return null;
-    return currentTrial(observed.funded) ? observed : null;
+    const scope = trialGate ? await trialGate.verify(observed.funded, store.now()) : true;
+    const staged = c.exact(scope, ["selectorDigest", "expiresAt"]) &&
+      c.stringMatch(c.DIGEST, scope.selectorDigest) && c.isCanonicalDate(scope.expiresAt) &&
+      store.now() < Date.parse(scope.expiresAt);
+    if (!currentTrial(observed.funded) || (scope !== true && !staged)) return null;
+    return staged ? { ...observed, stagedScope: scope } : observed;
   };
   let approvalAttempted = false;
   try {
@@ -248,6 +253,9 @@ async function approveFundedSupervisionProtection(input) {
     const { funded } = first;
     const { runPath } = evidence;
     const identity = decisionIdentity(first, binding);
+    const sameStagedScope = async () => !first.stagedScope ||
+      (c.json(await trialGate.verify(funded, store.now())) === c.json(first.stagedScope) &&
+        store.now() < Date.parse(first.stagedScope.expiresAt));
     const scope = evidence.scopeFor(funded);
     const claimPath = claimPathFor(funded.tick);
     let claimedRef;
@@ -261,8 +269,9 @@ async function approveFundedSupervisionProtection(input) {
         claimedRef = await store.save(state, records, parent, {
           async beforeRef() {
             signal?.throwIfAborted();
-            if (!currentWindow(await store.read(), parent, funded.tick, store) || !currentTrial(funded))
-              throw Error("Supervision claim window changed");
+            if (!(await sameStagedScope()) || !currentWindow(await store.read(), parent, funded.tick, store) ||
+                !currentTrial(funded)) throw Error("Supervision claim window changed");
+            signal?.throwIfAborted();
           },
         });
         if (!c.stringMatch(c.SHA, claimedRef) || claimedRef === parent)
@@ -298,8 +307,10 @@ async function approveFundedSupervisionProtection(input) {
       async requestApproval(endpoint, body) {
         if (typeof sendApproval !== "function") throw Error("Quota App approval unavailable");
         signal?.throwIfAborted();
-        if (pickupWindowStart(store.now()) !== funded.tick || !currentTrial(funded))
+        if (!(await sameStagedScope()) || pickupWindowStart(store.now()) !== funded.tick || !currentTrial(funded) ||
+            (first.stagedScope && !currentWindow(await store.read(), claimedRef, funded.tick, store)))
           throw Error("Supervision window closed before approval");
+        signal?.throwIfAborted();
         approvalAttempted = true;
         // The scoped GitHub client returns null for an authenticated HTTP 204.
         if ((await sendApproval(endpoint, body)) !== null) throw Error("Approval acknowledgment unavailable");

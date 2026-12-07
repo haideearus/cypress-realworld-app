@@ -18,7 +18,7 @@ function ordinaryScope(env) {
   if (pin !== undefined && pin !== "")
     return typeof pin === "string" && /^[1-9]\d*$/.test(pin) && Number.isSafeInteger(Number(pin))
       ? Number(pin)
-      : null;
+      : require("./ordinary-handoff.cjs").readHandoff(env)?.predecessor ?? null;
   return env.FACTORY_ORDINARY_PICKUP_ENABLED === "true" ? "all" : null;
 }
 
@@ -133,6 +133,16 @@ function admissionCheck({ store, snapshot, ordinaryPickup, lifecycle, mutationId
     if (await productionIncident(api))
       c.fail("Active production incident", "PRODUCTION_INCIDENT_ACTIVE");
     const current = await api.request("GET", ROOT + "/issues/" + number);
+    if (source.staged) {
+      const { readPredecessor, readPickupWitness } = require("./ordinary-handoff.cjs");
+      if (!source.handoff || !(await readPredecessor({ store, snapshot, plan: source.staged })) ||
+          !(await readPickupWitness({ store, snapshot, plan: source.staged,
+            env: { FACTORY_ORDINARY_PILOT_ISSUE: source.stagedSelector, GITHUB_WORKFLOW_SHA: source.workflowSha },
+            runId: source.runId, tick: source.window }))) invalid();
+    }
+    if (source.handoff && !(await require("./ordinary-handoff.cjs").verifyHandoff({
+      plan: source.handoff, store, api, snapshot, head: lifecycle.head,
+    }))) invalid();
     if (
       current?.number !== number ||
       !ownerIssue(current, source.activityIssue) ||
@@ -149,6 +159,7 @@ module.exports = {
   scopeAllows,
   ownerIssue,
   isAdmitted,
+  fullTicket,
   pickupOrdinary,
   admissionCheck,
 };

@@ -96,3 +96,34 @@ database access.
 [Neon scheduled triggers](https://neon.com/docs/compute/functions/triggers/schedule)
 · [Neon Functions deployment](https://neon.com/docs/compute/functions/deploy)
 · [Neon Free plan limits](https://neon.com/docs/introduction/plans)
+
+## Stage one model-free successor
+
+The owner can opt into a single hosted handoff with compact JSON in the existing
+`FACTORY_ORDINARY_PILOT_ISSUE` variable. A numeric value continues to select
+one pilot. The object has the following fields:
+
+- `version` must be `1`
+- `predecessor` and `successor` are distinct positive ticket numbers
+- `predecessorCriteriaHash` and `successorCriteriaHash` bind the accepted issue
+  criteria
+- `prior` contains `grantIds`, their exact canonical `grantsDigest`, and the
+  predecessor's already measured `runnerMs` and approved `capMs`
+- `expiresAt` is the authorization deadline in canonical UTC
+
+Produce the variable with `JSON.stringify`. Keep broad pickup and external
+pickup disabled and the production deployment hold enabled. The predecessor
+keeps its existing scoped coding, independent review and first-main checks.
+The handoff requires a preserved prior debit, passed review, exact protected
+App squash, terminal first-main settlement, and an empty ledger slot. Only
+the successor's first triage and companion settlement can run under this
+scope. The remaining authorization must cover the configured triage, observer,
+and companion runner ceilings before starting the successor.
+
+The scoped App records an exact selector digest in the one-use funded pickup
+claim, with expiry no later than its UTC window. The runner compares that
+claim, run, nonce-derived funding stamp, and ledger at admission and before
+dispatch. Use ledger Stop for immediate revocation of a running pickup.
+Render also rechecks the live selector and deployment hold before protection
+approval. After triage settles, a fresh explicit pilot authorization is
+required for any coding or review on the successor.

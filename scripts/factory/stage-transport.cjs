@@ -962,6 +962,14 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
           assertObservationStageCost({ env, services, lifecycle, now: dispatchTime });
         }
       }
+      if (require("./ordinary-handoff.cjs").readHandoff(env)) {
+        const latest = await store.read();
+        if (!matchesPendingStage(latest, stageIntent, lifecycleDigest))
+          return hold("HOLD_STAGE_DISPATCH_UNCONFIRMED");
+        if (!(await require("./stage-pickup.cjs").stagedPickupCurrent({ proof: pickupProof, store, api, env, snapshot: latest })))
+          return await withdrawArmedIntent({ store, snapshot: latest, intent: stageIntent, lifecycleDigest,
+            reason: latest.state.stopped ? "OWNER_STOP" : "SOURCE_EVIDENCE_CHANGED" });
+      }
       postStarted = true;
       const response = await api.request(
         "POST",

@@ -471,3 +471,29 @@ test("the operator route signs only a funded supervisor bound to the current tri
   assert.equal((await decideProtection(input)).status, 503);
   assert.equal(sends, 1);
 });
+
+test("a structured scope is bound into the one-use claim and re-read after it is stored", async t => {
+  for (const mode of ["success", "selector-changed", "hold-removed"]) {
+    await t.test(mode, async sub => {
+      const s = await setup(sub);
+      const witness = { selectorDigest: c.hash("configured staged selector"),
+        expiresAt: new Date(s.tick + PICKUP_WINDOW_MS).toISOString() };
+      let latest = witness;
+      const save = s.store.save.bind(s.store);
+      s.store.save = async (...args) => {
+        const ref = await save(...args);
+        if (mode === "selector-changed") latest = { ...witness, selectorDigest: c.hash("different selector") };
+        if (mode === "hold-removed") latest = false;
+        return ref;
+      };
+      let sends = 0;
+      const trigger = async () => async () => { sends++; return null; };
+      const decision = await s.approve(trigger, { trialGate: { verify: async () => latest, current: () => true } });
+      assert.equal(decision.status, mode === "success" ? 204 : 503);
+      assert.equal(sends, mode === "success" ? 1 : 0);
+      assert.deepEqual((await s.store.readJson("supervision-protection/" + s.tick + ".json", (await s.store.read()).ref)).stagedScope, witness);
+      assert.equal((await s.approve(trigger, { trialGate: { verify: async () => latest, current: () => true } })).status, 503);
+      assert.equal(sends, mode === "success" ? 1 : 0);
+    });
+  }
+});

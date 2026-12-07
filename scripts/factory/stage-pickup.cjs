@@ -86,6 +86,17 @@ function readPickupSource(proof, store, api, observation) {
     : null;
 }
 
+async function stagedPickupCurrent({ proof, store, api, env, snapshot }) {
+  const { readHandoff, readPredecessor, readPickupWitness } = require("./ordinary-handoff.cjs");
+  const plan = readHandoff(env);
+  const source = readPickupSource(proof, store, api);
+  if (!plan) return !source?.staged;
+  return Boolean(source?.staged && source.funded && c.json(source.staged) === c.json(plan) &&
+    await readPredecessor({ plan, store, snapshot }) && await readPickupWitness({
+    plan, store, snapshot, env, tick: source.window, runId: source.runId,
+  }));
+}
+
 async function verifyPickupSource({ store, api, env, inputs, trigger, event }) {
   const runId = env.GITHUB_RUN_ID;
   if (!numericId(runId)) return null;
@@ -174,8 +185,14 @@ async function verifyPickupSource({ store, api, env, inputs, trigger, event }) {
     if (!admission.ok) return null;
   }
 
+  const { readHandoff, readPredecessor, readPickupWitness, verifyHandoff } = require("./ordinary-handoff.cjs");
+  const staged = readHandoff(env);
+  const snapshot = staged ? await store.read() : null;
+  if (staged && (!funded || !(await readPredecessor({ plan: staged, store, snapshot })) ||
+      !(await readPickupWitness({ store, snapshot, env, plan: staged, tick: window, runId })))) return null;
+  const handoff = staged && await verifyHandoff({ plan: staged, store, api, snapshot, head: raw.head_sha }) ? staged : null;
   const proof = Object.freeze({});
-  const ordinaryScope = !opening && ordinary.ordinaryScope(env);
+  const ordinaryScope = !opening && (handoff?.successor ?? ordinary.ordinaryScope(env));
   pickupSources.set(proof, {
     store,
     api,
@@ -183,6 +200,7 @@ async function verifyPickupSource({ store, api, env, inputs, trigger, event }) {
       window,
       source: trigger === "workflow_run" ? "completion" : funded ? "timer" : trigger,
       ...(funded ? { funded: true } : {}),
+      ...(staged ? { staged, stagedSelector: env.FACTORY_ORDINARY_PILOT_ISSUE, ...(handoff ? { handoff } : {}) } : {}),
       ...(ordinaryScope
         ? {
             ordinaryScope,
@@ -295,10 +313,14 @@ async function sendUnarmed({
   const { stageIntent: intent } = snapshot.state;
   if (intent.dispatch) return hold("HOLD_STAGE_DISPATCH_UNCONFIRMED");
   const { lifecycle } = await store.load(intent.lifecycleId, snapshot);
+  const handoff = readPickupSource(proof, store, api)?.handoff;
+  const scope = handoff && require("./ordinary-handoff.cjs").successorSelection({
+    plan: handoff, state: snapshot.state, lifecycle, now: now(),
+  }) ? handoff.successor : ordinary.ordinaryScope(env);
   if (
     env.FACTORY_ORDINARY_PILOT_ISSUE &&
     (!ordinary.isAdmitted(snapshot, lifecycle.issue) ||
-      !ordinary.scopeAllows(ordinary.ordinaryScope(env), lifecycle.issue))
+      !ordinary.scopeAllows(scope, lifecycle.issue))
   )
     return reconcileUnsentStage({ store, snapshot, reason: "SOURCE_EVIDENCE_UNAVAILABLE" });
   const grant = lifecycle.runnerBudget?.grants[intent.grantId];
@@ -380,7 +402,7 @@ async function sendUnarmed({
     !lifecycle.dependencyOrigin;
   if (
     (managed || ordinaryPilot) &&
-    !ordinary.scopeAllows(ordinary.ordinaryScope(env), lifecycle.issue)
+    !ordinary.scopeAllows(scope, lifecycle.issue)
   )
     return reconcileUnsentStage({ store, snapshot, reason: "SOURCE_EVIDENCE_UNAVAILABLE" });
   const reason = await currentTicketIssueReason(
@@ -627,7 +649,9 @@ async function pickup({
   const trial = readObservationTrialPolicy(env);
   if (trial === null) return hold("HOLD_OBSERVATION_TRIAL");
   const pinnedPilot = Boolean(env.FACTORY_ORDINARY_PILOT_ISSUE);
-  const pilotIssue = pinnedPilot ? ordinary.ordinaryScope(env) : null;
+  const pickupSource = readPickupSource(proof, store, api);
+  const handoff = pickupSource?.handoff;
+  const pilotIssue = pinnedPilot ? handoff?.successor ?? ordinary.ordinaryScope(env) : null;
   if (
     pinnedPilot &&
     (!Number.isSafeInteger(pilotIssue) ||
@@ -666,6 +690,11 @@ async function pickup({
     let unavailableWorker = false;
     let providerPause = null;
     const claim = async (lifecycle, view, admit) => {
+      if (handoff && (lifecycle.issue !== handoff.successor || lifecycle.phase !== "triage" ||
+          lifecycle.criteriaHash !== handoff.successorCriteriaHash || now() >= Date.parse(handoff.expiresAt)))
+        return hold("HOLD_ORDINARY_ADMISSION");
+      if (!(await stagedPickupCurrent({ proof, store, api, env, snapshot: view })))
+        return hold("HOLD_SCOPE_WITNESS");
       if (!observationRepair.trialParentAllows(lifecycle, env, store.now()))
         return hold("HOLD_OBSERVATION_TRIAL");
       if (
@@ -845,13 +874,14 @@ async function pickup({
         if (pinnedPilot && issue.number !== pilotIssue) continue;
         const id = snapshot.state.sources["issue:" + issue.number];
         if (!id) {
+          if (pickupSource?.staged && !handoff) continue;
           const sent = await ordinary.pickupOrdinary({ store, api, proof, snapshot, issue, claim });
           if (sent) return sent;
           continue;
         }
         const scoped = ordinary.isAdmitted(snapshot, issue.number);
         if (pinnedPilot && !scoped) continue;
-        if (scoped && !ordinary.scopeAllows(ordinary.ordinaryScope(env), issue.number)) continue;
+        if (scoped && !ordinary.scopeAllows(pilotIssue ?? ordinary.ordinaryScope(env), issue.number)) continue;
         const { lifecycle } = await store.load(id, snapshot);
         if (!matchesOwnerIssue(issue, lifecycle, env)) continue;
         const sent = await claim(lifecycle, snapshot);
@@ -1134,6 +1164,7 @@ async function supervisePickup(input) {
   if (env?.FACTORY_LIFECYCLE_MODE !== "runner-time" || (!pick && !metered))
     return hold("HOLD_STAGE_MODE");
   if (!pickupContext(env, trigger)) return hold("HOLD_STAGE_PICKUP_PROVENANCE");
+  if (env.FACTORY_ORDINARY_PILOT_ISSUE && ordinary.ordinaryScope(env) === null) return hold("HOLD_ORDINARY_ADMISSION");
   const trial = readObservationTrialPolicy(env);
   if (trial === null) return hold("HOLD_OBSERVATION_TRIAL");
   const scopedTrial = metered && trial && trigger === "funded" &&
@@ -1165,7 +1196,13 @@ async function supervisePickup(input) {
   }
   if (!admitted.ok) return admitted;
 
-  const completionAccounting = completion
+  const staged = readPickupSource(proof, store, input.api)?.staged;
+  const scopedView = staged ? await store.read() : null;
+  const { scopedLifecycles } = require("./ordinary-handoff.cjs");
+  const lifecycleIds = staged ? scopedLifecycles(scopedView, staged, false) : undefined;
+  const entry = scopedView?.state.meteredCompletion;
+  const completionAllowed = !staged || !entry || scopedLifecycles(scopedView, staged).has(entry.lifecycleId);
+  const completionAccounting = completion && completionAllowed
     ? await completion.superviseCompletion({
         store,
         api: input.api,
@@ -1192,6 +1229,7 @@ async function supervisePickup(input) {
         env,
         services,
         allowRequests: pick && trial === undefined,
+        lifecycleIds,
       })
     : null;
   const nativeCIAccounting =
@@ -1199,6 +1237,7 @@ async function supervisePickup(input) {
       ? await require("./ci-admission.cjs").reconcileNativeCI({
           store,
           api: input.api,
+          lifecycleIds,
         })
       : null;
   const nativeCIResult =
@@ -1241,7 +1280,7 @@ async function supervisePickup(input) {
     if (!metered) trialSettlement = await settleTrialOwner(input, trial);
   }
   let publication = null;
-  if (trial === undefined && env.FACTORY_FUNCTIONAL_DISCOVERY_ENABLED === "true") {
+  if (!staged && trial === undefined && env.FACTORY_FUNCTIONAL_DISCOVERY_ENABLED === "true") {
     const publicationApi = input.publicationApi ?? input.api;
     if (publicationApi === input.api) {
       publication = await functionalFinding.publishFunctionalFinding(verifiedInput);
@@ -1440,4 +1479,5 @@ module.exports = {
   readPickupSource,
   pickupContext,
   assertPickupCost,
+  stagedPickupCurrent,
 };
