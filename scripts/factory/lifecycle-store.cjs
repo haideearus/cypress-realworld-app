@@ -22,6 +22,8 @@ function waitingForProvider(lifecycle, wait, state) {
   };
 }
 
+const codePacketLimit = "HOLD_ORDINARY_CODE_PACKET_LIMIT";
+
 function ordinaryCodeWithoutPublication(state, lifecycle, grantId) {
   return (
     lifecycle.phase === "code" &&
@@ -1246,7 +1248,7 @@ class LifecycleStore {
     if (!observed) c.fail("Unverified stopped stage evidence");
     const {
       expectedRef, owner, phase, evidence, conclusion, tokens, quotaResult, pendingQuota,
-      failedReviewRunnerId, normalQuota, codeQuota, codeTimeout, codeUnobservedFailure,
+      failedReviewRunnerId, normalQuota, codeQuota, codeTimeout, codeWithheld, codeUnobservedFailure,
     } = observed;
     const { lifecycleId: id, grantId, runId, runAttempt, dispatch } = owner;
     const snapshot = await this.read();
@@ -1329,8 +1331,10 @@ class LifecycleStore {
         (conclusion === "skipped" && evidence.jobs.every(({ conclusion }) => conclusion === "skipped")));
     const stoppedCodeTimeout =
       bound && codeTimeout?.runnerTimeout === true && conclusion === "success" && unpublishingCode;
+    const stoppedCodeWithheld =
+      bound && codeWithheld?.publicationHold === codePacketLimit && conclusion === "success" && unpublishingCode;
     const stoppedCodeUnobservedFailure = stoppedCodeInterruption && codeUnobservedFailure === true;
-    const stoppedCode = stoppedCodeQuota || stoppedCodeInterruption || stoppedCodeTimeout;
+    const stoppedCode = stoppedCodeQuota || stoppedCodeInterruption || stoppedCodeTimeout || stoppedCodeWithheld;
     if (
       lifecycle.phase !== phase ||
       (phase !== "triage" &&
@@ -1359,24 +1363,30 @@ class LifecycleStore {
         lifecycle,
         settled.lifecycle,
         grantId,
-        codeQuota ?? codeTimeout,
+        codeQuota ?? codeTimeout ?? codeWithheld,
         bound ? undefined : { owner, interruption }
       );
     if (!settled.settled) return { ok: false, reason: settled.reason || "HOLD_STAGE_TERMINAL" };
 
-    if (stoppedCodeTimeout && !settled.lifecycle.runnerBudget.grants[grantId].terminalModelJobIds.includes(codeTimeout.jobId))
+    const stoppedCodeResult = stoppedCodeTimeout ? codeTimeout : stoppedCodeWithheld ? codeWithheld : null;
+    if (stoppedCodeResult && !settled.lifecycle.runnerBudget.grants[grantId].terminalModelJobIds.includes(stoppedCodeResult.jobId))
       return { ok: false, reason: "HOLD_ORDINARY_CODE_RESULT" };
     let metered = settled.lifecycle;
+    let withheldUsageUnreconciled = false;
     if (tokens) {
       try {
         metered = resource.recordTokenReceipts({ lifecycle: metered, grantId, receipts: tokens.receipts });
       } catch (error) {
-        if (!stoppedNormalQuota && !stoppedCodeQuota && !stoppedCodeTimeout) throw error;
+        if (!stoppedNormalQuota && !stoppedCodeQuota && !stoppedCodeTimeout && !stoppedCodeWithheld) throw error;
+        withheldUsageUnreconciled = stoppedCodeWithheld;
       }
     }
+    if (stoppedCodeWithheld && !resource.hasReportedModelUsage(metered.runnerBudget.grants[grantId]))
+      withheldUsageUnreconciled = true;
     const next = {
       ...metered,
-      status: stoppedNormalReview || stoppedCodeTimeout || stoppedCodeUnobservedFailure ? "held-evidence" : "queued",
+      status: stoppedNormalReview || stoppedCodeTimeout || stoppedCodeWithheld || stoppedCodeUnobservedFailure
+        ? "held-evidence" : "queued",
       reason: "OWNER_STOP",
       nextEligibleAt: null,
     };
@@ -1458,7 +1468,7 @@ class LifecycleStore {
       dependencyReview,
       providerWait: completed.status === "waiting-provider",
     });
-    return { ok: true, ...saved };
+    return { ok: true, ...saved, ...(withheldUsageUnreconciled ? { reason: "HOLD_ORDINARY_CODE_USAGE" } : {}) };
   }
   async withdrawUnsentStage({ expectedRef, id, grantId, reason, unsentDispatch }) {
     this.assertWritable();
@@ -2326,7 +2336,8 @@ class LifecycleStore {
     if (
       result &&
       Number.isFinite(now) &&
-      (result.runnerTimeout === true || Date.parse(result.providerWait?.observedAt) <= now)
+      (result.runnerTimeout === true || result.publicationHold === codePacketLimit ||
+        Date.parse(result.providerWait?.observedAt) <= now)
     ) {
       try {
         metered = resource.recordTokenReceipts({ lifecycle: measured, grantId, receipts: result.receipts });
@@ -2358,6 +2369,12 @@ class LifecycleStore {
   async settleOrdinaryCodeTimeout(proof) {
     const accepted = require("./stage-transport.cjs").readCodeTimeoutProof(proof, this);
     if (!accepted || (accepted.result?.runnerTimeout !== true && accepted.unobservedFailure !== true))
+      return { ok: false, reason: "HOLD_ORDINARY_CODE_RESULT" };
+    return this.#settleOrdinaryCodeTerminal(accepted);
+  }
+  async settleOrdinaryCodeWithheld(proof) {
+    const accepted = require("./stage-transport.cjs").readCodeWithheldProof(proof, this);
+    if (accepted?.result?.publicationHold !== codePacketLimit)
       return { ok: false, reason: "HOLD_ORDINARY_CODE_RESULT" };
     return this.#settleOrdinaryCodeTerminal(accepted);
   }
@@ -2401,6 +2418,8 @@ class LifecycleStore {
       return hold(wait ? "HOLD_PROVIDER_WAIT_EVIDENCE" : "HOLD_ORDINARY_CODE_RESULT");
 
     let metered = terminal.lifecycle;
+    const withheld = result?.publicationHold === codePacketLimit;
+    let withheldReason = codePacketLimit;
     if (result?.receipts.length) {
       try {
         metered = resource.recordTokenReceipts({
@@ -2409,9 +2428,12 @@ class LifecycleStore {
           receipts: result.receipts,
         });
       } catch {
+        if (withheld) withheldReason = "HOLD_ORDINARY_CODE_USAGE";
         // The authenticated terminal timing still holds if usage cannot be totaled.
       }
     }
+    if (withheld && !resource.hasReportedModelUsage(metered.runnerBudget.grants[owner.grantId]))
+      withheldReason = "HOLD_ORDINARY_CODE_USAGE";
     metered = { ...metered };
     delete metered.codeCheckpoint;
     const outcomeDigest = result ? c.hash(result) : evidence.evidenceDigest;
@@ -2455,7 +2477,7 @@ class LifecycleStore {
         },
         providerWait: completed.status === "waiting-provider",
       });
-      return { ok: true, lifecycle: saved.lifecycle, ref: saved.ref, reason: completed.reason };
+      return { ok: true, lifecycle: saved.lifecycle, ref: saved.ref, reason: withheld ? withheldReason : completed.reason };
     } catch (error) {
       if (error?.code === "REF_CONFLICT") return hold("HOLD_STAGE_CHANGED");
       throw error;

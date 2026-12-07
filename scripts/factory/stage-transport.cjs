@@ -42,6 +42,7 @@ const dependencyReviewProofs = new WeakMap();
 const normalReviewProofs = new WeakMap();
 const codeProofs = new WeakMap();
 const codeTimeoutProofs = new WeakMap();
+const codeWithheldProofs = new WeakMap();
 function terminalUnobservedCodeFailure({ raw, roster, evidence }) {
   // The pinned coding workflow has read-only GitHub credentials. A failed
   // producer and scheduler-skipped observer can prove failure, never a repair.
@@ -69,6 +70,10 @@ function readCodeProof(proof, store) {
 }
 function readCodeTimeoutProof(proof, store) {
   const entry = codeTimeoutProofs.get(proof);
+  return entry?.store === store ? structuredClone(entry.data) : null;
+}
+function readCodeWithheldProof(proof, store) {
+  const entry = codeWithheldProofs.get(proof);
   return entry?.store === store ? structuredClone(entry.data) : null;
 }
 function readNormalReviewProof(proof, store) {
@@ -1386,6 +1391,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
             grant,
             evidence,
             witness,
+            dispatchNonce: owner.dispatch?.nonce,
             log: await api.readJobLog(observer.jobId),
           });
         } catch {
@@ -1420,6 +1426,14 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
           data: { ref: fresh.ref, owner, evidence, result: codeResult ?? null, unobservedFailure },
         });
         return { ok: true, evidence, ref: fresh.ref, codeTimeoutProof };
+      }
+      if (unpublishedCode && codeResult?.publicationHold === "HOLD_ORDINARY_CODE_PACKET_LIMIT") {
+        const codeWithheldProof = Object.freeze({});
+        codeWithheldProofs.set(codeWithheldProof, {
+          store,
+          data: { ref: fresh.ref, owner, evidence, result: codeResult },
+        });
+        return { ok: true, evidence, ref: fresh.ref, codeWithheldProof };
       }
       let codeProof, codeWaitProof;
       if (codeResult?.providerWait || codeResult?.bundle) {
@@ -1637,7 +1651,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       } catch {
         return hold("HOLD_STAGE_WORKFLOW_AUTHORITY");
       }
-      let tokens, quotaResult, pendingQuota, normalQuota, codeQuota, codeTimeout;
+      let tokens, quotaResult, pendingQuota, normalQuota, codeQuota, codeTimeout, codeWithheld;
       if (coding || dependency || normal || (planner && planResult !== undefined)) {
         const witness = readOutcomeWitness({
           rawJob: observed.roster.jobs.find(({ name }) => name === worker.outcomeJob),
@@ -1665,6 +1679,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
                   witness?.outcome === "passed" &&
                   require("./stage-ticket-code.cjs").readCodeReceipt({
                     ...resultInput,
+                    dispatchNonce: owner.dispatch?.nonce,
                     log: await api.readJobLog(observer.jobId),
                   })
                 );
@@ -1681,6 +1696,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
         if (normal && result?.providerWait) normalQuota = result;
         if (coding && result?.providerWait) codeQuota = result;
         if (coding && result?.runnerTimeout === true) codeTimeout = result;
+        if (coding && result?.publicationHold === "HOLD_ORDINARY_CODE_PACKET_LIMIT") codeWithheld = result;
         if (dependency && witness?.dependencyQuota) {
           quotaResult = result;
           if (!quotaResult)
@@ -1722,6 +1738,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
           ...(normalQuota ? { normalQuota } : {}),
           ...(codeQuota ? { codeQuota } : {}),
           ...(codeTimeout ? { codeTimeout } : {}),
+          ...(codeWithheld ? { codeWithheld } : {}),
           ...(coding && terminalUnobservedCodeFailure(observed) ? { codeUnobservedFailure: true } : {}),
         },
       });
@@ -1762,6 +1779,7 @@ module.exports = {
   readNormalReviewProof,
   readCodeProof,
   readCodeTimeoutProof,
+  readCodeWithheldProof,
   readUnsentWeeklyDispatch,
   immutableStageTag,
   observationTrialTagPolicy,

@@ -408,6 +408,8 @@ async function completeOnce({
       return await store.settleOrdinaryCodeWait(observed.codeWaitProof);
     if (observed.codeTimeoutProof)
       return await store.settleOrdinaryCodeTimeout(observed.codeTimeoutProof);
+    if (observed.codeWithheldProof)
+      return await store.settleOrdinaryCodeWithheld(observed.codeWithheldProof);
     const timing = await recordStageTiming({
       store,
       owner,
