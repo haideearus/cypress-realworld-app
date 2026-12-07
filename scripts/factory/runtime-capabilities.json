@@ -206,6 +206,60 @@
           "abortProcessExitMs": 20
         }
       }
+    },
+    {
+      "digest": "7c572372d3cdd0eca2c550bb66eba9ebead52deb016929716080a63bcfdd70fd",
+      "proof": {
+        "version": 3,
+        "kind": "ordinary-first-pass-pilot",
+        "runtime": "factory-supervisor-sdk@0.3.322",
+        "verified": true,
+        "helperCoverage": "unknown",
+        "cleanupReserveMs": 300999,
+        "controllerVersion": "b6c5feef0280296369e313475bf8033f1658667b8afe135766da2e335c7424cc",
+        "sdkLockDigest": "adcb4a8512f74eef2066e1cd036dde112e36057af8126392ada6a9f3556ccf29",
+        "roles": [
+          "code",
+          "review"
+        ],
+        "scope": {
+          "issue": 372,
+          "criteriaHash": "92640a7ab667abe77e8fe74ce171ded92b22b93028fe8564c15629070f8125c2",
+          "policyId": "bf323cd2965fe13b72ebb3060c2c1f82a78f1b24e092f5f9b0b26627181f7721",
+          "expiresAt": "2026-12-07T15:45:12.797Z",
+          "codeContinuation": {
+            "kind": "held-outcome",
+            "priorHead": "022150dbf7a10b281520529049fbd1ae8b351c6c",
+            "stageGrantId": "pickup:cb5501669dc3707aa20457f0c290f5d4569b5142965db66621fa75bc27057190",
+            "stageRunId": "47800690449",
+            "stageActualMs": 603999,
+            "stageTerminalDigest": "49f7e8b0b878d11b92e9b4d5e7abf13b12d2fcf902108b21ce235c0ebfb218a7",
+            "completionRunId": "47802863930",
+            "completionActualMs": 23999,
+            "completionTerminalDigest": "84284af4ed843f95ca8563533a14e9f4bd1d8c23bce8b75cf2b53196099bec4d",
+            "historyDigest": "a2f5121a045a197715d5c31d9a04e192567c03a00bcc75b096181533c1b8f27c",
+            "consumedRunnerMs": 1316993,
+            "stageReleaseDigest": "9b48ca36f1c91a5eb9a0359d46784ff61120e485f06a519119fa9e6926d9eb95",
+            "completionSettleDigest": "b41019b97695e7f5139855d665e75d6f0aa5bbaaf9035b25b8525fc3e4b0d277"
+          }
+        },
+        "hostedEvidence": {
+          "repositoryId": "1453935262",
+          "workflowId": "440151886",
+          "runId": "47816449116",
+          "jobId": "146619732991",
+          "environmentId": "29849409848",
+          "protectionRuleId": "75569530",
+          "runAttempt": 1,
+          "checkout": "0b0f5af9631eddd38030c1e1401357e919369665",
+          "workflowBlob": "8b498d472e7d4b8b21aa84012d85fa566a623d76",
+          "observedAt": "2026-12-07T12:06:05.000Z",
+          "terminalDigest": "539e0b5105a0a0d857709b59a6f725e83a9764f5ca0d3a81259fb7a06f6ded27",
+          "costPolicyDigest": "9ffb1019f2360b7265d565d29ee8ccb30b95e7ac64b3d3ba94520073798c373f",
+          "normalCloseMs": 27,
+          "abortProcessExitMs": 15
+        }
+      }
     }
   ]
 }
