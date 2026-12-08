@@ -1,20 +1,21 @@
 const { GitHub, ROOT } = require("../factory/github.cjs");
-const { makeHostedClients } = require("../factory/hosted-supervision-github.cjs");
+const { createHostedSponsorGitHub } = require("../factory/offrunner-github.cjs");
 const c = require("../factory/lifecycle-contract.cjs");
 const { inspectRuntimeAuthorization } = require("./reader.cjs");
 
 const branch = ROOT + "/branches/factory-runtime-authorization";
 const record = ROOT + "/contents/runtime-authorization.json";
-const mintRoutes = {
-  "/app/installations/181647118/access_tokens": {
-    actions: "write",
-    contents: "write",
-    pull_requests: "read",
-    actions_variables: "read",
-    issues: "read",
-  },
-  "/app/installations/188163703/access_tokens": { deployments: "write" },
+const sponsorMintRoute = "/app/installations/181647118/access_tokens";
+const sponsorPermissions = {
+  actions: "write",
+  contents: "write",
+  pull_requests: "read",
+  actions_variables: "read",
+  issues: "read",
 };
+const appAuthMs = 6000;
+const hostedReadMs = 6000;
+const publicReadMs = 2500;
 const verdict = (code) => ({ code });
 const sha = (value) => c.stringMatch(c.SHA, value);
 const digest = (value) => c.stringMatch(c.DIGEST, value);
@@ -100,7 +101,7 @@ async function boundedResponse(response) {
   });
 }
 
-function qualificationTransport(receipt, signal, hosted = false, fetch = globalThis.fetch) {
+function qualificationTransport(receipt, authentication, hosted = false, fetch = globalThis.fetch) {
   const { checkpoint } = JSON.parse(receipt.config);
   const allowed = new Set([
     ROOT,
@@ -109,7 +110,7 @@ function qualificationTransport(receipt, signal, hosted = false, fetch = globalT
     `${record}?ref=${receipt.commit}`,
     `${ROOT}/compare/${checkpoint.commit}...${receipt.commit}?per_page=8`,
   ]);
-  const mints = new Set();
+  let minted = false;
   let readSignal;
   return async (url, request) => {
     if (
@@ -122,23 +123,24 @@ function qualificationTransport(receipt, signal, hosted = false, fetch = globalT
       throw Error("Invalid qualification endpoint");
     const path = url.pathname + url.search;
     if (request.method === "GET" && request.body === undefined && allowed.has(path)) {
-      readSignal ??= AbortSignal.any([signal, AbortSignal.timeout(2500)]);
+      readSignal ??= AbortSignal.timeout(hosted ? hostedReadMs : publicReadMs);
     } else if (
       hosted &&
       request.method === "POST" &&
-      Object.hasOwn(mintRoutes, path) &&
-      !mints.has(path)
+      path === sponsorMintRoute &&
+      !minted &&
+      !readSignal
     ) {
       const body = JSON.parse(request.body);
       if (
         !c.exact(body, ["permissions", "repository_ids"]) ||
         c.json(body.repository_ids) !== "[1453935262]\n" ||
-        c.json(body.permissions) !== c.json(mintRoutes[path])
+        c.json(body.permissions) !== c.json(sponsorPermissions)
       )
         throw Error("Invalid qualification App mint");
-      mints.add(path);
+      minted = true;
     } else throw Error("Qualification uses only exact reads and scoped authentication");
-    const deadline = readSignal ?? signal;
+    const deadline = readSignal ?? authentication;
     deadline.throwIfAborted();
     const headers = new Headers(request.headers);
     if (!hosted) headers.delete("Authorization");
@@ -148,13 +150,33 @@ function qualificationTransport(receipt, signal, hosted = false, fetch = globalT
   };
 }
 
-async function checkQualification({ raw, makeReader, inspect = inspectRuntimeAuthorization }) {
+async function checkQualification({
+  raw,
+  makeReader,
+  inspect = inspectRuntimeAuthorization,
+  hosted = false,
+  now = Date.now,
+}) {
   const receipt = readReceipt(raw);
   if (!receipt) return verdict("INVALID_CONFIGURATION");
-  const connection = AbortSignal.timeout(6000);
+  if (now() >= Date.parse(receipt.expiresAt)) return verdict("EXPIRED");
+  const authentication = AbortSignal.timeout(appAuthMs);
+  let api;
   try {
-    const api = await makeReader(receipt, connection);
-    const result = await inspect({ config: receipt.config, expected: receipt.expected, api });
+    api = await makeReader(receipt, authentication);
+    authentication.throwIfAborted();
+  } catch {
+    return verdict(hosted && authentication.aborted ? "APP_AUTH_TIMEOUT" : "UNAVAILABLE");
+  }
+  const read = AbortSignal.timeout(hosted ? hostedReadMs : publicReadMs);
+  try {
+    const result = await inspect({
+      config: receipt.config,
+      expected: receipt.expected,
+      api,
+      now,
+      signal: read,
+    });
     if (result.code !== "MATCH") return result;
     return result.commit === receipt.commit &&
       result.digest === receipt.digest &&
@@ -162,7 +184,7 @@ async function checkQualification({ raw, makeReader, inspect = inspectRuntimeAut
       ? result
       : verdict("PIN_MISMATCH");
   } catch {
-    return verdict(connection.aborted ? "READ_TIMEOUT" : "UNAVAILABLE");
+    return verdict(read.aborted ? "READ_TIMEOUT" : "UNAVAILABLE");
   }
 }
 
@@ -174,15 +196,35 @@ function report(result) {
   console.log(`Factory authorization qualification ${result.code}${suffix}`);
 }
 
-async function qualifyHosted(raw, keys) {
+function createWakeQualification(qualify) {
+  let previousTick = -1;
+  let inProgress = false;
+  let complete = false;
+  return async (tick) => {
+    if (!Number.isSafeInteger(tick) || tick <= previousTick || inProgress || complete) return;
+    previousTick = tick;
+    inProgress = true;
+    try {
+      const { code } = await qualify(tick);
+      complete = code !== "READ_TIMEOUT" && code !== "APP_AUTH_TIMEOUT";
+    } catch (error) {
+      complete = true;
+      throw error;
+    } finally {
+      inProgress = false;
+    }
+  };
+}
+
+async function qualifyHosted(raw, { sponsorPrivateKey }) {
   const result = await checkQualification({
     raw,
-    async makeReader(receipt, signal) {
-      const { reader } = await makeHostedClients(keys, {
-        signal,
-        fetch: qualificationTransport(receipt, signal, true),
+    hosted: true,
+    makeReader(receipt, authentication) {
+      return createHostedSponsorGitHub({
+        privateKey: sponsorPrivateKey,
+        fetch: qualificationTransport(receipt, authentication, true),
       });
-      return reader;
     },
   });
   report(result);
@@ -202,7 +244,7 @@ function isQualificationRun(env, event) {
     event.after === env.GITHUB_SHA &&
     sha(event.after) &&
     event.forced === false &&
-    event.before === "d39051aef295f70d901cdc11599cde9331022e0d"
+    event.before === "767c9efd698c0c307a72ec94ecb62df08d6a8faf"
   );
 }
 
@@ -220,6 +262,7 @@ async function qualifyPublic(raw) {
 
 module.exports = {
   checkQualification,
+  createWakeQualification,
   qualificationTransport,
   qualifyPublic,
   qualifyHosted,
