@@ -370,7 +370,7 @@ async function runTicketCode({
         controllerSha: run.workflowSha,
         now: at,
       });
-    const refresh = async ({ timeoutEvidence = false } = {}) => {
+    const refresh = async ({ useCleanupWindow = false } = {}) => {
       const current = await authorize();
       if (!current.ok) return current;
       const [issue, main, active] = await Promise.all([
@@ -402,7 +402,7 @@ async function runTicketCode({
       if (fresh.legacy || fresh.state.stopped) return hold("FACTORY_STOPPED");
       if (boundStageFingerprint(fresh, lifecycle.id) !== permission.ownership)
         return hold("HOLD_STAGE_CHANGED");
-      const evidenceDeadline = timeoutEvidence
+      const evidenceDeadline = useCleanupWindow
         ? job.jobDeadline
         : job.jobDeadline - job.jobCleanupMs;
       if (now() >= evidenceDeadline) return hold("RUNNER_RESOURCES_EXHAUSTED");
@@ -468,10 +468,8 @@ async function runTicketCode({
     };
     if (seeded && !seedRunway()) return hold("HOLD_ORDINARY_CODE_SEED_RUNWAY");
     if (!usesModel) return { ok: true };
-    let runnerDeadlineAt =
+    const runnerDeadlineAt =
       job.jobDeadline - 999 - Math.max(0, job.jobCleanupMs - capability.cleanupReserveMs);
-    if (seeded)
-      runnerDeadlineAt = Math.min(runnerDeadlineAt, now() + capability.cleanupReserveMs + seed.validationMs);
     const remaining = runnerDeadlineAt - now();
     if (remaining <= capability.cleanupReserveMs) return hold("RUNNER_RESOURCES_EXHAUSTED");
     const input = c.json({ title: ready.issue.title, body: ready.issue.body || "" });
@@ -585,7 +583,7 @@ async function runTicketCode({
     }
     if (!wire) return hold(packetLimit);
     // The model has stopped. Use the existing cleanup window to authenticate its usage evidence.
-    const confirmed = await refresh({ timeoutEvidence: runnerTimeout });
+    const confirmed = await refresh({ useCleanupWindow: seeded || runnerTimeout });
     return confirmed.ok ? { ok: true, packet: wire } : confirmed;
   } catch (error) {
     return hold(
