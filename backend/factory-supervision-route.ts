@@ -69,6 +69,18 @@ export function createHostedSupervisionRoute(env: NodeJS.ProcessEnv): RequestHan
     if (env.FACTORY_HOSTED_NEON_CLOCK_ENABLED === "true") {
       try {
         const secret = env.FACTORY_HOSTED_NEON_CLOCK_SECRET;
+        const qualify =
+          env.FACTORY_RUNTIME_AUTHORIZATION_QUALIFICATION === "true"
+            ? async () => {
+                const qualificationRoot = join(process.cwd(), "scripts", "runtime-authorization");
+                const { qualifyHosted } = require(join(qualificationRoot, "qualification.cjs"));
+                const receipt = require(join(qualificationRoot, "qualification-receipt.json"));
+                await qualifyHosted(JSON.stringify(receipt), {
+                  sponsorPrivateKey,
+                  quotaPrivateKey,
+                });
+              }
+            : undefined;
         if (secret === env.FACTORY_GITHUB_CLOCK_WEBHOOK_SECRET)
           throw Error("Neon clock requires a dedicated key");
         handlers.set(
@@ -78,7 +90,8 @@ export function createHostedSupervisionRoute(env: NodeJS.ProcessEnv): RequestHan
             "Neon",
             maxNeonClockBytes,
             createNeonClockReceiver({ secret, runTick }),
-            (req) => /^sha256=[a-f0-9]{64}$/.test(req.get("x-factory-neon-signature") ?? "")
+            (req) => /^sha256=[a-f0-9]{64}$/.test(req.get("x-factory-neon-signature") ?? ""),
+            qualify
           )
         );
       } catch {
@@ -102,10 +115,12 @@ function createClockHandler(
   source: "GitHub" | "Neon",
   maxBytes: number,
   receive: ClockReceiver,
-  hasSignature: (req: Request) => boolean
+  hasSignature: (req: Request) => boolean,
+  qualify?: () => Promise<void>
 ): RequestHandler {
   let busy = false;
   let reading = 0;
+  let qualificationStarted = false;
   return async (req, res) => {
     const send = (status: number, code: string) =>
       res.status(status).set("Cache-Control", "no-store").json({ code });
@@ -164,6 +179,14 @@ function createClockHandler(
     }
     busy = true;
     setImmediate(() => {
+      if (qualify && !qualificationStarted) {
+        qualificationStarted = true;
+        void Promise.resolve()
+          .then(qualify)
+          .catch(() => {
+            console.error("Factory authorization qualification unavailable");
+          });
+      }
       void receive({ ...input, signal: AbortSignal.timeout(65_000) })
         .then(
           ({ code }) =>
