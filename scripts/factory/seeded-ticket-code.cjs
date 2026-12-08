@@ -12,7 +12,6 @@ const criteriaHash = "92640a7ab667abe77e8fe74ce171ded92b22b93028fe8564c15629070f
 const policyId = "bf323cd2965fe13b72ebb3060c2c1f82a78f1b24e092f5f9b0b26627181f7721";
 const evidencePrefix = "Factory seed validation v1\n";
 const seedHold = "HOLD_ORDINARY_CODE_SEED_VALIDATION";
-const validationMs = 100000;
 // The path, preimage and result blobs of the independent product review at 44a5f676.
 const files = [
   [
@@ -290,7 +289,6 @@ function verifySeedBundle(bundle, lifecycle, grant, required) {
 
 module.exports = {
   seedHold,
-  validationMs,
   matchesSeedContext,
   seedFor,
   hasSeedRunway,

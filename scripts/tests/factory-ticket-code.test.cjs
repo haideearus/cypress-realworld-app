@@ -4,6 +4,7 @@ const { join } = require("node:path");
 const { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { execFileSync } = require("node:child_process");
+const { gunzipSync } = require("node:zlib");
 const c = require("../factory/lifecycle-contract.cjs");
 const runtime = require("./helpers/runtime-fixture.cjs");
 const { runTicketCode, encodeCodeReceipt, readCodeReceipt } = require("../factory/stage-ticket-code.cjs");
@@ -218,6 +219,43 @@ test("the ordinary coding worker witnesses a screened patch and its exact includ
   assert.equal(readCodeReceipt({ ...completion, log: log + "\n" + log }), null);
   snapshot.state.stopped = true;
   assert.equal((await runTicketCode(observe)).reason, "FACTORY_STOPPED");
+});
+
+test("seed validation gives Claude the reserved job time before cleanup", async (t) => {
+  const { args, env, oauth, lifecycle, snapshot } = prepareCodingWorker(t);
+  const seed = require("../factory/seeded-ticket-code.cjs");
+  t.mock.method(seed, "seedFor", () => true);
+  t.mock.method(seed, "applySeed", () => "a synthetic test patch");
+  t.mock.method(seed, "hasSeedRunway", () => true);
+  snapshot.state.activeTickets[lifecycle.id].dispatch = { nonce: "d".repeat(64) };
+  const initialTime = args.now();
+  let time = initialTime;
+  let budget;
+  const produced = await runTicketCode({
+    ...args,
+    now: () => time,
+    env: { ...env, CLAUDE_CODE_OAUTH_TOKEN: oauth },
+    mode: "code",
+    runtimeOptions: {
+      ...args.runtimeOptions,
+      capability: runtime.capability({ cleanupReserveMs: 300999 }),
+      elapsedNow: () => time - initialTime,
+      deadlineTimer(_onTimeout, ms) {
+        budget = ms;
+        return () => { time += 15000; };
+      },
+      async *query() {
+        time += 590000;
+        yield runtime.result(19);
+      },
+    },
+  });
+  assert.equal(budget, 597002, produced.reason);
+  assert.equal(produced.ok, true, produced.reason);
+  const result = JSON.parse(gunzipSync(Buffer.from(produced.packet.payload, "base64")));
+  assert.equal(result.runnerTimeout, undefined);
+  assert.equal(result.publicationHold, seed.seedHold);
+  assert.equal(result.receipts.at(-1).values.inputTokens, 19);
 });
 
 test("a coding worker interruption emits only partial usage and a fresh worker replays the accepted base", async (t) => {
