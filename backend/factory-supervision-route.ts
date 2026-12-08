@@ -8,7 +8,7 @@ export const neonClockPath = "/_factory/supervision/neon-clock";
 type ClockInput = { headers: Request["headers"]; rawBody: Buffer };
 type ClockReceiver = {
   (input: ClockInput & { signal: AbortSignal }): Promise<SupervisionResult>;
-  authenticate(input: ClockInput): SupervisionResult & { receipt?: string };
+  authenticate(input: ClockInput): SupervisionResult & { receipt?: string; tick?: number };
 };
 
 export function createHostedSupervisionRoute(env: NodeJS.ProcessEnv): RequestHandler | undefined {
@@ -69,16 +69,23 @@ export function createHostedSupervisionRoute(env: NodeJS.ProcessEnv): RequestHan
     if (env.FACTORY_HOSTED_NEON_CLOCK_ENABLED === "true") {
       try {
         const secret = env.FACTORY_HOSTED_NEON_CLOCK_SECRET;
+        let runQualification: ((tick: number) => Promise<void>) | undefined;
         const qualify =
           env.FACTORY_RUNTIME_AUTHORIZATION_QUALIFICATION === "true"
-            ? async () => {
-                const qualificationRoot = join(process.cwd(), "scripts", "runtime-authorization");
-                const { qualifyHosted } = require(join(qualificationRoot, "qualification.cjs"));
-                const receipt = require(join(qualificationRoot, "qualification-receipt.json"));
-                await qualifyHosted(JSON.stringify(receipt), {
-                  sponsorPrivateKey,
-                  quotaPrivateKey,
-                });
+            ? async (tick: number) => {
+                if (!runQualification) {
+                  const qualificationRoot = join(process.cwd(), "scripts", "runtime-authorization");
+                  const { createWakeQualification, qualifyHosted } = require(
+                    join(qualificationRoot, "qualification.cjs")
+                  );
+                  const receipt = JSON.stringify(
+                    require(join(qualificationRoot, "qualification-receipt.json"))
+                  );
+                  runQualification = createWakeQualification(() =>
+                    qualifyHosted(receipt, { sponsorPrivateKey })
+                  );
+                }
+                await runQualification?.(tick);
               }
             : undefined;
         if (secret === env.FACTORY_GITHUB_CLOCK_WEBHOOK_SECRET)
@@ -116,11 +123,10 @@ function createClockHandler(
   maxBytes: number,
   receive: ClockReceiver,
   hasSignature: (req: Request) => boolean,
-  qualify?: () => Promise<void>
+  qualify?: (tick: number) => Promise<void>
 ): RequestHandler {
   let busy = false;
   let reading = 0;
-  let qualificationStarted = false;
   return async (req, res) => {
     const send = (status: number, code: string) =>
       res.status(status).set("Cache-Control", "no-store").json({ code });
@@ -144,6 +150,7 @@ function createClockHandler(
     let length = 0;
     let input: ClockInput;
     let receipt: string | undefined;
+    let tick: number | undefined;
     reading++;
     const deadline = setTimeout(() => {
       if (!res.headersSent) send(408, "WAKE_READ_TIMEOUT");
@@ -166,6 +173,7 @@ function createClockHandler(
         return;
       }
       receipt = authenticated.receipt;
+      tick = authenticated.tick;
     } catch {
       if (!res.headersSent) send(400, "INVALID_WAKE");
       return;
@@ -179,13 +187,10 @@ function createClockHandler(
     }
     busy = true;
     setImmediate(() => {
-      if (qualify && !qualificationStarted) {
-        qualificationStarted = true;
-        void Promise.resolve()
-          .then(qualify)
-          .catch(() => {
-            console.error("Factory authorization qualification unavailable");
-          });
+      if (qualify && typeof tick === "number") {
+        void qualify(tick).catch(() => {
+          console.error("Factory authorization qualification unavailable");
+        });
       }
       void receive({ ...input, signal: AbortSignal.timeout(65_000) })
         .then(
