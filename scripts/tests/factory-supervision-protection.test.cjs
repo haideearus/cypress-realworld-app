@@ -174,6 +174,33 @@ test("pre-run evidence matches an armed real sponsorship, exact attempt, and sol
   assert.equal(s.calls.dispatch, 1);
 });
 
+test("the first attempt may be created after the run inside the same signed window", async (t) => {
+  const s = await setup(t);
+  const run = s.rows.get(runPath);
+  const attempt = s.rows.get(runPath + "/attempts/1");
+  attempt.created_at = new Date(Date.parse(run.created_at) + 1000).toISOString();
+  s.advance(2000);
+
+  const proof = await s.inspect();
+  assert.equal(proof.code, "READY");
+  assert.equal(proof.reservation.runCreatedAt, run.created_at);
+});
+
+test("the attempt must still be from the armed, current window and exact check suite", async (t) => {
+  const s = await setup(t);
+  const attempt = s.rows.get(runPath + "/attempts/1");
+  const created = Date.parse(attempt.created_at);
+  s.advance(2000);
+
+  for (const time of [created - 1000, created + 3000, s.tick + PICKUP_WINDOW_MS]) {
+    attempt.created_at = new Date(time).toISOString();
+    assert.equal((await s.inspect()).status, 503);
+  }
+  attempt.created_at = new Date(created + 1000).toISOString();
+  attempt.check_suite_id++;
+  assert.equal((await s.inspect()).status, 503);
+});
+
 test("unregistered scope, unfunded pickup, stopped ledger and expired window fail closed", async (t) => {
   const pending = await setup(t);
   assert.equal((await pending.inspect({ binding: undefined })).status, 503);
