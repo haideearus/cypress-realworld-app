@@ -1,17 +1,20 @@
-import { describe, expect, it, beforeEach } from "vitest";
+import { describe, expect, it, beforeEach, vi } from "vitest";
+import { sample } from "lodash/fp";
 import {
   buildDatabase,
   createFakeComment,
   createFakeLike,
   createFakeUser,
   createSeedNotifications,
+  getPublicTransactionsForOtherUsers,
+  getRandomTransactions,
   randomContactsForUser,
   userbaseSize,
   contactsPerUser,
   totalTransactions,
   bankAccountsPerUser,
-  totalLikes,
-  totalComments,
+  likesPerUser,
+  commentsPerUser,
   totalNotifications,
   totalBankTransfers,
 } from "../../scripts/seedDataUtils";
@@ -23,11 +26,23 @@ import {
   TransactionStatus,
 } from "../models";
 
+vi.mock("lodash/fp", async (importOriginal) => {
+  type Lodash = typeof import("lodash/fp");
+  const actual = await importOriginal<Lodash & { default: Lodash }>();
+  return { ...actual.default, ...actual, sample: vi.fn(actual.default.sample) };
+});
+
 describe("Seed Database", () => {
   let database: TDatabase;
   beforeEach(() => {
     database = buildDatabase();
   });
+
+  const eligibleReactionCount = (perUser: number) =>
+    database.users.reduce((total, user) => {
+      const eligible = getPublicTransactionsForOtherUsers(database.transactions, user.id);
+      return total + Math.min(perUser, new Set(eligible.map(({ id }) => id)).size);
+    }, 0);
 
   it("should contain a list of users", () => {
     expect(database).toHaveProperty("users");
@@ -51,12 +66,12 @@ describe("Seed Database", () => {
 
   it("should contain a list of likes", () => {
     expect(database).toHaveProperty("likes");
-    expect(database.likes.length).toBe(totalLikes);
+    expect(database.likes).toHaveLength(eligibleReactionCount(likesPerUser));
   });
 
   it("should contain a list of comments", () => {
     expect(database).toHaveProperty("comments");
-    expect(database.comments.length).toBe(totalComments);
+    expect(database.comments).toHaveLength(eligibleReactionCount(commentsPerUser));
   });
 
   it("should contain a list of notifications", () => {
@@ -89,22 +104,38 @@ describe("Seed contacts", () => {
   });
 });
 
-describe("Seed notifications", () => {
-  const date = new Date("2026-01-01T00:00:00Z");
-  const transaction: Transaction = {
-    id: "public-payment",
-    uuid: "00000000-0000-4000-8000-000000000001",
-    senderId: "sender",
-    receiverId: "receiver",
-    source: "",
-    description: "Payment",
-    amount: 100,
-    privacyLevel: DefaultPrivacyLevel.public,
-    status: TransactionStatus.complete,
-    createdAt: date,
-    modifiedAt: date,
-  };
+const date = new Date("2026-01-01T00:00:00Z");
+const transaction: Transaction = {
+  id: "public-payment",
+  uuid: "00000000-0000-4000-8000-000000000001",
+  senderId: "sender",
+  receiverId: "receiver",
+  source: "",
+  description: "Payment",
+  amount: 100,
+  privacyLevel: DefaultPrivacyLevel.public,
+  status: TransactionStatus.complete,
+  createdAt: date,
+  modifiedAt: date,
+};
 
+describe("Seed transaction sampling", () => {
+  it("can select all distinct transactions even when repeated sampling picks the same one", () => {
+    const anotherTransaction = { ...transaction, id: "another-payment" };
+    const sampleTransaction: (transactions: Transaction[]) => Transaction | undefined = sample;
+    const double = vi.mocked(sampleTransaction);
+    double.mockImplementation(() => transaction);
+    try {
+      const picked = getRandomTransactions(3, [transaction, transaction, anotherTransaction]);
+      expect(picked).toHaveLength(2);
+      expect(picked).toEqual(expect.arrayContaining([transaction, anotherTransaction]));
+    } finally {
+      double.mockReset();
+    }
+  });
+});
+
+describe("Seed notifications", () => {
   it.each(["like", "comment"])("skips a missing %s and keeps valid notifications", (missing) => {
     const user = createFakeUser();
     const like = createFakeLike("sender", transaction.id);

@@ -101,12 +101,7 @@ const paymentScenarios: TransactionScenario[] = [
 ];
 
 export const getRandomTransactions = (baseCount: number, baseTransactions: Transaction[]) =>
-  compact(
-    uniqBy(
-      "id",
-      times(() => sample(baseTransactions), baseCount * 3)
-    )
-  ).slice(0, baseCount);
+  sampleSize(baseCount, uniqBy("id", compact(baseTransactions)));
 
 export const getUserAvatar = (identifier: string) => {
   return `https://api.dicebear.com/9.x/pixel-art/svg?seed=${encodeURIComponent(identifier)}`;
@@ -356,18 +351,9 @@ export const createSeedLikes = (seedUsers: User[], seedTransactions: Transaction
   flattenDeep(
     map((user: User): Like[] => {
       const transactions = getPublicTransactionsForOtherUsers(seedTransactions, user.id);
-
-      // choose random transactions
-      const randomTransactions = getRandomTransactions(10, transactions);
-
-      // get a slice of random transactions
-      const selectedTransactions = sampleSize(
-        likesPerUser,
-        compact(randomTransactions.slice(0, likesPerUser * 2))
+      return getRandomTransactions(likesPerUser, transactions).map((transaction) =>
+        createFakeLike(user.id, transaction.id)
       );
-
-      // iterate over transactions and like
-      return selectedTransactions.map((transaction) => createFakeLike(user.id, transaction!.id));
     })(seedUsers)
   );
 
@@ -385,15 +371,9 @@ export const createSeedComments = (seedUsers: User[], seedTransactions: Transact
   flattenDeep(
     map((user: User): Comment[] => {
       const transactions = getPublicTransactionsForOtherUsers(seedTransactions, user.id);
-
-      // choose random transactions
-      const randomTransactions = getRandomTransactions(5, transactions);
-
-      // get a slice of random transactions
-      const selectedTransactions = randomTransactions.slice(0, commentsPerUser);
-
-      // iterate over transactions and comment
-      return selectedTransactions.map((transaction) => createFakeComment(user.id, transaction!.id));
+      return getRandomTransactions(commentsPerUser, transactions).map((transaction) =>
+        createFakeComment(user.id, transaction.id)
+      );
     })(seedUsers)
   );
 
