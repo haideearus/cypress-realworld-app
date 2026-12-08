@@ -331,6 +331,7 @@ async function readWaitingSupervisionReservation({ store, api, runId }) {
   if (!reservation || !meter || !head) return null;
   const { grant, stamp, lifecycle, dispatchArmedAt } = reservation;
   const runnerMs = r.stageRunnerMs(lifecycle, "triage");
+  // GitHub timestamps the run and its first attempt separately. Check each against the signed window.
   const matches = (row) => matchesStamp(row, reservation) &&
     row.actor.type === "Bot" && row.triggering_actor.type === "Bot" &&
     Date.parse(row.created_at) <= store.now();
@@ -345,7 +346,7 @@ async function readWaitingSupervisionReservation({ store, api, runId }) {
     meter.overrun || meter.committedMs < runnerMs ||
     ![run, attempt].every((row) => matches(row) && row.id === Number(runId) &&
       pendingRunStatuses.has(row.status) && row.status === run.status && row.conclusion === null &&
-      row.created_at === run.created_at && row.check_suite_id === run.check_suite_id) ||
+      row.check_suite_id === run.check_suite_id) ||
     !Number.isSafeInteger(run.check_suite_id) || run.check_suite_id <= 0
   )
     return null;
