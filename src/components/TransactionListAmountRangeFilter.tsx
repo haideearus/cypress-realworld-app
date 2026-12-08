@@ -17,9 +17,11 @@ import {
   amountRangeValueText,
   amountRangeValueTextLabel,
   padAmountWithZeros,
-  //hasAmountQueryFields
+  amountToSliderValue,
 } from "../utils/transactionUtils";
 import { first, last } from "lodash/fp";
+
+const initialAmountRange = [0, 100];
 
 export type TransactionListAmountRangeFilterProps = {
   filterAmountRange: Function;
@@ -35,8 +37,20 @@ const TransactionListAmountRangeFilter: React.FC<TransactionListAmountRangeFilte
   const theme = useTheme();
   const xsBreakpoint = useMediaQuery(theme.breakpoints.only("xs"));
 
-  const initialAmountRange = [0, 100];
-  const [amountRangeValue, setAmountRangeValue] = React.useState<number[]>(initialAmountRange);
+  const { amountMin, amountMax } = amountRangeFilters ?? {};
+  const appliedAmountRange = React.useMemo(() => {
+    if (
+      typeof amountMin !== "number" ||
+      !Number.isFinite(amountMin) ||
+      typeof amountMax !== "number" ||
+      !Number.isFinite(amountMax)
+    )
+      return initialAmountRange;
+    return [amountToSliderValue(amountMin), amountToSliderValue(amountMax)];
+  }, [amountMin, amountMax]);
+  const [amountRangeValue, setAmountRangeValue] = React.useState(appliedAmountRange);
+
+  React.useEffect(() => setAmountRangeValue(appliedAmountRange), [appliedAmountRange]);
 
   const [amountRangeAnchorEl, setAmountRangeAnchorEl] = React.useState<HTMLDivElement | null>(null);
 
@@ -59,7 +73,7 @@ const TransactionListAmountRangeFilter: React.FC<TransactionListAmountRangeFilte
   const amountRangeOpen = Boolean(amountRangeAnchorEl);
   const amountRangeId = amountRangeOpen ? "amount-range-popover" : undefined;
 
-  const AmountRangeFilter = () => (
+  const amountRangeFilter = (
     <Grid
       data-test="transaction-list-filter-amount-range"
       container
@@ -139,7 +153,7 @@ const TransactionListAmountRangeFilter: React.FC<TransactionListAmountRangeFilte
             horizontal: "left",
           }}
         >
-          <AmountRangeFilter />
+          {amountRangeFilter}
         </Popover>
       )}
       {xsBreakpoint && (
@@ -156,7 +170,7 @@ const TransactionListAmountRangeFilter: React.FC<TransactionListAmountRangeFilte
           >
             Close
           </Button>
-          <AmountRangeFilter />
+          {amountRangeFilter}
         </Drawer>
       )}
     </div>

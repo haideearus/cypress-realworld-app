@@ -1,6 +1,7 @@
 import React from "react";
 import { useMachine } from "@xstate/react";
 import { Switch, Route } from "react-router";
+import debounce from "lodash/debounce";
 import { TransactionDateRangePayload, TransactionAmountRangePayload } from "../models";
 import TransactionListFilters from "../components/TransactionListFilters";
 import TransactionContactsList from "../components/TransactionContactsList";
@@ -11,6 +12,20 @@ import TransactionPublicList from "../components/TransactionPublicList";
 
 const TransactionsContainer: React.FC = () => {
   const [currentFilters, sendFilterEvent] = useMachine(transactionFiltersMachine);
+  const filterAmountRange = React.useMemo(
+    () =>
+      debounce(
+        (payload: TransactionAmountRangePayload) => sendFilterEvent("AMOUNT_FILTER", payload),
+        200
+      ),
+    [sendFilterEvent]
+  );
+  React.useEffect(() => () => filterAmountRange.cancel(), [filterAmountRange]);
+
+  const resetAmountRange = () => {
+    filterAmountRange.cancel();
+    sendFilterEvent("AMOUNT_RESET");
+  };
 
   const hasDateRangeFilter = currentFilters.matches({ dateRange: "filter" });
   const hasAmountRangeFilter = currentFilters.matches({
@@ -24,7 +39,10 @@ const TransactionsContainer: React.FC = () => {
     <TransactionListFilters
       dateRangeFilters={dateRangeFilters as TransactionDateRangePayload}
       amountRangeFilters={amountRangeFilters as TransactionAmountRangePayload}
-      sendFilterEvent={sendFilterEvent}
+      filterDateRange={(payload) => sendFilterEvent("DATE_FILTER", payload)}
+      resetDateRange={() => sendFilterEvent("DATE_RESET")}
+      filterAmountRange={filterAmountRange}
+      resetAmountRange={resetAmountRange}
     />
   );
 

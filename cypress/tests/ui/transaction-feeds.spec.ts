@@ -7,7 +7,7 @@ import {
   Contact,
   TransactionStatus,
 } from "../../../src/models";
-import { addDays, isWithinInterval, startOfDay } from "date-fns";
+import { addDays, format as formatDate, isWithinInterval, startOfDay } from "date-fns";
 import {
   endOfDayUTC,
   isoStringToLocalMidnightStart,
@@ -383,6 +383,90 @@ describe("Transaction Feed", function () {
         cy.visualSnapshot("No Transactions");
       });
     });
+  });
+
+  it("keeps both applied filters in sync across feed tabs and clears them independently", () => {
+    const current = new Date();
+    const year = current.getFullYear();
+    const month = current.getMonth();
+    const start = new Date(year, month, 4);
+    const end = new Date(year, month, 8);
+    const dateLabel =
+      "Date: " + formatDate(start, "MMM, d yyyy") + " - " + formatDate(end, "MMM, d yyyy");
+    const dateQuery = {
+      dateRangeStart: new Date(Date.UTC(year, month, 4)).toISOString(),
+      dateRangeEnd: new Date(Date.UTC(year, month, 8, 23, 59, 59, 999)).toISOString(),
+    };
+    const amountQuery = { amountMin: "25000", amountMax: "75000" };
+    const checkQuery = (alias: string, date: boolean, amount: boolean) =>
+      cy.wait("@" + alias).then(({ request }) => {
+        const query = new URL(request.url).searchParams;
+        for (const [field, expected] of Object.entries(dateQuery))
+          expect(query.get(field), field).to.equal(date ? expected : null);
+        for (const [field, expected] of Object.entries(amountQuery))
+          expect(query.get(field), field).to.equal(amount ? expected : null);
+      });
+    const dateChip = () => cy.getBySel("transaction-list-filter-date-range-button");
+    const amountChip = () => cy.getBySel("transaction-list-filter-amount-range-button");
+    const checkChips = () => {
+      dateChip().should("have.text", dateLabel);
+      amountChip().should("have.text", "Amount: $250 - $750");
+    };
+    const closePicker = (picker: "date" | "amount") => {
+      if (isMobile()) cy.getBySel(picker + "-range-filter-drawer-close").click();
+      else cy.get(".MuiBackdrop-root").click();
+    };
+
+    cy.intercept({ method: "GET", pathname: /^\/transactions(?:\/(public|contacts))?$/ }, (req) => {
+      const { pathname, searchParams } = new URL(req.url);
+      const feed = pathname.split("/")[2] ?? "personal";
+      const date = searchParams.has("dateRangeStart");
+      const amount = searchParams.has("amountMin");
+      req.alias = feed + (date && amount ? "Both" : date ? "Date" : amount ? "Amount" : "All");
+    });
+
+    cy.wait("@publicTransactions");
+    cy.pickDateRange(start, end);
+    checkQuery("publicDate", true, false);
+    cy.clock().invoke("restore");
+    cy.setTransactionAmountRange(250, 750);
+    checkQuery("publicBoth", true, true);
+    closePicker("amount");
+    checkChips();
+
+    cy.getBySelLike(feedViews.contacts.tab).click();
+    checkQuery("contactsBoth", true, true);
+    checkChips();
+    dateChip().click();
+    cy.get(".react-calendar__tile--rangeStart").should("have.text", "4");
+    cy.get(".react-calendar__tile--rangeEnd").should("have.text", "8");
+    closePicker("date");
+    amountChip().click();
+    cy.getBySel("transaction-list-filter-amount-range-slider")
+      .find('input[type="range"]')
+      .then(($thumbs) => {
+        expect($thumbs).to.have.length(2);
+        expect($thumbs.eq(0)).to.have.value("25");
+        expect($thumbs.eq(1)).to.have.value("75");
+      });
+    closePicker("amount");
+
+    cy.getBySelLike(feedViews.personal.tab).click();
+    checkQuery("personalBoth", true, true);
+    checkChips();
+    cy.getBySel("transaction-list-filter-date-clear-button").click();
+    checkQuery("personalAmount", false, true);
+    dateChip().should("have.text", "Date: ALL");
+    amountChip().should("have.text", "Amount: $250 - $750");
+
+    cy.pickDateRange(start, end);
+    checkQuery("personalBoth", true, true);
+    cy.clock().invoke("restore");
+    amountChip().click();
+    cy.getBySel("transaction-list-filter-amount-clear-button").click();
+    checkQuery("personalDate", true, false);
+    dateChip().should("have.text", dateLabel);
+    amountChip().should("have.text", "Amount: $0 - $1,000");
   });
 
   describe("Feed Item Visibility", () => {

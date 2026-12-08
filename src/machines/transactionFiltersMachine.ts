@@ -57,6 +57,7 @@ export const transactionFiltersMachine = Machine<FilterContext, FilterSchema, Fi
             entry: "setDateRange",
             on: {
               DATE_RESET: "none",
+              DATE_FILTER: "filter",
             },
           },
         },
