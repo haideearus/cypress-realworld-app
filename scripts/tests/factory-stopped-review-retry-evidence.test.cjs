@@ -48,8 +48,10 @@ function reserveBoundStage(lifecycle, phase, grantId, head, platformRun) {
   return { run, lifecycle: resource.bindRunnerGrant(reserved.lifecycle, grantId, run) };
 }
 
-async function fixture({ heldFailure = false } = {}) {
-  const s = await setup();
+async function fixture({ heldFailure = false, expiredObserver = false } = {}) {
+  const expiry = Date.parse("2026-12-04T01:00:00Z");
+  let now = expiry + 1;
+  const s = await setup(expiredObserver ? { now: () => now } : {});
   const profile = resource.selectProfile("ticket").profile;
   const codeId = "code-previous";
   const initial = resource.initializeRunnerBudget({ ...ticket("issue:361"), head: base }, profile);
@@ -193,12 +195,43 @@ async function fixture({ heldFailure = false } = {}) {
     values.stageDetails.steps[0].conclusion = "success";
     values.stageDetails.steps[1].conclusion = "failure";
   }
+  const observeEnvironment = "factory-ticket-trial-observe";
+  const observeEnvId = 29313897916;
+  const observerClaim = { version: 1, claimId: "12345678-1234-4234-8234-123456789012",
+    lifecycleId: prior.id, policyId: prior.policyId, grantId: reviewId, runId, runAttempt: 1, phase: "review",
+    workflowId: worker.workflowId, workflowBlob: worker.workflowBlob, repositoryId: worker.repositoryId,
+    actorId: worker.actorId, providerEvidenceRunId: require("../factory/trial-provider-witness.json").evidenceRunId,
+    head: base, environment: observeEnvironment, environmentId: observeEnvId,
+    runnerMs: 780999, approvalDeadlineMs: expiry, ordinary: true, jobId: observer.id, deploymentId: 81,
+    deploymentStatusId: 82, authorizationSource: "github-rest" };
+  const actor = { id: Number(worker.actorId), login: "haideearus-software-factory[bot]", type: "Bot" };
+  const deployment = { id: 81, environment: observeEnvironment, sha: base, creator: actor, production_environment: false,
+    url: "https://api.github.com" + ROOT + "/deployments/81" };
+  const deploymentStatus = { id: 82, environment: observeEnvironment, state: "waiting", creator: actor,
+    deployment_url: deployment.url, log_url: "https://github.com/" + repo.full_name + "/actions/runs/" + runId + "/job/" + observer.id };
+  if (expiredObserver) {
+    Object.assign(event, { status: "waiting", conclusion: null, actor, triggering_actor: actor });
+    Object.assign(stage, { conclusion: "success" });
+    Object.assign(observer, { status: "waiting", conclusion: null, started_at: end,
+      runner_name: null, runner_group_id: null, runner_group_name: null, labels: ["ubuntu-latest"] });
+    values.stageDetails = { ...stage, steps: skipped.map(step => ({ ...step,
+      conclusion: [reviewTools, reviewModel].includes(step.name) ? "success" : "skipped" })) };
+    values.approvals = [{ state: "approved", user: { id: 363868726, login: "haide-factory-quota[bot]", type: "Bot" },
+      environments: [{ id: 29313881120, name: "factory-ticket-trial-stage" }] }];
+  }
   const get = async (method, url) => {
     assert.equal(method, "GET");
     const path = url.slice(ROOT.length);
     if (path === "/actions/runs/" + runId + "/attempts/1") return values.event;
+    if (expiredObserver && path === "/actions/runs/" + runId) return values.latestAttempt ?? values.event;
     if (path === "/actions/runs/" + runId + "/attempts/1/jobs?per_page=100")
       return { total_count: 2, jobs: values.jobs };
+    if (expiredObserver && path === "/actions/runs/" + runId + "/approvals?per_page=100") return values.approvals;
+    if (expiredObserver && path === "/actions/runs/" + runId + "/pending_deployments")
+      return [{ environment: { id: observeEnvId, name: observeEnvironment } }];
+    if (expiredObserver && path === "/deployments/81") return deployment;
+    if (expiredObserver && path === "/deployments/81/statuses?per_page=100") return [deploymentStatus];
+    if (expiredObserver && path === "/deployments/81/statuses/82") return deploymentStatus;
     if (path === "/actions/jobs/" + stage.id) return values.stageDetails;
     if (path.startsWith("/compare/") && heldFailure) {
       const [base, head] = path.slice("/compare/".length).split("...");
@@ -240,10 +273,14 @@ async function fixture({ heldFailure = false } = {}) {
         dispatch: null,
       },
     },
-    { [lifecyclePath]: priorContent },
+    { [lifecyclePath]: priorContent, ...(expiredObserver ? {
+      ["trial-job-protection/" + c.hash([prior.id, reviewId, "trial-observe"]) + ".json"]: c.json(observerClaim),
+    } : {}) },
     before.ref
   );
   const observerTransport = createStageTransport();
+  if (expiredObserver) return { store: s.store, api, values, prior, owner, companion,
+    setTime: (value) => { now = value; }, expiry, observer, event };
   if (heldFailure) {
     const completion = await observerTransport.readOutcome({ store: s.store, api, owner });
     assert.equal(completion.ok, true, completion.reason);
@@ -268,6 +305,74 @@ async function fixture({ heldFailure = false } = {}) {
   const input = { store: s.store, api, lifecycleId: prior.id, stoppedRef, settledRef: account.ref };
   return { input, values, prior, accounted: account.lifecycle, store: s.store };
 }
+
+test("expired observer releases only its original review and model-free companion", async () => {
+  const { reconcileExpiredReviewObserver } = require("../factory/lifecycle-recovery.cjs");
+  const { authorizeExpiredReviewCancellation } = require("../factory/expired-review-observer.cjs");
+  const f = await fixture({ heldFailure: true, expiredObserver: true });
+  let cancellations = 0;
+  let polls = 0;
+  const reconcile = () => reconcileExpiredReviewObserver({ store: f.store, api: f.api,
+    async cancel(proof) {
+      assert.equal(await authorizeExpiredReviewCancellation(proof, f.api), runId);
+      cancellations++;
+      throw new SyntaxError("empty 202");
+    },
+    async wait() {
+      polls++;
+      if (polls === 1) {
+        f.values.latestAttempt = { ...f.event, status: "completed", conclusion: "cancelled" };
+        return;
+      }
+      assert.equal(polls, 2);
+      Object.assign(f.event, { status: "completed", conclusion: "cancelled" });
+      Object.assign(f.observer, { status: "completed", conclusion: "cancelled", completed_at: end });
+    },
+  });
+  f.setTime(f.expiry - 1);
+  assert.equal((await reconcile()).ok, false);
+  assert.equal(cancellations, 0);
+  f.setTime(f.expiry + 1);
+  const result = await reconcile();
+  assert.equal(result.ok, true, result.reason);
+  const { lifecycle: life } = await f.store.load(f.prior.id, await f.store.read());
+  assert.equal(life.phase, "review");
+  assert.equal(life.status, "held-evidence");
+  assert.equal(life.reason, "NORMAL_REVIEW_RESULT_UNAVAILABLE");
+  assert.equal(life.consumed.runnerMs - f.prior.consumed.runnerMs, 177999);
+  assert.deepEqual(life.approved, f.prior.approved);
+  assert.equal(life.runnerBudget.grants[reviewId].tokenCoverage, "none");
+  assert.deepEqual(life.runnerBudget.grants[reviewId].terminalModelJobIds, ["811"]);
+  assert.equal(life.runnerBudget.grants[f.companion.requestKey].status, "unsent");
+  const released = await f.store.read();
+  assert.deepEqual(released.state.activeTickets, {});
+  assert.equal(released.state.meteredCompletion, undefined);
+  assert.equal((await reconcile()).ok, false);
+  assert.equal(cancellations, 1);
+  assert.equal(polls, 2);
+
+  await f.store.save({ ...released.state, stopped: true }, {}, released.ref);
+  const accepted = await readHeldReviewRetryEvidence({ store: f.store, api: f.api, lifecycleId: life.id, releaseRef: released.ref });
+  assert.equal(accepted.ok, true, accepted.reason);
+});
+
+test("expired observer recovery never retires an approved or allocated observer", async () => {
+  const { reconcileExpiredReviewObserver } = require("../factory/lifecycle-recovery.cjs");
+  const f = await fixture({ heldFailure: true, expiredObserver: true });
+  f.values.approvals.push({ state: "approved", user: { id: 363868726 },
+    environments: [{ id: 29313897916, name: "factory-ticket-trial-observe" }] });
+  let cancellations = 0;
+  const cancel = () => { cancellations++; };
+  const input = { store: f.store, api: f.api, cancel };
+  assert.equal((await reconcileExpiredReviewObserver(input)).ok, false);
+  f.values.approvals.pop();
+  f.observer.runner_id = 78;
+  assert.equal((await reconcileExpiredReviewObserver(input)).ok, false);
+  f.observer.runner_id = null;
+  f.values.latestAttempt = { ...f.event, run_attempt: 2 };
+  assert.equal((await reconcileExpiredReviewObserver(input)).ok, false);
+  assert.equal(cancellations, 0);
+});
 
 test("proves a held review that executed the model without converting missing usage into zero", async () => {
   const f = await fixture({ heldFailure: true });

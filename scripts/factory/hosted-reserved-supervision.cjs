@@ -12,8 +12,9 @@ const { runSponsorTick, loadWindow, fundedTimerTitle, readWaitingSupervisionRese
 const { pickupWindowStart, PICKUP_WINDOW_MS } = require("./wake-contract.cjs");
 const { reconcileNativeCI } = require("./ci-admission.cjs");
 const { superviseCompletion } = require("./metered-completion.cjs");
+const { reconcileExpiredReviewObserver } = require("./lifecycle-recovery.cjs");
 const { createStageTransport } = require("./stage-transport.cjs");
-const { STAGE_WORKFLOW, runTitle, validDispatch } = require("./stage-dispatch-contract.cjs");
+const { STAGE_WORKFLOW, validDispatch } = require("./stage-dispatch-contract.cjs");
 const { readReadyIssues, MAX_QUEUE_PAGES } = require("./automation.cjs");
 const { ownerIssue } = require("./ordinary-admission.cjs");
 const { drillIssueReason, criteriaHash } = require("./controller.cjs");
@@ -127,24 +128,18 @@ async function eligibleOrdinary({ reader, store, view, env, head, now, signal, s
   return false;
 }
 
-async function bindPendingStage({ store, api, reader, view, transport }) {
+async function bindPendingStage({ store, api, reader, view, transport, signal }) {
   const stage = view.state.stageIntent;
   if (!validDispatch(stage?.dispatch)) return null;
   const { lifecycle } = await store.load(stage.lifecycleId, view);
   const grant = lifecycle.runnerBudget?.grants?.[stage.grantId];
   if (grant?.identity?.workflowPath !== STAGE_WORKFLOW || grant.status !== "reserved" ||
     grant.run !== null || stage.dispatch.actorId !== actorId) return null;
-  const params = new URLSearchParams({ event: "workflow_dispatch", head_sha: grant.identity.workflowSha,
-    created: ">=" + stage.dispatch.requestedAt, per_page: "100" });
-  const { value, link } = await reader.readPage(ROOT + "/actions/workflows/" + stage.dispatch.workflowId + "/runs?" + params);
-  if (link !== null || !Array.isArray(value.workflow_runs) || value.total_count !== value.workflow_runs.length)
-    return { ok: false, reason: "HOLD_STAGE_DISPATCH_EVIDENCE" };
-  const title = runTitle(stage.dispatch.nonce);
-  const matches = value.workflow_runs.filter(item => item.display_title === title);
-  if (matches.length !== 1 || !Number.isSafeInteger(matches[0].id))
-    return { ok: false, reason: "HOLD_STAGE_DISPATCH_UNCONFIRMED" };
-  const runId = String(matches[0].id);
-  return transport.reconcile({ store, api, grantId: stage.grantId, runId });
+  const found = await transport.findPendingAttempt({ store, api: reader, grantId: stage.grantId,
+    withinDeadline: () => !signal.aborted });
+  if (!found.ok) return found;
+  return transport.reconcile({ store, api, grantId: stage.grantId, runId: found.run.runId,
+    canBind: () => !signal.aborted });
 }
 
 function createHostedSupervisor(host) {
@@ -159,7 +154,7 @@ function createHostedSupervisor(host) {
       return { code: "HOLD_SUPERVISION_WINDOW" };
     const signal = AbortSignal.any([incoming, AbortSignal.timeout(windowMs)]);
     const { makeHostedClients } = require("./hosted-supervision-github.cjs");
-    const { api: provider, reader, configApi, openApproval, ensureStageTag } =
+    const { api: provider, reader, configApi, openApproval, cancelExpiredReview, ensureStageTag } =
       await makeHostedClients({ sponsorPrivateKey, quotaPrivateKey }, { signal, now });
     const live = await settings(configApi);
     const staged = readHandoff(live);
@@ -241,6 +236,10 @@ function createHostedSupervisor(host) {
         const freshCost = costCurrent();
         const enabled = live.FACTORY_ENABLED === "true" && live.FACTORY_AUTOMATION_ENABLED === "true";
         const before = await store.read();
+        const recovery = await reconcileExpiredReviewObserver({ store, api: reader, cancel: cancelExpiredReview,
+          lifecycleIds: scopedLifecycles(before, staged, false), signal });
+        if (recovery.ok) return { code: "EXPIRED_REVIEW_OBSERVER_SETTLED" };
+        if (recovery.reason === "HOLD_EXPIRED_REVIEW_OBSERVER") return { code: recovery.reason };
         await reconcileNativeCI({ store, api: decisionApi, bindWaiting: enabled && freshCost && await scopedForward(before),
           lifecycleIds: scopedLifecycles(before, staged, false) });
         const view = await store.read();
@@ -262,7 +261,7 @@ function createHostedSupervisor(host) {
         const reconciled = await store.read();
         if (!(await scopedForward(reconciled))) return { code: "HOLD_SCOPED_SUPERVISION" };
         const pending = !staged || allowed(reconciled).has(reconciled.state.stageIntent?.lifecycleId)
-          ? await bindPendingStage({ store, api: decisionApi, reader, view: reconciled, transport }) : null;
+          ? await bindPendingStage({ store, api: decisionApi, reader, view: reconciled, transport, signal }) : null;
         if (pending && !pending.ok) return { code: pending.reason };
         const scanView = await store.read();
         if (!(await scopedForward(scanView))) return { code: "HOLD_SCOPED_SUPERVISION" };
