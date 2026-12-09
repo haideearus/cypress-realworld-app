@@ -515,6 +515,7 @@ class LifecycleStore {
       ...(extras.functionalResult ? { functionalResult: extras.functionalResult } : {}),
       ...(extras.dependencyReview ? { dependencyReview: extras.dependencyReview } : {}),
       ...(extras.normalReview ? { normalReview: extras.normalReview } : {}),
+      ...(extras.expiredReviewObserver ? { expiredReviewObserver: extras.expiredReviewObserver } : {}),
       ...(extras.reviewCheckReservation
         ? { reviewCheckReservation: extras.reviewCheckReservation }
         : {}),
@@ -2485,7 +2486,7 @@ class LifecycleStore {
     }
   }
 
-  async settleNormalReview(proof) {
+  async settleNormalReview(proof, { recoverExpiredObserver = false } = {}) {
     this.assertWritable();
     const hold = (reason) => ({ ok: false, reason });
     const accepted = require("./stage-transport.cjs").readNormalReviewProof(proof, this);
@@ -2517,6 +2518,12 @@ class LifecycleStore {
       terminalEvidence: evidence,
     });
     if (!terminal.settled) return hold(terminal.reason || "HOLD_STAGE_TERMINAL");
+    const readExpiredObserver = () => require("./expired-review-observer.cjs").readExpiredReviewObserver({
+      store: this, api, snapshot, owner,
+    });
+    const expiredReviewObserver = recoverExpiredObserver && !result ? await readExpiredObserver() : null;
+    if (recoverExpiredObserver && expiredReviewObserver?.state !== "terminal")
+      return hold("HOLD_EXPIRED_REVIEW_OBSERVER");
     const wait = result?.providerWait;
     const observed = this.now();
     const confirmedWait =
@@ -2563,8 +2570,11 @@ class LifecycleStore {
       const effectDigest = c.hash(
         normalReview ?? providerWait ?? { reason, evidenceDigest: evidence.evidenceDigest }
       );
+      const released = expiredReviewObserver
+        ? resource.withdrawUnsentGrant(metered, expiredReviewObserver.companionGrantId, "SOURCE_EVIDENCE_UNAVAILABLE")
+        : metered;
       const next = {
-        ...metered,
+        ...released,
         phase: reason ? "review" : outcome === "passed" ? "merge" : "code",
         status: reason ? "held-evidence" : "queued",
         reason,
@@ -2583,6 +2593,13 @@ class LifecycleStore {
           runAttempt: owner.runAttempt,
         },
         ...(normalReview ? { normalReview, checkNormalReview: check } : {}),
+        ...(expiredReviewObserver ? {
+          meteredCompletion: null, expiredReviewObserver,
+          checkNormalReview: async () => {
+            if (c.json(await readExpiredObserver()) !== c.json(expiredReviewObserver) || (await this.read()).ref !== ref)
+              c.fail("Expired observer evidence changed", "HOLD_EXPIRED_REVIEW_OBSERVER");
+          },
+        } : {}),
         ...(providerWait
           ? { providerWait: completed.status === "waiting-provider", checkNormalReview: check }
           : {}),

@@ -6,9 +6,14 @@ export const githubClockPath = "/_factory/supervision/github-clock";
 export const neonClockPath = "/_factory/supervision/neon-clock";
 
 type ClockInput = { headers: Request["headers"]; rawBody: Buffer };
+type WakeWindow = { start: (time: number) => number; size: number };
 type ClockReceiver = {
   (input: ClockInput & { signal: AbortSignal }): Promise<SupervisionResult>;
-  authenticate(input: ClockInput): SupervisionResult & { receipt?: string; tick?: number };
+  authenticate(input: ClockInput): SupervisionResult & {
+    receipt?: string;
+    tick?: number;
+    wake?: { tick: number };
+  };
 };
 
 export function createHostedSupervisionRoute(env: NodeJS.ProcessEnv): RequestHandler | undefined {
@@ -26,6 +31,8 @@ export function createHostedSupervisionRoute(env: NodeJS.ProcessEnv): RequestHan
       join(root, "hosted-neon-clock.cjs")
     );
     const { makeHostedClients } = require(join(root, "hosted-supervision-github.cjs"));
+    const { pickupWindowStart, PICKUP_WINDOW_MS } = require(join(root, "wake-contract.cjs"));
+    const wakeWindow = { start: pickupWindowStart, size: PICKUP_WINDOW_MS };
     const sponsorPrivateKey = env.FACTORY_HOSTED_SPONSOR_PRIVATE_KEY;
     const quotaPrivateKey = env.FACTORY_HOSTED_QUOTA_PRIVATE_KEY;
     const runTick = createHostedClockRunner(
@@ -60,7 +67,8 @@ export function createHostedSupervisionRoute(env: NodeJS.ProcessEnv): RequestHan
           receive,
           (req) =>
             ["workflow_run", "ping"].includes(req.get("x-github-event") ?? "") &&
-            /^sha256=[a-f0-9]{64}$/.test(req.get("x-hub-signature-256") ?? "")
+            /^sha256=[a-f0-9]{64}$/.test(req.get("x-hub-signature-256") ?? ""),
+          wakeWindow
         )
       );
     } catch {
@@ -98,6 +106,7 @@ export function createHostedSupervisionRoute(env: NodeJS.ProcessEnv): RequestHan
             maxNeonClockBytes,
             createNeonClockReceiver({ secret, runTick }),
             (req) => /^sha256=[a-f0-9]{64}$/.test(req.get("x-factory-neon-signature") ?? ""),
+            wakeWindow,
             qualify
           )
         );
@@ -117,12 +126,13 @@ export function createHostedSupervisionRoute(env: NodeJS.ProcessEnv): RequestHan
   }
 }
 
-function createClockHandler(
+export function createClockHandler(
   path: string,
   source: "GitHub" | "Neon",
   maxBytes: number,
   receive: ClockReceiver,
   hasSignature: (req: Request) => boolean,
+  window: WakeWindow,
   qualify?: (tick: number) => Promise<void>
 ): RequestHandler {
   let busy = false;
@@ -150,7 +160,7 @@ function createClockHandler(
     let length = 0;
     let input: ClockInput;
     let receipt: string | undefined;
-    let tick: number | undefined;
+    let tick: number;
     reading++;
     const deadline = setTimeout(() => {
       if (!res.headersSent) send(408, "WAKE_READ_TIMEOUT");
@@ -172,8 +182,17 @@ function createClockHandler(
         send(authenticated.status, authenticated.code);
         return;
       }
+      const signedTick = authenticated.tick ?? authenticated.wake?.tick;
+      if (
+        typeof signedTick !== "number" ||
+        !Number.isSafeInteger(signedTick) ||
+        window.start(Date.now()) !== signedTick
+      ) {
+        send(409, "STALE_TICK");
+        return;
+      }
       receipt = authenticated.receipt;
-      tick = authenticated.tick;
+      tick = signedTick;
     } catch {
       if (!res.headersSent) send(400, "INVALID_WAKE");
       return;
@@ -187,12 +206,18 @@ function createClockHandler(
     }
     busy = true;
     setImmediate(() => {
-      if (qualify && typeof tick === "number") {
+      const now = Date.now();
+      const remaining = tick + window.size - now;
+      if (window.start(now) !== tick || remaining <= 0) {
+        busy = false;
+        return;
+      }
+      if (qualify) {
         void qualify(tick).catch(() => {
           console.error("Factory authorization qualification unavailable");
         });
       }
-      void receive({ ...input, signal: AbortSignal.timeout(65_000) })
+      void receive({ ...input, signal: AbortSignal.timeout(remaining) })
         .then(
           ({ code }) =>
             console.info(`Factory ${source} clock ${code}${receipt ? " " + receipt : ""}`),

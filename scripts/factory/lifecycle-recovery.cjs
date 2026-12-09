@@ -1,3 +1,4 @@
+const { setTimeout: delay } = require("node:timers/promises");
 const c = require("./lifecycle-contract.cjs");
 const resource = require("./resource-policy.cjs");
 const { PICKUP_WINDOW_MS } = require("./wake-contract.cjs");
@@ -164,6 +165,51 @@ async function reconcileStoppedStage({
   return hold("HOLD_STAGE_CHANGED");
 }
 
+async function reconcileExpiredReviewObserver({ store, api, cancel, lifecycleIds, signal, wait = delay }) {
+  const { readExpiredReviewObserver, observeReviewCancellation } = require("./expired-review-observer.cjs");
+  try {
+    const snapshot = await store.read();
+    const [owner] = Object.values(snapshot.state.activeTickets ?? {});
+    if (snapshot.state.stopped || !owner || (lifecycleIds && !lifecycleIds.has(owner.lifecycleId)))
+      return hold("NO_EXPIRED_REVIEW_OBSERVER");
+    const input = { store, api, snapshot, owner };
+    const before = await readExpiredReviewObserver(input);
+    if (!before) return hold("NO_EXPIRED_REVIEW_OBSERVER");
+    if (before.state === "waiting") {
+      if (typeof cancel !== "function" || (await store.read()).ref !== snapshot.ref)
+        return hold("HOLD_EXPIRED_REVIEW_OBSERVER");
+      const deadline = signal ?? AbortSignal.timeout(PICKUP_WINDOW_MS);
+      deadline.throwIfAborted();
+      // GitHub acknowledges cancellation asynchronously. Even a failed
+      // response read can follow a successful request.
+      try {
+        await cancel(before);
+      } catch {
+        // Continue with readback after an ambiguous acknowledgment.
+      }
+      while (true) {
+        deadline.throwIfAborted();
+        if ((await store.read()).ref !== snapshot.ref)
+          return hold("HOLD_EXPIRED_REVIEW_OBSERVER");
+        const status = await observeReviewCancellation(before, api);
+        if (status === null) return hold("HOLD_EXPIRED_REVIEW_OBSERVER");
+        if (status === "terminal") {
+          const after = await readExpiredReviewObserver(input);
+          if (after?.state === "terminal" && after.claimDigest === before.claimDigest) break;
+        }
+        await wait(4_000, undefined, { signal: deadline });
+      }
+    }
+    const transport = require("./stage-transport.cjs").createStageTransport();
+    const outcome = await transport.readOutcome({ store, api, owner });
+    if (!outcome.ok || !outcome.normalReviewProof) return hold("HOLD_EXPIRED_REVIEW_OBSERVER");
+    return await store.settleNormalReview(outcome.normalReviewProof, { recoverExpiredObserver: true });
+  } catch (error) {
+    if (error?.status === 404) return hold("NO_EXPIRED_REVIEW_OBSERVER");
+    return hold("HOLD_EXPIRED_REVIEW_OBSERVER");
+  }
+}
+
 module.exports = {
   validStageFailure,
   validateStageFailure,
@@ -171,4 +217,5 @@ module.exports = {
   planRecovery,
   reconcileUnsentStage,
   reconcileStoppedStage,
+  reconcileExpiredReviewObserver,
 };
