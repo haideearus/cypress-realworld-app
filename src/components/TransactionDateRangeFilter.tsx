@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React from "react";
 import { styled } from "@mui/material/styles";
 import { format as formatDate } from "date-fns";
 import { Popover, Chip, useTheme, Drawer, Button, useMediaQuery, colors } from "@mui/material";
@@ -7,7 +7,7 @@ import Calendar from "react-calendar";
 
 import "react-calendar/dist/Calendar.css";
 import { TransactionDateRangePayload, Value, ValuePiece } from "../models";
-import { hasDateQueryFields, localDateToUTCISOString } from "../utils/transactionUtils";
+import { localDateToUTCISOString } from "../utils/transactionUtils";
 
 const PREFIX = "TransactionListDateRangeFilter";
 
@@ -28,6 +28,18 @@ const Root = styled("div")(({ theme }) => ({
 
 const { indigo } = colors;
 
+function calendarDate(isoDate?: string) {
+  if (!isoDate) return null;
+  const utc = new Date(isoDate);
+  if (Number.isNaN(utc.getTime())) return null;
+
+  // The query encodes the calendar day in UTC, independent of the browser time zone.
+  const date = new Date(0);
+  date.setFullYear(utc.getUTCFullYear(), utc.getUTCMonth(), utc.getUTCDate());
+  date.setHours(0, 0, 0, 0);
+  return date;
+}
+
 export type TransactionListDateRangeFilterProps = {
   filterDateRange: Function;
   dateRangeFilters: TransactionDateRangePayload;
@@ -41,8 +53,9 @@ const TransactionListDateRangeFilter: React.FC<TransactionListDateRangeFilterPro
 }) => {
   const theme = useTheme();
   const xsBreakpoint = useMediaQuery(theme.breakpoints.only("xs"));
-  const queryHasDateFields = dateRangeFilters && hasDateQueryFields(dateRangeFilters);
-  const [calendarValue, setCalendarValue] = useState<Value>(null);
+  const start = calendarDate(dateRangeFilters?.dateRangeStart);
+  const end = calendarDate(dateRangeFilters?.dateRangeEnd);
+  const calendarValue: [Date, Date] | null = start && end ? [start, end] : null;
 
   const [dateRangeAnchorEl, setDateRangeAnchorEl] = React.useState<HTMLDivElement | null>(null);
 
@@ -53,7 +66,6 @@ const TransactionListDateRangeFilter: React.FC<TransactionListDateRangeFilterPro
         dateRangeStart: localDateToUTCISOString(rangeStart),
         dateRangeEnd: localDateToUTCISOString(rangeEnd),
       };
-      setCalendarValue(val);
       filterDateRange(calValue);
       setDateRangeAnchorEl(null);
     }
@@ -70,21 +82,11 @@ const TransactionListDateRangeFilter: React.FC<TransactionListDateRangeFilterPro
   const dateRangeOpen = Boolean(dateRangeAnchorEl);
   const dateRangeId = dateRangeOpen ? "date-range-popover" : undefined;
 
-  const formatButtonDate = (date: Date) => {
-    return formatDate(date, "MMM, d yyyy");
-  };
-
-  const dateRangeLabel = (dateRangeFields: Value) => {
-    if (dateRangeFields && !(dateRangeFields instanceof Date)) {
-      const [dateRangeStart, dateRangeEnd] = dateRangeFields;
-      const label = `${formatButtonDate(dateRangeStart!)} - ${formatButtonDate(dateRangeEnd!)}`;
-      return label;
-    }
-  };
+  const formatButtonDate = (date: Date) => formatDate(date, "MMM, d yyyy");
 
   return (
     <Root>
-      {!queryHasDateFields && (
+      {!calendarValue && (
         <Chip
           color="primary"
           variant="outlined"
@@ -95,18 +97,15 @@ const TransactionListDateRangeFilter: React.FC<TransactionListDateRangeFilterPro
           onDelete={handleDateRangeClick}
         />
       )}
-      {queryHasDateFields && (
+      {calendarValue && (
         <Chip
           color="primary"
           variant="outlined"
           onClick={handleDateRangeClick}
           data-test="transaction-list-filter-date-range-button"
-          label={`Date: ${dateRangeLabel(calendarValue)}`}
+          label={`Date: ${calendarValue.map(formatButtonDate).join(" - ")}`}
           deleteIcon={<CancelIcon data-test="transaction-list-filter-date-clear-button" />}
-          onDelete={() => {
-            setCalendarValue(null);
-            resetDateRange();
-          }}
+          onDelete={() => resetDateRange()}
         />
       )}
       {!xsBreakpoint && (
@@ -130,7 +129,7 @@ const TransactionListDateRangeFilter: React.FC<TransactionListDateRangeFilterPro
             xsBreakpoint={xsBreakpoint}
             color={indigo}
             dataTest="transaction-list-filter-date-range"
-            defaultValue={calendarValue}
+            value={calendarValue}
           />
         </Popover>
       )}
@@ -150,7 +149,7 @@ const TransactionListDateRangeFilter: React.FC<TransactionListDateRangeFilterPro
             xsBreakpoint={xsBreakpoint}
             color={indigo}
             dataTest="transaction-list-filter-date-range"
-            defaultValue={calendarValue}
+            value={calendarValue}
           />
         </Drawer>
       )}
@@ -163,23 +162,16 @@ export function RangeCalendar({
   xsBreakpoint,
   color,
   dataTest,
-  defaultValue,
+  value,
 }: {
   onCalendarSelect: (value: Value) => void;
   xsBreakpoint: boolean;
   color: Record<string, string>;
   dataTest: string;
-  defaultValue: Value;
+  value: Value;
 }) {
-  const [value, setValue] = useState<Value>(defaultValue);
-
   const width = xsBreakpoint ? window.innerWidth : 350;
   const height = xsBreakpoint ? window.innerHeight : 300;
-
-  const handleChange = (val: Value, _: any) => {
-    setValue(val);
-    onCalendarSelect(val);
-  };
 
   return (
     <div
@@ -192,7 +184,7 @@ export function RangeCalendar({
         borderRadius: 8,
       }}
     >
-      <Calendar onChange={handleChange} value={value} selectRange={true} />
+      <Calendar onChange={onCalendarSelect} value={value} selectRange={true} />
     </div>
   );
 }

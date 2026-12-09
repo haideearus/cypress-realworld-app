@@ -176,8 +176,12 @@ export const getQueryWithoutAmountFields = (query: TransactionQueryPayload) =>
 export const getQueryWithoutFilterFields = (query: TransactionQueryPayload) =>
   flow(omitAmountQueryFields, omitDateQueryFields, omitPaginationQueryFields)(query);
 
+const amountSliderScale = 1000;
+
 /* istanbul ignore next */
-export const padAmountWithZeros = (number: number) => Math.ceil(number * 1000);
+export const padAmountWithZeros = (number: number) => Math.ceil(number * amountSliderScale);
+
+export const amountToSliderValue = (cents: number) => cents / amountSliderScale;
 
 /* istanbul ignore next */
 export const amountRangeValueText = (value: number) =>
