@@ -33,7 +33,7 @@ const protectedSteps = [
   "Produce the ordinary repair from the admitted base",
 ];
 
-function providerSteps(job, stage, attempt, runnerId, conclusions) {
+function providerSteps(job, stage, attempt, runnerId, conclusions, jobConclusion = "failure") {
   if (
     String(job?.id) !== stage.jobId ||
     !positive(job.id) ||
@@ -44,7 +44,7 @@ function providerSteps(job, stage, attempt, runnerId, conclusions) {
     job.head_sha !== attempt.workflowSha ||
     job.runner_id !== runnerId ||
     job.status !== "completed" ||
-    job.conclusion !== "failure" ||
+    job.conclusion !== jobConclusion ||
     job.started_at !== stage.startedAt ||
     job.completed_at !== stage.completedAt ||
     !Array.isArray(job.steps) ||
@@ -332,7 +332,8 @@ async function readHeldReviewRetryEvidence({ store, api, lifecycleId, releaseRef
       }
       return api.request(method, url);
     } };
-    const historicalStore = { read: async () => before, load: (id) => store.load(id, before) };
+    const historicalStore = { read: async () => before, load: (id) => store.load(id, before),
+      readJson: (...args) => store.readJson(...args), now: () => store.now() };
     const [receipt, releasedTicket, terminal, attempt, definition, roster] = await Promise.all([
       store.readJson(marker.path, releaseRef, marker.digest), store.load(lifecycleId, released),
       createStageTransport().readTerminal({ store: historicalStore, api: provider, owner }),
@@ -344,11 +345,20 @@ async function readHeldReviewRetryEvidence({ store, api, lifecycleId, releaseRef
     const stage = timing?.jobs.find(({ key }) => key === "stage");
     const observer = timing?.jobs.find(({ key }) => key === "observe");
     const hosted = roster?.jobs?.find(({ name }) => name === "stage");
+    const expired = receipt.expiredReviewObserver;
+    const companion = receipt.lifecycle.runnerBudget.grants[expired?.companionGrantId];
+    const expiredObserver = expired && expired.observerJobId === observer?.jobId &&
+      companion?.phase === "completion" && companion.status === "unsent" && companion.run === null &&
+      same(expired, await require("./expired-review-observer.cjs").readExpiredReviewObserver({
+        store: historicalStore, api, snapshot: before, owner,
+      }));
+    const modelFailed = !expired && attempt.conclusion === "failure" &&
+      stage?.conclusion === "failure" && observer?.conclusion === "skipped";
     if (
       !terminal.ok || !matchesStageRun(attempt, original.run, owner.dispatch, { terminal: true }) ||
-      attempt.conclusion !== "failure" || definition?.path !== original.run.workflowPath ||
+      (!expiredObserver && !modelFailed) || definition?.path !== original.run.workflowPath ||
       definition.type !== "file" || definition.sha !== owner.dispatch.workflowBlob ||
-      stage?.conclusion !== "failure" || stage.runnerless || observer?.conclusion !== "skipped" ||
+      stage?.runnerless ||
       !positive(hosted?.runner_id) || !same(accounted.terminalModelJobIds, [stage.jobId]) ||
       !same(receipt.lifecycle, releasedTicket.lifecycle) || !isHeldReview(receipt.lifecycle) ||
       !same(receipt.lifecycle.runnerBudget.grants[grantId], accounted) ||
@@ -364,7 +374,9 @@ async function readHeldReviewRetryEvidence({ store, api, lifecycleId, releaseRef
     ) return hold();
 
     const rawStage = await read(`/actions/jobs/${stage.jobId}`);
-    const steps = providerSteps(rawStage, stage, original.run, hosted.runner_id, ["success", "failure", "skipped", "skipped"]);
+    const steps = providerSteps(rawStage, stage, original.run, hosted.runner_id,
+      ["success", expiredObserver ? "success" : "failure", "skipped", "skipped"],
+      expiredObserver ? "success" : "failure");
     if (!steps || (await store.read()).ref !== current.ref) return hold();
     const priorRoute = route.reviewRetry ? before.state.nativeCI[route.reviewRetry.priorKey] : null;
     const continuation = priorRoute && {

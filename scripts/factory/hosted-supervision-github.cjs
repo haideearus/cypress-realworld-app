@@ -61,7 +61,7 @@ const missingTag = Symbol("missing stage tag");
 const unconfirmedTagCreates = new Set();
 const nativeRead = [
   /^\/actions\/workflows(?:\/[1-9]\d*(?:\/runs)?)?$/,
-  /^\/actions\/runs(?:\/[1-9]\d*(?:\/attempts\/[1-9]\d*(?:\/jobs)?|\/artifacts|\/jobs|\/pending_deployments)?)?$/,
+  /^\/actions\/runs(?:\/[1-9]\d*(?:\/attempts\/[1-9]\d*(?:\/jobs)?|\/approvals|\/artifacts|\/jobs|\/pending_deployments)?)?$/,
   /^\/actions\/jobs\/[1-9]\d*$/,
   /^\/branches\/[A-Za-z0-9._/-]+$/,
   /^\/git\/(?:ref|refs)\/(?:heads|tags)\/[A-Za-z0-9._/-]+$/,
@@ -130,6 +130,7 @@ async function makeHostedClients({ sponsorPrivateKey, quotaPrivateKey }, { signa
     createHostedQuotaGitHub({ privateKey: quotaPrivateKey, signal, now, fetch }),
   ]);
   const recordedCallbacks = new Set();
+  const cancelledReviews = new Set();
   const clientFor = (path) => {
     const suffix = route(path);
     if (path === ROOT + mainCIWorkflow ||
@@ -200,6 +201,13 @@ async function makeHostedClients({ sponsorPrivateKey, quotaPrivateKey }, { signa
       return quota.request("POST", path, body, { retryQuota: false });
     };
   }
+  async function cancelExpiredReview(proof) {
+    const runId = await require("./expired-review-observer.cjs").authorizeExpiredReviewCancellation(proof, reader);
+    if (!runId || cancelledReviews.has(runId)) throw deny();
+    signal?.throwIfAborted();
+    cancelledReviews.add(runId);
+    return sponsor.request("POST", ROOT + "/actions/runs/" + runId + "/cancel", undefined, { retryQuota: false });
+  }
   async function ensureStageTag(head) {
     if (!sha(head)) throw holdStageTag();
     const tag = stageTag(head);
@@ -245,7 +253,7 @@ async function makeHostedClients({ sponsorPrivateKey, quotaPrivateKey }, { signa
       throw holdStageTag();
     }
   }
-  return Object.freeze({ api, reader, configApi, openApproval, ensureStageTag });
+  return Object.freeze({ api, reader, configApi, openApproval, cancelExpiredReview, ensureStageTag });
 }
 
 module.exports = { makeHostedClients };
