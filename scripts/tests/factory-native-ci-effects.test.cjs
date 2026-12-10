@@ -102,7 +102,8 @@ async function setup(profile = ticketProfile) {
       if (method === "GET" && endpoint === ROOT + "/branches/main")
         return { name: "main", protected: data.protected !== false, commit: { sha: data.main } };
       if (method === "GET" && endpoint.startsWith(ROOT + "/contents/" + ix.CI_WORKFLOW))
-        return { path: ix.CI_WORKFLOW, type: "file", sha: ix.CI_WORKFLOW_BLOB };
+        return { path: ix.CI_WORKFLOW, type: "file",
+          sha: data.ciBlobs?.[endpoint.split("?ref=")[1]] ?? ix.CI_WORKFLOW_BLOB };
       if (method === "GET" && endpoint.startsWith(ROOT + "/contents/" + reviewWorkflow))
         return {
           path: reviewWorkflow,
@@ -844,6 +845,12 @@ test("merge release reserve exists before submission and materializes only the e
     actorId: "900",
     repositoryId: "100",
   };
+  for (const sha of [base, candidate]) {
+    s.data.ciBlobs = { [sha]: ix.COMBINED_CI_WORKFLOW_BLOB };
+    assert.equal((await load().claimSquashCI(args)).reason, "HOLD_CI_PROVENANCE");
+    assert.equal((await s.store.read()).state.nativeMerges?.["18"], undefined);
+  }
+  s.data.ciBlobs = {};
   assert.equal((await load().claimSquashCI(args)).ok, true);
   assert.equal((await load().claimSquashCI(args)).ok, false);
   const claimed = (await s.store.read()).state.nativeMerges["18"];
@@ -863,6 +870,10 @@ test("merge release reserve exists before submission and materializes only the e
   s.data.parent = prior;
   assert.equal((await settle()).ok, false);
   s.data.parent = base;
+  s.data.ciBlobs = { [release]: ix.COMBINED_CI_WORKFLOW_BLOB };
+  assert.equal((await settle()).reason, "HOLD_CI_PROVENANCE");
+  assert.equal((await s.store.read()).state.sources["release:" + release], undefined);
+  s.data.ciBlobs = {};
   assert.equal((await settle()).ok, true);
   const recorded = await s.store.read();
   const key = "release:" + release;

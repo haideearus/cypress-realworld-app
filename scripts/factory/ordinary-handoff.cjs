@@ -5,6 +5,7 @@ const { validCompletion } = require("./stage-outcome-evidence.cjs");
 const { hasReportedModelUsage, selectProfile, stageRunnerMs, available } = require("./resource-policy.cjs");
 const { companionId } = require("./metered-completion-contract.cjs");
 const { PICKUP_WINDOW_MS } = require("./wake-contract.cjs");
+const replacementReservations = new WeakMap();
 
 const fields = [
   "version", "predecessor", "successor", "predecessorCriteriaHash", "successorCriteriaHash", "prior", "expiresAt",
@@ -20,7 +21,10 @@ function readHandoff(env) {
   try {
     const plan = JSON.parse(raw);
     if (JSON.stringify(plan) !== raw) return null;
-    if (!c.exact(plan, fields) || plan.version !== 1 ||
+    const replacement = plan?.version === 2;
+    if (!c.exact(plan, replacement ? [...fields, "replacement"] : fields) ||
+        (!replacement && plan.version !== 1) ||
+        (replacement && !validReplacementTarget(plan.replacement)) ||
         !ix.positive(plan.predecessor) || !ix.positive(plan.successor) || plan.predecessor === plan.successor ||
         !digest(plan.predecessorCriteriaHash) || !digest(plan.successorCriteriaHash) ||
         !c.isCanonicalDate(plan.expiresAt)) return null;
@@ -34,6 +38,13 @@ function readHandoff(env) {
   } catch {
     return null;
   }
+}
+
+function validReplacementTarget(target) {
+  return c.exact(target, ["originalHead", "originalRunId", "verifyJobId", "head", "tree", "pullRequest"]) &&
+    [target.originalHead, target.head, target.tree].every(value => c.stringMatch(c.SHA, value)) &&
+    target.originalHead !== target.head && ix.numericId(target.originalRunId) &&
+    ix.numericId(target.verifyJobId) && ix.positive(target.pullRequest);
 }
 
 function open(plan, state, now) {
@@ -103,9 +114,252 @@ function triageRunway(profile, now, deadline) {
   return ix.positive(ceiling) && Number.isSafeInteger(now) && Number.isSafeInteger(deadline) && deadline - now >= ceiling;
 }
 
+// This read-only check sizes a replacement. It cannot create a runner grant.
+async function checkFirstMainReplacementBudget({
+  plan, store, api, snapshot, target, protectedHead = target.head, allowSuccessor = false,
+}) {
+  const hold = reason => ({ ok: false, reason });
+  if (snapshot.legacy || !open(plan, snapshot.state, store.now()) ||
+      !c.exact(target, ["head", "runId", "verifyJobId"]) || !c.stringMatch(c.SHA, target.head) ||
+      !ix.numericId(target.runId) || !ix.numericId(target.verifyJobId))
+    return hold("HOLD_FIRST_MAIN_REPLACEMENT_SCOPE");
+  const { state } = snapshot;
+  const ticket = await readPredecessor({ plan, store, snapshot });
+  if (ticket?.phase !== "deployment" || ticket.status !== "awaiting-production-approval" ||
+      ticket.reserved.runnerMs !== 0)
+    return hold("HOLD_FIRST_MAIN_ACCOUNTING");
+  if (state.stageIntent || state.meteredCompletion || Object.keys(state.activeTickets).length) {
+    const successorId = allowSuccessor && state.sources[source(plan.successor)];
+    if (!successorId || !successorSelection({
+      plan, state, lifecycle: (await store.load(successorId, snapshot)).lifecycle, now: store.now(),
+    })) return hold("HOLD_FIRST_MAIN_ACCOUNTING");
+  }
+  const matches = Object.entries(state.nativeMerges ?? {}).filter(([, row]) => row.ticketId === ticket.id);
+  if (matches.length !== 1) return hold("HOLD_FIRST_MAIN_REPLACEMENT_SCOPE");
+  const [[number, merge]] = matches;
+  const key = ix.routeKey({ event: "push", head: target.head, headBranch: "main" });
+  const route = state.nativeCI?.[key];
+  if (!ix.numericId(number) || merge.releaseSha !== target.head || merge.resolution !== null ||
+      merge.actorId !== "356310548" || !ix.protectedMergeOrigin(ticket, merge) ||
+      !ix.protectedFirstMainReserve(ticket, merge) ||
+      !route || route.lifecycleId !== state.sources["release:" + target.head] ||
+      route.target?.head !== target.head || route.target.actorId !== merge.actorId ||
+      route.target.workflowBlob !== ix.CI_WORKFLOW_BLOB || route.attempts?.[1]?.runId !== target.runId)
+    return hold("HOLD_FIRST_MAIN_REPLACEMENT_SCOPE");
+
+  const grantId = ix.runnerGrantId(key, 1);
+  const [{ lifecycle: release }, accounted, main] = await Promise.all([
+    store.load(route.lifecycleId, snapshot),
+    mutationReceipt(store, snapshot, "settle-" + grantId, route.lifecycleId),
+    api.request("GET", ROOT + "/branches/main"),
+  ]);
+  const grant = release.runnerBudget?.grants?.[grantId];
+  if (main?.name !== "main" || main.protected !== true || main.commit?.sha !== protectedHead ||
+      release.head !== target.head || release.kind !== "release" ||
+      release.reserved.runnerMs !== 0 || !c.exact(release.runnerBudget?.grants, [grantId]) ||
+      grant?.status !== "settled" || grant.runnerMs !== merge.runnerMs ||
+      !ix.positive(grant.actualRunnerMs) || grant.actualRunnerMs > grant.runnerMs ||
+      release.consumed.runnerMs !== grant.actualRunnerMs || !accounted ||
+      c.json(grant) !== c.json(accounted.lifecycle.runnerBudget.grants[grantId]))
+    return hold("HOLD_FIRST_MAIN_ACCOUNTING");
+  const terminal = await require("./ci-admission.cjs").readCancelledFirstMainCI({
+    api, lifecycle: release, route, key, runId: target.runId, verifyJobId: target.verifyJobId,
+  });
+  if (!terminal.ok) return terminal;
+  const [fresh, currentMain] = await Promise.all([
+    store.read(), api.request("GET", ROOT + "/branches/main"),
+  ]);
+  if (terminal.terminalDigest !== grant.terminalDigest || terminal.runnerMs !== grant.actualRunnerMs ||
+      fresh.legacy || fresh.ref !== snapshot.ref || !open(plan, fresh.state, store.now()) ||
+      currentMain?.name !== "main" || currentMain.protected !== true || currentMain.commit?.sha !== protectedHead)
+    return hold("HOLD_FIRST_MAIN_ACCOUNTING");
+  const replacementRunnerMs = ix.ciTimeouts(ix.COMBINED_CI_WORKFLOW_BLOB).verify * 60000 + ix.CI_CLEANUP_MS;
+  const cap = plan.prior.capMs;
+  const remainingRunnerMs = cap - ticket.consumed.runnerMs - terminal.runnerMs - replacementRunnerMs;
+  if (!Number.isSafeInteger(remainingRunnerMs) || remainingRunnerMs < 0)
+    return hold("RUN_RESOURCES_EXHAUSTED");
+  return {
+    ok: true, ledgerRef: snapshot.ref, terminalDigest: terminal.terminalDigest,
+    ticketId: ticket.id, ticketPolicyId: ticket.policyId, originalKey: key,
+    settlementDigest: state.mutations["settle-" + grantId].digest,
+    originalRunnerMs: terminal.runnerMs, replacementRunnerMs, remainingRunnerMs, wholeTicketCapMs: cap,
+  };
+}
+
+async function replacementScope({ api, store, snapshot, variables }) {
+  const settings = variables ?? Object.fromEntries((await Promise.all(
+    ["FACTORY_ORDINARY_PILOT_ISSUE", "FACTORY_ORDINARY_PICKUP_ENABLED",
+      "FACTORY_DEPLOYMENT_HOLD", "FACTORY_LIFECYCLE_MODE"].map(name =>
+      api.request("GET", ROOT + "/actions/variables/" + name))
+  )).map(setting => [setting?.name, setting?.value]));
+  const plan = readHandoff(settings);
+  return plan?.version === 2 && settings.FACTORY_DEPLOYMENT_HOLD === "true" &&
+    settings.FACTORY_LIFECYCLE_MODE === "runner-time" && !snapshot.legacy &&
+    open(plan, snapshot.state, store.now()) ? plan : null;
+}
+
+async function reviewedReplacement(api, target) {
+  const [main, commit, pull, blob] = await Promise.all([
+    api.request("GET", ROOT + "/branches/main"),
+    api.request("GET", ROOT + "/git/commits/" + target.head),
+    api.request("GET", ROOT + "/pulls/" + target.pullRequest),
+    require("./ci-admission.cjs").workflowAt(api, target.head),
+  ]);
+  const { factoryBot } = require("./main-ci-protection.cjs");
+  const { publicRepository } = require("./stage-dispatch-contract.cjs");
+  return main?.name === "main" && main.protected === true && main.commit?.sha === target.head &&
+    commit?.sha === target.head && commit.tree?.sha === target.tree &&
+    commit.parents?.length === 1 && commit.parents[0]?.sha === target.originalHead &&
+    pull?.number === target.pullRequest && pull.state === "closed" && pull.merged === true &&
+    pull.draft === false && pull.merge_commit_sha === target.head && factoryBot(pull.merged_by) &&
+    pull.base?.sha === target.originalHead && pull.base.ref === "main" &&
+    publicRepository(pull.base.repo, "1453935262") && publicRepository(pull.head?.repo, "1453935262") &&
+    blob === ix.COMBINED_CI_WORKFLOW_BLOB;
+}
+
+function readFirstMainReplacementReservation(proof, store) {
+  const grant = replacementReservations.get(proof);
+  return grant?.store === store ? grant : null;
+}
+
+async function verifyReplacementReservation({ store, api, snapshot, route, lifecycle, settled = false, variables }) {
+  const marker = route?.replacement;
+  if (!marker || route.lifecycleId !== lifecycle.id || lifecycle.kind !== "release") return null;
+  const { state } = snapshot;
+  const pointer = state.mutations[marker.mutationId];
+  if (pointer?.lifecycleId !== lifecycle.id || pointer.operation !== "admit" ||
+      pointer.path !== "mutations/" + c.hash(marker.mutationId) + ".json" || !digest(pointer.digest))
+    return null;
+  const [record, plan] = await Promise.all([
+    store.readJson(pointer.path, snapshot.ref, pointer.digest),
+    replacementScope({ api, store, snapshot, variables }),
+  ]);
+  const receipt = record?.firstMainReplacement;
+  if (!receipt || !plan || record.mutationId !== marker.mutationId || record.operation !== "admit" ||
+      record.lifecycle?.id !== lifecycle.id || receipt.version !== 1 || receipt.planDigest !== c.hash(plan) ||
+      c.json(receipt.replacement) !== c.json(plan.replacement) ||
+      !c.stringMatch(c.SHA, receipt.ledgerParent) || receipt.ledgerParent === snapshot.ref ||
+      receipt.originalKey !== marker.originalKey || receipt.profileId !== lifecycle.policyId ||
+      marker.mutationId !== "first-main-replacement:" + receipt.ticketId)
+    return null;
+  const replacement = plan.replacement;
+  if (Object.values(state.nativeMerges ?? {}).some(item => item.releaseSha === replacement.head))
+    return null;
+  const key = ix.routeKey(route.target);
+  const grantId = ix.runnerGrantId(key, 1);
+  const current = lifecycle.runnerBudget?.grants?.[grantId];
+  const archived = record.lifecycle.runnerBudget?.grants?.[grantId];
+  if (!c.exact(lifecycle.runnerBudget?.grants, [grantId]) ||
+      !c.exact(record.lifecycle.runnerBudget?.grants, [grantId]) ||
+      lifecycle.head !== replacement.head || route.target?.head !== replacement.head ||
+      route.target.workflowBlob !== ix.COMBINED_CI_WORKFLOW_BLOB || !current || !archived ||
+      record.lifecycle.policyId !== receipt.profileId ||
+      record.intentDigest !== c.hash({ mutationId: marker.mutationId, profileId: receipt.profileId,
+        planDigest: receipt.planDigest }) ||
+      c.json(current.identity) !== c.json(archived.identity) ||
+      current.runnerMs !== receipt.replacementRunnerMs || archived.runnerMs !== receipt.replacementRunnerMs ||
+      archived.status !== "reserved" || archived.run !== null ||
+      current.status !== (settled ? "settled" : "reserved") ||
+      lifecycle.reserved.runnerMs !== (settled ? 0 : receipt.replacementRunnerMs) ||
+      (settled && lifecycle.consumed.runnerMs !== current.actualRunnerMs)) return null;
+  const originalSettlement = "settle-" + ix.runnerGrantId(marker.originalKey, 1);
+  const [parent, ancestry, budget, tree] = await Promise.all([
+    store.readJson("state.json", receipt.ledgerParent),
+    api.request("GET", ROOT + "/compare/" + receipt.ledgerParent + "..." + snapshot.ref),
+    checkFirstMainReplacementBudget({
+      plan, store, api, snapshot, protectedHead: replacement.head, allowSuccessor: settled,
+      target: { head: replacement.originalHead, runId: replacement.originalRunId, verifyJobId: replacement.verifyJobId },
+    }),
+    reviewedReplacement(api, replacement),
+  ]);
+  if (parent.version !== 3 || parent.repository !== state.repository || parent.stopped ||
+      ancestry?.status !== "ahead" || ancestry.base_commit?.sha !== receipt.ledgerParent ||
+      ancestry.merge_base_commit?.sha !== receipt.ledgerParent ||
+      parent.mutations?.[marker.mutationId] || parent.nativeCI?.[key] ||
+      parent.sources?.["release:" + replacement.head] ||
+      parent.mutations?.[originalSettlement]?.digest !== receipt.originalSettlementDigest ||
+      !budget.ok || !tree || budget.originalKey !== receipt.originalKey ||
+      budget.ticketId !== receipt.ticketId || budget.ticketPolicyId !== receipt.ticketPolicyId ||
+      budget.terminalDigest !== receipt.originalTerminalDigest || budget.settlementDigest !== receipt.originalSettlementDigest ||
+      budget.originalRunnerMs !== receipt.originalRunnerMs || budget.replacementRunnerMs !== receipt.replacementRunnerMs ||
+      budget.wholeTicketCapMs !== receipt.wholeTicketCapMs || budget.remainingRunnerMs !== receipt.remainingRunnerMs ||
+      (await store.read()).ref !== snapshot.ref || !open(plan, state, store.now())) return null;
+  return { receipt, plan };
+}
+
+async function reserveFirstMainReplacement({ store, api, expectedHead }) {
+  const hold = reason => ({ ok: false, reason });
+  try {
+    const snapshot = await store.read();
+    const plan = await replacementScope({ api, store, snapshot });
+    if (!plan || (expectedHead !== undefined && plan.replacement.head !== expectedHead))
+      return hold("HOLD_FIRST_MAIN_REPLACEMENT_SCOPE");
+    const replacement = plan.replacement;
+    const openBudget = view => checkFirstMainReplacementBudget({
+      plan, store, api, snapshot: view, protectedHead: replacement.head,
+      target: { head: replacement.originalHead, runId: replacement.originalRunId, verifyJobId: replacement.verifyJobId },
+    });
+    const [budget, reviewed] = await Promise.all([openBudget(snapshot), reviewedReplacement(api, replacement)]);
+    if (!budget.ok) return budget;
+    if (!reviewed) return hold("HOLD_FIRST_MAIN_REPLACEMENT_TREE");
+    const selected = (store.selectRunnerProfile || selectProfile)("release");
+    const ci = require("./ci-admission.cjs");
+    if (!selected?.ok || selected.digest !== c.hash(selected.profile) ||
+        !ci.hasCIJobBounds({ runnerBudget: { profile: selected.profile } }, ix.COMBINED_CI_WORKFLOW_BLOB))
+      return hold("HOLD_POLICY_NOT_SELECTED");
+    const target = {
+      event: "push", head: replacement.head, headBranch: "main", pullRequest: null,
+      repositoryId: "1453935262", actorId: "356310548",
+      workflowSha: replacement.head, workflowBlob: ix.COMBINED_CI_WORKFLOW_BLOB,
+    };
+    const key = ix.routeKey(target);
+    const grantId = ix.runnerGrantId(key, 1);
+    const mutationId = "first-main-replacement:" + budget.ticketId;
+    if (snapshot.state.mutations[mutationId] || snapshot.state.nativeCI?.[key] ||
+        snapshot.state.sources["release:" + target.head])
+      return hold("HOLD_FIRST_MAIN_REPLACEMENT_USED");
+    const receipt = {
+      version: 1, ledgerParent: snapshot.ref, planDigest: c.hash(plan), replacement,
+      ticketId: budget.ticketId, ticketPolicyId: budget.ticketPolicyId,
+      originalKey: budget.originalKey, originalTerminalDigest: budget.terminalDigest,
+      originalSettlementDigest: budget.settlementDigest,
+      originalRunnerMs: budget.originalRunnerMs, replacementRunnerMs: budget.replacementRunnerMs,
+      wholeTicketCapMs: budget.wholeTicketCapMs, remainingRunnerMs: budget.remainingRunnerMs,
+      profileId: selected.digest,
+    };
+    const root = require("./native-ci-effects.cjs").releaseRoot(target.head, c.hash(receipt), selected.profile);
+    const reservation = require("./resource-policy.cjs").reserveStage({
+      lifecycle: root, phase: "ci", grantId, identity: ci.runnerIdentity(target, grantId),
+    });
+    if (!reservation.decision.ok) return reservation.decision;
+    if (reservation.lifecycle.reserved.runnerMs !== budget.replacementRunnerMs)
+      return hold("HOLD_CI_JOB_BOUNDS");
+    const proof = Object.freeze({});
+    replacementReservations.set(proof, {
+      store, snapshot, lifecycle: reservation.lifecycle, key, target, mutationId, receipt,
+      async beforeRef() {
+        const fresh = await store.read();
+        const [current, funding, tree] = await Promise.all([
+          replacementScope({ api, store, snapshot: fresh }), openBudget(fresh), reviewedReplacement(api, replacement),
+        ]);
+        const profile = (store.selectRunnerProfile || selectProfile)("release");
+        if (fresh.ref !== snapshot.ref || c.hash(current) !== receipt.planDigest ||
+            !profile?.ok || profile.digest !== selected.digest ||
+            c.json(funding) !== c.json(budget) || !tree)
+          c.fail("Replacement approval changed before allocation", "HOLD_FIRST_MAIN_REPLACEMENT_SCOPE");
+      },
+    });
+    return await store.reserveFirstMainReplacement(proof);
+  } catch (error) {
+    return hold(error?.code === "REF_CONFLICT" ? "HOLD_CI_LEDGER_CHANGED" : "HOLD_FIRST_MAIN_REPLACEMENT_EVIDENCE");
+  }
+}
+
 async function verifyHandoff({ plan, store, api, snapshot, head, now = store.now }) {
   const { state } = snapshot;
-  if (snapshot.legacy || !open(plan, state, now())) return null;
+  if (snapshot.legacy || !open(plan, state, now()) ||
+      (plan.version === 2 && head !== plan.replacement.head)) return null;
+  const originalHead = plan.version === 2 ? plan.replacement.originalHead : head;
   const successorId = state.sources[source(plan.successor)];
   const successor = successorId ? (await store.load(successorId, snapshot)).lifecycle : null;
   const profile = (store.selectRunnerProfile || selectProfile)("ticket");
@@ -124,16 +378,16 @@ async function verifyHandoff({ plan, store, api, snapshot, head, now = store.now
   const grants = ticket.runnerBudget.grants;
 
   const matches = Object.entries(state.nativeMerges ?? {}).filter(([, row]) => row.ticketId === predecessorId &&
-    row.releaseSha === head && row.resolution === null);
+    row.releaseSha === originalHead && row.resolution === null);
   if (matches.length !== 1) return null;
   const [[number, merge]] = matches;
   const pull = Number(number);
-  const key = ix.routeKey({ event: "push", head, headBranch: "main" });
+  const key = ix.routeKey({ event: "push", head: originalHead, headBranch: "main" });
   const route = state.nativeCI?.[key];
   const run = route?.attempts?.[1];
   if (!ix.numericId(number) || merge.actorId !== "356310548" || !ix.protectedMergeOrigin(ticket, merge) ||
       !ix.protectedFirstMainReserve(ticket, merge) || !c.stringMatch(c.MUTATION, ticket.normalReviewGrantId) ||
-      !route || route.lifecycleId !== state.sources["release:" + head] || route.target?.head !== head ||
+      !route || route.lifecycleId !== state.sources["release:" + originalHead] || route.target?.head !== originalHead ||
       route.target.actorId !== merge.actorId || route.target.workflowBlob !== ix.CI_WORKFLOW_BLOB ||
       !ix.numericId(run?.runId)) return null;
   const mergeGrant = grants[merge.mergeGrantId];
@@ -153,16 +407,16 @@ async function verifyHandoff({ plan, store, api, snapshot, head, now = store.now
       !archivedGrant(released, mergeGrant, merge.mergeGrantId) ||
       released.completion.effectDigest !== c.hash({
         kind: released.completion.disposition === "merge-recovered" ? "merge-recovered" : "merged",
-        pullRequest: pull, head: merge.head, release: head,
+        pullRequest: pull, head: merge.head, release: originalHead,
       }) ||
       grants[companion]?.phase !== "completion" || grants[companion].status !== "settled" ||
       c.json(paired?.lifecycle.runnerBudget?.grants?.[companion]) !== c.json(grants[companion]) ||
       (released.completion.outcome !== "passed" &&
-        !(released.completion.disposition === "merge-recovered" && released.completion.releaseSha === head)) ||
+        !(released.completion.disposition === "merge-recovered" && released.completion.releaseSha === originalHead)) ||
       reviewGrant?.phase !== "review" || !hasReportedModelUsage(reviewGrant) ||
       !require("./normal-review-gate.cjs").validReviewReceipt(reviewed,
         "stage-release:" + c.hash(ticket.normalReviewGrantId), ticket, { number: pull, head: merge.head, base: merge.base }, reviewGrant) ||
-      !accounted || accounted.lifecycle.head !== head || accounted.lifecycle.kind !== "release") return null;
+      !accounted || accounted.lifecycle.head !== originalHead || accounted.lifecycle.kind !== "release") return null;
   const grantId = ix.runnerGrantId(key, 1);
   const { lifecycle: release } = await store.load(route.lifecycleId, snapshot);
   const grant = release.runnerBudget?.grants?.[grantId];
@@ -171,15 +425,39 @@ async function verifyHandoff({ plan, store, api, snapshot, head, now = store.now
       grant?.status !== "settled" || grant.run?.runId !== run.runId ||
       c.json(grant) !== c.json(accounted.lifecycle.runnerBudget.grants[grantId])) return null;
   const [squashed, terminal] = await Promise.all([
-    require("./native-ci-effects.cjs").verifiedSquash({ api, ticket, pullRequest: pull, item: merge, head }),
-    require("./ci-admission.cjs").readHistoricalSettledCI({
+    require("./native-ci-effects.cjs").verifiedSquash({ api, ticket, pullRequest: pull, item: merge, head: originalHead }),
+    plan.version === 2 ? readReplacementHandoff({ plan, store, api, snapshot, head, key }) :
+      require("./ci-admission.cjs").readHistoricalSettledCI({
       api, lifecycle: release, route, key, runId: run.runId, runAttempt: 1,
     }),
   ]);
-  return squashed && terminal.ok && terminal.terminalDigest === grant.terminalDigest &&
+  return squashed && terminal?.ok && (plan.version === 2 || terminal.terminalDigest === grant.terminalDigest) &&
     (await store.read()).ref === snapshot.ref && open(plan, state, now()) &&
     (!needsRunway || triageRunway(profile.profile, now(), Date.parse(plan.expiresAt)))
-    ? { issue, head, pull, mainRun: run.runId } : null;
+    ? { issue, head, pull, mainRun: terminal.run?.runId ?? run.runId } : null;
+}
+
+async function readReplacementHandoff({ plan, store, api, snapshot, head, key: originalKey }) {
+  const key = ix.routeKey({ event: "push", head, headBranch: "main" });
+  const route = snapshot.state.nativeCI?.[key];
+  const run = route?.attempts?.[1];
+  if (route?.replacement?.originalKey !== originalKey || !ix.numericId(run?.runId) ||
+      snapshot.state.sources["release:" + head] !== route.lifecycleId) return null;
+  const grantId = ix.runnerGrantId(key, 1);
+  const [{ lifecycle }, accounted] = await Promise.all([
+    store.load(route.lifecycleId, snapshot),
+    mutationReceipt(store, snapshot, "settle-" + grantId, route.lifecycleId),
+  ]);
+  const grant = lifecycle.runnerBudget?.grants?.[grantId];
+  if (!accounted || !grant || c.json(accounted.lifecycle.runnerBudget.grants[grantId]) !== c.json(grant))
+    return null;
+  const authorization = await verifyReplacementReservation({ store, api, snapshot, route, lifecycle, settled: true });
+  if (!authorization || c.hash(authorization.plan) !== c.hash(plan)) return null;
+  const terminal = await require("./ci-admission.cjs").readHistoricalSettledCI({
+    api, store, snapshot, lifecycle, route, key, runId: run.runId, runAttempt: 1,
+  });
+  return terminal.ok && terminal.run.runId === run.runId && terminal.terminalDigest === grant.terminalDigest
+    ? terminal : null;
 }
 
 function scopedLifecycles({ state }, plan, includeSuccessor = true) {
@@ -188,6 +466,10 @@ function scopedLifecycles({ state }, plan, includeSuccessor = true) {
   const successor = includeSuccessor ? state.sources[source(plan.successor)] : null;
   const releases = Object.values(state.nativeMerges ?? {}).filter(item => item.ticketId === primary && item.releaseSha)
     .map(item => state.sources["release:" + item.releaseSha]);
+  if (plan.version === 2) {
+    const route = state.nativeCI?.[ix.routeKey({ event: "push", head: plan.replacement.head, headBranch: "main" })];
+    if (route?.replacement?.mutationId === "first-main-replacement:" + primary) releases.push(route.lifecycleId);
+  }
   return new Set([primary, successor, ...releases].filter(Boolean));
 }
 
@@ -222,4 +504,6 @@ async function readPickupWitness({ store, snapshot, env, plan, runId, tick }) {
 }
 
 module.exports = { readHandoff, readPredecessor, successorSelection, verifyHandoff,
-  scopedLifecycles, scopeWitness, readPickupWitness, stagedPrimaryCurrent, triageRunway, triageCeilingMs };
+  scopedLifecycles, scopeWitness, readPickupWitness, stagedPrimaryCurrent, triageRunway, triageCeilingMs,
+  checkFirstMainReplacementBudget, reserveFirstMainReplacement, readFirstMainReplacementReservation,
+  verifyReplacementReservation };

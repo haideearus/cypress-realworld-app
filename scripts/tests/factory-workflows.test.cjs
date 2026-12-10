@@ -182,35 +182,16 @@ test("CI dispatch correlation is exposed without holding the cancellation queue 
     assert.equal(job.concurrency, undefined);
   }
 });
-test("required CI waits for both isolated test jobs and fails closed", () => {
+test("required CI scans source before the isolated discovery image and runs it before the app", () => {
   const { jobs } = load("factory-ci.yml");
-  assert.deepEqual(jobs.verify.needs, ["admission", "app", "discovery_image"]);
-  assert.equal(jobs.app.needs, "admission");
-  assert.equal(jobs.discovery_image.needs, "admission");
-  assert.equal(jobs.verify.if, "${{ always() }}");
-  assert.deepEqual(jobs.verify.permissions, {});
-  assert.equal(jobs.verify["continue-on-error"], undefined);
-  assert.equal(jobs.verify.steps.length, 1);
-  const [gate] = jobs.verify.steps;
-  assert.equal(gate.if, undefined);
-  assert.equal(gate["continue-on-error"], undefined);
-  assert.equal(gate.env.APP_RESULT, "${{ needs.app.result }}");
-  assert.equal(gate.env.DISCOVERY_IMAGE_RESULT, "${{ needs.discovery_image.result }}");
-  assert.equal(gate.env.ADMISSION_ATTEMPT, "${{ needs.admission.outputs.attempt }}");
-  assert.match(
-    gate.run,
-    /\[\[ "\$APP_RESULT" == success && "\$DISCOVERY_IMAGE_RESULT" == success \]\]/
-  );
-  assert.match(gate.run, /"\$ADMISSION_ATTEMPT" == "\$GITHUB_RUN_ATTEMPT"/);
-  assert.match(gate.run, /"\$APP_ATTEMPT" == "\$GITHUB_RUN_ATTEMPT"/);
-  assert.match(gate.run, /"\$IMAGE_ATTEMPT" == "\$GITHUB_RUN_ATTEMPT"/);
-
-  const smoke = jobs.discovery_image.steps;
+  const smoke = jobs.verify.steps;
   const scanner = smoke.findIndex(
     (step) => step.run === "node scripts/factory/secret-scan.cjs source"
   );
   const test = smoke.findIndex((step) => step.env?.FACTORY_DISCOVERY_IMAGE_TEST === "true");
   assert.ok(scanner >= 0 && scanner < test, "scan source before building and running the image");
+  assert.ok(test < smoke.findIndex((step) => step.uses === "./.github/actions/factory-control"));
+  assert.ok(test < smoke.findIndex((step) => step.run === "yarn install --frozen-lockfile"));
   assert.equal(smoke[test].run, "node --test scripts/tests/factory-discovery-image.test.cjs");
   assert.equal(smoke[test]["continue-on-error"], undefined);
   assert.equal(
@@ -218,7 +199,7 @@ test("required CI waits for both isolated test jobs and fails closed", () => {
     false
   );
 });
-test("native CI selects a protected environment before every runner, including admission", () => {
+test("native verify selects an exact protected environment before runner allocation", () => {
   const { runInNewContext } = require("node:vm");
   const workflow = load("factory-ci.yml");
   const branch = "factory-calibration/p12-queue-disabled-20261202";
@@ -267,12 +248,7 @@ test("native CI selects a protected environment before every runner, including a
     ],
     [{ ...main, ref: "refs/heads/unrelated" }, null],
   ];
-  const role = {
-    admission: "admission",
-    app: "app",
-    discovery_image: "discovery",
-    verify: "verify",
-  };
+  const role = { verify: "verify" };
   const evaluate = (input, github, mode) => {
     assert.match(input, /^\$\{\{[\s\S]+\}\}$/);
     return runInNewContext(input.slice(3, -2), {
@@ -343,16 +319,11 @@ test("native CI selects a protected environment before every runner, including a
       }
     }
   }
-  const upload = workflow.jobs.app.steps.find((step) =>
+  const upload = workflow.jobs.verify.steps.find((step) =>
     step.uses?.startsWith("actions/upload-artifact@")
   );
   assert.match(upload.if, /env\.FACTORY_PROTECTED_CI != 'true'/);
-  for (const key of ["app", "discovery_image"]) {
-    const marker = workflow.jobs[key].steps.find((step) => step.id === "complete");
-    assert.match(marker.if, /env\.FACTORY_PROTECTED_CI == 'true'/);
-  }
-  assert.equal(workflow.jobs.verify.if, "${{ always() }}");
-  assert.match(workflow.jobs.verify.steps[0].run, /"\$GITHUB_RUN_ATTEMPT" == 1/);
+  assert.equal(workflow.jobs.verify.if, undefined);
 });
 test("gate runs from trusted default-branch source without a model credential or PR checkout", () => {
   const flow = load("factory-review-gate.yml");
@@ -409,11 +380,12 @@ test("composite controller gets repository configuration through its declared in
 });
 test("required CI actually executes the composite action with disabled synthetic configuration", () => {
   const flow = load("factory-ci.yml");
-  const smoke = flow.jobs.app.steps.find(
+  const smoke = flow.jobs.verify.steps.find(
     (step) => step.uses === "./.github/actions/factory-control"
   );
   assert.ok(smoke, "local YAML assertions alone did not catch the runner manifest error");
   assert.equal(smoke.with.operation, "validate");
+  assert.equal(smoke.with.github_token, "");
   const config = require("../factory/policy.cjs").readConfig(JSON.parse(smoke.with.variables_json));
   assert.equal(config.enabled, false);
   assert.equal(flow.permissions.contents, "read");
@@ -444,7 +416,7 @@ test("failed model sessions retain only a separate sanitized diagnostic without 
 });
 
 test("secret scanning gates source, model context and every uploaded model bundle", () => {
-  const ci = load("factory-ci.yml").jobs.app.steps;
+  const ci = load("factory-ci.yml").jobs.verify.steps;
   const source = ci.findIndex((step) => step.run === "node scripts/factory/secret-scan.cjs source");
   assert.ok(
     source >= 0 && source < ci.findIndex((step) => step.run === "yarn install --frozen-lockfile")

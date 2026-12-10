@@ -66,10 +66,11 @@ const matchesRun = (run, runId, head) => run?.id === Number(runId) &&
   publicRepository(run.repository) && publicRepository(run.head_repository) &&
   pending.has(run.status) && run.conclusion === null && ix.positive(run.check_suite_id);
 
-async function observeFirstMainCI({ read, store, found, runId, spec, checkCost }) {
+async function observeFirstMainCI({ read, store, found, runId, spec, checkCost, api }) {
   const { snapshot, binding, lifecycle, grantId, raw, route } = found;
   const { head, policyId, runnerBudget } = lifecycle;
   const { target } = route;
+  const timeouts = ix.ciTimeouts(target.workflowBlob);
   const job = runnerBudget?.profile?.jobs?.ci?.find(({ key }) => key === spec.job);
   const grant = runnerBudget?.grants?.[grantId];
   if (
@@ -78,17 +79,45 @@ async function observeFirstMainCI({ read, store, found, runId, spec, checkCost }
     snapshot.state.sources?.[lifecycle.sourceKey] !== lifecycle.id ||
     !matchesRun(raw, runId, head) ||
     target.event !== "push" || target.headBranch !== "main" || target.head !== head ||
-    target.workflowSha !== head || target.pullRequest !== null || target.workflowBlob !== ix.CI_WORKFLOW_BLOB ||
+    target.workflowSha !== head || target.pullRequest !== null || !timeouts ||
     target.actorId !== String(actorId) || target.repositoryId !== String(repositoryId) ||
     binding.runId !== runId || binding.pullRequest !== null || binding.workflowId !== String(workflowId) ||
     binding.triggeringActorId !== String(actorId) ||
     !grant || grant.phase !== "ci" || grant.status !== "reserved" ||
     grant.run?.runId !== runId || grant.run.runAttempt !== 1 || grant.run.head !== head ||
-    job?.timeoutMinutes !== ix.CI_TIMEOUTS[spec.job] || job.cleanupMs < ix.CI_CLEANUP_MS || job.recordsTokens ||
+    !job || job.timeoutMinutes !== timeouts[spec.job] || job.cleanupMs < ix.CI_CLEANUP_MS || job.recordsTokens ||
     typeof checkCost !== "function" || !checkCost(store.now())
   ) return null;
   const selected = (store.selectRunnerProfile || selectProfile)("release");
   if (!selected?.ok || selected.digest !== policyId) return null;
+  if (route.replacement) {
+    if (!api || spec.job !== "verify") return null;
+    const approval = await require("./ordinary-handoff.cjs").verifyReplacementReservation({
+      store, api, snapshot, route, lifecycle,
+    });
+    if (!approval || approval.receipt.replacementRunnerMs !== grant.runnerMs) return null;
+    const [latest, settings] = await Promise.all([
+      read(ROOT + "/actions/runs/" + runId),
+      offRunnerCISettingsMatch(read, { issue: approval.plan.predecessor, requireDeploymentHold: true,
+        verifyPrimary: plan => c.hash(plan) === approval.receipt.planDigest }),
+    ]);
+    const scope = factoryDeploymentScope();
+    if (!settings || !scope || !matchesRun(latest, runId, head) ||
+        latest.check_suite_id !== raw.check_suite_id || !checkCost(store.now()) ||
+        (await store.read()).ref !== snapshot.ref) return null;
+    return {
+      snapshot,
+      identity: {
+        repositoryId, phase: "ci", lifecycleId: lifecycle.id, grantId, policyId, workflowId,
+        workflowBlob: target.workflowBlob, head, base: approval.receipt.replacement.originalHead,
+        pull: approval.receipt.replacement.pullRequest, actorId, ticketId: approval.receipt.ticketId,
+        replacementMutationId: route.replacement.mutationId, runId, runAttempt: 1,
+        checkSuiteId: raw.check_suite_id, environment: spec.environment, environmentId: spec.id,
+        stagedDeadline: Date.parse(approval.plan.expiresAt), runnerMs: grant.runnerMs,
+      },
+      scope: { ...scope, isPr: false },
+    };
+  }
   const matches = Object.entries(snapshot.state.nativeMerges ?? {}).filter(([, row]) => row.releaseSha === head);
   if (matches.length !== 1) return null;
   const [[number, merge]] = matches;
@@ -126,14 +155,14 @@ async function observeFirstMainCI({ read, store, found, runId, spec, checkCost }
     providerPull.base?.sha !== merge.base || providerPull.base.ref !== "main" ||
     !publicRepository(providerPull.head.repo) || !publicRepository(providerPull.base.repo) ||
     commit?.sha !== head || commit.parents?.length !== 1 || commit.parents[0]?.sha !== merge.base ||
-    file?.type !== "file" || file.path !== ix.CI_WORKFLOW || file.sha !== ix.CI_WORKFLOW_BLOB ||
+    file?.type !== "file" || file.path !== ix.CI_WORKFLOW || file.sha !== target.workflowBlob ||
     !offRunner || !scope || !checkCost(store.now())
   ) return null;
   return {
     snapshot,
     identity: {
       repositoryId, phase: "ci", lifecycleId: lifecycle.id, grantId, policyId, workflowId,
-      workflowBlob: ix.CI_WORKFLOW_BLOB, head, base: merge.base, pull, actorId,
+      workflowBlob: target.workflowBlob, head, base: merge.base, pull, actorId,
       mergeGrantId: merge.mergeGrantId, ticketId: merge.ticketId,
       runId, runAttempt: 1, checkSuiteId: raw.check_suite_id,
       environment: spec.environment, environmentId: spec.id,

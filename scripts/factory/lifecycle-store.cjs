@@ -273,6 +273,7 @@ class LifecycleStore {
         priorOwner: snapshot.state.activeTickets[lifecycle.id],
         previousHead: extras.previousLifecycle?.head,
         reviewRetry: extras.reviewRetry,
+        firstMainReplacement: extras.firstMainReplacementMarker,
       });
       if (state.stopped && !extras.checkRetrySource)
         c.fail("Stopped ledger cannot reserve or bind native CI");
@@ -511,6 +512,7 @@ class LifecycleStore {
       ...(extras.interruption ? { interruption: extras.interruption } : {}),
       ...(extras.providerResume ? { providerResume: extras.providerResume } : {}),
       ...(extras.nativeAdmission ? { nativeAdmission: extras.nativeAdmission } : {}),
+      ...(extras.firstMainReplacement ? { firstMainReplacement: extras.firstMainReplacement } : {}),
       ...(extras.completionArmWitness ? { completionArmWitness: extras.completionArmWitness } : {}),
       ...(extras.functionalResult ? { functionalResult: extras.functionalResult } : {}),
       ...(extras.dependencyReview ? { dependencyReview: extras.dependencyReview } : {}),
@@ -586,6 +588,7 @@ class LifecycleStore {
           beforeRef:
             extras.checkOrdinaryAdmission ??
             extras.checkStagedPickup ??
+            extras.checkFirstMainReplacement ??
             extras.checkWeeklyPlan ??
             extras.checkFeatureAdmission ??
             extras.checkFunctionalAdmission ??
@@ -683,6 +686,28 @@ class LifecycleStore {
       ref: saved.ref,
     };
   }
+  async reserveFirstMainReplacement(proof) {
+    this.assertWritable();
+    const accepted = require("./ordinary-handoff.cjs").readFirstMainReplacementReservation(proof, this);
+    if (!accepted) return { ok: false, reason: "HOLD_FIRST_MAIN_REPLACEMENT_SCOPE" };
+    const { snapshot, lifecycle, key, target, mutationId, receipt, beforeRef } = accepted;
+    this.checkRef(await this.read(), snapshot.ref);
+    if (snapshot.state.stopped || snapshot.state.sources[lifecycle.sourceKey] ||
+        snapshot.state.nativeCI?.[key] || snapshot.state.mutations[mutationId])
+      return { ok: false, reason: "HOLD_FIRST_MAIN_REPLACEMENT_USED" };
+    const marker = { originalKey: receipt.originalKey, mutationId };
+    const saved = await this.#persist(snapshot, lifecycle, mutationId, "admit", {
+      sourceKey: lifecycle.sourceKey,
+      intentDigest: c.hash({ mutationId, profileId: receipt.profileId, planDigest: receipt.planDigest }),
+      firstMainReplacement: receipt,
+      firstMainReplacementMarker: marker,
+      checkFirstMainReplacement: beforeRef,
+      nativeCI: { ...snapshot.state.nativeCI,
+        [key]: { lifecycleId: lifecycle.id, target, attempts: {}, replacement: marker } },
+    });
+    return { ok: true, mutationId, lifecycleId: lifecycle.id, ref: saved.ref };
+  }
+
   async admit({
     expectedRef,
     mutationId,

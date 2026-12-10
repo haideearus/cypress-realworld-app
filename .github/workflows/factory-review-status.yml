@@ -8,6 +8,17 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
 permissions:
   contents: read
+env:
+  FACTORY_RECOVERY_PR: >-
+    ${{ vars.FACTORY_LIFECYCLE_MODE == 'runner-time' && vars.FACTORY_ENABLED == 'false' &&
+        vars.FACTORY_AUTOMATION_ENABLED == 'false' && vars.FACTORY_AUTOMERGE_ENABLED == 'false' &&
+        vars.FACTORY_DEPLOYMENT_HOLD == 'true' && github.event_name == 'pull_request' &&
+        github.repository_id == '1453935262' && github.event.repository.private == false &&
+        github.head_ref == 'codex/factory-main-verify-recovery' && github.base_ref == 'main' &&
+        github.event.pull_request.base.sha == '098d90f93a3d4accde8230f0b507fa162a94177b' &&
+        github.event.pull_request.head.repo.id == 1453935262 && github.event.pull_request.base.repo.id == 1453935262 &&
+        github.actor_id == '101267861' && github.actor == 'haideearus' &&
+        github.triggering_actor == github.actor && github.run_attempt == 1 }}
 concurrency:
   # A label, reopen or draft change cannot cancel funded open/synchronize work.
   group: factory-review-status-${{ github.event.pull_request.number }}-${{ github.event.action == 'opened' || github.event.action == 'synchronize' }}
@@ -21,6 +32,7 @@ jobs:
       name: ${{ github.run_attempt == 1 && 'factory-pr-quota-review-status' || 'factory-pr-quota-rerun-denied' }}
     permissions:
       actions: read
+      checks: read
       contents: read
       pull-requests: read
       issues: read
@@ -28,7 +40,25 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22.20.0
+      - name: Check out the admitted recovery PR verifier
+        if: ${{ env.FACTORY_RECOVERY_PR == 'true' }}
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/factory
+      - name: Verify the exact recovery PR's native CI and independent review
+        if: ${{ env.FACTORY_RECOVERY_PR == 'true' }}
+        run: node scripts/factory/recovery-pr-qualification.cjs review
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_LIFECYCLE_MODE: ${{ vars.FACTORY_LIFECYCLE_MODE }}
+          FACTORY_ENABLED: ${{ vars.FACTORY_ENABLED }}
+          FACTORY_AUTOMATION_ENABLED: ${{ vars.FACTORY_AUTOMATION_ENABLED }}
+          FACTORY_AUTOMERGE_ENABLED: ${{ vars.FACTORY_AUTOMERGE_ENABLED }}
+          FACTORY_DEPLOYMENT_HOLD: ${{ vars.FACTORY_DEPLOYMENT_HOLD }}
       - id: main
+        if: ${{ env.FACTORY_RECOVERY_PR != 'true' }}
         name: Resolve current protected main for the verifier
         env:
           GH_TOKEN: ${{ github.token }}
@@ -70,11 +100,13 @@ jobs:
           module.exports = { resolveMain };
           NODE
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: ${{ env.FACTORY_RECOVERY_PR != 'true' }}
         with:
           repository: ${{ github.repository }}
           ref: ${{ steps.main.outputs.sha }}
           persist-credentials: false
       - id: verify
+        if: ${{ env.FACTORY_RECOVERY_PR != 'true' }}
         name: Verify exact-head review with current trusted main
         env:
           GH_TOKEN: ${{ github.token }}

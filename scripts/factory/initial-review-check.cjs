@@ -8,6 +8,8 @@ const { matchesPublishedPullAuthor } = require("./factory-pr-identity.cjs");
 
 const WORKFLOW = ".github/workflows/factory-review-status.yml";
 const WORKFLOW_BLOB = "cf263abffc203782477c34ff8447dfcb36c7b7b9";
+const RECOVERY_WORKFLOW_BLOB = "69591b23884d11cd5d5f60ddd613cf7a61a24084";
+const protectedWorkflow = (blob) => [WORKFLOW_BLOB, RECOVERY_WORKFLOW_BLOB].includes(blob);
 const PRE_PROTECTION_BLOB = "a24aaad3fea812d97b86d50c81604513e7d9f7e0";
 const proofs = new WeakMap();
 const hold = () => ({ ok: false, reason: "HOLD_NATIVE_INITIAL_REVIEW" });
@@ -35,8 +37,8 @@ function hasJobBounds(lifecycle) {
 
 async function reserve({ api, lifecycle, target, key }) {
   if (!hasJobBounds(lifecycle)) return { decision: hold() };
-  const blobs = await Promise.all([gateBlob(api, target.workflowSha), gateBlob(api, target.head)]);
-  if (blobs.some((blob) => blob !== WORKFLOW_BLOB)) return { decision: hold() };
+  const [baseBlob, headBlob] = await Promise.all([gateBlob(api, target.workflowSha), gateBlob(api, target.head)]);
+  if (!protectedWorkflow(baseBlob) || headBlob !== baseBlob) return { decision: hold() };
   const grantId = grantIdFor(key);
   const reserved = resource.reserveStage({
     lifecycle,
@@ -44,7 +46,7 @@ async function reserve({ api, lifecycle, target, key }) {
     grantId,
     identity: identityFor(target, key),
   });
-  return { ...reserved, initialReview: { grantId, workflowBlob: WORKFLOW_BLOB } };
+  return { ...reserved, initialReview: { grantId, workflowBlob: baseBlob } };
 }
 
 function matchingPull(route, number) {
@@ -184,7 +186,7 @@ async function readPassedCheck({ api, store, snapshot, key, route, lifecycle }) 
   const { grantId, workflowBlob } = route.initialReview;
   const grant = lifecycle.runnerBudget?.grants[grantId];
   if (
-    workflowBlob !== WORKFLOW_BLOB ||
+    !protectedWorkflow(workflowBlob) ||
     grant?.phase !== "review-check" ||
     grant.status !== "settled" ||
     grant.run?.runAttempt !== 1 ||
@@ -244,6 +246,8 @@ async function settle({ api, store, snapshot, key, route, lifecycle }) {
 module.exports = {
   WORKFLOW,
   WORKFLOW_BLOB,
+  RECOVERY_WORKFLOW_BLOB,
+  protectedWorkflow,
   grantIdFor,
   claimPathFor,
   identityFor,

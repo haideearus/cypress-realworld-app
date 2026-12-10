@@ -137,6 +137,80 @@ test("reads the exact native attempt and settles overlapping and cancelled CI jo
   assert.equal(result.lifecycle.reserved.runnerMs, 0);
 });
 
+test("first-main cancellation replays the original runner charges without proving a passing check", async () => {
+  const ci = require("../factory/ci-admission.cjs");
+  const ix = require("../factory/native-ci-index.cjs");
+  const target = {
+    event: "push", head, headBranch: "main", pullRequest: null, repositoryId: "100",
+    actorId: "900", workflowSha: head, workflowBlob: ix.CI_WORKFLOW_BLOB,
+  };
+  const key = ix.routeKey(target);
+  const grantId = ix.runnerGrantId(key, 1);
+  const sourceKey = "release:" + head;
+  const root = policy.initializeRunnerBudget({
+    ...fixture.lifecycle(sourceKey), kind: "release", issue: null, head, phase: "ci",
+  }, policy.selectProfile("release").profile);
+  const binding = { runId, workflowId: "42", triggeringActorId: "900", pullRequest: null };
+  const route = { lifecycleId: root.id, target, attempts: { 1: binding } };
+  const identity = ci.runnerIdentity(target, grantId);
+  const reserved = policy.reserveStage({ lifecycle: root, phase: "ci", grantId, identity });
+  assert.equal(reserved.decision.ok, true);
+  const lifecycle = policy.bindRunnerGrant(reserved.lifecycle, grantId, { ...identity, runId, runAttempt: 1 });
+  const raw = {
+    ...nativeRun, run_attempt: 1, triggering_actor: { id: 900 }, event: "push", head_branch: "main",
+    pull_requests: [], conclusion: "cancelled",
+  };
+  const jobs = Object.keys(ix.CI_TIMEOUTS).map((name, i) => ({
+    id: 500 + i, name, run_id: 50, run_attempt: 1, head_sha: head, status: "completed",
+    runner_id: 1, conclusion: "success",
+    started_at: "2026-11-29T21:00:00Z", completed_at: "2026-11-29T21:00:20Z",
+  }));
+  const verify = jobs.find(job => job.name === "verify");
+  Object.assign(verify, {
+    conclusion: "cancelled", runner_id: null, runner_group_id: null,
+    runner_name: null, runner_group_name: null, steps: [],
+    completed_at: "2026-11-30T08:00:00Z",
+  });
+  const attempt = ROOT + "/actions/runs/50/attempts/1";
+  let latestAttempt = 1;
+  const api = { async request(method, url) {
+    assert.equal(method, "GET");
+    if (url === attempt) return structuredClone(raw);
+    if (url === ROOT + "/actions/runs/50") return { ...structuredClone(raw), run_attempt: latestAttempt };
+    if (url === attempt + "/jobs?per_page=100") return { total_count: 4, jobs: structuredClone(jobs) };
+    assert.equal(url, ROOT + "/contents/" + workflowPath + "?ref=" + head);
+    return { type: "file", path: workflowPath, sha: ix.CI_WORKFLOW_BLOB };
+  } };
+  const terminal = await ci.readTerminalCI({
+    api, lifecycle, grantId, provenance: {
+      ...provenance, event: "push", triggeringActorId: "900", workflowSha: head, pullRequest: null,
+    },
+  });
+  assert.equal(terminal.ok, true);
+  const settled = policy.settleGrant({ lifecycle, grantId, terminalEvidence: terminal.evidence });
+  assert.equal(settled.lifecycle.consumed.runnerMs, 62_997);
+  const check = () => ci.readCancelledFirstMainCI({
+    api, lifecycle: settled.lifecycle, route, key, runId, verifyJobId: "503",
+  });
+  assert.equal((await check()).runnerMs, 62_997);
+  assert.equal((await ci.readHistoricalSettledCI({
+    api, lifecycle: settled.lifecycle, route, key, runId, runAttempt: 1,
+  })).ok, false);
+  raw.conclusion = null;
+  raw.status = "queued";
+  assert.equal((await check()).ok, false);
+  raw.conclusion = "cancelled";
+  raw.status = "completed";
+  verify.id = 504;
+  assert.equal((await check()).reason, "HOLD_FIRST_MAIN_CANCELLATION");
+  verify.id = 503;
+  verify.runner_id = 1;
+  assert.equal((await check()).reason, "HOLD_FIRST_MAIN_CANCELLATION");
+  verify.runner_id = null;
+  latestAttempt = 2;
+  assert.equal((await check()).reason, "HOLD_FIRST_MAIN_CANCELLATION");
+});
+
 test("gateway errors on the attempt jobs read recover only the exact complete roster", async () => {
   const expected = await setup().read();
   for (const jobsError of [502, 503, 504]) {

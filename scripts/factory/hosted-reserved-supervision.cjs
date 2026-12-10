@@ -22,7 +22,8 @@ const { selectNextStage } = require("./lifecycle-engine.cjs");
 const { verifyWeeklyTestedMain } = require("./feature-run.cjs");
 const { productionIncident } = require("./feature-priority.cjs");
 const { installedRoleCapability, installedPilotCapability } = require("./runtime-authority.cjs");
-const { readHandoff, readPredecessor, verifyHandoff, scopedLifecycles, stagedPrimaryCurrent } =
+const { readHandoff, readPredecessor, verifyHandoff, scopedLifecycles, stagedPrimaryCurrent,
+  reserveFirstMainReplacement } =
   require("./ordinary-handoff.cjs");
 const { heldCodeQueuedReason } = require("./pilot-runtime-scope.cjs");
 
@@ -242,7 +243,19 @@ function createHostedSupervisor(host) {
         if (recovery.reason === "HOLD_EXPIRED_REVIEW_OBSERVER") return { code: recovery.reason };
         await reconcileNativeCI({ store, api: decisionApi, bindWaiting: enabled && freshCost && await scopedForward(before),
           lifecycleIds: scopedLifecycles(before, staged, false) });
-        const view = await store.read();
+        let view = await store.read();
+        if (staged?.version === 2 && staged.replacement.head === main.commit.sha &&
+            !view.state.mutations["first-main-replacement:" + view.state.sources["issue:" + staged.predecessor]] &&
+            enabled && current() && await scopedForward(view)) {
+          const reserved = await reserveFirstMainReplacement({
+            store, api: decisionApi, expectedHead: main.commit.sha,
+          });
+          if (!reserved.ok) return { code: reserved.reason };
+          view = await store.read();
+          await reconcileNativeCI({ store, api: decisionApi, bindWaiting: current() && await scopedForward(view),
+            lifecycleIds: scopedLifecycles(view, staged, false) });
+          view = await store.read();
+        }
         const active = !view.state.stopped && enabled;
         const entry = view.state.meteredCompletion;
         const { lifecycle } = entry ? await store.load(entry.lifecycleId, view) : {};

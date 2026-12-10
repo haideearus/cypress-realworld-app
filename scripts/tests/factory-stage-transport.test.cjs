@@ -3130,7 +3130,7 @@ async function lostSquash({ accepted = true } = {}) {
         return { object: { sha: main } };
       }
       if (
-        [hostHead, release].some(
+        [hostHead, s.ticket.head, release].some(
           (sha) => path === ROOT + "/contents/" + native.CI_WORKFLOW + "?ref=" + sha
         )
       )

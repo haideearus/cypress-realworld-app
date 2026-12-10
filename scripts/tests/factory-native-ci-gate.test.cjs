@@ -1,6 +1,5 @@
 const { readFileSync } = require("node:fs");
 const { createHash } = require("node:crypto");
-const { runInNewContext } = require("node:vm");
 const { load } = require("js-yaml");
 const { CI_WORKFLOW_BLOB, CI_CLEANUP_MS, CI_TIMEOUTS } = require("../factory/native-ci-index.cjs");
 const path = require("node:path");
@@ -65,6 +64,8 @@ async function setup({
   jobTimeout = 30,
   ciCleanup = CI_CLEANUP_MS,
   observationProfile = false,
+  workflowRevision = blob,
+  ciJobs,
 } = {}) {
   const job = (key, timeoutMinutes = 1) => ({
     key,
@@ -76,7 +77,7 @@ async function setup({
     ...budget,
     jobs: {
       ...(observationProfile ? { triage: [job("stage"), job("observe")] } : {}),
-      ci: [
+      ci: ciJobs ?? [
         job("admission", 2),
         job("app", jobTimeout),
         job("discovery_image", 25),
@@ -102,7 +103,7 @@ async function setup({
   const data = {
     request: structuredClone(run),
     currentPR: structuredClone(pr),
-    workflowBlob: blob,
+    workflowBlob: workflowRevision,
     calls: [],
   };
   const api = {
@@ -134,11 +135,12 @@ async function setup({
         return { id: 42, path: workflowPath, state: "active" };
       if (endpoint === ROOT + "/git/ref/heads/main") return { object: { sha: workflowSha } };
       if (endpoint === ROOT + "/contents/" + workflowPath + "?ref=" + head)
-        return { type: "file", path: workflowPath, sha: data.candidateBlob ?? blob };
+        return { type: "file", path: workflowPath, sha: data.candidateBlob ?? workflowRevision };
       if (endpoint === ROOT + "/contents/" + workflowPath + "?ref=" + observedWorkflow)
         return { type: "file", path: workflowPath, sha: data.workflowBlob };
       if (endpoint === ROOT + "/contents/" + workflowPath + "?ref=" + workflowSha)
-        return { type: "file", path: workflowPath, sha: blob };
+        return { type: "file", path: workflowPath, sha: workflowRevision };
+      if (endpoint === ROOT + "/branches/main") return data.protectedMain;
       throw Error("Unexpected API path: " + endpoint);
     },
   };
@@ -635,129 +637,111 @@ function workflowBlob(file) {
     .digest("hex");
 }
 
-test("the normal CI template binds its ticket grant and holds a source that masks the admission environment", async () => {
+test("the combined verify workflow requires its own bound grant and exact protected PR evidence", async () => {
   const file = workflowFile();
   const actual = workflowBlob(file);
-  const masked = workflowBlob(file.replace("'factory-pr-quota-ci-admission'", "'factory-bootstrap-ci-off'"));
+  const masked = workflowBlob(file.replace("'factory-pr-quota-ci-verify'", "'factory-bootstrap-ci-off'"));
   assert.notEqual(actual, masked);
-  const s = await setup();
-  assert.equal((await s.reserve(s.first, { ...target, workflowBlob: masked })).reason, "HOLD_CI_PROVENANCE");
-  assert.equal((await s.reserve(s.first, { ...target, workflowBlob: actual })).ok, true);
+  const revised = { ...target, workflowBlob: actual };
+  const legacy = await setup({ workflowRevision: actual });
+  assert.equal((await legacy.reserve(legacy.first, revised)).reason, "HOLD_CI_JOB_BOUNDS");
+  const differentCleanup = await setup({
+    workflowRevision: actual,
+    ciJobs: [{ key: "verify", timeoutMinutes: 57, cleanupMs: CI_CLEANUP_MS + 1, recordsTokens: false }],
+  });
+  assert.equal((await differentCleanup.reserve(differentCleanup.first, revised)).reason, "HOLD_CI_JOB_BOUNDS");
+  const s = await setup({
+    workflowRevision: actual,
+    ciJobs: [{ key: "verify", timeoutMinutes: 57, cleanupMs: CI_CLEANUP_MS, recordsTokens: false }],
+  });
+  assert.equal((await s.reserve(s.first, { ...revised, workflowBlob: masked })).reason, "HOLD_CI_PROVENANCE");
+  assert.equal((await s.reserve(s.first, revised)).ok, true);
   assert.equal((await s.bind()).ok, true);
+  s.data.currentPR.draft = false;
+  s.data.currentPR.base.sha = workflowSha;
+  s.data.currentPR.merge_commit_sha = observedWorkflow;
+  s.data.protectedMain = { name: "main", protected: true, commit: { sha: workflowSha } };
+  const candidate = { candidateSha: observedWorkflow };
+  assert.equal((await s.authorize(candidate)).ok, false);
+  const { ref, state } = await s.store.read();
   const reserved = await s.observe();
+  const grantId = Object.keys(reserved.lifecycle.runnerBudget.grants)[0];
+  await s.store.save(state, {
+    "native-ci-protection/123-ci-verify.json": c.json({
+      version: 1, claimId: "2ceed7d4-19de-416b-92c7-f253b7c939c0",
+      authorizationSource: "github-rest", environment: "factory-pr-quota-ci-verify",
+      environmentId: 29289083488,
+      repositoryId: 100, phase: "ci", lifecycleId: s.first.id, grantId,
+      policyId: reserved.lifecycle.policyId, workflowId: 42, workflowBlob: actual,
+      head, base: workflowSha, merge: observedWorkflow, pull: 18, actorId: 900,
+      runId: "123", runAttempt: 1, jobId: 456, deploymentId: 789, deploymentStatusId: 990,
+      runnerMs: 3720999,
+    }),
+  }, ref);
+  s.data.jobs = [{
+    id: 456, name: "verify", runner_id: 1, run_id: 123, run_attempt: 1, head_sha: head,
+    status: "in_progress", conclusion: null,
+  }];
   s.data.workflowBlob = masked;
-  assert.equal((await s.authorize()).reason, "HOLD_CI_AUTHORIZATION");
-  assert.equal((await s.observe()).ref, reserved.ref);
+  const claimed = await s.observe();
+  assert.equal((await s.authorize(candidate)).reason, "HOLD_CI_AUTHORIZATION");
+  assert.equal((await s.observe()).ref, claimed.ref);
   s.data.workflowBlob = actual;
-  assert.equal((await s.authorize()).ok, true);
+  assert.equal((await s.authorize({ candidateSha: head })).ok, false);
+  s.data.currentPR.merge_commit_sha = head;
+  assert.equal((await s.authorize(candidate)).ok, false);
+  s.data.currentPR.merge_commit_sha = observedWorkflow;
+  s.data.protectedMain.protected = false;
+  assert.equal((await s.authorize(candidate)).ok, false);
+  s.data.protectedMain.protected = true;
+  s.data.candidateBlob = masked;
+  assert.equal((await s.authorize(candidate)).ok, false);
+  s.data.candidateBlob = actual;
+  s.data.jobs[0].id = 457;
+  assert.equal((await s.authorize(candidate)).ok, false);
+  s.data.jobs[0].id = 456;
+  assert.equal((await s.authorize(candidate)).ok, true);
+
+  s.data.request = { ...run, status: "completed", conclusion: "success" };
+  s.data.jobs = [{
+    id: 456, name: "verify", runner_id: 1, run_id: 123, run_attempt: 1, head_sha: head,
+    status: "completed", conclusion: "success",
+    started_at: "2026-11-29T21:00:00.000Z", completed_at: "2026-11-29T21:00:30.000Z",
+    steps: [
+      "Verify the live ledger before running candidate code",
+      "Require current runner-time admission",
+      "Smoke-test actual discovery image and browser login without AI",
+      "API and browser regression tests without cloud recording",
+    ].map(name => ({ name, status: "completed", conclusion: "success" })),
+  }];
+  assert.equal((await s.settle()).ok, true);
+  const { lifecycle } = await s.observe();
+  assert.equal(lifecycle.consumed.runnerMs, 30_000);
+  const snapshot = await s.store.read();
+  const [[key, route]] = Object.entries(snapshot.state.nativeCI);
+  const readSuccess = () => current().readHistoricalSettledCI({
+    api: s.nativeAPI, lifecycle, route, key, store: s.store, snapshot, runId: "123", runAttempt: 1,
+  });
+  assert.equal((await readSuccess()).ok, true);
+  s.data.jobs[0].id = 457;
+  assert.equal((await readSuccess()).reason, "HOLD_CI_EVIDENCE");
+  s.data.jobs[0].id = 456;
+  s.data.jobs[0].steps[2].conclusion = "skipped";
+  assert.equal((await readSuccess()).reason, "HOLD_CI_EVIDENCE");
 });
 
-test("the actual workflow puts both heavy jobs and the required success behind an exact attempt", () => {
+test("only the unmodified combined workflow receives its checked verify bounds", () => {
   const file = workflowFile();
-  assert.equal(workflowBlob(file), CI_WORKFLOW_BLOB);
+  const actual = workflowBlob(file);
+  const index = require("../factory/native-ci-index.cjs");
   const definition = load(file);
-  const jobs = file.split(/\r?\n(?=  [a-z_]+:)/);
-  const bootstrapBase = "fcca996cafa06f5bc2876f348b7742877c98eb26";
-  const ownerRepository = { id: 1453935262, private: false };
-  const owner = {
-    repository: "haideearus/cypress-realworld-app",
-    repository_id: String(ownerRepository.id),
-    actor: "haideearus",
-    actor_id: "101267861",
-    triggering_actor: "haideearus",
-    run_attempt: 1,
-  };
-  const bootstrapPR = {
-    ...owner, event_name: "pull_request", ref: "refs/pull/347/merge", base_ref: "main",
-    head_ref: "factory-calibration/p12-queue-disabled-20261202",
-    event: { repository: ownerRepository, pull_request: {
-      number: 347, base: { repo: ownerRepository, sha: bootstrapBase }, head: { repo: ownerRepository },
-    } },
-  };
-  const bootstrapPush = {
-    ...owner, event_name: "push", ref: "refs/heads/main", sha: head,
-    event: { repository: ownerRepository, before: bootstrapBase, after: head,
-      head_commit: { message: "Stage P12 disabled queue trial [factory-bootstrap-ci]" } },
-  };
-  const factoryPush = {
-    ...bootstrapPush, actor: "haideearus-software-factory[bot]", actor_id: "356310548",
-    triggering_actor: "haideearus-software-factory[bot]",
-    event: { ...bootstrapPush.event, before: "a".repeat(40), forced: false, head_commit: { message: "Ordinary repair" } },
-  };
-  const factoryPR = {
-    ...bootstrapPR, actor: factoryPush.actor, actor_id: factoryPush.actor_id,
-    triggering_actor: factoryPush.actor, head_ref: "agent/factory-51", ref: "refs/pull/41/merge",
-    event: { ...bootstrapPR.event, pull_request: { ...bootstrapPR.event.pull_request, number: 41 } },
-  };
-  const evaluateEnvironment = (value, github, mode) => runInNewContext(value.slice(3, -2), {
-    github, vars: { FACTORY_LIFECYCLE_MODE: mode }, toJSON: JSON.stringify,
-    format: (text, arg) => text.replace("{0}", arg),
-    startsWith: (text, prefix) => String(text).startsWith(prefix),
-    contains: (text, marker) => String(text).toLowerCase().includes(marker.toLowerCase()),
-  });
-  assert.equal(evaluateEnvironment(definition.env.FACTORY_PROTECTED_CI, factoryPush, "legacy"), true);
-  assert.equal(evaluateEnvironment(definition.env.FACTORY_PROTECTED_CI, factoryPR, "legacy"), true);
-  for (const [name, role] of Object.entries({
-    admission: "admission", app: "app", discovery_image: "discovery", verify: "verify",
-  })) {
-    const value = definition.jobs[name].environment.name;
-    assert.equal(evaluateEnvironment(value, factoryPush, "runner-time"), "factory-pr-quota-ci-" + role);
-    assert.equal(evaluateEnvironment(value, factoryPush, "legacy"), "factory-pr-quota-rerun-denied");
-    assert.equal(evaluateEnvironment(value, factoryPR, "runner-time"), "factory-pr-quota-ci-" + role);
-    for (const mode of ["", "legacy"])
-      assert.equal(evaluateEnvironment(value, factoryPR, mode), "factory-pr-quota-rerun-denied");
-    const marked = { ...factoryPush, event: bootstrapPush.event };
-    assert.equal(evaluateEnvironment(value, marked, "legacy"), "factory-pr-quota-rerun-denied");
-    assert.equal(evaluateEnvironment(value, { ...factoryPush, run_attempt: 2 }, "runner-time"), "factory-pr-quota-rerun-denied");
-  }
-  const scopedTimeouts = { app: 15, discovery_image: 17 };
-  for (const [name, timeout] of Object.entries(CI_TIMEOUTS)) {
-    const job = jobs.find((block) => block.startsWith("  " + name + ":"));
-    const value = definition.jobs[name]["timeout-minutes"];
-    if (Object.hasOwn(scopedTimeouts, name)) {
-      assert.match(value, /^\$\{\{[\s\S]+\}\}$/);
-      const evaluate = (github, mode) => runInNewContext(value.slice(3, -2), {
-        github, vars: { FACTORY_LIFECYCLE_MODE: mode }, toJSON: JSON.stringify,
-        contains: (text, marker) => String(text).toLowerCase().includes(marker.toLowerCase()),
-      });
-      assert.equal(evaluate(bootstrapPR, ""), scopedTimeouts[name]);
-      assert.equal(evaluate(bootstrapPush, "legacy"), scopedTimeouts[name]);
-      assert.equal(evaluate(bootstrapPR, "runner-time"), timeout);
-      assert.equal(evaluate(bootstrapPush, "runner-time"), timeout);
-      assert.equal(evaluate({ ...bootstrapPR, head_ref: "agent/factory-10" }, ""), timeout);
-      assert.equal(evaluate({ ...bootstrapPush, run_attempt: 2 }, ""), timeout);
-    } else {
-      assert.equal(value, timeout);
-    }
-    assert.match(job, /runs-on: ubuntu-latest/);
-    assert.doesNotMatch(job, /continue-on-error:/);
-  }
-  assert.match(file, /upload-artifact[^\n]*\n\s*if: [^\n]*FACTORY_LIFECYCLE_MODE/);
-  for (const name of ["app", "discovery_image"]) {
-    const job = jobs.find((block) => block.startsWith("  " + name + ":"));
-    assert.match(job, /needs:\s+admission/);
-    assert.match(
-      job,
-      /needs\.admission\.outputs\.attempt == format\('\{0\}', github\.run_attempt\)/
-    );
-    assert.match(job, /needs\.admission\.outputs\.allowed == 'true'/);
-  }
-  const gate = jobs.find((block) => block.startsWith("  admission:"));
-  assert.match(gate, /permissions:[\s\S]*actions: read/);
-  assert.match(gate, /repository\.default_branch/);
-  // The runner environment may match PR metadata before assignment. Its
-  // checker must still use only protected main and never read PR-controlled source.
-  const gateSteps = gate.slice(gate.indexOf("\n    steps:\n"));
-  assert.doesNotMatch(gateSteps, /(?:pull_request\.head|head_sha|secrets\.)/);
-  const verify = jobs.find((block) => block.startsWith("  verify:"));
-  assert.match(verify, /needs: \[admission, app, discovery_image\]/);
-  assert.match(verify, /needs\.app\.outputs\.completed_attempt/);
-  assert.match(verify, /needs\.discovery_image\.outputs\.completed_attempt/);
-  assert.match(verify, /needs\.admission\.outputs\.attempt/);
-  assert.match(
-    verify,
-    /\[\[ "\$APP_RESULT" == success && "\$DISCOVERY_IMAGE_RESULT" == success \]\]/
-  );
+  assert.equal(actual, index.COMBINED_CI_WORKFLOW_BLOB);
+  assert.deepEqual(index.ciTimeouts(actual), { verify: 57 });
+  assert.equal(index.ciTimeouts(CI_WORKFLOW_BLOB), CI_TIMEOUTS);
+  assert.equal(index.ciTimeouts(workflowBlob(file.replace("|| 57", "|| 58"))), null);
+  assert.match(definition.jobs.verify["timeout-minutes"], /32 \|\| 57/);
+  assert.equal(definition.jobs.verify["runs-on"], "ubuntu-latest");
+  assert.doesNotMatch(file, /continue-on-error:/);
 });
 
 test("partial rerun holds and a full rerun receives a fresh grant against the same balance", async () => {

@@ -50,7 +50,7 @@ async function approveNativeCI({
     const found = await readBound({ store, api, runId });
     if (!found) return null;
     if (found.route.target.event === "push")
-      return observeFirstMainCI({ read, store, found, runId, spec, checkCost: checkMainCost });
+      return observeFirstMainCI({ read, store, found, runId, spec, checkCost: checkMainCost, api });
     const { snapshot, binding, lifecycle, grantId, raw, route } = found;
     const appPublication = route.target.actorId === String(FACTORY_BOT_ID);
     const reviewRebind = Boolean(route.reviewRetry);
@@ -64,8 +64,9 @@ async function approveNativeCI({
     const profile = lifecycle.runnerBudget.profile;
     const selected = (store.selectRunnerProfile || selectProfile)("ticket");
     const job = profile.jobs.ci.find((item) => item.key === spec.job);
-    if (!selected?.ok || selected.digest !== lifecycle.policyId ||
-        job?.timeoutMinutes !== ix.CI_TIMEOUTS[spec.job] ||
+    const timeouts = ix.ciTimeouts(route.target.workflowBlob);
+    if (!selected?.ok || selected.digest !== lifecycle.policyId || !job ||
+        job.timeoutMinutes !== timeouts?.[spec.job] ||
         job.cleanupMs < ix.CI_CLEANUP_MS || job.recordsTokens) return null;
     const scope = appPublication ? factoryDeploymentScope() : undefined;
     if ((appPublication && !scope) || (reviewRebind && route.target.actorId !== String(OWNER_ID)))
@@ -139,11 +140,13 @@ async function approveNativeCI({
     };
     async function readWaitingJob() {
       const roster = await read(`${runPath}/attempts/1/jobs?per_page=100`);
+      const timeouts = ix.ciTimeouts(identity.workflowBlob);
+      if (!timeouts) return null;
       if (!Array.isArray(roster?.jobs) || roster.jobs.length !== roster.total_count ||
-          roster.jobs.length > Object.keys(ix.CI_TIMEOUTS).length ||
+          roster.jobs.length > Object.keys(timeouts).length ||
           new Set(roster.jobs.map(({ id }) => id)).size !== roster.jobs.length ||
           new Set(roster.jobs.map(({ name }) => name)).size !== roster.jobs.length ||
-          roster.jobs.some((job) => !ix.positive(job.id) || !Object.hasOwn(ix.CI_TIMEOUTS, job.name) ||
+          roster.jobs.some((job) => !ix.positive(job.id) || !Object.hasOwn(timeouts, job.name) ||
             job.run_id !== Number(runId) || job.run_attempt !== 1 || job.head_sha !== identity.head))
         return null;
       const job = roster.jobs.find(({ name }) => name === spec.job);
