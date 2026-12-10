@@ -1634,6 +1634,51 @@ class LifecycleStore {
     return { ok: true, ref: saved.ref };
   }
 
+  async recoverFailedTriage({ expectedRef, plan, api, current }) {
+    this.assertWritable();
+    const hold = { ok: false, reason: "HOLD_FAILED_TRIAGE_RECOVERY" };
+    const { frozen, retryMutationId, validTriageRetry, matchesFailedTriage, transferFailedTriage } =
+      require("./failed-triage-recovery.cjs");
+    if (!validTriageRetry(plan?.retry) || typeof current !== "function" || !(await current())) return hold;
+    const snapshot = await this.read();
+    this.checkRef(snapshot, expectedRef);
+    if (!matchesFailedTriage(snapshot) || !require("./ordinary-admission.cjs").isAdmitted(snapshot, 373)) return hold;
+    const id = frozen.lifecycleId;
+    const owner = snapshot.state.activeTickets[id];
+    const { lifecycle } = await this.load(id, snapshot);
+    const next = transferFailedTriage({ snapshot, lifecycle, plan });
+    const mutationId = retryMutationId(id, plan.retry);
+    if (!next || snapshot.state.mutations[mutationId]) return hold;
+    const archive = await this.readJson("state.json", frozen.ref);
+    if (archive?.version !== 3 || archive.repository !== snapshot.state.repository ||
+        !matchesFailedTriage({ state: archive })) return hold;
+
+    const transport = require("./stage-transport.cjs").createStageTransport();
+    const terminal = await transport.readTerminal({ store: this, api, owner });
+    const stage = terminal.evidence?.jobs.find(job => job.key === "stage");
+    const observer = terminal.evidence?.jobs.find(job => job.key === "observe");
+    if (!terminal.ok || !["failure", "timed_out"].includes(stage?.conclusion) || !stage.startedAt ||
+        observer?.conclusion !== "skipped" || observer.startedAt !== null || observer.completedAt !== null ||
+        !require("./resource-policy.cjs").settleGrant({ lifecycle, grantId: frozen.stageGrantId,
+          terminalEvidence: terminal.evidence }).replayed) return hold;
+
+    const check = async () => {
+      const { verifyHandoff } = require("./ordinary-handoff.cjs");
+      return await current() && Boolean(await verifyHandoff({ plan, store: this, api, snapshot, head: plan.retry.head })) &&
+        await current();
+    };
+    if (!(await check())) return hold;
+    const saved = await this.#persist(snapshot, next, mutationId, "update", {
+      activeTickets: {},
+      meteredCompletion: null,
+      intentDigest: c.hash({ archive: frozen.ref, id, retry: plan.retry }),
+      checkSuccessorRecovery: async () => {
+        if (!(await check())) c.fail("Failed triage recovery evidence changed", hold.reason);
+      },
+    });
+    return { ok: true, ref: saved.ref };
+  }
+
   async updateMeteredCompletion(proof) {
     this.assertWritable();
     const snapshot = await this.read();
@@ -3104,6 +3149,8 @@ class LifecycleStore {
     const reviewRetry = require("./stopped-review-retry.cjs");
     if (mutationId.startsWith(require("./pilot-runtime-scope.cjs").codeRebaseNamespace))
       c.fail("Pilot code rebase requires its protected source proof", "HOLD_PILOT_CODE_REBASE");
+    if (mutationId.startsWith(require("./failed-triage-recovery.cjs").retryNamespace))
+      c.fail("Failed triage recovery requires protected source proof", "HOLD_FAILED_TRIAGE_RECOVERY");
     if (mutationId.startsWith(reviewRetry.namespace) || mutationId.startsWith(reviewRetry.heldNamespace) ||
         mutationId.startsWith("stage-unsent:") ||
         mutationId.startsWith(require("./successor-recovery.cjs").recoveryNamespace))

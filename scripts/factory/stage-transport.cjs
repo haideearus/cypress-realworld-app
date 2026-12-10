@@ -43,9 +43,8 @@ const normalReviewProofs = new WeakMap();
 const codeProofs = new WeakMap();
 const codeTimeoutProofs = new WeakMap();
 const codeWithheldProofs = new WeakMap();
-function terminalUnobservedCodeFailure({ raw, roster, evidence }) {
-  // The pinned coding workflow has read-only GitHub credentials. A failed
-  // producer and scheduler-skipped observer can prove failure, never a repair.
+function terminalUnobservedProducerFailure({ raw, roster, evidence }) {
+  // An assigned producer failed before GitHub could run the observer.
   return (
     ["failure", "timed_out"].includes(raw.conclusion) &&
     evidence.jobs.some(
@@ -1029,6 +1028,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
     services,
     dependencyAccountingCI,
     observationFetch,
+    waitForTriageRun = false,
   }) {
     if (
       !c.exact(inputs, ["grant_id", "controller_sha", "nonce"]) ||
@@ -1100,8 +1100,13 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       if (ordinary && !(await readWorkerBlob(api, grant.run, marker)))
         return hold("HOLD_STAGE_WORKFLOW_PROVENANCE");
       const raw = await read(api, attemptPath(owner.runId));
-      if (raw?.status !== "in_progress" || !matchesStageRun(raw, grant.run, marker))
+      if (!matchesStageRun(raw, grant.run, marker)) return hold("HOLD_STAGE_RUN_PROVENANCE");
+      if (raw.status !== "in_progress") {
+        const job = grant.phase === "triage" && worker.jobs.find(row => row.key === env.GITHUB_JOB);
+        if (waitForTriageRun && raw.status !== "completed" && job?.recordsTokens === false)
+          return { ...hold("HOLD_TRIAGE_RUN_METADATA_PENDING"), jobTimeoutMs: job.timeoutMinutes * 60_000 };
         return hold("HOLD_STAGE_RUN_PROVENANCE");
+      }
       if (
         !(await require("./observation-repair.cjs").verifyTrialChild({
           api,
@@ -1433,7 +1438,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
           (route) => route.lifecycleId === lifecycle.id && route.publication?.grantId === owner.grantId
         );
       const unobservedFailure =
-        unpublishedCode && !witness && terminalUnobservedCodeFailure({ raw, roster, evidence });
+        unpublishedCode && !witness && terminalUnobservedProducerFailure({ raw, roster, evidence });
       if (unpublishedCode && (codeResult?.runnerTimeout === true || unobservedFailure)) {
         const codeTimeoutProof = Object.freeze({});
         codeTimeoutProofs.set(codeTimeoutProof, {
@@ -1566,12 +1571,37 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
               }),
             }
           : null;
-      return witness || trialFailure
+      const triageFailure =
+        !witness &&
+        !pendingId &&
+        !fresh.state.stopped &&
+        !lifecycle.observationTrial &&
+        lifecycle.kind === "ticket" &&
+        lifecycle.phase === "triage" &&
+        lifecycle.status === "running" &&
+        ["reserved", "settled"].includes(grant.status) &&
+        lifecycle.head === grant.identity.head &&
+        verifiedWorker &&
+        worker.outcomeJob === "observe" &&
+        worker.jobs.length === 2 &&
+        worker.jobs.every(({ recordsTokens }) => recordsTokens === false) &&
+        terminalUnobservedProducerFailure({ raw, roster, evidence })
+          ? {
+              outcome: "failed",
+              failure: {
+                errorCode: "INFRASTRUCTURE_UNAVAILABLE",
+                evidenceDigest: evidence.evidenceDigest,
+              },
+              outcomeDigest: c.hash({ phase: "triage", failure: evidence.evidenceDigest }),
+            }
+          : null;
+      const outcome = witness || trialFailure || triageFailure;
+      return outcome
         ? {
             ok: true,
             evidence,
             ref: fresh.ref,
-            ...(witness || trialFailure),
+            ...outcome,
             ...(codeProof ? { codeProof } : {}),
             weeklyProof,
             weeklyResultReason,
@@ -1754,7 +1784,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
           ...(codeQuota ? { codeQuota } : {}),
           ...(codeTimeout ? { codeTimeout } : {}),
           ...(codeWithheld ? { codeWithheld } : {}),
-          ...(coding && terminalUnobservedCodeFailure(observed) ? { codeUnobservedFailure: true } : {}),
+          ...(coding && terminalUnobservedProducerFailure(observed) ? { codeUnobservedFailure: true } : {}),
         },
       });
       return { ok: true, proof };

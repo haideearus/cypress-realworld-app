@@ -6,6 +6,8 @@ const { hasReportedModelUsage, selectProfile, stageRunnerMs, available } = requi
 const { companionId } = require("./metered-completion-contract.cjs");
 const { PICKUP_WINDOW_MS } = require("./wake-contract.cjs");
 const { validRecovery, recoveryHistory, recoveryRelease } = require("./successor-recovery.cjs");
+const { validTriageRetry, matchesFailedTriage, carriedFailedTriage, triageRetryRelease } =
+  require("./failed-triage-recovery.cjs");
 const replacementReservations = new WeakMap();
 const recoveryBridge = {
   pull: 394,
@@ -45,11 +47,14 @@ function readHandoff(env) {
     if (JSON.stringify(plan) !== raw) return null;
     const replacement = plan?.version === 2;
     const recovery = Object.hasOwn(plan ?? {}, "recovery");
-    if (!c.exact(plan, replacement ? [...fields, "replacement", ...(recovery ? ["recovery"] : [])] : fields) ||
+    const retry = Object.hasOwn(plan ?? {}, "retry");
+    if (!c.exact(plan, replacement ? [...fields, "replacement", ...(recovery ? ["recovery"] : []),
+      ...(retry ? ["retry"] : [])] : fields) ||
         (!replacement && plan.version !== 1) ||
         (replacement && !validReplacementTarget(plan.replacement)) ||
         (recovery && (!replacement || !validRecovery(plan.recovery) || plan.predecessor !== 372 ||
           plan.successor !== 373 || plan.replacement.head !== settledPickupBase)) ||
+        (retry && (!recovery || !validTriageRetry(plan.retry))) ||
         !ix.positive(plan.predecessor) || !ix.positive(plan.successor) || plan.predecessor === plan.successor ||
         !digest(plan.predecessorCriteriaHash) || !digest(plan.successorCriteriaHash) ||
         !c.isCanonicalDate(plan.expiresAt)) return null;
@@ -91,7 +96,8 @@ function successorSelection({ plan, state, lifecycle, now }) {
       (meteredCompletion && meteredCompletion.lifecycleId !== lifecycle.id)) return false;
   const pending = activeTickets[lifecycle.id] ?? stageIntent;
   const grants = lifecycle.runnerBudget?.grants ?? {};
-  const prior = recoveryHistory({ plan, state, lifecycle });
+  const prior = plan.retry ? carriedFailedTriage({ plan, state, lifecycle }) : recoveryHistory({ plan, state, lifecycle });
+  if (plan.retry && !prior) return false;
   if (plan.recovery && lifecycle.head !== plan.recovery.priorHead && !prior) return false;
   if (!pending) return lifecycle.status === "queued" && Object.keys(grants).length === (prior?.length ?? 0) && !meteredCompletion;
   return grants[pending.grantId]?.phase === "triage" && grants[pending.grantId].status === "reserved" &&
@@ -463,7 +469,7 @@ async function verifyHandoff({ plan, store, api, snapshot, head, pickupVariables
   const { state } = snapshot;
   const carried = plan?.version === 2 && head !== plan.replacement.head;
   if (snapshot.legacy || !open(plan, state, now()) ||
-      (plan.recovery && plan.recovery.head !== head) ||
+      (plan.recovery && (plan.retry?.head ?? plan.recovery.head) !== head) ||
       (carried && (plan.replacement.head !== settledPickupBase || plan.predecessor !== 372 ||
         plan.successor !== 373))) return null;
   const originalHead = plan.version === 2 ? plan.replacement.originalHead : head;
@@ -476,8 +482,9 @@ async function verifyHandoff({ plan, store, api, snapshot, head, pickupVariables
       (successor && successor.policyId !== profile.digest) ||
       (successor && !state.stageIntent && !Object.keys(state.activeTickets).length &&
         stageRunnerMs(successor, "triage") + stageRunnerMs(successor, "completion") > available(successor, "triage"))) return null;
-  if (successor ? !successorSelection({ plan, state, lifecycle: successor, now: now() }) :
-    state.stageIntent || state.meteredCompletion || Object.keys(state.activeTickets).length) return null;
+  if (successor ? !(successorSelection({ plan, state, lifecycle: successor, now: now() }) ||
+    (plan.retry && successor.criteriaHash === plan.successorCriteriaHash && matchesFailedTriage(snapshot))) :
+    plan.retry || state.stageIntent || state.meteredCompletion || Object.keys(state.activeTickets).length) return null;
   const ticket = await readPredecessor({ plan, store, snapshot });
   if (ticket?.phase !== "deployment" || ticket.status !== "awaiting-production-approval" ||
       ticket.reserved.runnerMs !== 0) return null;
@@ -577,10 +584,12 @@ async function carriedReplacement({ plan, store, api, snapshot, head, route, set
   if (reservation?.mutationId !== ids[0] || receipt?.ticketId !== ticketId) return false;
   if (!plan.recovery) return receipt.planDigest === c.hash(plan) && receipt.approvedSelector === c.json(plan).trimEnd();
   const original = readHandoff({ FACTORY_ORDINARY_PILOT_ISSUE: receipt.approvedSelector });
+  const { retry, ...planBeforeRetry } = plan;
   if (!original || original.recovery || receipt.planDigest !== c.hash(original) ||
       receipt.planDigest !== plan.recovery.previousSelectorDigest ||
-      c.json({ ...original, expiresAt: plan.expiresAt, recovery: plan.recovery }) !== c.json(plan)) return false;
-  return recoveryRelease({ plan, api, store, snapshot, oldHead: maintenance.head });
+      c.json({ ...original, expiresAt: plan.expiresAt, recovery: plan.recovery }) !== c.json(planBeforeRetry)) return false;
+  const prior = await recoveryRelease({ plan, api, store, snapshot, oldHead: maintenance.head, historical: Boolean(retry) });
+  return prior && (!retry || await triageRetryRelease({ plan, api, store, snapshot }));
 }
 
 async function readReplacementHandoff({ plan, store, api, snapshot, head, key: originalKey, pickupVariables, carried }) {

@@ -27,6 +27,7 @@ async function runTriage({
   mode,
   transport = createStageTransport(),
   sleep = delay,
+  now = Date.now,
   observationFetch,
 }) {
   if (!["stage", "observe"].includes(mode) || env?.GITHUB_JOB !== mode)
@@ -36,7 +37,8 @@ async function runTriage({
   if (observe && !knownOutcome(prior)) return hold("HOLD_TRIAGE_OBSERVATION");
 
   const authorize = () =>
-    transport.authorize({ store, api, inputs, env, services, observationFetch });
+    transport.authorize({ store, api, inputs, env, services, observationFetch, waitForTriageRun: true });
+  const checkedAt = now();
   let permission = await authorize();
   // The dispatched run can start while the controller is binding the returned run ID.
   // Only the exact armed request waits, within the reserved job timeout.
@@ -47,6 +49,16 @@ async function runTriage({
   ) {
     await sleep(2000);
     permission = await authorize();
+  }
+  if (permission.reason === "HOLD_TRIAGE_RUN_METADATA_PENDING") {
+    // The native job timer also covers setup and recording the outcome.
+    const deadline = checkedAt + Math.floor(permission.jobTimeoutMs / 2);
+    while (permission.reason === "HOLD_TRIAGE_RUN_METADATA_PENDING" && now() < deadline) {
+      await sleep(Math.min(5000, deadline - now()));
+      if (now() >= deadline) break;
+      permission = await authorize();
+      if (permission.ok && now() >= deadline) return hold("HOLD_TRIAGE_RUN_METADATA_PENDING");
+    }
   }
   if (!permission.ok) return permission;
   if (permission.phase !== "triage") return hold("HOLD_STAGE_PHASE_UNAVAILABLE");
