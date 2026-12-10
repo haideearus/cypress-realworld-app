@@ -22,7 +22,9 @@ env:
          (github.head_ref == 'codex/factory-durable-main-retry' &&
           github.event.pull_request.base.sha == '1a9ad1000953702554603f88e988a7bea0689934') ||
          (github.head_ref == 'codex/factory-pickup-selector' &&
-          github.event.pull_request.base.sha == 'bdd7c09ff3bda8a58f58d56c1cecd97218555fee')) &&
+          github.event.pull_request.base.sha == 'bdd7c09ff3bda8a58f58d56c1cecd97218555fee') ||
+         (github.head_ref == 'codex/factory-unarmed-triage' &&
+          github.event.pull_request.base.sha == '6f3717add166a7ffad5335a2c0fd6d2b3e7e0dfd')) &&
         github.event.pull_request.head.repo.id == 1453935262 && github.event.pull_request.base.repo.id == 1453935262 &&
         github.actor_id == '101267861' && github.actor == 'haideearus' &&
         github.triggering_actor == github.actor && github.run_attempt == 1 }}

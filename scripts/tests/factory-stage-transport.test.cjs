@@ -1014,6 +1014,20 @@ test("two protected senders of one durable claim produce exactly one dispatch", 
   assert.equal(view.state.stageIntent, null);
 });
 
+test("a delayed scoped triage holds before arming when the remaining window cannot cover the grant", async () => {
+  const s = await setup({ phase: "triage", witnessed: true, head: hostHead });
+  const env = { ...s.inputs.env, FACTORY_ORDINARY_PICKUP_ENABLED: "false", FACTORY_ORDINARY_PILOT_ISSUE: JSON.stringify({
+    version: 1, predecessor: 9, successor: s.ticket.issue, predecessorCriteriaHash: c.hash("predecessor"),
+    successorCriteriaHash: s.ticket.criteriaHash,
+    prior: { grantIds: ["historical-grant"], grantsDigest: c.hash("grants"), runnerMs: 1, capMs: 2 },
+    expiresAt: new Date(s.clock.value + 1000).toISOString(),
+  }) };
+  const before = await s.store.read();
+  assert.equal((await s.create().dispatch({ ...s.inputs, env })).reason, "HOLD_SUPERVISION_WINDOW");
+  assert.equal(s.state.posts, 0);
+  assert.equal((await s.store.read()).ref, before.ref);
+});
+
 test("admitting another issue during the armed send and attempt lookup cannot strand a protected dispatch", async () => {
   const s = await setup();
   let rulesetReads = 0;

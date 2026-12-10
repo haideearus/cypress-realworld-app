@@ -601,6 +601,7 @@ class LifecycleStore {
             extras.checkNormalReview ??
             extras.checkRetrySource ??
             extras.checkPilotCodeRebase ??
+            extras.checkSuccessorRecovery ??
             extras.checkReviewCheckReservation ??
             extras.checkCompletionArm ??
             extras.checkFeatureDispatch ??
@@ -1588,6 +1589,51 @@ class LifecycleStore {
       ...(paired ? { meteredCompletion: null } : {}),
     });
   }
+
+  async recoverUnarmedSuccessor({ expectedRef, plan, api, current }) {
+    this.assertWritable();
+    const hold = { ok: false, reason: "HOLD_SUCCESSOR_RECOVERY" };
+    const { validRecovery, successorRecoveryId, transferUnarmedPair } = require("./successor-recovery.cjs");
+    const target = plan?.recovery;
+    if (!validRecovery(target) || typeof current !== "function" || !(await current())) return hold;
+    const snapshot = await this.read();
+    if (snapshot.legacy || snapshot.state.stopped) return hold;
+    this.checkRef(snapshot, expectedRef);
+    const id = snapshot.state.sources["issue:" + plan.successor];
+    if (!id || !require("./ordinary-admission.cjs").isAdmitted(snapshot, plan.successor)) return hold;
+    const { lifecycle } = await this.load(id, snapshot);
+    const next = transferUnarmedPair({ snapshot, lifecycle, plan });
+    if (!next) return hold;
+    const mutationId = successorRecoveryId(id, target);
+    if (snapshot.state.mutations[mutationId] || snapshot.state.mutations["stage-dispatch:" + c.hash(snapshot.state.stageIntent.grantId)])
+      return hold;
+    const archive = await this.readJson("state.json", target.claimRef);
+    const claimId = "stage-claim:" + c.hash(snapshot.state.stageIntent.grantId);
+    const claim = archive?.mutations?.[claimId];
+    if (archive?.version !== 3 || archive.repository !== snapshot.state.repository || archive.stopped !== false ||
+        archive.lifecycleIndex?.[id]?.digest !== target.claimDigest ||
+        claim?.lifecycleId !== id || claim.operation !== "update" || c.json(claim) !== c.json(snapshot.state.mutations[claimId]) ||
+        c.json(archive.stageIntent) !== c.json(snapshot.state.stageIntent) ||
+        c.json(archive.meteredCompletion) !== c.json(snapshot.state.meteredCompletion)) return hold;
+
+    const check = async () => {
+      const { verifyHandoff } = require("./ordinary-handoff.cjs");
+      return await current() && Boolean(await verifyHandoff({ plan, store: this, api, snapshot, head: target.head })) &&
+        await current();
+    };
+    if (!(await check())) return hold;
+    const saved = await this.#persist(snapshot, next, mutationId, "update", {
+      stageIntent: null,
+      meteredCompletion: null,
+      unsent: true,
+      intentDigest: c.hash({ id, target }),
+      checkSuccessorRecovery: async () => {
+        if (!(await check())) c.fail("Successor recovery evidence changed", hold.reason);
+      },
+    });
+    return { ok: true, ref: saved.ref };
+  }
+
   async updateMeteredCompletion(proof) {
     this.assertWritable();
     const snapshot = await this.read();
@@ -3059,7 +3105,8 @@ class LifecycleStore {
     if (mutationId.startsWith(require("./pilot-runtime-scope.cjs").codeRebaseNamespace))
       c.fail("Pilot code rebase requires its protected source proof", "HOLD_PILOT_CODE_REBASE");
     if (mutationId.startsWith(reviewRetry.namespace) || mutationId.startsWith(reviewRetry.heldNamespace) ||
-        mutationId.startsWith("stage-unsent:"))
+        mutationId.startsWith("stage-unsent:") ||
+        mutationId.startsWith(require("./successor-recovery.cjs").recoveryNamespace))
       c.fail("Stopped review requires protected retry evidence", "HOLD_STOPPED_REVIEW_RETRY");
     const snapshot = await this.read();
     if (snapshot.legacy) c.fail("Lifecycle schema migration is required");

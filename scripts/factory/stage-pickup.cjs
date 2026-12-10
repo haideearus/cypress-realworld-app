@@ -2,7 +2,7 @@ const c = require("./lifecycle-contract.cjs");
 const r = require("./resource-policy.cjs");
 const { claimStage, selectNextStage } = require("./lifecycle-engine.cjs");
 const { createStageTransport } = require("./stage-transport.cjs");
-const { STAGE_WORKFLOW, numericId, publicRepository } = require("./stage-dispatch-contract.cjs");
+const { STAGE_WORKFLOW, numericId, publicRepository, matchesPendingStage } = require("./stage-dispatch-contract.cjs");
 const { pickupWindowStart, PICKUP_WINDOW_MS } = require("./wake-contract.cjs");
 const { ownerRun, timerRun } = require("./pickup-timer.cjs");
 const { assertZeroCostConfig } = require("./cost-guard.cjs");
@@ -321,10 +321,18 @@ async function sendUnarmed({
   const { stageIntent: intent } = snapshot.state;
   if (intent.dispatch) return hold("HOLD_STAGE_DISPATCH_UNCONFIRMED");
   const { lifecycle } = await store.load(intent.lifecycleId, snapshot);
-  const handoff = readPickupSource(proof, store, api)?.handoff;
-  const scope = handoff && require("./ordinary-handoff.cjs").successorSelection({
+  const source = readPickupSource(proof, store, api);
+  const { successorSelection, handoffTriageRunway } = require("./ordinary-handoff.cjs");
+  const handoff = source?.handoff;
+  const authorizedSuccessor = handoff && successorSelection({
     plan: handoff, state: snapshot.state, lifecycle, now: now(),
-  }) ? handoff.successor : ordinary.ordinaryScope(env);
+  });
+  if (source?.staged?.successor === lifecycle.issue && lifecycle.phase === "triage") {
+    if (!authorizedSuccessor) return hold("HOLD_SCOPED_SUPERVISION");
+    if (!handoffTriageRunway(handoff, lifecycle, now(), Date.parse(services.validUntil)))
+      return hold("HOLD_SUPERVISION_WINDOW");
+  }
+  const scope = authorizedSuccessor ? handoff.successor : ordinary.ordinaryScope(env);
   if (
     env.FACTORY_ORDINARY_PILOT_ISSUE &&
     (!ordinary.isAdmitted(snapshot, lifecycle.issue) ||
@@ -482,7 +490,8 @@ async function pickupWeekly({ store, api, env, services, proof, transport, now, 
   });
   if (!claim.ok) return claim;
   const pending = await store.read();
-  if (pending.ref !== claim.ref) return hold("HOLD_STAGE_CHANGED");
+  if (pending.state.stopped || !matchesPendingStage(pending, claim.stageIntent, claim.lifecycleDigest))
+    return hold("HOLD_STAGE_CHANGED");
   const sent = await sendUnarmed({ store, api, snapshot: pending, env, services, transport, now });
   return sent.reason === "STAGE_UNSENT_RECONCILED" ? hold(sent.reason) : sent;
 }
@@ -818,7 +827,8 @@ async function pickup({
         require("./functional-stage.cjs").isFunctionalLifecycle(lifecycle)
       ) {
         const pending = await store.read();
-        if (pending.ref !== claimed.ref) return hold("HOLD_STAGE_CHANGED");
+        if (pending.state.stopped || !matchesPendingStage(pending, claimed.stageIntent, claimed.lifecycleDigest))
+          return hold("HOLD_STAGE_CHANGED");
         const sent = await sendUnarmed({
           store,
           api,

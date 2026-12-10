@@ -503,6 +503,29 @@ test("only a proved protected-main advance replaces an unarmed reservation withi
   assert.deepEqual(lifecycle.consumed, root(11).consumed);
 });
 
+test("the next pickup dispatches the same unarmed grant and keeps the original runner allowance", async () => {
+  const s = await setup();
+  const stoppedAfterClaim = {
+    preflight: async ({ lifecycle }) => lifecycle.issue === 11
+      ? { ok: true } : { ok: false, reason: "HOLD_STAGE_WORKFLOW_AUTHORITY" },
+    dispatch: async () => ({ ok: false, reason: "HOLD_STAGE_CHANGED" }),
+  };
+  assert.equal((await s.pickup({ transport: stoppedAfterClaim })).reason, "HOLD_STAGE_CHANGED");
+  const before = await s.store.read();
+  const intent = before.state.stageIntent;
+  const { lifecycle: reserved } = await s.store.load(intent.lifecycleId, before);
+  assert.equal(Object.hasOwn(intent, "dispatch"), false);
+  assert.equal(s.state.posts.length, 0);
+
+  s.advance();
+  assert.equal((await s.pickup()).ok, true);
+  assert.deepEqual(s.state.posts, [intent]);
+  const { lifecycle: resumed } = await s.store.load(intent.lifecycleId);
+  assert.deepEqual(resumed.runnerBudget.grants, reserved.runnerBudget.grants);
+  assert.deepEqual(resumed.approved, reserved.approved);
+  assert.deepEqual(resumed.consumed, reserved.consumed);
+});
+
 test("an edited issue retires its unarmed claim and allows the next issue to start", async () => {
   const s = await setup();
   await s.pickup();
