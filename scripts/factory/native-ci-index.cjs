@@ -4,9 +4,18 @@ const { FACTORY_APP_ID } = require("./discovery-contract.cjs");
 const CI_WORKFLOW = ".github/workflows/factory-ci.yml";
 // Bind the checked job bounds and runner classes to these exact workflow bytes.
 const CI_WORKFLOW_BLOB = "61416a2324d2700501d5f8a1ad3f03fcdef76d39";
+const COMBINED_CI_WORKFLOW_BLOB = "18d4e600db1b071e13c3e0326aa4c822e4976602";
 // GitHub enforces cancellation five minutes after it starts. Include timestamp precision.
 const CI_CLEANUP_MS = 300000 + 999;
 const CI_TIMEOUTS = Object.freeze({ admission: 2, app: 30, discovery_image: 25, verify: 2 });
+const COMBINED_CI_TIMEOUTS = Object.freeze({
+  verify: CI_TIMEOUTS.admission + CI_TIMEOUTS.app + CI_TIMEOUTS.discovery_image,
+});
+function ciTimeouts(workflowBlob) {
+  if (workflowBlob === CI_WORKFLOW_BLOB) return CI_TIMEOUTS;
+  if (workflowBlob === COMBINED_CI_WORKFLOW_BLOB) return COMBINED_CI_TIMEOUTS;
+  return null;
+}
 const numeric = /^[1-9]\d*$/;
 const numericId = (value) => c.stringMatch(numeric, value) && Number.isSafeInteger(Number(value));
 const positive = (value) => Number.isSafeInteger(value) && value > 0;
@@ -52,6 +61,7 @@ function validBinding(v, target) {
 function validateIndex(index, lifecycles) {
   if (!c.record(index)) c.fail("Invalid native CI index");
   const owners = new Map();
+  const replacements = new Set();
   for (const [key, record] of Object.entries(index)) {
     if (
       !c.exact(record, [
@@ -62,6 +72,7 @@ function validateIndex(index, lifecycles) {
         ...(Object.hasOwn(record ?? {}, "publicationPull") ? ["publicationPull"] : []),
         ...(Object.hasOwn(record ?? {}, "initialReview") ? ["initialReview"] : []),
         ...(Object.hasOwn(record ?? {}, "reviewRetry") ? ["reviewRetry"] : []),
+        ...(Object.hasOwn(record ?? {}, "replacement") ? ["replacement"] : []),
       ]) ||
       !Object.hasOwn(lifecycles, record.lifecycleId) ||
       !validTarget(record.target) ||
@@ -79,9 +90,13 @@ function validateIndex(index, lifecycles) {
           (record.target.pullRequest !== null &&
             record.target.pullRequest !== record.publicationPull))) ||
       (Object.hasOwn(record, "initialReview") && !validInitialReview(record, key)) ||
-      (Object.hasOwn(record, "reviewRetry") && !validReviewRetry(index, record, key))
+      (Object.hasOwn(record, "reviewRetry") && !validReviewRetry(index, record, key)) ||
+      (Object.hasOwn(record, "replacement") &&
+        (!validFirstMainReplacement(index, record, key) ||
+          replacements.has(record.replacement.originalKey)))
     )
       c.fail("Invalid native CI route");
+    if (record.replacement) replacements.add(record.replacement.originalKey);
     const attempts = Object.entries(record.attempts);
     const first = record.attempts["1"];
     for (const [attempt, binding] of attempts) {
@@ -100,6 +115,22 @@ function validateIndex(index, lifecycles) {
       owners.set(binding.runId, key);
     }
   }
+}
+function validFirstMainReplacement(index, record, key) {
+  const replacement = record.replacement;
+  if (!c.exact(replacement, ["originalKey", "mutationId"]) ||
+      !c.stringMatch(c.DIGEST, replacement.originalKey) ||
+      !/^first-main-replacement:lc-[a-f0-9]{64}$/.test(replacement.mutationId) ||
+      replacement.originalKey === key) return false;
+  const original = index[replacement.originalKey];
+  return record.target.event === "push" && record.target.workflowBlob === COMBINED_CI_WORKFLOW_BLOB &&
+    record.target.workflowSha === record.target.head &&
+    !record.publication && !record.initialReview && !record.reviewRetry &&
+    Object.keys(record.attempts).every(attempt => attempt === "1") &&
+    original?.target.event === "push" && original.target.workflowBlob === CI_WORKFLOW_BLOB &&
+    c.exact(original.attempts, ["1"]) && original.target.actorId === record.target.actorId &&
+    original.target.repositoryId === record.target.repositoryId &&
+    original.lifecycleId !== record.lifecycleId;
 }
 function validInitialReview(record, key) {
   const initial = require("./initial-review-check.cjs");
@@ -128,7 +159,7 @@ function validReviewRetry(index, record, key) {
     record.target.event === "pull_request" && record.publication && record.initialReview &&
     same(prior.publication, record.publication);
 }
-function assertIndexUpdate(previous, next, lifecycle, { priorOwner, previousHead, reviewRetry }) {
+function assertIndexUpdate(previous, next, lifecycle, { priorOwner, previousHead, reviewRetry, firstMainReplacement }) {
   for (const [key, record] of Object.entries(previous)) {
     const replacement = next[key];
     if (
@@ -137,6 +168,7 @@ function assertIndexUpdate(previous, next, lifecycle, { priorOwner, previousHead
       !same(record.publication, replacement.publication) ||
       !same(record.initialReview, replacement.initialReview) ||
       !same(record.reviewRetry, replacement.reviewRetry) ||
+      !same(record.replacement, replacement.replacement) ||
       record.publicationPull !== replacement.publicationPull ||
       record.lifecycleId !== replacement.lifecycleId ||
       (record.lifecycleId !== lifecycle.id && !same(record, replacement)) ||
@@ -166,6 +198,10 @@ function assertIndexUpdate(previous, next, lifecycle, { priorOwner, previousHead
       c.fail("Dependency CI target must match the accepted proposal");
     if (!previous[key] && Object.hasOwn(record, "publicationPull"))
       c.fail("Verified publication requires its exact recovery receipt");
+    if (!previous[key] && record.replacement &&
+        (!same(record.replacement, firstMainReplacement) || Object.keys(record.attempts).length ||
+          !validFirstMainReplacement(next, record, key)))
+      c.fail("First-main replacement requires its exact reservation");
     if (!previous[key] && record.publication) {
       const { grantId, base } = record.publication;
       const code = grants[grantId];
@@ -202,7 +238,7 @@ function assertIndexUpdate(previous, next, lifecycle, { priorOwner, previousHead
       const review = grants[initial.grantIdFor(key)];
       if (
         !validInitialReview(record, key) ||
-        record.initialReview.workflowBlob !== initial.WORKFLOW_BLOB ||
+        !initial.protectedWorkflow(record.initialReview.workflowBlob) ||
         !initial.hasJobBounds(lifecycle) ||
         review?.phase !== "review-check" ||
         review.status !== "reserved" ||
@@ -409,6 +445,8 @@ function assertMergeUpdate(previous, next, lifecycle, priorOwner) {
 module.exports = {
   CI_WORKFLOW,
   CI_WORKFLOW_BLOB,
+  COMBINED_CI_WORKFLOW_BLOB,
+  ciTimeouts,
   CI_CLEANUP_MS,
   CI_TIMEOUTS,
   numericId,

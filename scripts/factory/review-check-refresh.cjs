@@ -355,7 +355,7 @@ function createReviewCheckRefresh({
         const found = await readContext({ api, store, number });
         if (
           !found ||
-          found.scope.workflowBlob === require("./initial-review-check.cjs").WORKFLOW_BLOB ||
+          require("./initial-review-check.cjs").protectedWorkflow(found.scope.workflowBlob) ||
           Object.keys(found.snapshot.state.activeTickets).length ||
           found.snapshot.state.stageIntent
         )
@@ -458,7 +458,7 @@ function createReviewCheckRefresh({
       const found = await readContext({ api, store, number });
       if (
         !found ||
-        found.scope.workflowBlob === require("./initial-review-check.cjs").WORKFLOW_BLOB ||
+          require("./initial-review-check.cjs").protectedWorkflow(found.scope.workflowBlob) ||
         found.scope.base !== base ||
         found.scope.head !== head
       )
@@ -632,7 +632,7 @@ async function superviseReviewCheck({
         lifecycle.phase === "merge" &&
         lifecycle.status === "queued" &&
         !Object.keys(lifecycle.runnerBudget.grants).some((id) => outstandingGrants.has(id)) &&
-        route.initialReview?.workflowBlob !== initial.WORKFLOW_BLOB &&
+        !initial.protectedWorkflow(route.initialReview?.workflowBlob) &&
         positive(number) &&
         !pendingCandidate
       ) {
@@ -671,8 +671,8 @@ async function meteredGatePassed({ store, api, lifecycle }) {
     if (!current || current.snapshot.ref !== snapshot.ref || current.lifecycle.id !== lifecycle.id)
       return false;
     const initial = require("./initial-review-check.cjs");
-    if (current.scope.workflowBlob === initial.WORKFLOW_BLOB) {
-      if (route.initialReview?.workflowBlob !== initial.WORKFLOW_BLOB) return false;
+    if (initial.protectedWorkflow(current.scope.workflowBlob)) {
+      if (route.initialReview?.workflowBlob !== current.scope.workflowBlob) return false;
       const check = await initial.readPassedCheck({
         api,
         store,

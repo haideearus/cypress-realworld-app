@@ -127,6 +127,7 @@ function handoffFixture(t) {
     return { ok: replay, terminalDigest: ciGrant.terminalDigest };
   });
   return { input: { plan: policy, store, api, snapshot, head }, ticket, state, old, reviewed, settled, terminal, squash,
+    item, release, route, key, ciGrantId, ciGrant, records,
     incomplete: () => { replay = false; }, expire: () => { clock = Date.parse(policy.expiresAt); },
     move: () => { liveRef = base; }, changeMain: () => { main = { ...main, protected: false }; } };
 }
@@ -141,6 +142,248 @@ test("successor admission replays the original debit, independent review, slot r
   assert.equal(f.terminal.mock.callCount(), 1);
   f.incomplete();
   assert.equal(await verifyHandoff(f.input), null);
+});
+
+test("handoff replacement preflight counts the original cancelled CI before sizing one new verify", async t => {
+  const f = handoffFixture(t);
+  const ci = require("../factory/ci-admission.cjs");
+  const target = { head: f.input.head, runId: "125", verifyJobId: "800" };
+  const originalChargeMs = 1_103_997;
+  f.ciGrant.actualRunnerMs = originalChargeMs;
+  f.ciGrant.runnerMs = f.item.runnerMs;
+  f.release.consumed.runnerMs = originalChargeMs;
+  f.settled.lifecycle = structuredClone(f.release);
+  const c = require("../factory/lifecycle-contract.cjs");
+  f.state.mutations[f.settled.mutationId].digest = c.hash(f.settled);
+  let changeAfterReplay = () => {};
+  const replay = t.mock.method(ci, "readCancelledFirstMainCI", async proof => {
+    assert.equal(proof.verifyJobId, "800");
+    assert.equal(proof.runId, "125");
+    assert.equal(proof.route, f.route);
+    changeAfterReplay();
+    return { ok: true, terminalDigest: f.ciGrant.terminalDigest, runnerMs: originalChargeMs };
+  });
+  const { checkFirstMainReplacementBudget } = require("../factory/ordinary-handoff.cjs");
+  const check = changes => checkFirstMainReplacementBudget({ ...f.input, target, ...changes });
+  const available = await check();
+  assert.equal(available.ok, true);
+  assert.equal(available.originalRunnerMs, originalChargeMs);
+  assert.equal(available.replacementRunnerMs, 3_720_999);
+  assert.equal(available.remainingRunnerMs, 12_875_983);
+  assert.equal(available.wholeTicketCapMs, prior.capMs);
+  assert.equal(available.terminalDigest, f.ciGrant.terminalDigest);
+  assert.equal(replay.mock.callCount(), 1);
+  assert.equal((await check({ target: { ...target, runId: "126" } })).ok, false);
+  f.ticket.consumed.runnerMs = 15_000_000;
+  assert.equal((await check()).reason, "RUN_RESOURCES_EXHAUSTED");
+  f.ticket.consumed.runnerMs = 2_000_000;
+  f.release.reserved.runnerMs = 1;
+  assert.equal((await check()).reason, "HOLD_FIRST_MAIN_ACCOUNTING");
+  f.release.reserved.runnerMs = 0;
+  changeAfterReplay = f.changeMain;
+  assert.equal((await check()).ok, false);
+});
+
+test("the replacement selector binds one reviewed tree and both exact first-main identities", () => {
+  const replacement = {
+    originalHead: "1".repeat(40), originalRunId: "48391973618", verifyJobId: "148638589195",
+    head: "2".repeat(40), tree: "3".repeat(40), pullRequest: 395,
+  };
+  const staged = { ...plan, version: 2, replacement };
+  const read = value => readHandoff({ ...env, FACTORY_ORDINARY_PILOT_ISSUE: JSON.stringify(value) });
+  assert.deepEqual(read(staged), staged);
+  assert.equal(ordinaryScope({ ...env, FACTORY_ORDINARY_PILOT_ISSUE: JSON.stringify(staged) }), 372);
+  assert.equal(read({ ...staged, version: 1 }), null);
+  assert.equal(read({ ...staged, replacement: { ...replacement, head: replacement.originalHead } }), null);
+  assert.equal(read({ ...staged, replacement: { ...replacement, tree: "main" } }), null);
+  assert.equal(read({ ...staged, replacement: { ...replacement, originalRunId: "0" } }), null);
+});
+
+test("the replacement is reserved once under the original ticket in an atomic ledger admission", async t => {
+  const c = require("../factory/lifecycle-contract.cjs");
+  const ix = require("../factory/native-ci-index.cjs");
+  const ci = require("../factory/ci-admission.cjs");
+  const resource = require("../factory/resource-policy.cjs");
+  const f = handoffFixture(t);
+  const { setup } = require("./helpers/lifecycle-fixture.cjs");
+  const combined = { ...resource.selectProfile("release").profile, totalRunnerMs: 3_720_999,
+    jobs: { ci: [{ key: "verify", timeoutMinutes: 57, cleanupMs: ix.CI_CLEANUP_MS, recordsTokens: false }] } };
+  let selected = resource.selectProfile("release");
+  const local = await setup({ now: f.input.store.now, selectRunnerProfile: kind =>
+    kind === "release" ? selected : resource.selectProfile(kind) });
+  const snapshot = await local.store.read();
+  const { store } = local;
+  const replacement = { originalHead: f.input.head, originalRunId: "125", verifyJobId: "800",
+    head: "f".repeat(40), tree: "9".repeat(40), pullRequest: 395 };
+  const staged = { ...f.input.plan, version: 2, replacement };
+  const repo = { id: 1453935262, full_name: "haideearus/cypress-realworld-app", private: false };
+  const bot = { id: 356310548, login: "haideearus-software-factory[bot]", type: "Bot" };
+  const values = {
+    FACTORY_ORDINARY_PILOT_ISSUE: JSON.stringify(staged), FACTORY_ORDINARY_PICKUP_ENABLED: "false",
+    FACTORY_DEPLOYMENT_HOLD: "true", FACTORY_LIFECYCLE_MODE: "runner-time",
+    FACTORY_NATIVE_CI_RECEIVER: "offrunner-reserved", FACTORY_NATIVE_CI_SETTLEMENT: "supervised",
+    FACTORY_METERED_COMPLETION: "reserved", FACTORY_ENABLED: "true", FACTORY_AUTOMATION_ENABLED: "true",
+  };
+  const run = { id: 700, run_attempt: 1, check_suite_id: 725, workflow_id: 414781558, event: "push",
+    path: ix.CI_WORKFLOW, head_branch: "main", head_sha: replacement.head, actor: bot, triggering_actor: bot,
+    repository: repo, head_repository: repo, pull_requests: [], conclusion: null, status: "waiting" };
+  const job = { id: 701, name: "verify", run_id: 700, run_attempt: 1, head_sha: replacement.head,
+    status: "waiting", conclusion: null, completed_at: null, runner_id: null, runner_group_id: null,
+    runner_name: null, runner_group_name: null, steps: [], labels: ["ubuntu-latest"] };
+  const envName = "factory-pr-quota-ci-verify";
+  let ancestryValid = true;
+  let commit = { sha: replacement.head, tree: { sha: replacement.tree }, parents: [{ sha: replacement.originalHead }] };
+  const api = { async request(method, path) {
+    assert.equal(method, "GET");
+    if (path.includes("/actions/variables/")) {
+      const name = path.split("/").at(-1);
+      return { name, value: values[name] };
+    }
+    if (path.endsWith("/branches/main")) return { name: "main", protected: true, commit };
+    if (path.endsWith("/git/ref/heads/main")) return { object: { sha: commit.sha } };
+    if (path.endsWith("/actions/workflows/factory-ci.yml"))
+      return { id: 414781558, path: ix.CI_WORKFLOW, state: "active" };
+    if (path.endsWith("/actions/runs/700") || path.endsWith("/actions/runs/700/attempts/1"))
+      return structuredClone(run);
+    if (path.endsWith("/actions/runs/700/attempts/1/jobs?per_page=100"))
+      return { total_count: 1, jobs: [structuredClone(job)] };
+    if (path.includes("/compare/")) {
+      const base = path.split("/").at(-1).split("...")[0];
+      return { status: ancestryValid ? "ahead" : "diverged", base_commit: { sha: base },
+        merge_base_commit: { sha: base } };
+    }
+    if (path.endsWith("/environments/" + envName))
+      return { name: envName, id: 29289083488, can_admins_bypass: false };
+    if (path.endsWith("/environments/" + envName + "/deployment_protection_rules")) return {
+      total_count: 1, custom_deployment_protection_rules: [{
+        id: 74884439, enabled: true, app: { id: 6021221, slug: "haide-factory-quota" },
+      }],
+    };
+    if (path.includes("/git/commits/")) return commit;
+    if (path.endsWith("/pulls/395")) return { number: 395, state: "closed", draft: false, merged: true,
+      merged_by: bot, merge_commit_sha: replacement.head,
+      base: { sha: replacement.originalHead, ref: "main", repo }, head: { repo } };
+    if (path.includes("/contents/")) return { type: "file", path: ix.CI_WORKFLOW, sha: ix.COMBINED_CI_WORKFLOW_BLOB };
+    if (path.endsWith("/issues/373")) return f.input.api.request(method, path);
+    assert.fail("Unscoped provider request: " + path);
+  }, async readPage(path) { return { value: await this.request("GET", path), link: null }; } };
+  f.ciGrant.actualRunnerMs = 1_103_997;
+  f.ciGrant.runnerMs = f.item.runnerMs;
+  f.release.consumed.runnerMs = f.ciGrant.actualRunnerMs;
+  f.settled.lifecycle = structuredClone(f.release);
+  f.state.mutations[f.settled.mutationId].digest = c.hash(f.settled);
+  f.item.profileId = before;
+  f.item.repositoryId = String(repo.id);
+  Object.assign(f.route.target, { event: "push", headBranch: "main", pullRequest: null,
+    repositoryId: String(repo.id), workflowSha: replacement.originalHead });
+  Object.assign(f.route.attempts[1], { workflowId: "414781558", triggeringActorId: String(bot.id), pullRequest: null });
+  const indexes = Object.fromEntries([f.ticket, f.release].map(row => [row.id, {
+    path: "lifecycles/" + row.id + ".json", digest: c.hash(row),
+  }]));
+  for (const [id, pointer] of Object.entries(f.state.mutations)) {
+    pointer.path ??= "mutations/" + c.hash(id) + ".json";
+    pointer.digest ??= c.hash(id);
+    pointer.operation ??= "admit";
+  }
+  const parent = await store.save({ ...snapshot.state, ...f.state, lifecycleIndex: indexes }, {}, snapshot.ref);
+  const load = store.load.bind(store);
+  t.mock.method(store, "load", async (id, view) => id === f.ticket.id ? { lifecycle: f.ticket }
+    : id === f.release.id ? { lifecycle: f.release } : load(id, view));
+  const readJson = store.readJson.bind(store);
+  t.mock.method(store, "readJson", async (path, ref, digest) =>
+    Object.hasOwn(f.records, path) ? f.records[path] : readJson(path, ref, digest));
+  t.mock.method(ci, "readCancelledFirstMainCI", async () =>
+    ({ ok: true, terminalDigest: f.ciGrant.terminalDigest, runnerMs: f.ciGrant.actualRunnerMs }));
+  const { reserveFirstMainReplacement, verifyHandoff, scopedLifecycles } = require("../factory/ordinary-handoff.cjs");
+  const reserve = () => reserveFirstMainReplacement({ store, api });
+  assert.equal((await reserve()).reason, "HOLD_POLICY_NOT_SELECTED");
+  selected = { ok: true, profile: combined, digest: c.hash(combined) };
+  commit = { ...commit, tree: { sha: "4".repeat(40) } };
+  assert.equal((await reserve()).reason, "HOLD_FIRST_MAIN_REPLACEMENT_TREE");
+  assert.equal((await store.read()).ref, parent);
+  commit = { ...commit, tree: { sha: replacement.tree } };
+  const results = await Promise.all([reserve(), reserve()]);
+  const written = results.find(result => result.ok);
+  assert.ok(written, JSON.stringify(results));
+  assert.equal(results.filter(result => result.ok).length, 1);
+  assert.equal((await reserve()).reason, "HOLD_FIRST_MAIN_REPLACEMENT_USED");
+  const saved = await store.read();
+  const pointer = saved.state.mutations[written.mutationId];
+  const receipt = await store.readJson(pointer.path, saved.ref, pointer.digest);
+  assert.equal(receipt.firstMainReplacement.ledgerParent, parent);
+  assert.equal(receipt.firstMainReplacement.originalSettlementDigest, f.state.mutations[f.settled.mutationId].digest);
+  assert.equal(receipt.lifecycle.reserved.runnerMs, 3_720_999);
+  const route = Object.values(saved.state.nativeCI).find(row => row.replacement);
+  assert.equal(route.replacement.mutationId, "first-main-replacement:" + f.ticket.id);
+  assert.deepEqual(route.attempts, {});
+  assert.deepEqual(saved.state.nativeMerges, f.state.nativeMerges);
+  assert.ok(scopedLifecycles(saved, staged, false).has(route.lifecycleId));
+
+  assert.equal((await ci.bindNativeCI({ store, api, runId: "700", runAttempt: 1 })).ok, true);
+  const callbacks = [];
+  const inspect = ({ readWaitingJob, claimAvailable, claim, verify, approve, scope, inspectOnly }) => {
+    const observed = async () => {
+      if (!(await readWaitingJob())) return null;
+      const proof = await verify({ deployment: { id: 733, sha: replacement.head, environment: envName, creator: bot },
+        statusId: 735 });
+      return proof && { ...proof, authorizationSource: "github-rest", deploymentStatusId: 735 };
+    };
+    return (async () => {
+      const proof = await observed();
+      if (inspectOnly) return { status: proof && await claimAvailable(proof) ? 200 : 503 };
+      if (!proof || !(await claim(proof)) || !(await observed())) return { status: 503 };
+      await approve(scope.runPath + "/deployment_protection_rule", { environment_name: envName, state: "approved" });
+      return { status: 204 };
+    })();
+  };
+  const approve = (checkMainCost, inspectOnly) => ci.approveWaitingNativeCI({
+    api, store, runId: "700", role: "ci-verify", approveWaitingProtection: inspect, checkMainCost, inspectOnly,
+    requestApproval: async (path, body) => callbacks.push({ path, body }),
+  });
+  assert.equal((await approve(() => false, true)).status, 503);
+  ancestryValid = false;
+  assert.equal((await approve(() => true, true)).status, 503);
+  ancestryValid = true;
+  assert.equal((await approve(() => true, true)).status, 200);
+  assert.equal((await approve(() => true, false)).status, 204);
+  assert.equal(callbacks.length, 1);
+  const gateApi = { ...api, request(method, path) {
+    assert.ok(!path.includes("/actions/variables/"), "CI runner cannot read repository variables by API");
+    return api.request(method, path);
+  } };
+  const gate = (replacementVariables = values) => ci.authorizeNativeCI({ store, api: gateApi, context: {
+    runId: "700", runAttempt: 1, workflowSha: replacement.head, candidateSha: replacement.head, replacementVariables,
+  } });
+  run.status = job.status = "in_progress";
+  job.runner_id = 1;
+  assert.equal((await gate()).ok, true);
+  assert.equal((await gate({ ...values, FACTORY_DEPLOYMENT_HOLD: "false" })).ok, false);
+  job.id++;
+  assert.equal((await gate()).ok, false);
+  job.id--;
+  f.terminal.mock.restore();
+  f.squash.mock.mockImplementation(async proof => {
+    assert.equal(proof.api, api);
+    assert.equal(proof.item?.releaseSha, replacement.originalHead);
+    assert.equal(proof.head, replacement.originalHead);
+    return true;
+  });
+  const handoff = async () => verifyHandoff({ plan: staged, store, api, snapshot: await store.read(), head: replacement.head });
+  assert.equal(await handoff(), null);
+  run.status = job.status = "completed";
+  run.conclusion = job.conclusion = "success";
+  job.started_at = "2026-12-07T16:00:00.000Z";
+  job.completed_at = "2026-12-07T16:05:00.000Z";
+  job.steps = [
+    "Verify the live ledger before running candidate code", "Require current runner-time admission",
+    "Smoke-test actual discovery image and browser login without AI", "API and browser regression tests without cloud recording",
+  ].map(name => ({ name, status: "completed", conclusion: "success" }));
+  assert.equal((await ci.settleNativeCI({ api, store, runId: "700", runAttempt: 1 })).ok, true);
+  const next = await handoff();
+  assert.equal(next?.issue.number, 373);
+  assert.equal(next?.mainRun, "700");
+  job.steps[2].conclusion = "skipped";
+  assert.equal(await handoff(), null);
 });
 
 test("incomplete product protection, moved ledger, Stop, held predecessor and old debit drift block admission", async t => {

@@ -1,0 +1,262 @@
+const { appendFileSync, readFileSync } = require("node:fs");
+const c = require("./lifecycle-contract.cjs");
+const { GitHub, ROOT } = require("./github.cjs");
+const { OWNER, REPOSITORY } = require("./policy.cjs");
+const { LifecycleStore } = require("./lifecycle-store.cjs");
+const { CI_WORKFLOW, COMBINED_CI_WORKFLOW_BLOB, CI_CLEANUP_MS, numericId, positive } = require("./native-ci-index.cjs");
+const { RECOVERY_WORKFLOW_BLOB } = require("./initial-review-check.cjs");
+
+const BASE = "098d90f93a3d4accde8230f0b507fa162a94177b";
+const BRANCH = "codex/factory-main-verify-recovery";
+const OWNER_ID = 101267861;
+const REPO_ID = 1453935262;
+const CODEX_REVIEW_APP_ID = 6022589;
+const CODEX_EVIDENCE_CHECK = "Factory bootstrap independent review";
+const FIRST_CI_WORKFLOW_BLOB = "ec8bd4044e49c0dd21da55560babafcffc7cfcf1";
+const RETRY_VERIFY_MINUTES = 44;
+const roles = Object.freeze({
+  verify: { workflow: CI_WORKFLOW, workflowId: 414781558, job: "verify", key: "verify",
+    environment: "factory-pr-quota-ci-verify", timeoutMinutes: 57 },
+  review: { workflow: ".github/workflows/factory-review-status.yml", workflowId: 417149120,
+    job: "Factory review gate", key: "gate", environment: "factory-pr-quota-review-status", timeoutMinutes: 5 },
+});
+const required = {
+  verify: [
+    "Verify the live ledger before running candidate code", "Require current runner-time admission",
+    "Smoke-test actual discovery image and browser login without AI", "API and browser regression tests without cloud recording",
+  ],
+  review: ["Verify the exact recovery PR's native CI and independent review"],
+};
+const runnerMs = role => role.timeoutMinutes * 60_000 + CI_CLEANUP_MS;
+const CAP_MS = Object.values(roles).reduce((sum, role) => sum + runnerMs(role), 0);
+const RETRY_CAP_MS = runnerMs({ timeoutMinutes: RETRY_VERIFY_MINUTES }) + runnerMs(roles.review);
+const reservationPath = "first-main-qualification/" + BASE + ".json";
+const failedPath = "first-main-qualification/failed-" + BASE + ".json";
+const retryPath = "first-main-qualification/retry-" + BASE + ".json";
+const claimPath = (role, id) => "first-main-qualification/" + role + "-" + id + ".json";
+const planRole = (plan, kind) => plan.version === 2 && kind === "verify" ?
+  { ...roles.verify, timeoutMinutes: RETRY_VERIFY_MINUTES } : roles[kind];
+const settings = {
+  FACTORY_LIFECYCLE_MODE: "runner-time", FACTORY_ENABLED: "false",
+  FACTORY_AUTOMATION_ENABLED: "false", FACTORY_AUTOMERGE_ENABLED: "false", FACTORY_DEPLOYMENT_HOLD: "true",
+};
+const sha = value => c.stringMatch(c.SHA, value);
+const digest = value => c.stringMatch(c.DIGEST, value);
+const owner = actor => actor?.id === OWNER_ID && actor.login === OWNER && actor.type === "User";
+const publicRepo = repo => repo?.id === REPO_ID && repo.full_name === REPOSITORY && repo.private === false;
+const hold = reason => ({ ok: false, reason });
+
+function matchesPull(pull, expected) {
+  return pull?.number === expected.pull && pull.state === "open" && pull.draft === false && owner(pull.user) &&
+    pull.head?.ref === BRANCH && pull.head.sha === expected.head && publicRepo(pull.head.repo) &&
+    pull.base?.ref === "main" && pull.base.sha === BASE && publicRepo(pull.base.repo);
+}
+
+function matchesRun(run, id, expected, role, complete = false) {
+  const status = complete === "waiting" ? run?.status === "waiting" && run.conclusion === null :
+    complete ? run?.status === "completed" && run.conclusion === (complete === true ? "success" : complete) :
+      run?.status === "in_progress" && run.conclusion === null;
+  const pull = run?.pull_requests?.[0];
+  return run?.id === Number(id) && run.run_attempt === 1 && run.workflow_id === role.workflowId &&
+    [role.workflow, role.workflow + "@refs/pull/" + expected.pull + "/merge",
+      role.workflow + "@refs/heads/" + BRANCH].includes(run.path) &&
+    run.event === "pull_request" && run.head_branch === BRANCH && run.head_sha === expected.head &&
+    owner(run.actor) && owner(run.triggering_actor) && publicRepo(run.repository) && publicRepo(run.head_repository) &&
+    Array.isArray(run.pull_requests) && run.pull_requests.length === 1 &&
+    pull?.number === expected.pull && pull.head?.sha === expected.head &&
+    pull.head.ref === BRANCH && pull.head.repo?.id === REPO_ID && pull.base?.sha === BASE &&
+    pull.base.ref === "main" && pull.base.repo?.id === REPO_ID &&
+    status;
+}
+
+function validPlan(plan, now = -Infinity) {
+  const retry = plan?.version === 2;
+  return c.exact(plan, ["version", "pull", "base", "head", "merge", "tree", "workflows", "runs",
+    "approvedRunnerMs", "reviewDigest", "expiresAt", ...(retry ? ["failedDigest"] : [])]) &&
+    (retry ? digest(plan.failedDigest) : plan.version === 1) && positive(plan.pull) &&
+    plan.base === BASE && sha(plan.head) && sha(plan.merge) && sha(plan.tree) && plan.head !== plan.merge &&
+    c.exact(plan.workflows, ["verify", "review"]) &&
+    plan.workflows.verify === (retry ? COMBINED_CI_WORKFLOW_BLOB : FIRST_CI_WORKFLOW_BLOB) &&
+    plan.workflows.review === RECOVERY_WORKFLOW_BLOB &&
+    c.exact(plan.runs, ["verify", "review"]) && Object.values(plan.runs).every(numericId) &&
+    plan.runs.verify !== plan.runs.review && plan.approvedRunnerMs === (retry ? RETRY_CAP_MS : CAP_MS) && digest(plan.reviewDigest) &&
+    c.isCanonicalDate(plan.expiresAt) && Date.parse(plan.expiresAt) > now;
+}
+
+function validRetry(plan, first, failed, now) {
+  return validPlan(plan, now) && plan.version === 2 && validPlan(first) && first.version === 1 &&
+    failed?.version === 1 && failed.planDigest === c.hash(first) && failed.pull === first.pull && failed.head === first.head &&
+    positive(failed.actualRunnerMs) && failed.actualRunnerMs === failed.verify?.runnerMs &&
+    failed.verify.runId === first.runs.verify && failed.review?.runnerMs === 0 && failed.review.runId === first.runs.review &&
+    digest(failed.verify.evidenceDigest) && digest(failed.review.evidenceDigest) &&
+    c.hash(failed) === plan.failedDigest && failed.actualRunnerMs + plan.approvedRunnerMs <= first.approvedRunnerMs &&
+    plan.pull === first.pull && plan.head !== first.head && plan.merge !== first.merge && plan.tree !== first.tree &&
+    Object.values(plan.runs).every(id => !Object.values(first.runs).includes(id));
+}
+
+async function optionalRecord(store, path, ref) {
+  try { return await store.readJson(path, ref); }
+  catch (error) { if (error?.status !== 404) throw error; }
+  return null;
+}
+
+async function loadQualification(store, ref, now) {
+  const first = await store.readJson(reservationPath, ref);
+  const failed = await optionalRecord(store, failedPath, ref);
+  if (!failed) return validPlan(first, now) && first.version === 1 ? first : null;
+  const retry = await optionalRecord(store, retryPath, ref);
+  return validRetry(retry, first, failed, now) ? retry : null;
+}
+
+function reviewMatches(review, plan, now) {
+  return c.exact(review, ["version", "outcome", "pull", "base", "head", "tree", "provider", "reviewId", "reviewerId",
+    "reviewer", "reviewedAt", "evidenceDigest"]) &&
+    review.version === 1 && review.outcome === "passed" && review.pull === plan.pull &&
+    review.base === BASE && review.head === plan.head && review.tree === plan.tree &&
+    positive(review.reviewId) && positive(review.reviewerId) && review.reviewerId !== OWNER_ID &&
+    ["github-review", "codex-check"].includes(review.provider) &&
+    typeof review.reviewer === "string" && review.reviewer.trim() === review.reviewer &&
+    review.reviewer.length > 0 && review.reviewer.length <= 160 && review.reviewer !== OWNER &&
+    c.isCanonicalDate(review.reviewedAt) && Date.parse(review.reviewedAt) <= now &&
+    Date.parse(review.reviewedAt) < Date.parse(plan.expiresAt) &&
+    digest(review.evidenceDigest);
+}
+
+async function independentReviewMatches(get, review, plan, now) {
+  if (!reviewMatches(review, plan, now)) return false;
+  if (review.provider === "codex-check") {
+    const raw = await get("/check-runs/" + review.reviewId);
+    const subject = c.hash({ pull: plan.pull, base: BASE, head: plan.head, tree: plan.tree });
+    if (review.reviewerId !== CODEX_REVIEW_APP_ID || raw?.app?.id !== CODEX_REVIEW_APP_ID ||
+        raw.id !== review.reviewId || raw.head_sha !== plan.head || raw.name !== CODEX_EVIDENCE_CHECK ||
+        raw.status !== "completed" || raw.conclusion !== "success" ||
+        raw.external_id !== "factory-recovery:" + subject || Date.parse(raw.completed_at) !== Date.parse(review.reviewedAt))
+      return false;
+    return review.evidenceDigest === c.hash({
+      id: raw.id, app: raw.app.id, head: raw.head_sha, subject, name: raw.name, completedAt: raw.completed_at,
+    });
+  }
+  const raw = await get("/pulls/" + plan.pull + "/reviews/" + review.reviewId);
+  if (raw?.id !== review.reviewId || raw.state !== "APPROVED" || raw.commit_id !== plan.head ||
+      raw.user?.id !== review.reviewerId || raw.user.login !== review.reviewer || raw.user.type !== "User" ||
+      !["OWNER", "MEMBER", "COLLABORATOR"].includes(raw.author_association) ||
+      !Number.isFinite(Date.parse(raw.submitted_at)) || Date.parse(raw.submitted_at) !== Date.parse(review.reviewedAt))
+    return false;
+  return review.evidenceDigest === c.hash({
+    id: raw.id, state: raw.state, commit: raw.commit_id, reviewerId: raw.user.id,
+    reviewer: raw.user.login, association: raw.author_association, submittedAt: raw.submitted_at,
+  });
+}
+
+async function sourceMatches(get, plan) {
+  const [main, pull, merge, head, verifyBlob, reviewBlob] = await Promise.all([
+    get("/branches/main"), get("/pulls/" + plan.pull), get("/git/commits/" + plan.merge),
+    get("/git/commits/" + plan.head), get("/contents/" + roles.verify.workflow + "?ref=" + plan.merge),
+    get("/contents/" + roles.review.workflow + "?ref=" + plan.merge),
+  ]);
+  return main?.name === "main" && main.protected === true && main.commit?.sha === BASE &&
+    matchesPull(pull, plan) && pull.merge_commit_sha === plan.merge &&
+    merge?.sha === plan.merge && merge.tree?.sha === plan.tree &&
+    merge.parents?.length === 2 && merge.parents[0]?.sha === BASE && merge.parents[1]?.sha === plan.head &&
+    head?.sha === plan.head && head.tree?.sha === plan.tree &&
+    verifyBlob?.type === "file" && verifyBlob.path === roles.verify.workflow && verifyBlob.sha === plan.workflows.verify &&
+    reviewBlob?.type === "file" && reviewBlob.path === roles.review.workflow && reviewBlob.sha === plan.workflows.review;
+}
+
+async function validateClaim({ store, snapshot, get, plan, kind, complete = false, includeUsage = false }) {
+  const role = planRole(plan, kind);
+  const id = plan.runs[kind];
+  const [claim, run, roster] = await Promise.all([
+    store.readJson(claimPath(kind, id), snapshot.ref),
+    get("/actions/runs/" + id + "/attempts/1"),
+    get("/actions/runs/" + id + "/attempts/1/jobs?per_page=100"),
+  ]);
+  const job = roster?.jobs?.[0];
+  if (claim?.version !== 1 || claim.role !== kind || claim.planDigest !== c.hash(plan) ||
+      claim.environment !== role.environment || claim.runnerMs !== runnerMs(role) ||
+      claim.runId !== id || claim.runAttempt !== 1 || !positive(claim.checkSuiteId) ||
+      claim.checkSuiteId !== run?.check_suite_id ||
+      !positive(claim.jobId) || !positive(claim.deploymentId) || !positive(claim.deploymentStatusId) ||
+      claim.authorizationSource !== "github-rest" || !matchesRun(run, id, plan, role, complete) ||
+      roster?.total_count !== 1 || roster.jobs?.length !== 1 || job?.id !== claim.jobId || job.name !== role.job ||
+      job.run_id !== Number(id) || job.run_attempt !== 1 || job.head_sha !== plan.head ||
+      !positive(job.runner_id) || job.labels?.length !== 1 || job.labels[0] !== "ubuntu-latest") return false;
+  if (!complete) return job.status === "in_progress" && job.conclusion === null;
+  const latest = await get("/actions/runs/" + id);
+  if (!matchesRun(latest, id, plan, role, complete) || latest.check_suite_id !== run.check_suite_id) return false;
+  const elapsed = Date.parse(job.completed_at) - Date.parse(job.started_at);
+  const precision = job.started_at?.length === 20 || job.completed_at?.length === 20 ? 999 : 0;
+  const passed = job.status === "completed" && job.conclusion === (complete === true ? "success" : complete) &&
+    Number.isSafeInteger(elapsed) && elapsed >= 0 && elapsed + precision <= runnerMs(role) &&
+    Array.isArray(job.steps) && (complete === "failure" || required[kind].every(name => {
+      const steps = job.steps.filter(step => step?.name === name);
+      return steps.length === 1 && steps[0].status === "completed" && steps[0].conclusion === "success";
+    }));
+  return passed && (includeUsage ? {
+    runId: id, runAttempt: 1, checkSuiteId: run.check_suite_id, jobId: job.id,
+    runnerMs: elapsed + precision, evidenceDigest: c.hash({ claim, run, job }),
+  } : true);
+}
+
+async function authorizeRecoveryQualification({ kind, env, event, api, store, now = Date.now }) {
+  if (!Object.hasOwn(roles, kind)) return hold("HOLD_QUALIFICATION_CONTEXT");
+  const role = roles[kind];
+  const { number: pull, pull_request: request } = event ?? {};
+  const expected = { pull, head: request?.head?.sha };
+  if (!positive(pull) || !sha(expected.head) || !sha(env.GITHUB_SHA) || env.GITHUB_WORKFLOW_SHA !== env.GITHUB_SHA ||
+      !numericId(env.GITHUB_RUN_ID) || env.GITHUB_RUN_ATTEMPT !== "1" || env.GITHUB_JOB !== role.key ||
+      env.GITHUB_REPOSITORY !== REPOSITORY || env.GITHUB_REPOSITORY_ID !== String(REPO_ID) ||
+      env.GITHUB_EVENT_NAME !== "pull_request" || env.GITHUB_REF !== "refs/pull/" + pull + "/merge" ||
+      env.GITHUB_HEAD_REF !== BRANCH || env.GITHUB_BASE_REF !== "main" || env.GITHUB_ACTOR !== OWNER ||
+      env.GITHUB_ACTOR_ID !== String(OWNER_ID) || env.GITHUB_TRIGGERING_ACTOR !== OWNER ||
+      !Object.entries(settings).every(([name, value]) => env[name] === value) ||
+      !["opened", "synchronize", "ready_for_review"].includes(event?.action) ||
+      !publicRepo(event.repository) || !owner(event.sender) || !matchesPull(request, expected))
+    return hold("HOLD_QUALIFICATION_CONTEXT");
+  try {
+    const snapshot = await store.read();
+    if (snapshot.legacy || snapshot.state.stopped !== true || Object.keys(snapshot.state.activeTickets).length ||
+        snapshot.state.stageIntent || snapshot.state.meteredCompletion)
+      return hold("HOLD_QUALIFICATION_STOP");
+    const get = path => api.request("GET", ROOT + path);
+    const plan = await loadQualification(store, snapshot.ref, now());
+    if (!plan || plan.pull !== pull || plan.head !== expected.head ||
+        plan.merge !== env.GITHUB_SHA || plan.runs[kind] !== env.GITHUB_RUN_ID)
+      return hold("HOLD_QUALIFICATION_RESERVATION");
+    const [sourceOK, claimOK, review] = await Promise.all([
+      sourceMatches(get, plan),
+      validateClaim({ store, snapshot, get, plan, kind }),
+      store.readJson("first-main-qualification/review-" + plan.reviewDigest + ".json", snapshot.ref, plan.reviewDigest),
+    ]);
+    if (!sourceOK || !claimOK || !await independentReviewMatches(get, review, plan, now()))
+      return hold("HOLD_QUALIFICATION_EVIDENCE");
+    if (kind === "review" && !(await validateClaim({ store, snapshot, get, plan, kind: "verify", complete: true })))
+      return hold("HOLD_QUALIFICATION_VERIFY");
+    if ((await store.read()).ref !== snapshot.ref || Date.parse(plan.expiresAt) <= now())
+      return hold("HOLD_QUALIFICATION_CHANGED");
+    return { ok: true, runId: env.GITHUB_RUN_ID };
+  } catch {
+    return hold("HOLD_QUALIFICATION_EVIDENCE");
+  }
+}
+
+if (require.main === module) {
+  (async () => {
+    const env = process.env;
+    const api = new GitHub({ token: env.GITHUB_TOKEN });
+    const store = new LifecycleStore(api);
+    const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
+    const result = await authorizeRecoveryQualification({ kind: process.argv[2], env, event, api, store });
+    if (!result.ok) throw Error(result.reason);
+    appendFileSync(env.GITHUB_OUTPUT, "allowed=true\nrun_id=" + result.runId + "\nattempt=1\n");
+  })().catch(() => {
+    process.stderr.write("Recovery PR qualification held or unavailable.\n");
+    process.exitCode = 1;
+  });
+}
+
+module.exports = {
+  authorizeRecoveryQualification, BASE, BRANCH, roles, settings, CAP_MS, reservationPath, claimPath, runnerMs,
+  validPlan, reviewMatches, independentReviewMatches, sourceMatches, matchesRun, validateClaim,
+  FIRST_CI_WORKFLOW_BLOB, RETRY_CAP_MS, failedPath, retryPath, planRole, validRetry, optionalRecord, loadQualification,
+};

@@ -42,11 +42,11 @@ function releaseRoot(head, criteriaHash, profile) {
     profile
   );
 }
-function releaseProfile(store, head, criteriaHash) {
+function releaseProfile(store, head, criteriaHash, workflowBlob) {
   const selected = (store.selectRunnerProfile || policy.selectProfile)("release");
   if (selected?.ok !== true) return null;
   const lifecycle = releaseRoot(head, criteriaHash, selected.profile);
-  if (selected.digest !== lifecycle.policyId || !ci.hasCIJobBounds(lifecycle)) return null;
+  if (selected.digest !== lifecycle.policyId || !ci.hasCIJobBounds(lifecycle, workflowBlob)) return null;
   const runnerMs = lifecycle.runnerBudget.profile.jobs.ci.reduce(
     (sum, job) => sum + job.timeoutMinutes * 60000 + job.cleanupMs,
     0
@@ -105,17 +105,20 @@ async function claimSquashCI({
     )
       return hold("HOLD_CI_MERGE_OWNER");
     const [base, pr] = await Promise.all([mainHead(api), get(api, "/pulls/" + pullRequest)]);
+    const workflowBlob = sha(base) ? await ci.workflowAt(api, base) : null;
     if (
       !sha(base) ||
       base === head ||
-      (await ci.workflowAt(api, base)) !== ix.CI_WORKFLOW_BLOB ||
+      !ix.ciTimeouts(workflowBlob) ||
+      (await ci.workflowAt(api, head)) !== workflowBlob ||
+      (workflowBlob === ix.COMBINED_CI_WORKFLOW_BLOB && !ci.hasCIJobBounds(lifecycle, workflowBlob)) ||
       !correctPull(pr, pullRequest, head, repositoryId, "agent/factory-" + lifecycle.issue) ||
       pr.state !== "open" ||
       pr.merged !== false ||
       pr.base.sha !== base
     )
       return hold("HOLD_CI_PROVENANCE");
-    const profile = releaseProfile(store, head, c.hash("release CI sizing"));
+    const profile = releaseProfile(store, head, c.hash("release CI sizing"), workflowBlob);
     if (!profile) return hold("HOLD_POLICY_NOT_SELECTED");
     const record = {
       ticketId: lifecycleId,
@@ -224,7 +227,9 @@ async function resolveSquash({
   return true;
 }
 
-async function verifiedSquash({ api, ticket, pullRequest, item, head, pull }) {
+async function verifiedSquash({
+  api, ticket, pullRequest, item, head, pull, workflowBlob = ix.CI_WORKFLOW_BLOB,
+}) {
   const [pr, commit] = await Promise.all([
     pull ?? get(api, "/pulls/" + pullRequest),
     get(api, "/git/commits/" + head),
@@ -238,7 +243,11 @@ async function verifiedSquash({ api, ticket, pullRequest, item, head, pull }) {
     commit?.sha === head &&
     commit.parents?.length === 1 &&
     commit.parents[0]?.sha === item.base &&
-    (await ci.workflowAt(api, head)) === ix.CI_WORKFLOW_BLOB
+    ix.ciTimeouts(workflowBlob) !== null &&
+    (await ci.workflowAt(api, head)) === workflowBlob &&
+    (workflowBlob === ix.CI_WORKFLOW_BLOB ||
+      ((await ci.workflowAt(api, item.base)) === workflowBlob &&
+        (await ci.workflowAt(api, item.head)) === workflowBlob))
   );
 }
 
@@ -263,7 +272,8 @@ async function materializeSquashCI({ store, api, head, actorId, expectedMerge })
     const [number, item] = matches[0];
     const pullRequest = Number(number);
     const { lifecycle: ticket } = await store.load(item.ticketId, snapshot);
-    if (!(await verifiedSquash({ api, ticket, pullRequest, item, head })))
+    const workflowBlob = await ci.workflowAt(api, item.base);
+    if (!(await verifiedSquash({ api, ticket, pullRequest, item, head, workflowBlob })))
       return hold("HOLD_CI_PROVENANCE");
     const current = await mainHead(api);
     if (current !== head) {
@@ -301,7 +311,8 @@ async function materializeSquashCI({ store, api, head, actorId, expectedMerge })
     const profile = releaseProfile(
       store,
       head,
-      c.hash({ pullRequest, head, candidate: item.head, base: item.base })
+      c.hash({ pullRequest, head, candidate: item.head, base: item.base }),
+      workflowBlob
     );
     if (
       !profile ||
@@ -325,7 +336,7 @@ async function materializeSquashCI({ store, api, head, actorId, expectedMerge })
       repositoryId: item.repositoryId,
       actorId,
       workflowSha: head,
-      workflowBlob: ix.CI_WORKFLOW_BLOB,
+      workflowBlob,
     };
     const reserve = await ci.reserveExpectedCI({
       store,
@@ -345,6 +356,7 @@ async function materializeSquashCI({ store, api, head, actorId, expectedMerge })
 }
 
 module.exports = {
+  releaseRoot,
   claimPublicationCI,
   claimSquashCI,
   materializeSquashCI,

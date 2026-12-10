@@ -19,6 +19,13 @@ async function main(
       runId: env.GITHUB_RUN_ID,
       runAttempt: Number(env.GITHUB_RUN_ATTEMPT),
       workflowSha: env.GITHUB_WORKFLOW_SHA,
+      candidateSha: env.GITHUB_SHA,
+      replacementVariables: {
+        FACTORY_ORDINARY_PILOT_ISSUE: env.FACTORY_ORDINARY_PILOT_ISSUE,
+        FACTORY_ORDINARY_PICKUP_ENABLED: env.FACTORY_ORDINARY_PICKUP_ENABLED,
+        FACTORY_DEPLOYMENT_HOLD: env.FACTORY_DEPLOYMENT_HOLD,
+        FACTORY_LIFECYCLE_MODE: env.FACTORY_LIFECYCLE_MODE,
+      },
     };
     const deadline = performance.now() + 45000;
     let decision;

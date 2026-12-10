@@ -16,30 +16,32 @@ const policyId = "a".repeat(64);
 const release = "release-one";
 const ciJobs = Object.entries(ix.CI_TIMEOUTS).map(([key, timeoutMinutes]) =>
   ({ key, timeoutMinutes, cleanupMs: 300999, recordsTokens: false }));
-const total = ciJobs.reduce((sum, job) => sum + job.timeoutMinutes * 60000 + job.cleanupMs, 0);
 const spec = { job: "app", environment: "factory-pr-quota-ci-app", id: 29289038801 };
 
-function fixture() {
+function fixture(workflowBlob = ix.CI_WORKFLOW_BLOB) {
+  const jobs = workflowBlob === ix.CI_WORKFLOW_BLOB ? ciJobs :
+    [{ key: "verify", timeoutMinutes: 57, cleanupMs: ix.CI_CLEANUP_MS, recordsTokens: false }];
+  const worstCase = jobs.reduce((sum, job) => sum + job.timeoutMinutes * 60000 + job.cleanupMs, 0);
   const raw = { id: Number(runId), run_attempt: 1, check_suite_id: 723,
     workflow_id: 414781558, event: "push", path: ix.CI_WORKFLOW, head_branch: "main", head_sha: head,
     actor: bot, triggering_actor: bot, repository, head_repository: repository,
     conclusion: null, status: "waiting" };
-  const grant = { phase: "ci", status: "reserved", runnerMs: total,
+  const grant = { phase: "ci", status: "reserved", runnerMs: worstCase,
     run: { runId, runAttempt: 1, head }, identity: { head } };
   const lifecycle = { kind: "release", id: release, sourceKey: "release:" + head,
     head, phase: "ci", status: "running", legacy: null, policyId,
-    runnerBudget: { profile: { jobs: { ci: ciJobs } }, grants: { [grantId]: grant } } };
+    runnerBudget: { profile: { jobs: { ci: structuredClone(jobs) } }, grants: { [grantId]: grant } } };
   const ticket = { kind: "ticket", issue: 41, sourceKey: "issue:41", legacy: null,
     id: "ticket-one", head: candidate,
-    policyId: "5".repeat(64), runnerBudget: { profile: { firstMainReserveMs: total },
+    policyId: "5".repeat(64), runnerBudget: { profile: { firstMainReserveMs: worstCase },
       grants: { [mergeGrantId]: { phase: "merge", status: "settled",
       identity: { head: candidate }, run: { head: candidate, requestKey: mergeGrantId } } } } };
   const item = { ticketId: ticket.id, head: candidate, base, actorId: String(bot.id),
     repositoryId: String(repository.id), releaseSha: head, resolution: null,
-    mergeGrantId, ticketPolicyId: ticket.policyId, profileId: policyId, runnerMs: total };
+    mergeGrantId, ticketPolicyId: ticket.policyId, profileId: policyId, runnerMs: worstCase };
   const snapshot = { ref: "4".repeat(40), state: { stopped: false, sources: { [lifecycle.sourceKey]: release }, nativeMerges: { 51: item } } };
   const route = { target: { event: "push", headBranch: "main", head, workflowSha: head,
-    pullRequest: null, repositoryId: String(repository.id), actorId: String(bot.id), workflowBlob: ix.CI_WORKFLOW_BLOB } };
+    pullRequest: null, repositoryId: String(repository.id), actorId: String(bot.id), workflowBlob } };
   const binding = { runId, workflowId: "414781558", triggeringActorId: String(bot.id), pullRequest: null };
   const reads = new Map([
     [ROOT + "/branches/main", { name: "main", protected: true, commit: { sha: head } }],
@@ -58,7 +60,7 @@ function fixture() {
       base: { sha: base, ref: "main", repo: repository } }],
     [ROOT + "/git/commits/" + head, { sha: head, parents: [{ sha: base }] }],
     [ROOT + "/contents/" + ix.CI_WORKFLOW + "?ref=" + head,
-      { type: "file", path: ix.CI_WORKFLOW, sha: ix.CI_WORKFLOW_BLOB }],
+      { type: "file", path: ix.CI_WORKFLOW, sha: workflowBlob }],
   ]);
   const store = { load: async () => ({ lifecycle: ticket }),
     selectRunnerProfile: () => ({ ok: true, digest: policyId }), now: () => 1000 };
@@ -78,6 +80,21 @@ test("only an exact funded App-origin squash obtains a first-main pre-runner pro
   assert.equal(proof.scope.creators.deployment(bot), true);
   assert.equal(proof.scope.creators.status({ ...bot, id: 1 }), false);
   assert.equal(proof.scope.matchesDeploymentApp(null), true);
+});
+
+test("first-main combined verify requires its own exact workflow and runner allowance", async () => {
+  const f = fixture(ix.COMBINED_CI_WORKFLOW_BLOB);
+  assert.equal(await observeFirstMainCI(f.inputs), null);
+  f.inputs.spec = { job: "verify", environment: "factory-pr-quota-ci-verify", id: 29289083488 };
+  const proof = await observeFirstMainCI(f.inputs);
+  assert.equal(proof.identity.runnerMs, 3720999);
+  assert.equal(proof.identity.workflowBlob, ix.COMBINED_CI_WORKFLOW_BLOB);
+  const [job] = f.inputs.found.lifecycle.runnerBudget.profile.jobs.ci;
+  job.timeoutMinutes = 2;
+  assert.equal(await observeFirstMainCI(f.inputs), null);
+  job.timeoutMinutes = 57;
+  f.reads.get(ROOT + "/contents/" + ix.CI_WORKFLOW + "?ref=" + head).sha = ix.CI_WORKFLOW_BLOB;
+  assert.equal(await observeFirstMainCI(f.inputs), null);
 });
 
 test("mismatched main, missing escrow, expired costs, stop and reruns stay runnerless", async () => {

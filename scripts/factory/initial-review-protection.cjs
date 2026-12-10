@@ -97,7 +97,7 @@ async function protect(
     });
     const route = snapshot.state.nativeCI?.[key];
     if (
-      route?.initialReview?.workflowBlob !== initial.WORKFLOW_BLOB ||
+      !initial.protectedWorkflow(route?.initialReview?.workflowBlob) ||
       route.target.repositoryId !== REPOSITORY_ID ||
       !actorMatches(latest.actor, route.target.actorId) ||
       !actorMatches(latest.triggering_actor, route.target.actorId)
@@ -160,7 +160,7 @@ async function protect(
       !publicRepository(pull.head.repo, REPOSITORY_ID) ||
       !matchesPublishedPullAuthor(pull, route, lifecycle) ||
       !c.stringMatch(c.SHA, merge) ||
-      (await gateBlob(reader, merge)) !== initial.WORKFLOW_BLOB
+      (await gateBlob(reader, merge)) !== route.initialReview.workflowBlob
     )
       return null;
     // Keep the first required check waiting until the authenticated review exists.
@@ -181,7 +181,7 @@ async function protect(
         phase: grant.phase,
         policyId: lifecycle.policyId,
         repositoryId: Number(REPOSITORY_ID),
-        workflowBlob: initial.WORKFLOW_BLOB,
+        workflowBlob: route.initialReview.workflowBlob,
         base,
         merge,
         pull: pullRequest,
