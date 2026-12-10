@@ -7,7 +7,7 @@ const main = require("../factory/recovery-pr-qualification-main.cjs");
 const { PICKUP_RECOVERY_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
 const { CI_WORKFLOW, PICKUP_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
 
-function fixture() {
+function fixture({ failedMs = 0, prUsageMs = 200_000 } = {}) {
   const { PICKUP_BASE: base, PICKUP_BRANCH: branch, FOLLOW_UP_CAP_MS, qualificationTerminalPath } = qualification;
   const repo = { id: 1453935262, full_name: ROOT.slice(7), private: false };
   const owner = { type: "User", id: 101267861, login: "haideearus" };
@@ -27,9 +27,15 @@ function fixture() {
     runs: { verify: "201", review: "202" }, reviewDigest: c.hash(review), expiresAt: "2026-12-10T09:00:00.000Z" };
   const usage = (runId, runnerMs) => ({ runId, runAttempt: 1, jobId: Number(runId) + 10,
     checkSuiteId: Number(runId) + 20, runnerMs, evidenceDigest: "a".repeat(64) });
+  const first = failedMs ? { ...pr, head: "7".repeat(40), merge: "8".repeat(40), tree: "9".repeat(40),
+    runs: { verify: "198", review: "199" } } : pr;
+  const failed = failedMs ? { version: 1, planDigest: c.hash(first), pull, head: first.head, actualRunnerMs: failedMs,
+    verify: usage("198", failedMs), review: { runId: "199", jobId: 209, runnerMs: 0, evidenceDigest: "b".repeat(64) } } : null;
+  if (failed) Object.assign(pr, { version: 6, failedDigest: c.hash(failed) });
   const prReceipt = { version: 1, planDigest: c.hash(pr), pull, head: prHead, approvedRunnerMs: FOLLOW_UP_CAP_MS,
-    actualRunnerMs: 200_000, wholeRunnerCapMs: FOLLOW_UP_CAP_MS, wholeActualRunnerMs: 200_000,
-    checks: { verify: usage("201", 150_000), review: usage("202", 50_000) } };
+    actualRunnerMs: prUsageMs, wholeRunnerCapMs: failed ? 6_422_997 : FOLLOW_UP_CAP_MS,
+    wholeActualRunnerMs: prUsageMs + failedMs,
+    checks: { verify: usage("201", prUsageMs - 50_000), review: usage("202", 50_000) } };
   const plan = { version: 1, head, pull, runId: "203", qualificationDigest: c.hash(pr),
     prSettlementDigest: c.hash(prReceipt), expiresAt: "2026-12-10T10:00:00.000Z" };
   const providerPull = { number: pull, state: "closed", draft: false, merged: true, merged_by: actor, user: owner,
@@ -46,10 +52,14 @@ function fixture() {
     runnerMs: qualification.runnerMs(qualification.roles.verify), runId: "203", runAttempt: 1, checkSuiteId: 223,
     head, merge: head, jobId: 213, deploymentId: 300, deploymentStatusId: 400, authorizationSource: "github-rest" };
   const records = new Map([
-    [main.pickupMainPath, plan], [qualification.pickupPath, pr], [qualificationTerminalPath(base), prReceipt],
+    [main.pickupMainPath, plan], [qualification.pickupPath, first], [qualificationTerminalPath(base), prReceipt],
     ["first-main-qualification/review-" + pr.reviewDigest + ".json", review],
     [qualification.claimPath("main", "203"), claim],
   ]);
+  if (failed) {
+    records.set(qualification.pickupFailedPath, failed);
+    records.set(qualification.pickupRetryPath, pr);
+  }
   const gitMain = { name: "main", protected: true, commit: { sha: head } };
   const landed = { sha: head, tree: { sha: tree }, parents: [{ sha: base }] };
   const reads = new Map([
@@ -138,6 +148,19 @@ test("only settled tested main authorizes the carry-forward without changing tic
   assert.equal((await f.read()).head, f.head);
   f.gitMain.commit.sha = "e".repeat(40);
   assert.equal(await f.read(), null);
+});
+
+test("the original failed verify debit follows the retry into the unchanged main allowance", async () => {
+  const f = fixture({ failedMs: 650_999 });
+  assert.deepEqual(await f.authorize(), { ok: true, runId: "203" });
+  f.pass();
+  const result = await f.settle();
+  assert.ok(result.ok, JSON.stringify(result));
+  assert.equal(result.receipt.wholeActualRunnerMs, 1_991_998);
+  assert.equal(result.receipt.wholeRunnerCapMs, 6_422_997);
+  assert.equal((await f.read()).head, f.head);
+  const over = fixture({ failedMs: 650_999, prUsageMs: 2_100_000 });
+  assert.equal((await over.authorize()).ok, false, "the already-spent PR time must leave room for the full main reservation");
 });
 
 test("only one waiting main job can spend the separate pickup release reservation", async () => {

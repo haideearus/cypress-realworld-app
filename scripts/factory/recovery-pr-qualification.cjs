@@ -41,15 +41,18 @@ const runnerMs = role => role.timeoutMinutes * 60_000 + CI_CLEANUP_MS;
 const CAP_MS = Object.values(roles).reduce((sum, role) => sum + runnerMs(role), 0);
 const RETRY_CAP_MS = runnerMs({ timeoutMinutes: RETRY_VERIFY_MINUTES }) + runnerMs(roles.review);
 const FOLLOW_UP_CAP_MS = runnerMs({ timeoutMinutes: FOLLOW_UP_VERIFY_MINUTES }) + runnerMs(roles.review);
+const PICKUP_TOTAL_CAP_MS = FOLLOW_UP_CAP_MS + runnerMs(roles.verify);
 const reservationPath = "first-main-qualification/" + BASE + ".json";
 const failedPath = "first-main-qualification/failed-" + BASE + ".json";
 const retryPath = "first-main-qualification/retry-" + BASE + ".json";
 const followUpPath = "first-main-qualification/" + FOLLOW_UP_BASE + ".json";
 const durablePath = "first-main-qualification/" + DURABLE_BASE + ".json";
 const pickupPath = "first-main-qualification/" + PICKUP_BASE + ".json";
+const pickupFailedPath = "first-main-qualification/failed-" + PICKUP_BASE + ".json";
+const pickupRetryPath = "first-main-qualification/retry-" + PICKUP_BASE + ".json";
 const qualificationTerminalPath = base => "first-main-qualification/terminal-" + base + ".json";
 const claimPath = (role, id) => "first-main-qualification/" + role + "-" + id + ".json";
-const planRole = (plan, kind) => kind === "verify" && [2, 3, 4, 5].includes(plan.version) ?
+const planRole = (plan, kind) => kind === "verify" && [2, 3, 4, 5, 6].includes(plan.version) ?
   { ...roles.verify, timeoutMinutes: plan.version === 2 ? RETRY_VERIFY_MINUTES : FOLLOW_UP_VERIFY_MINUTES } : roles[kind];
 const branchFor = base => ({ [BASE]: BRANCH, [FOLLOW_UP_BASE]: FOLLOW_UP_BRANCH, [DURABLE_BASE]: DURABLE_BRANCH,
   [PICKUP_BASE]: PICKUP_BRANCH })[base];
@@ -95,10 +98,12 @@ function validPlan(plan, now = -Infinity) {
   const retry = plan?.version === 2;
   const followUp = plan?.version === 3;
   const durable = plan?.version === 4;
-  const pickup = plan?.version === 5;
+  const pickupRetry = plan?.version === 6;
+  const pickup = plan?.version === 5 || pickupRetry;
+  const hasFailed = retry || pickupRetry;
   return c.exact(plan, ["version", "pull", "base", "head", "merge", "tree", "workflows", "runs",
-    "approvedRunnerMs", "reviewDigest", "expiresAt", ...(retry ? ["failedDigest"] : [])]) &&
-    (retry ? digest(plan.failedDigest) : plan.version === 1 || followUp || durable || pickup) && positive(plan.pull) &&
+    "approvedRunnerMs", "reviewDigest", "expiresAt", ...(hasFailed ? ["failedDigest"] : [])]) &&
+    (hasFailed ? digest(plan.failedDigest) : plan.version === 1 || followUp || durable || pickup) && positive(plan.pull) &&
     plan.base === (pickup ? PICKUP_BASE : durable ? DURABLE_BASE : followUp ? FOLLOW_UP_BASE : BASE) &&
     sha(plan.head) && sha(plan.merge) && sha(plan.tree) && plan.head !== plan.merge &&
     c.exact(plan.workflows, ["verify", "review"]) &&
@@ -119,6 +124,23 @@ function validRetry(plan, first, failed, now) {
     failed.verify.runId === first.runs.verify && failed.review?.runnerMs === 0 && failed.review.runId === first.runs.review &&
     digest(failed.verify.evidenceDigest) && digest(failed.review.evidenceDigest) &&
     c.hash(failed) === plan.failedDigest && failed.actualRunnerMs + plan.approvedRunnerMs <= first.approvedRunnerMs &&
+    plan.pull === first.pull && plan.head !== first.head && plan.merge !== first.merge && plan.tree !== first.tree &&
+    Object.values(plan.runs).every(id => !Object.values(first.runs).includes(id));
+}
+
+function validPickupRetry(plan, first, failed, now) {
+  return validPlan(plan, now) && plan.version === 6 && validPlan(first) && first.version === 5 &&
+    c.exact(failed, ["version", "planDigest", "pull", "head", "actualRunnerMs", "verify", "review"]) &&
+    failed.version === 1 && failed.planDigest === c.hash(first) && failed.pull === first.pull && failed.head === first.head &&
+    c.exact(failed.verify, ["runId", "runAttempt", "checkSuiteId", "jobId", "runnerMs", "evidenceDigest"]) &&
+    c.exact(failed.review, ["runId", "jobId", "runnerMs", "evidenceDigest"]) &&
+    positive(failed.actualRunnerMs) && failed.actualRunnerMs === failed.verify.runnerMs &&
+    failed.actualRunnerMs <= runnerMs(planRole(first, "verify")) &&
+    failed.verify.runId === first.runs.verify && failed.verify.runAttempt === 1 && positive(failed.verify.checkSuiteId) &&
+    failed.review.runnerMs === 0 && failed.review.runId === first.runs.review &&
+    [failed.verify.jobId, failed.review.jobId].every(positive) && failed.verify.jobId !== failed.review.jobId &&
+    digest(failed.verify.evidenceDigest) && digest(failed.review.evidenceDigest) && c.hash(failed) === plan.failedDigest &&
+    failed.actualRunnerMs + plan.approvedRunnerMs <= PICKUP_TOTAL_CAP_MS &&
     plan.pull === first.pull && plan.head !== first.head && plan.merge !== first.merge && plan.tree !== first.tree &&
     Object.values(plan.runs).every(id => !Object.values(first.runs).includes(id));
 }
@@ -145,8 +167,14 @@ async function durableQualificationAllowed(store, ref) {
 
 async function loadQualification(store, ref, now, { base, planDigest } = {}) {
   const pickup = await optionalRecord(store, pickupPath, ref);
-  if (base === PICKUP_BASE || (pickup && planDigest === c.hash(pickup)))
-    return validPlan(pickup, now) && pickup.version === 5 ? pickup : null;
+  const pickupRetry = pickup && await optionalRecord(store, pickupRetryPath, ref);
+  if (base === PICKUP_BASE || (pickup && planDigest === c.hash(pickup)) || (pickupRetry && planDigest === c.hash(pickupRetry))) {
+    const failed = await optionalRecord(store, pickupFailedPath, ref);
+    if (!failed) return validPlan(pickup, now) && pickup.version === 5 && !pickupRetry &&
+      (planDigest === undefined || planDigest === c.hash(pickup)) ? pickup : null;
+    return validPickupRetry(pickupRetry, pickup, failed, now) &&
+      (planDigest === undefined || planDigest === c.hash(pickupRetry)) ? pickupRetry : null;
+  }
   const durable = await optionalRecord(store, durablePath, ref);
   if (base === DURABLE_BASE || (durable && planDigest === c.hash(durable))) {
     return validPlan(durable, now) && durable.version === 4 && await durableQualificationAllowed(store, ref) ? durable : null;
@@ -168,7 +196,7 @@ function reviewMatches(review, plan, now) {
     review.version === 1 && review.outcome === "passed" && review.pull === plan.pull &&
     review.base === plan.base && review.head === plan.head && review.tree === plan.tree &&
     positive(review.reviewId) && positive(review.reviewerId) && review.reviewerId !== OWNER_ID &&
-    (review.provider === "codex-check" || (plan.version !== 5 && review.provider === "github-review")) &&
+    (review.provider === "codex-check" || (![5, 6].includes(plan.version) && review.provider === "github-review")) &&
     typeof review.reviewer === "string" && review.reviewer.trim() === review.reviewer &&
     review.reviewer.length > 0 && review.reviewer.length <= 160 && review.reviewer !== OWNER &&
     c.isCanonicalDate(review.reviewedAt) && Date.parse(review.reviewedAt) <= now &&
@@ -235,7 +263,7 @@ async function validateClaim({ store, snapshot, get, plan, kind, complete = fals
       roster?.total_count !== 1 || roster.jobs?.length !== 1 || job?.id !== claim.jobId || job.name !== role.job ||
       job.run_id !== Number(id) || job.run_attempt !== 1 || job.head_sha !== plan.head ||
       !positive(job.runner_id) || job.labels?.length !== 1 || job.labels[0] !== "ubuntu-latest" ||
-      (plan.version === 5 && !standardRunner(job))) return false;
+      ([5, 6].includes(plan.version) && !standardRunner(job))) return false;
   if (!complete) return job.status === "in_progress" && job.conclusion === null;
   const latest = await get("/actions/runs/" + id);
   if (!matchesRun(latest, id, plan, role, complete) || latest.check_suite_id !== run.check_suite_id) return false;
@@ -303,7 +331,7 @@ module.exports = {
   FOLLOW_UP_BASE, FOLLOW_UP_BRANCH, FOLLOW_UP_CAP_MS, PREVIOUS_COMBINED_CI_WORKFLOW_BLOB,
   followUpPath, followUpFunds, qualificationTerminalPath,
   DURABLE_BASE, DURABLE_BRANCH, durablePath, durableQualificationAllowed,
-  PICKUP_BASE, PICKUP_BRANCH, pickupPath, standardRunner,
+  PICKUP_BASE, PICKUP_BRANCH, pickupPath, pickupFailedPath, pickupRetryPath, PICKUP_TOTAL_CAP_MS, validPickupRetry, standardRunner,
 };
 
 if (require.main === module) {

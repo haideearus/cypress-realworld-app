@@ -221,6 +221,26 @@ test("the pickup maintenance PR uses its own exact base and caps verify separate
   assert.equal(validPlan({ ...plan, approvedRunnerMs: FOLLOW_UP_CAP_MS + 1 }, f.store.now()), false);
 });
 
+test("the pickup retry needs a measured failed first head and distinct runs on the same PR", () => {
+  const { PICKUP_BASE, FOLLOW_UP_CAP_MS, validPickupRetry } = require("../factory/recovery-pr-qualification.cjs");
+  const { PICKUP_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
+  const { PICKUP_RECOVERY_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
+  const first = fixture();
+  const next = fixture(true);
+  const workflows = { verify: PICKUP_CI_WORKFLOW_BLOB, review: PICKUP_RECOVERY_WORKFLOW_BLOB };
+  const plan = { ...first.plan, version: 5, base: PICKUP_BASE, approvedRunnerMs: FOLLOW_UP_CAP_MS, workflows };
+  const failed = { version: 1, planDigest: c.hash(plan), pull: plan.pull, head: plan.head, actualRunnerMs: 650999,
+    verify: { runId: "211", runAttempt: 1, checkSuiteId: 300, jobId: 400, runnerMs: 650999, evidenceDigest: "a".repeat(64) },
+    review: { runId: "212", jobId: 401, runnerMs: 0, evidenceDigest: "b".repeat(64) } };
+  const retry = { ...next.plan, version: 6, base: plan.base, approvedRunnerMs: FOLLOW_UP_CAP_MS, workflows,
+    failedDigest: c.hash(failed) };
+  assert.equal(validPickupRetry(retry, plan, failed, next.store.now()), true);
+  assert.equal(validPickupRetry({ ...retry, pull: retry.pull + 1 }, plan, failed, next.store.now()), false);
+  assert.equal(validPickupRetry({ ...retry, runs: { ...retry.runs, verify: "211" } }, plan, failed, next.store.now()), false);
+  failed.review.runnerMs = 1;
+  assert.equal(validPickupRetry({ ...retry, failedDigest: c.hash(failed) }, plan, failed, next.store.now()), false);
+});
+
 test("the required review succeeds only with exact independent evidence and real prior verify success", async () => {
   const f = fixture();
   assert.equal((await f.run("review")).reason, "HOLD_QUALIFICATION_VERIFY");

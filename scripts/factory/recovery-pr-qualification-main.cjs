@@ -4,15 +4,15 @@ const { CI_WORKFLOW, PICKUP_CI_WORKFLOW_BLOB, numericId, positive } = require(".
 const { factoryBot, factoryDeploymentScope } = require("./main-ci-protection.cjs");
 const { claimAndApproveWaitingJob, owner } = require("./protected-job-claim.cjs");
 const { approveWaitingProtection } = require("./pr-protection-poll.cjs");
-const { PICKUP_BASE, PICKUP_BRANCH, pickupPath, qualificationTerminalPath, FOLLOW_UP_CAP_MS, claimPath,
-  validPlan, roles, planRole, runnerMs, settings, independentReviewMatches, optionalRecord, standardRunner } =
+const { PICKUP_BASE, PICKUP_BRANCH, pickupFailedPath, qualificationTerminalPath, FOLLOW_UP_CAP_MS, PICKUP_TOTAL_CAP_MS, claimPath,
+  loadQualification, roles, planRole, runnerMs, settings, independentReviewMatches, optionalRecord, standardRunner } =
   require("./recovery-pr-qualification.cjs");
 
 const pickupMainPath = "first-main-qualification/pickup-main-" + PICKUP_BASE + ".json";
 const pickupMainTerminalPath = "first-main-qualification/terminal-pickup-main-" + PICKUP_BASE + ".json";
 const spec = { ...roles.verify, id: 29289083488, ruleId: 74884439 };
 const mainCapMs = runnerMs(spec);
-const wholeRunnerCapMs = FOLLOW_UP_CAP_MS + mainCapMs;
+const wholeRunnerCapMs = PICKUP_TOTAL_CAP_MS;
 const requiredSteps = [
   "Verify the live ledger before running candidate code", "Require current runner-time admission",
   "Smoke-test actual discovery image and browser login without AI", "API and browser regression tests without cloud recording",
@@ -32,11 +32,13 @@ function validPickupMain(plan, now = -Infinity) {
     Date.parse(plan.expiresAt) > now;
 }
 
-function boundedPRUsage(pr, receipt) {
+function boundedPRUsage(pr, receipt, priorRunnerMs) {
   return c.exact(receipt, ["version", "planDigest", "pull", "head", "approvedRunnerMs", "actualRunnerMs", "checks",
     "wholeRunnerCapMs", "wholeActualRunnerMs"]) && receipt.version === 1 && receipt.planDigest === c.hash(pr) &&
     receipt.pull === pr.pull && receipt.head === pr.head && receipt.approvedRunnerMs === FOLLOW_UP_CAP_MS &&
-    receipt.wholeRunnerCapMs === FOLLOW_UP_CAP_MS && receipt.actualRunnerMs === receipt.wholeActualRunnerMs &&
+    receipt.wholeRunnerCapMs === (pr.version === 6 ? wholeRunnerCapMs : FOLLOW_UP_CAP_MS) &&
+    receipt.wholeActualRunnerMs === receipt.actualRunnerMs + priorRunnerMs &&
+    receipt.wholeActualRunnerMs + mainCapMs <= wholeRunnerCapMs &&
     c.exact(receipt.checks, ["verify", "review"]) && Object.entries(receipt.checks).every(([kind, check]) =>
       c.exact(check, ["runId", "runAttempt", "checkSuiteId", "jobId", "runnerMs", "evidenceDigest"]) &&
       check.runId === pr.runs[kind] && check.runAttempt === 1 && positive(check.checkSuiteId) && positive(check.jobId) &&
@@ -46,13 +48,13 @@ function boundedPRUsage(pr, receipt) {
 
 async function landedQualification({ store, snapshot, get, plan }) {
   const [pr, receipt, branch, pull, commit, file] = await Promise.all([
-    store.readJson(pickupPath, snapshot.ref, plan.qualificationDigest),
+    loadQualification(store, snapshot.ref, -Infinity, { base: PICKUP_BASE, planDigest: plan.qualificationDigest }),
     store.readJson(qualificationTerminalPath(PICKUP_BASE), snapshot.ref, plan.prSettlementDigest),
     get("/branches/main"), get("/pulls/" + plan.pull), get("/git/commits/" + plan.head),
     get("/contents/" + CI_WORKFLOW + "?ref=" + plan.head),
   ]);
-  if (!validPlan(pr) || pr.version !== 5 || pr.pull !== plan.pull ||
-      [pr.head, pr.merge].includes(plan.head) || Object.values(pr.runs).includes(plan.runId) || !boundedPRUsage(pr, receipt) ||
+  if (!pr || ![5, 6].includes(pr.version) || pr.pull !== plan.pull ||
+      [pr.head, pr.merge].includes(plan.head) || Object.values(pr.runs).includes(plan.runId) ||
       branch?.name !== "main" || branch.protected !== true || branch.commit?.sha !== plan.head ||
       pull?.number !== plan.pull || pull.state !== "closed" || pull.merged !== true || pull.draft !== false ||
       pull.merge_commit_sha !== plan.head || !owner(pull.user) || !factoryBot(pull.merged_by) ||
@@ -63,6 +65,9 @@ async function landedQualification({ store, snapshot, get, plan }) {
       commit.parents?.length !== 1 || commit.parents[0]?.sha !== PICKUP_BASE ||
       file?.type !== "file" || file.path !== CI_WORKFLOW || file.sha !== PICKUP_CI_WORKFLOW_BLOB)
     return null;
+  const failure = pr.version === 6 ? await store.readJson(pickupFailedPath, snapshot.ref, pr.failedDigest) : null;
+  if ((failure && [failure.verify.runId, failure.review.runId].includes(plan.runId)) ||
+      !boundedPRUsage(pr, receipt, failure?.actualRunnerMs ?? 0)) return null;
   const review = await store.readJson("first-main-qualification/review-" + pr.reviewDigest + ".json", snapshot.ref, pr.reviewDigest);
   if (!await independentReviewMatches(get, review, pr, Date.parse(pull.merged_at))) return null;
   return { receipt, mergedAt: pull.merged_at };
@@ -239,7 +244,7 @@ async function terminalReceipt({ store, snapshot, get, plan }) {
   if (!usage) return null;
   return { version: 1, planDigest: c.hash(plan), qualificationDigest: plan.qualificationDigest,
     prSettlementDigest: plan.prSettlementDigest, head: plan.head, pull: plan.pull, runId: plan.runId, ...usage,
-    wholeRunnerCapMs, wholeActualRunnerMs: landing.receipt.actualRunnerMs + usage.runnerMs };
+    wholeRunnerCapMs, wholeActualRunnerMs: landing.receipt.wholeActualRunnerMs + usage.runnerMs };
 }
 
 async function settlePickupMaintenanceMain({ store, api, expectedPlanDigest, signal }) {
