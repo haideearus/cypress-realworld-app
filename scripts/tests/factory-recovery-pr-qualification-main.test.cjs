@@ -4,11 +4,16 @@ const c = require("../factory/lifecycle-contract.cjs");
 const { ROOT } = require("../factory/github.cjs");
 const qualification = require("../factory/recovery-pr-qualification.cjs");
 const main = require("../factory/recovery-pr-qualification-main.cjs");
-const { PICKUP_RECOVERY_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
-const { CI_WORKFLOW, PICKUP_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
+const { PICKUP_RECOVERY_WORKFLOW_BLOB, SUCCESSOR_RECOVERY_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
+const { CI_WORKFLOW, PICKUP_CI_WORKFLOW_BLOB, SUCCESSOR_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
 
-function fixture({ failedMs = 0, prUsageMs = 200_000 } = {}) {
-  const { PICKUP_BASE: base, PICKUP_BRANCH: branch, FOLLOW_UP_CAP_MS, qualificationTerminalPath } = qualification;
+function fixture({ failedMs = 0, prUsageMs = 200_000, successor = false } = {}) {
+  const { FOLLOW_UP_CAP_MS, PICKUP_TOTAL_CAP_MS, qualificationTerminalPath } = qualification;
+  const base = successor ? qualification.SUCCESSOR_BASE : qualification.PICKUP_BASE;
+  const branch = successor ? qualification.SUCCESSOR_BRANCH : qualification.PICKUP_BRANCH;
+  const workflows = successor ? { verify: SUCCESSOR_CI_WORKFLOW_BLOB, review: SUCCESSOR_RECOVERY_WORKFLOW_BLOB }
+    : { verify: PICKUP_CI_WORKFLOW_BLOB, review: PICKUP_RECOVERY_WORKFLOW_BLOB };
+  const { planPath, terminalPath } = main.mainPaths(base);
   const repo = { id: 1453935262, full_name: ROOT.slice(7), private: false };
   const owner = { type: "User", id: 101267861, login: "haideearus" };
   const actor = { type: "Bot", id: 356310548, login: "haideearus-software-factory[bot]" };
@@ -22,8 +27,8 @@ function fixture({ failedMs = 0, prUsageMs = 200_000 } = {}) {
     reviewId: 150, reviewerId: 6022589, reviewer: "independent-reviewer", reviewedAt: "2026-12-10T08:18:00.000Z",
     evidenceDigest: c.hash({ id: 150, app: 6022589, head: prHead, subject, name: providerReview.name,
       completedAt: providerReview.completed_at }) };
-  const pr = { version: 5, pull, base, head: prHead, merge, tree, approvedRunnerMs: FOLLOW_UP_CAP_MS,
-    workflows: { verify: PICKUP_CI_WORKFLOW_BLOB, review: PICKUP_RECOVERY_WORKFLOW_BLOB },
+  const pr = { version: successor ? 7 : 5, pull, base, head: prHead, merge, tree, approvedRunnerMs: FOLLOW_UP_CAP_MS,
+    workflows,
     runs: { verify: "201", review: "202" }, reviewDigest: c.hash(review), expiresAt: "2026-12-10T09:00:00.000Z" };
   const usage = (runId, runnerMs) => ({ runId, runAttempt: 1, jobId: Number(runId) + 10,
     checkSuiteId: Number(runId) + 20, runnerMs, evidenceDigest: "a".repeat(64) });
@@ -33,7 +38,7 @@ function fixture({ failedMs = 0, prUsageMs = 200_000 } = {}) {
     verify: usage("198", failedMs), review: { runId: "199", jobId: 209, runnerMs: 0, evidenceDigest: "b".repeat(64) } } : null;
   if (failed) Object.assign(pr, { version: 6, failedDigest: c.hash(failed) });
   const prReceipt = { version: 1, planDigest: c.hash(pr), pull, head: prHead, approvedRunnerMs: FOLLOW_UP_CAP_MS,
-    actualRunnerMs: prUsageMs, wholeRunnerCapMs: failed ? 6_422_997 : FOLLOW_UP_CAP_MS,
+    actualRunnerMs: prUsageMs, wholeRunnerCapMs: failed || successor ? PICKUP_TOTAL_CAP_MS : FOLLOW_UP_CAP_MS,
     wholeActualRunnerMs: prUsageMs + failedMs,
     checks: { verify: usage("201", prUsageMs - 50_000), review: usage("202", 50_000) } };
   const plan = { version: 1, head, pull, runId: "203", qualificationDigest: c.hash(pr),
@@ -52,7 +57,8 @@ function fixture({ failedMs = 0, prUsageMs = 200_000 } = {}) {
     runnerMs: qualification.runnerMs(qualification.roles.verify), runId: "203", runAttempt: 1, checkSuiteId: 223,
     head, merge: head, jobId: 213, deploymentId: 300, deploymentStatusId: 400, authorizationSource: "github-rest" };
   const records = new Map([
-    [main.pickupMainPath, plan], [qualification.pickupPath, first], [qualificationTerminalPath(base), prReceipt],
+    [planPath, plan], [successor ? qualification.successorPath : qualification.pickupPath, first],
+    [qualificationTerminalPath(base), prReceipt],
     ["first-main-qualification/review-" + pr.reviewDigest + ".json", review],
     [qualification.claimPath("main", "203"), claim],
   ]);
@@ -66,11 +72,18 @@ function fixture({ failedMs = 0, prUsageMs = 200_000 } = {}) {
     ["/branches/main", gitMain], ["/pulls/" + pull, providerPull], ["/check-runs/150", providerReview],
     ["/git/commits/" + head, landed], ["/actions/runs/203", run], ["/actions/runs/203/attempts/1", run],
     ["/actions/runs/203/attempts/1/jobs?per_page=100", { total_count: 1, jobs: [job] }],
-    ["/contents/" + CI_WORKFLOW + "?ref=" + head, { type: "file", path: CI_WORKFLOW, sha: PICKUP_CI_WORKFLOW_BLOB }],
+    ["/contents/" + CI_WORKFLOW + "?ref=" + head, { type: "file", path: CI_WORKFLOW, sha: workflows.verify }],
     ["/actions/runs/203/artifacts?per_page=100", { total_count: 0, artifacts: [] }],
     ["/actions/cache/usage", { full_name: ROOT.slice(7), active_caches_count: 0, active_caches_size_in_bytes: 0 }],
   ]);
-  const snapshot = { legacy: false, ref, state: { stopped: true, activeTickets: {} } };
+  const snapshot = { legacy: false, ref, state: { stopped: !successor, activeTickets: {} } };
+  if (successor) {
+    const { lifecycleId, digest, mutationDigest, stageGrantId, companionGrantId } = qualification.frozenClaim;
+    Object.assign(snapshot.state, { sources: { "issue:373": lifecycleId }, lifecycleIndex: { [lifecycleId]: { digest } },
+      mutations: { ["stage-claim:" + c.hash(stageGrantId)]: { lifecycleId, digest: mutationDigest, operation: "update" } },
+      stageIntent: { lifecycleId, grantId: stageGrantId, phase: "triage" },
+      meteredCompletion: { lifecycleId, stageGrantId, grantId: companionGrantId, dispatch: null } });
+  }
   const store = { now: () => Date.parse("2026-12-10T08:30:00Z"), read: async () => snapshot,
     readJson: async (path, _ref, digest) => {
       assert.equal(_ref, snapshot.ref);
@@ -102,8 +115,9 @@ function fixture({ failedMs = 0, prUsageMs = 200_000 } = {}) {
     GITHUB_ACTOR: actor.login, GITHUB_ACTOR_ID: String(actor.id), GITHUB_TRIGGERING_ACTOR: actor.login };
   return { run, job, claim, gitMain, landed, plan, snapshot, store, api, get, records, reads, head,
     authorize: (override = {}) => main.authorizePickupMaintenanceMain({ env, event: { ...event, ...override }, api, store }),
-    settle: () => main.settlePickupMaintenanceMain({ store, api, expectedPlanDigest: c.hash(plan) }),
-    read: () => main.readPickupMaintenanceMain({ store, snapshot, get, head }),
+    settle: () => main.settlePickupMaintenanceMain({ store, api, base, expectedPlanDigest: c.hash(plan) }),
+    read: (receiptDigest) => main.readPickupMaintenanceMain({ store, snapshot, get, head, base, receiptDigest }),
+    terminalPath,
     pass() {
       Object.assign(run, { status: "completed", conclusion: "success" });
       Object.assign(job, { status: "completed", conclusion: "success", started_at: "2026-12-10T08:25:00Z",
@@ -114,6 +128,27 @@ function fixture({ failedMs = 0, prUsageMs = 200_000 } = {}) {
     },
   };
 }
+
+test("the successor release uses only the frozen pair and its own settled qualification receipt", async () => {
+  const f = fixture({ successor: true });
+  assert.equal((await f.authorize()).ok, true);
+  assert.equal(qualification.qualificationQuiescent(f.snapshot, qualification.PICKUP_BASE), false);
+  f.snapshot.state.stopped = true;
+  assert.equal((await f.authorize()).reason, "HOLD_QUALIFICATION_STOP");
+  f.snapshot.state.stopped = false;
+  f.snapshot.state.stageIntent.dispatch = { nonce: "already-armed" };
+  assert.equal((await f.authorize()).reason, "HOLD_QUALIFICATION_STOP");
+  delete f.snapshot.state.stageIntent.dispatch;
+  f.pass();
+  const settled = await f.settle();
+  assert.equal(settled.ok, true);
+  assert.equal(f.records.has(main.pickupMainTerminalPath), false);
+  assert.equal(await f.read(), null);
+  assert.equal(await f.read(c.hash("wrong terminal receipt")), null);
+  assert.equal((await f.read(c.hash(settled.receipt))).runId, "203");
+  f.reads.get("/check-runs/150").conclusion = "failure";
+  assert.equal(await f.read(c.hash(settled.receipt)), null);
+});
 
 test("protected pickup release verifies the landed tree, immutable PR budget and exact main runner claim", async () => {
   const f = fixture();

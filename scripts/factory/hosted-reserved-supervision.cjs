@@ -302,8 +302,20 @@ function createHostedSupervisor(host) {
         if (!freshCost) return { code: "HOLD_COST_CONFIGURATION" };
         if (!staged && (!installedRoleCapability("code") || !installedRoleCapability("review")))
           return { code: "HOLD_RUNTIME_CAPABILITY" };
-        const reconciled = await store.read();
+        let reconciled = await store.read();
         if (!(await scopedForward(reconciled))) return { code: "HOLD_SCOPED_SUPERVISION" };
+        if (staged?.recovery?.head === main.commit.sha && reconciled.state.stageIntent &&
+            reconciled.state.lifecycleIndex[reconciled.state.stageIntent.lifecycleId]?.digest === staged.recovery.claimDigest) {
+          const transfer = await store.recoverUnarmedSuccessor({ expectedRef: reconciled.ref, plan: staged,
+            api: reader, async current() {
+              if (!current() || !(await confirmStaged())) return false;
+              const { lifecycle } = await store.load(reconciled.state.stageIntent.lifecycleId, reconciled);
+              return handoffTriageRunway(staged, lifecycle, now() + PICKUP_WINDOW_MS, Date.parse(services.validUntil)) && current();
+            } });
+          if (!transfer.ok) return { code: transfer.reason };
+          reconciled = await store.read();
+          if (!(await scopedForward(reconciled))) return { code: "HOLD_SCOPED_SUPERVISION" };
+        }
         const pending = !staged || allowed(reconciled).has(reconciled.state.stageIntent?.lifecycleId)
           ? await bindPendingStage({ store, api: decisionApi, reader, view: reconciled, transport, signal }) : null;
         if (pending && !pending.ok) return { code: pending.reason };

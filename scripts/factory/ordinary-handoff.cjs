@@ -5,6 +5,7 @@ const { validCompletion } = require("./stage-outcome-evidence.cjs");
 const { hasReportedModelUsage, selectProfile, stageRunnerMs, available } = require("./resource-policy.cjs");
 const { companionId } = require("./metered-completion-contract.cjs");
 const { PICKUP_WINDOW_MS } = require("./wake-contract.cjs");
+const { validRecovery, recoveryHistory, recoveryRelease } = require("./successor-recovery.cjs");
 const replacementReservations = new WeakMap();
 const recoveryBridge = {
   pull: 394,
@@ -43,9 +44,12 @@ function readHandoff(env) {
     const plan = JSON.parse(raw);
     if (JSON.stringify(plan) !== raw) return null;
     const replacement = plan?.version === 2;
-    if (!c.exact(plan, replacement ? [...fields, "replacement"] : fields) ||
+    const recovery = Object.hasOwn(plan ?? {}, "recovery");
+    if (!c.exact(plan, replacement ? [...fields, "replacement", ...(recovery ? ["recovery"] : [])] : fields) ||
         (!replacement && plan.version !== 1) ||
         (replacement && !validReplacementTarget(plan.replacement)) ||
+        (recovery && (!replacement || !validRecovery(plan.recovery) || plan.predecessor !== 372 ||
+          plan.successor !== 373 || plan.replacement.head !== settledPickupBase)) ||
         !ix.positive(plan.predecessor) || !ix.positive(plan.successor) || plan.predecessor === plan.successor ||
         !digest(plan.predecessorCriteriaHash) || !digest(plan.successorCriteriaHash) ||
         !c.isCanonicalDate(plan.expiresAt)) return null;
@@ -87,9 +91,11 @@ function successorSelection({ plan, state, lifecycle, now }) {
       (meteredCompletion && meteredCompletion.lifecycleId !== lifecycle.id)) return false;
   const pending = activeTickets[lifecycle.id] ?? stageIntent;
   const grants = lifecycle.runnerBudget?.grants ?? {};
-  if (!pending) return lifecycle.status === "queued" && !Object.keys(grants).length && !meteredCompletion;
+  const prior = recoveryHistory({ plan, state, lifecycle });
+  if (plan.recovery && lifecycle.head !== plan.recovery.priorHead && !prior) return false;
+  if (!pending) return lifecycle.status === "queued" && Object.keys(grants).length === (prior?.length ?? 0) && !meteredCompletion;
   return grants[pending.grantId]?.phase === "triage" && grants[pending.grantId].status === "reserved" &&
-    Object.keys(grants).every(id => id === pending.grantId ||
+    Object.keys(grants).every(id => prior?.includes(id) || id === pending.grantId ||
       (id === companionId(pending.grantId) && grants[id].phase === "completion"));
 }
 
@@ -457,6 +463,7 @@ async function verifyHandoff({ plan, store, api, snapshot, head, pickupVariables
   const { state } = snapshot;
   const carried = plan?.version === 2 && head !== plan.replacement.head;
   if (snapshot.legacy || !open(plan, state, now()) ||
+      (plan.recovery && plan.recovery.head !== head) ||
       (carried && (plan.replacement.head !== settledPickupBase || plan.predecessor !== 372 ||
         plan.successor !== 373))) return null;
   const originalHead = plan.version === 2 ? plan.replacement.originalHead : head;
@@ -543,9 +550,10 @@ async function carriedReplacement({ plan, store, api, snapshot, head, route, set
   const [scope, archive, maintenance] = await Promise.all([
     replacementScope({ api, store, snapshot, variables: pickupVariables }),
     store.readJson("state.json", settledPickupLedger),
-    readPickupMaintenanceMain({ store, snapshot, head, get: path => api.request("GET", ROOT + path) }),
+    readPickupMaintenanceMain({ store, snapshot, head: plan.recovery?.priorHead ?? head,
+      historical: Boolean(plan.recovery), get: path => api.request("GET", ROOT + path) }),
   ]);
-  if (!scope || c.json(scope) !== c.json(plan) || maintenance?.head !== head ||
+  if (!scope || c.json(scope) !== c.json(plan) || maintenance?.head !== (plan.recovery?.priorHead ?? head) ||
       archive.version !== 3 || archive.repository !== state.repository || archive.stopped ||
       c.json(archive.nativeCI?.[ix.routeKey(route.target)]) !== c.json(route)) return false;
 
@@ -566,8 +574,13 @@ async function carriedReplacement({ plan, store, api, snapshot, head, route, set
       admitted.path !== "mutations/" + c.hash(ids[0]) + ".json" || !digest(admitted.digest)) return false;
   const reservation = await store.readJson(admitted.path, settledPickupLedger, admitted.digest);
   const receipt = reservation?.firstMainReplacement;
-  return reservation?.mutationId === ids[0] && receipt?.planDigest === c.hash(plan) &&
-    receipt.approvedSelector === c.json(plan).trimEnd() && receipt.ticketId === ticketId;
+  if (reservation?.mutationId !== ids[0] || receipt?.ticketId !== ticketId) return false;
+  if (!plan.recovery) return receipt.planDigest === c.hash(plan) && receipt.approvedSelector === c.json(plan).trimEnd();
+  const original = readHandoff({ FACTORY_ORDINARY_PILOT_ISSUE: receipt.approvedSelector });
+  if (!original || original.recovery || receipt.planDigest !== c.hash(original) ||
+      receipt.planDigest !== plan.recovery.previousSelectorDigest ||
+      c.json({ ...original, expiresAt: plan.expiresAt, recovery: plan.recovery }) !== c.json(plan)) return false;
+  return recoveryRelease({ plan, api, store, snapshot, oldHead: maintenance.head });
 }
 
 async function readReplacementHandoff({ plan, store, api, snapshot, head, key: originalKey, pickupVariables, carried }) {

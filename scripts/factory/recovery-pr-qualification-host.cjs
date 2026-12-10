@@ -7,7 +7,7 @@ const { BASE, roles, settings, runnerMs, reservationPath, claimPath,
   failedPath, retryPath, planRole, validRetry, optionalRecord, loadQualification,
   FOLLOW_UP_BASE, followUpPath, followUpFunds, qualificationTerminalPath,
   DURABLE_BASE, durablePath, durableQualificationAllowed, PICKUP_BASE, pickupPath, pickupFailedPath, pickupRetryPath,
-  PICKUP_TOTAL_CAP_MS, validPickupRetry } =
+  PICKUP_TOTAL_CAP_MS, validPickupRetry, SUCCESSOR_BASE, successorPath, qualificationQuiescent } =
   require("./recovery-pr-qualification.cjs");
 
 const specs = {
@@ -51,7 +51,7 @@ async function waiting({ get, plan, kind }) {
 }
 
 async function controls({ get, snapshot, plan, checkCost, now }) {
-  if (!stopped(snapshot) || !validPlan(plan, now()) || await checkCost() !== true) return false;
+  if (!qualificationQuiescent(snapshot, plan.base) || !validPlan(plan, now()) || await checkCost() !== true) return false;
   const [protection, usage, settingsMatch, source] = await Promise.all([
     get("/branches/main/protection/required_status_checks"), get("/actions/cache/usage"),
     Promise.all(Object.entries(settings).map(async ([name, value]) => {
@@ -73,7 +73,7 @@ async function reserveQualification({ store, api, plan, review, checkCost, signa
     const now = store.now;
     if (!validPlan(plan, now()) || !reviewMatches(review, plan, now()) || c.hash(review) !== plan.reviewDigest)
       return hold("HOLD_QUALIFICATION_REVIEW");
-    const path = plan.version === 6 ? pickupRetryPath : plan.version === 5 ? pickupPath :
+    const path = plan.version === 7 ? successorPath : plan.version === 6 ? pickupRetryPath : plan.version === 5 ? pickupPath :
       plan.version === 4 ? durablePath : plan.version === 3 ? followUpPath :
       plan.version === 2 ? retryPath : reservationPath;
     const before = await store.read();
@@ -170,13 +170,16 @@ async function settleQualification({ store, api, expectedPlanDigest, signal }) {
   const get = path => provider(api, signal)(ROOT + path);
   try {
     const snapshot = await store.read();
-    if (!stopped(snapshot)) return hold("HOLD_QUALIFICATION_STOP");
-    const [pickup, pickupRetry, durable, followUp] = await Promise.all([
+    const [pickup, pickupRetry, durable, followUp, successor] = await Promise.all([
       optionalRecord(store, pickupPath, snapshot.ref), optionalRecord(store, pickupRetryPath, snapshot.ref),
       optionalRecord(store, durablePath, snapshot.ref),
       optionalRecord(store, followUpPath, snapshot.ref),
+      optionalRecord(store, successorPath, snapshot.ref),
     ]);
-    const destination = [pickup, pickupRetry].some(row => row && c.hash(row) === expectedPlanDigest) ? qualificationTerminalPath(PICKUP_BASE) :
+    const successorQualification = successor && c.hash(successor) === expectedPlanDigest;
+    if (!qualificationQuiescent(snapshot, successorQualification ? SUCCESSOR_BASE : BASE)) return hold("HOLD_QUALIFICATION_STOP");
+    const destination = successorQualification ? qualificationTerminalPath(SUCCESSOR_BASE) :
+      [pickup, pickupRetry].some(row => row && c.hash(row) === expectedPlanDigest) ? qualificationTerminalPath(PICKUP_BASE) :
       durable && c.hash(durable) === expectedPlanDigest ? qualificationTerminalPath(DURABLE_BASE) :
       followUp && c.hash(followUp) === expectedPlanDigest ? qualificationTerminalPath(FOLLOW_UP_BASE) : terminalPath;
     try {
@@ -218,8 +221,8 @@ async function settleQualification({ store, api, expectedPlanDigest, signal }) {
       receipt.wholeRunnerCapMs = prior.wholeRunnerCapMs;
       receipt.wholeActualRunnerMs = prior.wholeActualRunnerMs + receipt.actualRunnerMs;
     }
-    if ([4, 5].includes(plan.version)) {
-      receipt.wholeRunnerCapMs = plan.approvedRunnerMs;
+    if ([4, 5, 7].includes(plan.version)) {
+      receipt.wholeRunnerCapMs = plan.version === 7 ? PICKUP_TOTAL_CAP_MS : plan.approvedRunnerMs;
       receipt.wholeActualRunnerMs = receipt.actualRunnerMs;
     }
     if (plan.version === 6) {
@@ -230,7 +233,7 @@ async function settleQualification({ store, api, expectedPlanDigest, signal }) {
     const ref = await store.save(snapshot.state, { [destination]: c.json(receipt) }, snapshot.ref, {
       async beforeRef() {
         const fresh = await store.read();
-        if (fresh.ref !== snapshot.ref || !stopped(fresh) || !await sourceMatches(get, plan) ||
+        if (fresh.ref !== snapshot.ref || !qualificationQuiescent(fresh, plan.base) || !await sourceMatches(get, plan) ||
             c.json(await readUsage()) !== c.json([verify, review]) || (await store.read()).ref !== fresh.ref)
           c.fail("Recovery PR terminal evidence changed");
       },
