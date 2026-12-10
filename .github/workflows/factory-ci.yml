@@ -33,8 +33,11 @@ env:
         vars.FACTORY_AUTOMATION_ENABLED == 'false' && vars.FACTORY_AUTOMERGE_ENABLED == 'false' &&
         vars.FACTORY_DEPLOYMENT_HOLD == 'true' && github.event_name == 'pull_request' &&
         github.repository_id == '1453935262' && github.event.repository.private == false &&
-        github.head_ref == 'codex/factory-main-verify-recovery' && github.base_ref == 'main' &&
-        github.event.pull_request.base.sha == '098d90f93a3d4accde8230f0b507fa162a94177b' &&
+        github.base_ref == 'main' &&
+        ((github.head_ref == 'codex/factory-main-verify-recovery' &&
+          github.event.pull_request.base.sha == '098d90f93a3d4accde8230f0b507fa162a94177b') ||
+         (github.head_ref == 'codex/factory-cancelled-job-accounting' &&
+          github.event.pull_request.base.sha == '19f0762226b6f3b465433b5912f9209441b1001c')) &&
         github.event.pull_request.head.repo.id == 1453935262 && github.event.pull_request.base.repo.id == 1453935262 &&
         github.actor_id == '101267861' && github.actor == 'haideearus' &&
         github.triggering_actor == github.actor && github.run_attempt == 1 }}
@@ -63,6 +66,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: >-
       ${{ github.event_name == 'pull_request' && github.repository_id == '1453935262' &&
+          github.base_ref == 'main' && github.head_ref == 'codex/factory-cancelled-job-accounting' &&
+          github.event.pull_request.base.sha == '19f0762226b6f3b465433b5912f9209441b1001c' &&
+          github.event.pull_request.head.repo.id == 1453935262 && 30 ||
+          github.event_name == 'pull_request' && github.repository_id == '1453935262' &&
           github.base_ref == 'main' && github.head_ref == 'codex/factory-main-verify-recovery' &&
           github.event.pull_request.base.sha == '098d90f93a3d4accde8230f0b507fa162a94177b' &&
           github.event.pull_request.head.repo.id == 1453935262 && 44 ||

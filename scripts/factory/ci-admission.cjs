@@ -110,6 +110,27 @@ function matchesNativeRun(raw, run, proof, statuses = ["completed"]) {
   );
 }
 
+async function reconcileCancelledVerify({ api, actual, roster, run, proof, verifyJobId }) {
+  const verify = roster?.jobs?.find(job => String(job.id) === verifyJobId);
+  if (verify?.status !== "waiting" || verify.name !== "verify" || verify.conclusion !== "cancelled" ||
+      ![null, 0].includes(verify.runner_id) || verify.steps?.length !== 0 ||
+      !Number.isFinite(Date.parse(verify.completed_at)) || !index.positive(actual.check_suite_id)) return roster;
+  const [check, latest] = await Promise.all([
+    api.request("GET", ROOT + "/check-runs/" + verifyJobId),
+    api.request("GET", ROOT + "/actions/runs/" + run.runId),
+  ]);
+  if (!matchesNativeRun(latest, run, proof) || latest.conclusion !== "cancelled" ||
+      latest.check_suite_id !== actual.check_suite_id ||
+      String(check.id) !== verifyJobId || check.app?.id !== 15368 || check.name !== "verify" ||
+      check.head_sha !== run.head || check.check_suite?.id !== actual.check_suite_id ||
+      !["completed", "waiting"].includes(check.status) || check.conclusion !== "cancelled" ||
+      check.completed_at !== verify.completed_at) return roster;
+
+  // The run and the exact check both confirm cancellation. The job state can
+  // still describe the protection wait it was in before cancellation.
+  return { ...roster, jobs: roster.jobs.map(job => job === verify ? { ...job, status: "completed" } : job) };
+}
+
 // Only the protected binder may supply provenance, including workflowSha. The REST
 // run payload does not attest that SHA. This reader can settle an existing grant.
 async function readTerminalCI({
@@ -123,6 +144,10 @@ async function readTerminalCI({
     return hold("HOLD_CI_PROVENANCE");
   const run = structuredClone(grant.run);
   const proof = structuredClone(provenance);
+  if (cancelledVerifyJobId !== undefined &&
+      (!index.numericId(cancelledVerifyJobId) || proof.event !== "push" || run.runAttempt !== 1 ||
+        lifecycle.kind !== "release" || run.workflowSha !== run.head || !hasCIJobBounds(lifecycle)))
+    return hold("HOLD_FIRST_MAIN_CANCELLATION");
   const keys = new Set(budget.profile.jobs.ci.map(({ key }) => key));
   const path = ROOT + "/actions/runs/" + run.runId + "/attempts/" + run.runAttempt;
   let roster;
@@ -145,6 +170,9 @@ async function readTerminalCI({
       if (all?.link !== null) return hold("HOLD_CI_EVIDENCE_UNAVAILABLE");
       // The exact-attempt roster validator below must accept the whole page.
       roster = all.value;
+    }
+    if (cancelledVerifyJobId !== undefined) {
+      roster = await reconcileCancelledVerify({ api, actual, roster, run, proof, verifyJobId: cancelledVerifyJobId });
     }
   } catch {
     return hold("HOLD_CI_EVIDENCE_UNAVAILABLE");
@@ -1033,7 +1061,7 @@ async function recoverMissedReleaseRoute({ store, api, runId, runAttempt }) {
   });
 }
 
-async function settleNativeCIOnce({ store, api, runId, runAttempt }) {
+async function settleNativeCIOnce({ store, api, runId, runAttempt, cancelledVerifyJobId }) {
   if (!nativeInputs(runId, runAttempt)) return hold("HOLD_CI_PROVENANCE");
   try {
     const readCompleted = () =>
@@ -1055,7 +1083,7 @@ async function settleNativeCIOnce({ store, api, runId, runAttempt }) {
     const { snapshot, route, binding, lifecycle, proof, grantId } = found;
     if (!route.attempts[runAttempt]) return await recoverMissedAdmission({ store, api, found });
     if (c.json(route.attempts[runAttempt]) !== c.json(binding)) return hold("HOLD_CI_ATTEMPT");
-    const readResult = await readTerminalCI({ api, lifecycle, grantId, provenance: proof });
+    const readResult = await readTerminalCI({ api, lifecycle, grantId, provenance: proof, cancelledVerifyJobId });
     if (!readResult.ok) return readResult;
     const result = resource.settleGrant({
       lifecycle,

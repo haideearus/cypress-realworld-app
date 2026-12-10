@@ -4,16 +4,20 @@ const { GitHub, ROOT } = require("./github.cjs");
 const { OWNER, REPOSITORY } = require("./policy.cjs");
 const { LifecycleStore } = require("./lifecycle-store.cjs");
 const { CI_WORKFLOW, COMBINED_CI_WORKFLOW_BLOB, CI_CLEANUP_MS, numericId, positive } = require("./native-ci-index.cjs");
-const { RECOVERY_WORKFLOW_BLOB } = require("./initial-review-check.cjs");
+const { RECOVERY_WORKFLOW_BLOB, PREVIOUS_RECOVERY_WORKFLOW_BLOB } = require("./initial-review-check.cjs");
 
 const BASE = "098d90f93a3d4accde8230f0b507fa162a94177b";
 const BRANCH = "codex/factory-main-verify-recovery";
+const FOLLOW_UP_BASE = "19f0762226b6f3b465433b5912f9209441b1001c";
+const FOLLOW_UP_BRANCH = "codex/factory-cancelled-job-accounting";
 const OWNER_ID = 101267861;
 const REPO_ID = 1453935262;
 const CODEX_REVIEW_APP_ID = 6022589;
 const CODEX_EVIDENCE_CHECK = "Factory bootstrap independent review";
 const FIRST_CI_WORKFLOW_BLOB = "ec8bd4044e49c0dd21da55560babafcffc7cfcf1";
+const PREVIOUS_COMBINED_CI_WORKFLOW_BLOB = "18d4e600db1b071e13c3e0326aa4c822e4976602";
 const RETRY_VERIFY_MINUTES = 44;
+const FOLLOW_UP_VERIFY_MINUTES = 30;
 const roles = Object.freeze({
   verify: { workflow: CI_WORKFLOW, workflowId: 414781558, job: "verify", key: "verify",
     environment: "factory-pr-quota-ci-verify", timeoutMinutes: 57 },
@@ -30,12 +34,16 @@ const required = {
 const runnerMs = role => role.timeoutMinutes * 60_000 + CI_CLEANUP_MS;
 const CAP_MS = Object.values(roles).reduce((sum, role) => sum + runnerMs(role), 0);
 const RETRY_CAP_MS = runnerMs({ timeoutMinutes: RETRY_VERIFY_MINUTES }) + runnerMs(roles.review);
+const FOLLOW_UP_CAP_MS = runnerMs({ timeoutMinutes: FOLLOW_UP_VERIFY_MINUTES }) + runnerMs(roles.review);
 const reservationPath = "first-main-qualification/" + BASE + ".json";
 const failedPath = "first-main-qualification/failed-" + BASE + ".json";
 const retryPath = "first-main-qualification/retry-" + BASE + ".json";
+const followUpPath = "first-main-qualification/" + FOLLOW_UP_BASE + ".json";
+const qualificationTerminalPath = base => "first-main-qualification/terminal-" + base + ".json";
 const claimPath = (role, id) => "first-main-qualification/" + role + "-" + id + ".json";
-const planRole = (plan, kind) => plan.version === 2 && kind === "verify" ?
-  { ...roles.verify, timeoutMinutes: RETRY_VERIFY_MINUTES } : roles[kind];
+const planRole = (plan, kind) => kind === "verify" && [2, 3].includes(plan.version) ?
+  { ...roles.verify, timeoutMinutes: plan.version === 2 ? RETRY_VERIFY_MINUTES : FOLLOW_UP_VERIFY_MINUTES } : roles[kind];
+const branchFor = base => base === FOLLOW_UP_BASE ? FOLLOW_UP_BRANCH : BRANCH;
 const settings = {
   FACTORY_LIFECYCLE_MODE: "runner-time", FACTORY_ENABLED: "false",
   FACTORY_AUTOMATION_ENABLED: "false", FACTORY_AUTOMERGE_ENABLED: "false", FACTORY_DEPLOYMENT_HOLD: "true",
@@ -47,9 +55,10 @@ const publicRepo = repo => repo?.id === REPO_ID && repo.full_name === REPOSITORY
 const hold = reason => ({ ok: false, reason });
 
 function matchesPull(pull, expected) {
+  const base = expected.base ?? BASE;
   return pull?.number === expected.pull && pull.state === "open" && pull.draft === false && owner(pull.user) &&
-    pull.head?.ref === BRANCH && pull.head.sha === expected.head && publicRepo(pull.head.repo) &&
-    pull.base?.ref === "main" && pull.base.sha === BASE && publicRepo(pull.base.repo);
+    pull.head?.ref === branchFor(base) && pull.head.sha === expected.head && publicRepo(pull.head.repo) &&
+    pull.base?.ref === "main" && pull.base.sha === base && publicRepo(pull.base.repo);
 }
 
 function matchesRun(run, id, expected, role, complete = false) {
@@ -57,29 +66,32 @@ function matchesRun(run, id, expected, role, complete = false) {
     complete ? run?.status === "completed" && run.conclusion === (complete === true ? "success" : complete) :
       run?.status === "in_progress" && run.conclusion === null;
   const pull = run?.pull_requests?.[0];
+  const base = expected.base ?? BASE;
+  const branch = branchFor(base);
   return run?.id === Number(id) && run.run_attempt === 1 && run.workflow_id === role.workflowId &&
     [role.workflow, role.workflow + "@refs/pull/" + expected.pull + "/merge",
-      role.workflow + "@refs/heads/" + BRANCH].includes(run.path) &&
-    run.event === "pull_request" && run.head_branch === BRANCH && run.head_sha === expected.head &&
+      role.workflow + "@refs/heads/" + branch].includes(run.path) &&
+    run.event === "pull_request" && run.head_branch === branch && run.head_sha === expected.head &&
     owner(run.actor) && owner(run.triggering_actor) && publicRepo(run.repository) && publicRepo(run.head_repository) &&
     Array.isArray(run.pull_requests) && run.pull_requests.length === 1 &&
     pull?.number === expected.pull && pull.head?.sha === expected.head &&
-    pull.head.ref === BRANCH && pull.head.repo?.id === REPO_ID && pull.base?.sha === BASE &&
+    pull.head.ref === branch && pull.head.repo?.id === REPO_ID && pull.base?.sha === base &&
     pull.base.ref === "main" && pull.base.repo?.id === REPO_ID &&
     status;
 }
 
 function validPlan(plan, now = -Infinity) {
   const retry = plan?.version === 2;
+  const followUp = plan?.version === 3;
   return c.exact(plan, ["version", "pull", "base", "head", "merge", "tree", "workflows", "runs",
     "approvedRunnerMs", "reviewDigest", "expiresAt", ...(retry ? ["failedDigest"] : [])]) &&
-    (retry ? digest(plan.failedDigest) : plan.version === 1) && positive(plan.pull) &&
-    plan.base === BASE && sha(plan.head) && sha(plan.merge) && sha(plan.tree) && plan.head !== plan.merge &&
+    (retry ? digest(plan.failedDigest) : plan.version === 1 || followUp) && positive(plan.pull) &&
+    plan.base === (followUp ? FOLLOW_UP_BASE : BASE) && sha(plan.head) && sha(plan.merge) && sha(plan.tree) && plan.head !== plan.merge &&
     c.exact(plan.workflows, ["verify", "review"]) &&
-    plan.workflows.verify === (retry ? COMBINED_CI_WORKFLOW_BLOB : FIRST_CI_WORKFLOW_BLOB) &&
-    plan.workflows.review === RECOVERY_WORKFLOW_BLOB &&
+    plan.workflows.verify === (followUp ? COMBINED_CI_WORKFLOW_BLOB : retry ? PREVIOUS_COMBINED_CI_WORKFLOW_BLOB : FIRST_CI_WORKFLOW_BLOB) &&
+    plan.workflows.review === (followUp ? RECOVERY_WORKFLOW_BLOB : PREVIOUS_RECOVERY_WORKFLOW_BLOB) &&
     c.exact(plan.runs, ["verify", "review"]) && Object.values(plan.runs).every(numericId) &&
-    plan.runs.verify !== plan.runs.review && plan.approvedRunnerMs === (retry ? RETRY_CAP_MS : CAP_MS) && digest(plan.reviewDigest) &&
+    plan.runs.verify !== plan.runs.review && plan.approvedRunnerMs === (followUp ? FOLLOW_UP_CAP_MS : retry ? RETRY_CAP_MS : CAP_MS) && digest(plan.reviewDigest) &&
     c.isCanonicalDate(plan.expiresAt) && Date.parse(plan.expiresAt) > now;
 }
 
@@ -100,7 +112,18 @@ async function optionalRecord(store, path, ref) {
   return null;
 }
 
-async function loadQualification(store, ref, now) {
+async function followUpFunds(store, ref) {
+  const prior = await store.readJson(qualificationTerminalPath(BASE), ref,
+    "7d37955f4789409891ec9db51c37cd953a1aea3be42fd4886ce562c567e59cee");
+  return prior.pull === 394 && prior.wholeRunnerCapMs === CAP_MS && positive(prior.wholeActualRunnerMs) &&
+    prior.wholeActualRunnerMs + FOLLOW_UP_CAP_MS <= CAP_MS;
+}
+
+async function loadQualification(store, ref, now, { base, planDigest } = {}) {
+  const followUp = await optionalRecord(store, followUpPath, ref);
+  if (base === FOLLOW_UP_BASE || (followUp && planDigest === c.hash(followUp))) {
+    return validPlan(followUp, now) && followUp.version === 3 && await followUpFunds(store, ref) ? followUp : null;
+  }
   const first = await store.readJson(reservationPath, ref);
   const failed = await optionalRecord(store, failedPath, ref);
   if (!failed) return validPlan(first, now) && first.version === 1 ? first : null;
@@ -112,7 +135,7 @@ function reviewMatches(review, plan, now) {
   return c.exact(review, ["version", "outcome", "pull", "base", "head", "tree", "provider", "reviewId", "reviewerId",
     "reviewer", "reviewedAt", "evidenceDigest"]) &&
     review.version === 1 && review.outcome === "passed" && review.pull === plan.pull &&
-    review.base === BASE && review.head === plan.head && review.tree === plan.tree &&
+    review.base === plan.base && review.head === plan.head && review.tree === plan.tree &&
     positive(review.reviewId) && positive(review.reviewerId) && review.reviewerId !== OWNER_ID &&
     ["github-review", "codex-check"].includes(review.provider) &&
     typeof review.reviewer === "string" && review.reviewer.trim() === review.reviewer &&
@@ -126,7 +149,7 @@ async function independentReviewMatches(get, review, plan, now) {
   if (!reviewMatches(review, plan, now)) return false;
   if (review.provider === "codex-check") {
     const raw = await get("/check-runs/" + review.reviewId);
-    const subject = c.hash({ pull: plan.pull, base: BASE, head: plan.head, tree: plan.tree });
+    const subject = c.hash({ pull: plan.pull, base: plan.base, head: plan.head, tree: plan.tree });
     if (review.reviewerId !== CODEX_REVIEW_APP_ID || raw?.app?.id !== CODEX_REVIEW_APP_ID ||
         raw.id !== review.reviewId || raw.head_sha !== plan.head || raw.name !== CODEX_EVIDENCE_CHECK ||
         raw.status !== "completed" || raw.conclusion !== "success" ||
@@ -154,10 +177,10 @@ async function sourceMatches(get, plan) {
     get("/git/commits/" + plan.head), get("/contents/" + roles.verify.workflow + "?ref=" + plan.merge),
     get("/contents/" + roles.review.workflow + "?ref=" + plan.merge),
   ]);
-  return main?.name === "main" && main.protected === true && main.commit?.sha === BASE &&
+  return main?.name === "main" && main.protected === true && main.commit?.sha === plan.base &&
     matchesPull(pull, plan) && pull.merge_commit_sha === plan.merge &&
     merge?.sha === plan.merge && merge.tree?.sha === plan.tree &&
-    merge.parents?.length === 2 && merge.parents[0]?.sha === BASE && merge.parents[1]?.sha === plan.head &&
+    merge.parents?.length === 2 && merge.parents[0]?.sha === plan.base && merge.parents[1]?.sha === plan.head &&
     head?.sha === plan.head && head.tree?.sha === plan.tree &&
     verifyBlob?.type === "file" && verifyBlob.path === roles.verify.workflow && verifyBlob.sha === plan.workflows.verify &&
     reviewBlob?.type === "file" && reviewBlob.path === roles.review.workflow && reviewBlob.sha === plan.workflows.review;
@@ -202,12 +225,13 @@ async function authorizeRecoveryQualification({ kind, env, event, api, store, no
   if (!Object.hasOwn(roles, kind)) return hold("HOLD_QUALIFICATION_CONTEXT");
   const role = roles[kind];
   const { number: pull, pull_request: request } = event ?? {};
-  const expected = { pull, head: request?.head?.sha };
+  const expected = { pull, head: request?.head?.sha, base: request?.base?.sha };
   if (!positive(pull) || !sha(expected.head) || !sha(env.GITHUB_SHA) || env.GITHUB_WORKFLOW_SHA !== env.GITHUB_SHA ||
       !numericId(env.GITHUB_RUN_ID) || env.GITHUB_RUN_ATTEMPT !== "1" || env.GITHUB_JOB !== role.key ||
       env.GITHUB_REPOSITORY !== REPOSITORY || env.GITHUB_REPOSITORY_ID !== String(REPO_ID) ||
       env.GITHUB_EVENT_NAME !== "pull_request" || env.GITHUB_REF !== "refs/pull/" + pull + "/merge" ||
-      env.GITHUB_HEAD_REF !== BRANCH || env.GITHUB_BASE_REF !== "main" || env.GITHUB_ACTOR !== OWNER ||
+      ![BASE, FOLLOW_UP_BASE].includes(expected.base) || env.GITHUB_HEAD_REF !== branchFor(expected.base) ||
+      env.GITHUB_BASE_REF !== "main" || env.GITHUB_ACTOR !== OWNER ||
       env.GITHUB_ACTOR_ID !== String(OWNER_ID) || env.GITHUB_TRIGGERING_ACTOR !== OWNER ||
       !Object.entries(settings).every(([name, value]) => env[name] === value) ||
       !["opened", "synchronize", "ready_for_review"].includes(event?.action) ||
@@ -219,7 +243,7 @@ async function authorizeRecoveryQualification({ kind, env, event, api, store, no
         snapshot.state.stageIntent || snapshot.state.meteredCompletion)
       return hold("HOLD_QUALIFICATION_STOP");
     const get = path => api.request("GET", ROOT + path);
-    const plan = await loadQualification(store, snapshot.ref, now());
+    const plan = await loadQualification(store, snapshot.ref, now(), { base: expected.base });
     if (!plan || plan.pull !== pull || plan.head !== expected.head ||
         plan.merge !== env.GITHUB_SHA || plan.runs[kind] !== env.GITHUB_RUN_ID)
       return hold("HOLD_QUALIFICATION_RESERVATION");
@@ -259,4 +283,6 @@ module.exports = {
   authorizeRecoveryQualification, BASE, BRANCH, roles, settings, CAP_MS, reservationPath, claimPath, runnerMs,
   validPlan, reviewMatches, independentReviewMatches, sourceMatches, matchesRun, validateClaim,
   FIRST_CI_WORKFLOW_BLOB, RETRY_CAP_MS, failedPath, retryPath, planRole, validRetry, optionalRecord, loadQualification,
+  FOLLOW_UP_BASE, FOLLOW_UP_BRANCH, FOLLOW_UP_CAP_MS, PREVIOUS_COMBINED_CI_WORKFLOW_BLOB,
+  followUpPath, followUpFunds, qualificationTerminalPath,
 };

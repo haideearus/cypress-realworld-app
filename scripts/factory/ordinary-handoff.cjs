@@ -6,6 +6,13 @@ const { hasReportedModelUsage, selectProfile, stageRunnerMs, available } = requi
 const { companionId } = require("./metered-completion-contract.cjs");
 const { PICKUP_WINDOW_MS } = require("./wake-contract.cjs");
 const replacementReservations = new WeakMap();
+const recoveryBridge = {
+  pull: 394,
+  original: "098d90f93a3d4accde8230f0b507fa162a94177b",
+  head: "19f0762226b6f3b465433b5912f9209441b1001c",
+  tree: "20821e7993451b92901b8191853c11ab4bdc7b8e",
+  candidate: "74f307cc0dee2b0005d313ddd7bd985993640b4b",
+};
 
 const fields = [
   "version", "predecessor", "successor", "predecessorCriteriaHash", "successorCriteriaHash", "prior", "expiresAt",
@@ -41,10 +48,14 @@ function readHandoff(env) {
 }
 
 function validReplacementTarget(target) {
-  return c.exact(target, ["originalHead", "originalRunId", "verifyJobId", "head", "tree", "pullRequest"]) &&
+  const bridge = Object.hasOwn(target ?? {}, "reviewedBase");
+  return c.exact(target, ["originalHead", "originalRunId", "verifyJobId", "head", "tree", "pullRequest",
+    ...(bridge ? ["reviewedBase"] : [])]) &&
     [target.originalHead, target.head, target.tree].every(value => c.stringMatch(c.SHA, value)) &&
     target.originalHead !== target.head && ix.numericId(target.originalRunId) &&
-    ix.numericId(target.verifyJobId) && ix.positive(target.pullRequest);
+    ix.numericId(target.verifyJobId) && ix.positive(target.pullRequest) &&
+    (!bridge || (target.originalHead === recoveryBridge.original && target.reviewedBase === recoveryBridge.head &&
+      target.head !== recoveryBridge.head && target.pullRequest !== recoveryBridge.pull));
 }
 
 function open(plan, state, now) {
@@ -207,12 +218,25 @@ async function reviewedReplacement(api, target) {
   ]);
   const { factoryBot } = require("./main-ci-protection.cjs");
   const { publicRepository } = require("./stage-dispatch-contract.cjs");
+  const parent = target.reviewedBase ?? target.originalHead;
+  if (target.reviewedBase) {
+    const [bridge, merged] = await Promise.all([
+      api.request("GET", ROOT + "/git/commits/" + recoveryBridge.head),
+      api.request("GET", ROOT + "/pulls/" + recoveryBridge.pull),
+    ]);
+    if (bridge?.sha !== recoveryBridge.head || bridge.tree?.sha !== recoveryBridge.tree ||
+        bridge.parents?.length !== 1 || bridge.parents[0]?.sha !== recoveryBridge.original ||
+        merged?.number !== recoveryBridge.pull || merged.merged !== true || merged.merge_commit_sha !== recoveryBridge.head ||
+        merged.head?.sha !== recoveryBridge.candidate || merged.base?.sha !== recoveryBridge.original ||
+        merged.base?.ref !== "main" || !factoryBot(merged.merged_by) ||
+        !publicRepository(merged.base.repo, "1453935262") || !publicRepository(merged.head.repo, "1453935262")) return false;
+  }
   return main?.name === "main" && main.protected === true && main.commit?.sha === target.head &&
     commit?.sha === target.head && commit.tree?.sha === target.tree &&
-    commit.parents?.length === 1 && commit.parents[0]?.sha === target.originalHead &&
+    commit.parents?.length === 1 && commit.parents[0]?.sha === parent &&
     pull?.number === target.pullRequest && pull.state === "closed" && pull.merged === true &&
     pull.draft === false && pull.merge_commit_sha === target.head && factoryBot(pull.merged_by) &&
-    pull.base?.sha === target.originalHead && pull.base.ref === "main" &&
+    pull.base?.sha === parent && pull.base.ref === "main" &&
     publicRepository(pull.base.repo, "1453935262") && publicRepository(pull.head?.repo, "1453935262") &&
     blob === ix.COMBINED_CI_WORKFLOW_BLOB;
 }

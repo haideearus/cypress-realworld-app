@@ -197,6 +197,10 @@ test("the replacement selector binds one reviewed tree and both exact first-main
   assert.equal(read({ ...staged, replacement: { ...replacement, head: replacement.originalHead } }), null);
   assert.equal(read({ ...staged, replacement: { ...replacement, tree: "main" } }), null);
   assert.equal(read({ ...staged, replacement: { ...replacement, originalRunId: "0" } }), null);
+  const bridge = { ...replacement, originalHead: "098d90f93a3d4accde8230f0b507fa162a94177b",
+    reviewedBase: "19f0762226b6f3b465433b5912f9209441b1001c" };
+  assert.deepEqual(read({ ...staged, replacement: bridge }).replacement, bridge);
+  assert.equal(read({ ...staged, replacement: { ...bridge, reviewedBase: replacement.head } }), null);
 });
 
 test("the replacement is reserved once under the original ticket in an atomic ledger admission", async t => {

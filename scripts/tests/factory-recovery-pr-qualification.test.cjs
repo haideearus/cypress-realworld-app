@@ -2,9 +2,9 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const c = require("../factory/lifecycle-contract.cjs");
 const { ROOT } = require("../factory/github.cjs");
-const { COMBINED_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
-const { RECOVERY_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
-const { BASE, BRANCH, roles, CAP_MS, FIRST_CI_WORKFLOW_BLOB, reservationPath, claimPath, authorizeRecoveryQualification, settings } =
+const { PREVIOUS_RECOVERY_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
+const { BASE, BRANCH, roles, CAP_MS, FIRST_CI_WORKFLOW_BLOB, PREVIOUS_COMBINED_CI_WORKFLOW_BLOB,
+  reservationPath, claimPath, authorizeRecoveryQualification, settings } =
   require("../factory/recovery-pr-qualification.cjs");
 
 function fixture(changedHead = false) {
@@ -23,7 +23,7 @@ function fixture(changedHead = false) {
       reviewer: providerReview.user.login, association: providerReview.author_association, submittedAt: providerReview.submitted_at,
     }) };
   const plan = { version: 1, pull: pull.number, base: BASE, head, merge, tree,
-    workflows: { verify: changedHead ? COMBINED_CI_WORKFLOW_BLOB : FIRST_CI_WORKFLOW_BLOB, review: RECOVERY_WORKFLOW_BLOB },
+    workflows: { verify: changedHead ? PREVIOUS_COMBINED_CI_WORKFLOW_BLOB : FIRST_CI_WORKFLOW_BLOB, review: PREVIOUS_RECOVERY_WORKFLOW_BLOB },
     runs: changedHead ? { verify: "213", review: "214" } : { verify: "211", review: "212" },
     approvedRunnerMs: CAP_MS, reviewDigest: c.hash(review), expiresAt: "2026-12-10T09:00:00.000Z" };
   const snapshot = { legacy: false, ref: "6".repeat(40), state: { stopped: true, activeTickets: {} } };
@@ -169,6 +169,29 @@ test("one retry stays inside the first reservation and requires a distinct exact
   failed.verify.runnerMs = failed.actualRunnerMs;
   retry.plan.failedDigest = c.hash(failed);
   assert.equal(valid(), false);
+});
+
+test("the accounting follow-up spends only the leftover maintenance allowance", async () => {
+  const { FOLLOW_UP_BASE, FOLLOW_UP_CAP_MS, followUpFunds, validPlan, planRole, runnerMs } =
+    require("../factory/recovery-pr-qualification.cjs");
+  const { COMBINED_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
+  const { RECOVERY_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
+  const f = fixture(true);
+  const plan = { ...f.plan, version: 3, base: FOLLOW_UP_BASE, approvedRunnerMs: FOLLOW_UP_CAP_MS,
+    workflows: { verify: COMBINED_CI_WORKFLOW_BLOB, review: RECOVERY_WORKFLOW_BLOB } };
+  assert.equal(validPlan(plan, f.store.now()), true);
+  assert.equal(runnerMs(planRole(plan, "verify")), 2_100_999);
+  assert.equal(FOLLOW_UP_CAP_MS, 2_701_998);
+  const prior = { pull: 394, wholeRunnerCapMs: 4_321_998, wholeActualRunnerMs: 1_552_997 };
+  const store = { readJson: async (path, ref, digest) => {
+    assert.equal(path, "first-main-qualification/terminal-" + BASE + ".json");
+    assert.equal(ref, f.snapshot.ref);
+    assert.match(digest, /^[a-f0-9]{64}$/);
+    return prior;
+  } };
+  assert.equal(await followUpFunds(store, f.snapshot.ref), true);
+  prior.wholeActualRunnerMs += 67_004;
+  assert.equal(await followUpFunds(store, f.snapshot.ref), false);
 });
 
 test("the required review succeeds only with exact independent evidence and real prior verify success", async () => {

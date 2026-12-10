@@ -4,7 +4,8 @@ const { claimAndApproveWaitingJob } = require("./protected-job-claim.cjs");
 const { approveWaitingProtection } = require("./pr-protection-poll.cjs");
 const { BASE, roles, settings, runnerMs, reservationPath, claimPath,
   validPlan, reviewMatches, independentReviewMatches, sourceMatches, matchesRun, validateClaim,
-  failedPath, retryPath, planRole, validRetry, optionalRecord, loadQualification } =
+  failedPath, retryPath, planRole, validRetry, optionalRecord, loadQualification,
+  FOLLOW_UP_BASE, followUpPath, followUpFunds, qualificationTerminalPath } =
   require("./recovery-pr-qualification.cjs");
 
 const specs = {
@@ -16,7 +17,7 @@ const missing = error => error?.status === 404;
 const stopped = snapshot => !snapshot.legacy && snapshot.state.stopped &&
   !Object.keys(snapshot.state.activeTickets).length && !snapshot.state.stageIntent && !snapshot.state.meteredCompletion;
 const needed = [["Factory review gate", 15368], ["verify", 15368]];
-const terminalPath = "first-main-qualification/terminal-" + BASE + ".json";
+const terminalPath = qualificationTerminalPath(BASE);
 
 function provider(api, signal) {
   return async endpoint => {
@@ -70,10 +71,11 @@ async function reserveQualification({ store, api, plan, review, checkCost, signa
     const now = store.now;
     if (!validPlan(plan, now()) || !reviewMatches(review, plan, now()) || c.hash(review) !== plan.reviewDigest)
       return hold("HOLD_QUALIFICATION_REVIEW");
-    const path = plan.version === 2 ? retryPath : reservationPath;
+    const path = plan.version === 3 ? followUpPath : plan.version === 2 ? retryPath : reservationPath;
     const before = await store.read();
     const available = async snapshot => {
       if (await optionalRecord(store, path, snapshot.ref)) return false;
+      if (plan.version === 3 && !await followUpFunds(store, snapshot.ref)) return false;
       if (plan.version === 2) {
         const [first, failed] = await Promise.all([
           store.readJson(reservationPath, snapshot.ref), store.readJson(failedPath, snapshot.ref, plan.failedDigest),
@@ -112,7 +114,7 @@ async function approveQualification({
   const get = path => read(ROOT + path);
   async function observeBound() {
     const snapshot = await store.read();
-    const plan = await loadQualification(store, snapshot.ref, store.now());
+    const plan = await loadQualification(store, snapshot.ref, store.now(), { planDigest: expectedPlanDigest });
     if (!plan || c.hash(plan) !== expectedPlanDigest || !await controls({ get, snapshot, plan, checkCost, now: store.now })) return null;
     const spec = { ...specs[kind], ...planRole(plan, kind) };
     const review = await store.readJson("first-main-qualification/review-" + plan.reviewDigest + ".json",
@@ -154,14 +156,16 @@ async function settleQualification({ store, api, expectedPlanDigest, signal }) {
   try {
     const snapshot = await store.read();
     if (!stopped(snapshot)) return hold("HOLD_QUALIFICATION_STOP");
+    const followUp = await optionalRecord(store, followUpPath, snapshot.ref);
+    const destination = followUp && c.hash(followUp) === expectedPlanDigest ? qualificationTerminalPath(FOLLOW_UP_BASE) : terminalPath;
     try {
-      const previous = await store.readJson(terminalPath, snapshot.ref);
+      const previous = await store.readJson(destination, snapshot.ref);
       return previous.planDigest === expectedPlanDigest ? { ok: true, replayed: true, receipt: previous } :
         hold("HOLD_QUALIFICATION_RESERVATION");
     } catch (error) {
       if (!missing(error)) throw error;
     }
-    const plan = await loadQualification(store, snapshot.ref, store.now());
+    const plan = await loadQualification(store, snapshot.ref, store.now(), { planDigest: expectedPlanDigest });
     if (!plan || c.hash(plan) !== expectedPlanDigest || !await sourceMatches(get, plan)) return hold("HOLD_QUALIFICATION_EVIDENCE");
     const readUsage = async () => {
       const [verify, review, verifyStorage, reviewStorage, caches] = await Promise.all([
@@ -188,7 +192,12 @@ async function settleQualification({ store, api, expectedPlanDigest, signal }) {
       receipt.wholeRunnerCapMs = first.approvedRunnerMs;
       receipt.wholeActualRunnerMs = failed.actualRunnerMs + receipt.actualRunnerMs;
     }
-    const ref = await store.save(snapshot.state, { [terminalPath]: c.json(receipt) }, snapshot.ref, {
+    if (plan.version === 3) {
+      const prior = await store.readJson(terminalPath, snapshot.ref);
+      receipt.wholeRunnerCapMs = prior.wholeRunnerCapMs;
+      receipt.wholeActualRunnerMs = prior.wholeActualRunnerMs + receipt.actualRunnerMs;
+    }
+    const ref = await store.save(snapshot.state, { [destination]: c.json(receipt) }, snapshot.ref, {
       async beforeRef() {
         const fresh = await store.read();
         if (fresh.ref !== snapshot.ref || !stopped(fresh) || !await sourceMatches(get, plan) ||

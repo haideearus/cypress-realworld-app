@@ -158,7 +158,7 @@ test("first-main cancellation replays the original runner charges without provin
   const lifecycle = policy.bindRunnerGrant(reserved.lifecycle, grantId, { ...identity, runId, runAttempt: 1 });
   const raw = {
     ...nativeRun, run_attempt: 1, triggering_actor: { id: 900 }, event: "push", head_branch: "main",
-    pull_requests: [], conclusion: "cancelled",
+    pull_requests: [], conclusion: "cancelled", check_suite_id: 414,
   };
   const jobs = Object.keys(ix.CI_TIMEOUTS).map((name, i) => ({
     id: 500 + i, name, run_id: 50, run_attempt: 1, head_sha: head, status: "completed",
@@ -173,11 +173,15 @@ test("first-main cancellation replays the original runner charges without provin
   });
   const attempt = ROOT + "/actions/runs/50/attempts/1";
   let latestAttempt = 1;
+  let checkConclusion = "cancelled";
   const api = { async request(method, url) {
     assert.equal(method, "GET");
     if (url === attempt) return structuredClone(raw);
     if (url === ROOT + "/actions/runs/50") return { ...structuredClone(raw), run_attempt: latestAttempt };
     if (url === attempt + "/jobs?per_page=100") return { total_count: 4, jobs: structuredClone(jobs) };
+    if (url === ROOT + "/check-runs/503") return { id: 503, name: "verify", head_sha: head,
+      status: verify.status, conclusion: checkConclusion, completed_at: verify.completed_at,
+      app: { id: 15368 }, check_suite: { id: raw.check_suite_id } };
     assert.equal(url, ROOT + "/contents/" + workflowPath + "?ref=" + head);
     return { type: "file", path: workflowPath, sha: ix.CI_WORKFLOW_BLOB };
   } };
@@ -193,6 +197,18 @@ test("first-main cancellation replays the original runner charges without provin
     api, lifecycle: settled.lifecycle, route, key, runId, verifyJobId: "503",
   });
   assert.equal((await check()).runnerMs, 62_997);
+  verify.status = "waiting";
+  assert.equal((await check()).runnerMs, 62_997, "The exact canceled check charges no runner despite stale job status");
+  checkConclusion = "failure";
+  assert.equal((await check()).ok, false);
+  checkConclusion = "cancelled";
+  latestAttempt = 2;
+  assert.equal((await check()).ok, false);
+  latestAttempt = 1;
+  verify.runner_id = 1;
+  assert.equal((await check()).ok, false);
+  verify.runner_id = null;
+  verify.status = "completed";
   assert.equal((await ci.readHistoricalSettledCI({
     api, lifecycle: settled.lifecycle, route, key, runId, runAttempt: 1,
   })).ok, false);
