@@ -361,7 +361,20 @@ test("the replacement is reserved once under the original ticket in an atomic le
   run.status = job.status = "in_progress";
   job.runner_id = 1;
   assert.equal((await gate()).ok, true);
+  const { replacement: _replacement, ...priorPlan } = staged;
+  const queued = { ...values, FACTORY_ORDINARY_PILOT_ISSUE: JSON.stringify({ ...priorPlan, version: 1 }) };
+  assert.equal((await gate(queued)).ok, true, "approved reservation must survive a stale queue-time selector");
+  assert.equal((await gate({ ...queued, FACTORY_ORDINARY_PICKUP_ENABLED: "true" })).ok, false);
   assert.equal((await gate({ ...values, FACTORY_DEPLOYMENT_HOLD: "false" })).ok, false);
+  const approvalPath = "native-ci-protection/700-ci-verify.json";
+  const approvedRead = store.readJson;
+  const claimRead = t.mock.method(store, "readJson", async (...args) => {
+    const data = await approvedRead(...args);
+    return args[0] === approvalPath ? { ...data, selectorDigest: "a".repeat(64) } : data;
+  });
+  assert.equal((await gate(queued)).ok, false, "the quota claim must authorize the exact durable selector");
+  claimRead.mock.restore();
+  assert.equal((await gate(queued)).ok, true);
   job.id++;
   assert.equal((await gate()).ok, false);
   job.id--;

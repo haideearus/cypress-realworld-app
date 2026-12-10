@@ -254,13 +254,18 @@ async function verifyReplacementReservation({ store, api, snapshot, route, lifec
   if (pointer?.lifecycleId !== lifecycle.id || pointer.operation !== "admit" ||
       pointer.path !== "mutations/" + c.hash(marker.mutationId) + ".json" || !digest(pointer.digest))
     return null;
-  const [record, plan] = await Promise.all([
-    store.readJson(pointer.path, snapshot.ref, pointer.digest),
-    replacementScope({ api, store, snapshot, variables }),
-  ]);
+  const record = await store.readJson(pointer.path, snapshot.ref, pointer.digest);
   const receipt = record?.firstMainReplacement;
+  // GitHub queues the push before the landed SHA can be added to repository variables.
+  // The runner uses the selector approved for this immutable reservation. App approvals
+  // and the hosted controller still consult the live repository settings.
+  const approvedSelector = receipt?.approvedSelector;
+  const scopeVariables = variables && approvedSelector !== undefined
+    ? { ...variables, FACTORY_ORDINARY_PILOT_ISSUE: approvedSelector } : variables;
+  const plan = await replacementScope({ api, store, snapshot, variables: scopeVariables });
   if (!receipt || !plan || record.mutationId !== marker.mutationId || record.operation !== "admit" ||
       record.lifecycle?.id !== lifecycle.id || receipt.version !== 1 || receipt.planDigest !== c.hash(plan) ||
+      (approvedSelector !== undefined && approvedSelector !== c.json(plan).trimEnd()) ||
       c.json(receipt.replacement) !== c.json(plan.replacement) ||
       !c.stringMatch(c.SHA, receipt.ledgerParent) || receipt.ledgerParent === snapshot.ref ||
       receipt.originalKey !== marker.originalKey || receipt.profileId !== lifecycle.policyId ||
@@ -344,6 +349,7 @@ async function reserveFirstMainReplacement({ store, api, expectedHead }) {
       return hold("HOLD_FIRST_MAIN_REPLACEMENT_USED");
     const receipt = {
       version: 1, ledgerParent: snapshot.ref, planDigest: c.hash(plan), replacement,
+      approvedSelector: c.json(plan).trimEnd(),
       ticketId: budget.ticketId, ticketPolicyId: budget.ticketPolicyId,
       originalKey: budget.originalKey, originalTerminalDigest: budget.terminalDigest,
       originalSettlementDigest: budget.settlementDigest,

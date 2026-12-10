@@ -900,6 +900,7 @@ async function combinedClaimMatches({ store, api, found, candidateSha, replaceme
         api, store, snapshot, route, lifecycle, variables: replacementVariables,
       });
       return candidateSha === target.head && Boolean(approval) && claim.checkSuiteId === raw.check_suite_id &&
+        claim.selectorDigest === (approval.receipt.approvedSelector === undefined ? undefined : approval.receipt.planDigest) &&
         claim.replacementMutationId === route.replacement.mutationId &&
         claim.ticketId === approval.receipt.ticketId && claim.base === approval.receipt.replacement.originalHead &&
         claim.pull === approval.receipt.replacement.pullRequest;
