@@ -6,13 +6,15 @@ const CI_WORKFLOW = ".github/workflows/factory-ci.yml";
 const CI_WORKFLOW_BLOB = "61416a2324d2700501d5f8a1ad3f03fcdef76d39";
 const CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB = "08a98bc4f9629be4313700e059fbcc360a87d834";
 const COMBINED_CI_WORKFLOW_BLOB = "052438f144d3ac42225276a8aad44b0ee7fc7fe7";
+const PICKUP_CI_WORKFLOW_BLOB = "f89bc596e04c88bceb030b57ecb1cbabbb9d01ae";
 // GitHub enforces cancellation five minutes after it starts. Include timestamp precision.
 const CI_CLEANUP_MS = 300000 + 999;
 const CI_TIMEOUTS = Object.freeze({ admission: 2, app: 30, discovery_image: 25, verify: 2 });
 const COMBINED_CI_TIMEOUTS = Object.freeze({
   verify: CI_TIMEOUTS.admission + CI_TIMEOUTS.app + CI_TIMEOUTS.discovery_image,
 });
-const isCombinedCI = (blob) => [COMBINED_CI_WORKFLOW_BLOB, CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB].includes(blob);
+const isCombinedCI = (blob) => [COMBINED_CI_WORKFLOW_BLOB, CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB,
+  PICKUP_CI_WORKFLOW_BLOB].includes(blob);
 function ciTimeouts(workflowBlob) {
   if (workflowBlob === CI_WORKFLOW_BLOB) return CI_TIMEOUTS;
   if (isCombinedCI(workflowBlob)) return COMBINED_CI_TIMEOUTS;
@@ -459,6 +461,7 @@ module.exports = {
   CI_WORKFLOW,
   CI_WORKFLOW_BLOB,
   COMBINED_CI_WORKFLOW_BLOB,
+  PICKUP_CI_WORKFLOW_BLOB,
   CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB,
   isCombinedCI,
   ciTimeouts,

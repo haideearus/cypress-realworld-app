@@ -190,7 +190,15 @@ async function verifyPickupSource({ store, api, env, inputs, trigger, event }) {
   const snapshot = staged ? await store.read() : null;
   if (staged && (!funded || !(await readPredecessor({ plan: staged, store, snapshot })) ||
       !(await readPickupWitness({ store, snapshot, env, plan: staged, tick: window, runId })))) return null;
-  const handoff = staged && await verifyHandoff({ plan: staged, store, api, snapshot, head: raw.head_sha }) ? staged : null;
+  // The protected pickup claim authenticates the queued selector before the worker uses it.
+  const pickupVariables = staged ? {
+    FACTORY_ORDINARY_PILOT_ISSUE: env.FACTORY_ORDINARY_PILOT_ISSUE,
+    FACTORY_ORDINARY_PICKUP_ENABLED: env.FACTORY_ORDINARY_PICKUP_ENABLED,
+    FACTORY_DEPLOYMENT_HOLD: env.FACTORY_DEPLOYMENT_HOLD,
+    FACTORY_LIFECYCLE_MODE: env.FACTORY_LIFECYCLE_MODE,
+  } : null;
+  const handoff = staged && await verifyHandoff({ plan: staged, store, api, snapshot, head: raw.head_sha,
+    pickupVariables }) ? staged : null;
   const proof = Object.freeze({});
   const ordinaryScope = !opening && (handoff?.successor ?? ordinary.ordinaryScope(env));
   pickupSources.set(proof, {
@@ -200,7 +208,7 @@ async function verifyPickupSource({ store, api, env, inputs, trigger, event }) {
       window,
       source: trigger === "workflow_run" ? "completion" : funded ? "timer" : trigger,
       ...(funded ? { funded: true } : {}),
-      ...(staged ? { staged, stagedSelector: env.FACTORY_ORDINARY_PILOT_ISSUE, ...(handoff ? { handoff } : {}) } : {}),
+      ...(staged ? { staged, pickupVariables, ...(handoff ? { handoff } : {}) } : {}),
       ...(ordinaryScope
         ? {
             ordinaryScope,
