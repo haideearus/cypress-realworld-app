@@ -31,6 +31,9 @@ env:
   FACTORY_ORDINARY_PICKUP_ENABLED: ${{ vars.FACTORY_ORDINARY_PICKUP_ENABLED }}
   FACTORY_ACTIVITY_ISSUE_NUMBER: ${{ vars.FACTORY_ACTIVITY_ISSUE_NUMBER }}
   FACTORY_GITHUB_APP_SLUG: ${{ vars.FACTORY_GITHUB_APP_SLUG }}
+  FACTORY_DEPLOYMENT_HOLD: ${{ vars.FACTORY_DEPLOYMENT_HOLD }}
+  FACTORY_FUNCTIONAL_DISCOVERY_ENABLED: ${{ vars.FACTORY_FUNCTIONAL_DISCOVERY_ENABLED }}
+  FACTORY_FUNCTIONAL_DISCOVERY_QUALIFICATION: ${{ vars.FACTORY_FUNCTIONAL_DISCOVERY_QUALIFICATION }}
 
 jobs:
   stage:
@@ -42,7 +45,7 @@ jobs:
           github.ref == format('refs/tags/factory-stage-{0}', inputs.controller_sha) &&
           github.workflow_sha == inputs.controller_sha &&
           vars.FACTORY_LIFECYCLE_MODE == 'runner-time' &&
-          (vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' ||
+          ((vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' && vars.FACTORY_FUNCTIONAL_DISCOVERY_QUALIFICATION == '') ||
            (github.actor_id == '356310548' &&
             github.actor == 'haideearus-software-factory[bot]' &&
             github.actor == github.triggering_actor)) }}
@@ -64,6 +67,7 @@ jobs:
       code_admitted: ${{ steps.code_admission.outputs.codeAdmitted }}
       code_packet: ${{ steps.code.outputs.codePacket }}
       merge_admitted: ${{ steps.merge_admission.outputs.mergeAdmitted }}
+      functional_packet: ${{ steps.functional.outputs.functionalPacket }}
     steps:
       - name: Check out only the protected controller revision
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -80,8 +84,43 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22.20.0
+      - name: Authenticate the fixed browser qualification
+        if: vars.FACTORY_FUNCTIONAL_DISCOVERY_QUALIFICATION != ''
+        id: functional_admission
+        run: node scripts/factory/stage-child.cjs discover-evidence
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+      - name: Check out the full protected browser fixture
+        if: steps.functional_admission.outputs.functionalAdmitted == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Prepare disposable browser dependencies
+        if: steps.functional_admission.outputs.functionalAdmitted == 'true'
+        run: |
+          corepack enable && corepack prepare yarn@1.22.22 --activate
+          yarn install --frozen-lockfile
+          yarn predev:cognito:ci
+          yarn build:production
+      - name: Run the fixed application journeys
+        if: steps.functional_admission.outputs.functionalAdmitted == 'true'
+        id: functional
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          TEST_DATABASE_URL: postgresql://factory_test:disposable-ci-password@127.0.0.1:5432/rwa_test
+        run: |
+          set -euo pipefail
+          docker run --detach --rm --name factory-functional-postgres -p 127.0.0.1:5432:5432 \
+            --env POSTGRES_USER=factory_test --env POSTGRES_PASSWORD=disposable-ci-password \
+            --env POSTGRES_DB=rwa_test postgres:17.6
+          trap 'docker stop --time 2 factory-functional-postgres >/dev/null' EXIT
+          timeout 45s bash -c 'until docker exec factory-functional-postgres pg_isready -U factory_test -d rwa_test; do sleep 1; done'
+          node scripts/factory/stage-child.cjs discover
       - name: Authenticate the ordinary review without Claude credentials
-        if: vars.FACTORY_OBSERVATION_TRIAL_POLICY == ''
+        if: vars.FACTORY_FUNCTIONAL_DISCOVERY_QUALIFICATION == '' && vars.FACTORY_OBSERVATION_TRIAL_POLICY == ''
         id: review_admission
         continue-on-error: true
         run: node scripts/factory/stage-child.cjs normal-review-evidence
@@ -102,7 +141,7 @@ jobs:
           FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
       - name: Authenticate the ordinary coding grant without model credentials
-        if: vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' && steps.review_admission.outputs.reviewAdmitted != 'true'
+        if: vars.FACTORY_FUNCTIONAL_DISCOVERY_QUALIFICATION == '' && vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' && steps.review_admission.outputs.reviewAdmitted != 'true'
         id: code_admission
         continue-on-error: true
         run: node scripts/factory/stage-child.cjs code-evidence
@@ -123,7 +162,7 @@ jobs:
           FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
       - name: Authenticate the ordinary merge without write credentials
-        if: vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' && steps.review_admission.outputs.reviewAdmitted != 'true' && steps.code_admission.outputs.codeAdmitted != 'true'
+        if: vars.FACTORY_FUNCTIONAL_DISCOVERY_QUALIFICATION == '' && vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' && steps.review_admission.outputs.reviewAdmitted != 'true' && steps.code_admission.outputs.codeAdmitted != 'true'
         id: merge_admission
         continue-on-error: true
         run: node scripts/factory/stage-child.cjs merge-evidence
@@ -145,7 +184,7 @@ jobs:
           FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
           FACTORY_TICKET_EFFECT_TOKEN: ${{ steps.merge_token.outputs.token }}
       - name: Check the admitted issue
-        if: steps.review_admission.outputs.reviewAdmitted != 'true' && steps.code_admission.outputs.codeAdmitted != 'true' && steps.merge_admission.outputs.mergeAdmitted != 'true'
+        if: vars.FACTORY_FUNCTIONAL_DISCOVERY_QUALIFICATION == '' && steps.review_admission.outputs.reviewAdmitted != 'true' && steps.code_admission.outputs.codeAdmitted != 'true' && steps.merge_admission.outputs.mergeAdmitted != 'true'
         id: triage
         run: node scripts/factory/stage-child.cjs stage
         env:
@@ -165,7 +204,7 @@ jobs:
           github.ref == format('refs/tags/factory-stage-{0}', inputs.controller_sha) &&
           github.workflow_sha == inputs.controller_sha &&
           vars.FACTORY_LIFECYCLE_MODE == 'runner-time' &&
-          (vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' ||
+          ((vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' && vars.FACTORY_FUNCTIONAL_DISCOVERY_QUALIFICATION == '') ||
            (github.actor_id == '356310548' &&
             github.actor == 'haideearus-software-factory[bot]' &&
             github.actor == github.triggering_actor)) }}
@@ -190,7 +229,7 @@ jobs:
         with:
           node-version: 22.20.0
       - name: Independently check the admitted issue
-        if: needs.stage.outputs.review_admitted != 'true' && needs.stage.outputs.code_admitted != 'true' && needs.stage.outputs.merge_admitted != 'true'
+        if: vars.FACTORY_FUNCTIONAL_DISCOVERY_QUALIFICATION == '' && needs.stage.outputs.review_admitted != 'true' && needs.stage.outputs.code_admitted != 'true' && needs.stage.outputs.merge_admitted != 'true'
         id: triage_witness
         run: node scripts/factory/stage-child.cjs observe
         env:
@@ -199,6 +238,14 @@ jobs:
           FACTORY_PRIOR_TRIAGE_OUTCOME: ${{ needs.stage.outputs.outcome }}
           FACTORY_OBSERVATION_TRIAL_POLICY: ${{ vars.FACTORY_OBSERVATION_TRIAL_POLICY }}
           FACTORY_OBSERVATION_TRIAL_COST_RECEIPT: ${{ vars.FACTORY_OBSERVATION_TRIAL_POLICY != '' && secrets.FACTORY_OBSERVATION_TRIAL_COST_RECEIPT || '' }}
+      - name: Independently authenticate the fixed browser verdict
+        if: vars.FACTORY_FUNCTIONAL_DISCOVERY_QUALIFICATION != ''
+        id: functional_witness
+        run: node scripts/factory/stage-child.cjs observe-discover
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_PRIOR_FUNCTIONAL_RESULT: ${{ needs.stage.outputs.functional_packet }}
       - name: Observe the exact ordinary review without model credentials
         if: vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' && needs.stage.outputs.review_admitted == 'true'
         id: review_witness
@@ -226,11 +273,11 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
       - name: Factory result passed
-        if: steps.triage_witness.outputs.outcome == 'passed' || steps.review_witness.outputs.outcome == 'passed' || steps.code_witness.outputs.outcome == 'passed' || steps.merge_witness.outputs.outcome == 'passed'
+        if: steps.triage_witness.outputs.outcome == 'passed' || steps.review_witness.outputs.outcome == 'passed' || steps.code_witness.outputs.outcome == 'passed' || steps.merge_witness.outputs.outcome == 'passed' || steps.functional_witness.outputs.outcome == 'passed'
         run: "true"
       - name: Factory result rework
         if: steps.review_witness.outputs.outcome == 'rework'
         run: "true"
       - name: Factory result failed
-        if: steps.triage_witness.outputs.outcome == 'failed' || steps.review_witness.outputs.outcome == 'failed' || steps.merge_witness.outputs.outcome == 'failed'
+        if: steps.triage_witness.outputs.outcome == 'failed' || steps.review_witness.outputs.outcome == 'failed' || steps.merge_witness.outputs.outcome == 'failed' || steps.functional_witness.outputs.outcome == 'failed'
         run: "true"

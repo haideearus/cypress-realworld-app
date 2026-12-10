@@ -125,7 +125,8 @@ const validAuthority = (record, lifecycle) =>
   c.stringMatch(c.SHA, record.workflowBlob);
 
 const trialTagOptions = (lifecycle) => ({ trialPolicy: observationTrialTagPolicy(lifecycle),
-  ordinary: require("./stage-ticket-code.cjs").ordinaryWorker(lifecycle) });
+  ordinary: require("./stage-ticket-code.cjs").ordinaryWorker(lifecycle) ||
+    require("./functional-stage.cjs").qualificationLifecycle(lifecycle) });
 
 async function workerWorkflow(api, sha, authority, requireActive) {
   const [workflow, file] = await Promise.all([
@@ -444,12 +445,14 @@ async function superviseCompletion({
   trial,
   env,
   services,
+  lifecycleIds,
 }) {
   let unsent;
   try {
     const snapshot = await store.read();
     const entry = snapshot.state.meteredCompletion;
-    if (snapshot.legacy || !entry) return hold("NO_METERED_COMPLETION");
+      if (snapshot.legacy || !entry || (lifecycleIds && !lifecycleIds.has(entry.lifecycleId)))
+        return hold("NO_METERED_COMPLETION");
     const { lifecycle } = await store.load(entry.lifecycleId, snapshot);
     const grant = lifecycle.runnerBudget?.grants?.[entry.grantId];
     if (grant?.phase !== "completion" || !hasBounds(lifecycle))

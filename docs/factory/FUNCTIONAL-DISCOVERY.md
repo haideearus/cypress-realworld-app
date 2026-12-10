@@ -77,6 +77,34 @@ handoffs and hosted issue publication and pickup still need verification.
 The dedicated legacy CLI holds when it sees a version 3 ledger. The browser
 check inside native app CI stays on its existing CI reservation.
 
+### Hosted standard browser qualification
+
+The existing GitHub or Neon clock can wake Render to qualify one standard
+browser run on an exact protected main commit with passing main CI. The
+owner-controlled `FACTORY_FUNCTIONAL_DISCOVERY_QUALIFICATION` variable is a
+JSON object with `version` 1, the full `head` SHA, the existing UTC
+`cadence` identifier such as `2026-12-10T0212Z`, and canonical UTC
+`expiresAt`. Keep ordinary and external pickup disabled, the ordinary
+pilot and observation-trial selectors empty, and the production deployment
+hold enabled. Enable the factory, automation and functional discovery after
+the exact reviewed controller deployment, matching funded-workflow binding,
+and current zero-cost evidence are in place.
+
+The funded pickup uses the existing supervision profile and reserves up to
+600,999 milliseconds on that ledger. The qualification root separately
+reserves 2,402,997 milliseconds for the standard browser,
+independent observer and metered completion job. The reservation uses the
+native 15, 8 and 2 minute job ceilings and the existing per-job cancellation
+allowance. One fresh pickup and its qualification reserve up to 3,003,996
+milliseconds across both ledgers. Inspect both sets of terminal job
+intervals and the observer verdict before selecting a regular hosted
+discovery profile. [Calibration record](evidence/functional-qualification.json) · [Measured native CI job](https://github.com/haideearus/cypress-realworld-app/actions/runs/48614721115/job/149396315557)
+
+The qualification stores its verdict on a distinct lifecycle. The verdict
+cannot publish an issue or admit a repair. Successful, confirmed-failure and
+held outcomes all prevent another automatic start for the same scope. Clear the
+selector after settlement. Ledger Stop remains the immediate revoke control.
+
 ## Weekly full browser regression
 
 The Sunday 07:20 Europe/Bucharest run adds these cases to the regular suite.

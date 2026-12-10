@@ -643,9 +643,8 @@ function scopeWitness({ plan, selector, tick, now }) {
     { selectorDigest: c.hash(selector), expiresAt: new Date(expiresAt).toISOString() } : null;
 }
 
-async function readPickupWitness({ store, snapshot, env, plan, runId, tick }) {
+async function readPickupScopeWitness({ store, snapshot, head, runId, tick, witness }) {
   if (snapshot.legacy || snapshot.state.stopped) return null;
-  const witness = () => scopeWitness({ plan, selector: env.FACTORY_ORDINARY_PILOT_ISSUE, tick, now: store.now() });
   const expected = witness();
   if (!expected) return null;
   const funding = require("./supervision-funding.cjs");
@@ -657,7 +656,7 @@ async function readPickupWitness({ store, snapshot, env, plan, runId, tick }) {
     if (!window || window.grant?.status !== "reserved" || window.grant.run?.runId !== runId ||
         window.grant.run.runAttempt !== 1 || claim?.version !== 1 || claim.tick !== tick ||
         claim.runId !== Number(runId) || claim.runAttempt !== 1 || claim.grantId !== funding.grantFor(tick) ||
-        claim.head !== env.GITHUB_WORKFLOW_SHA || window.stamp.workflowSha !== claim.head ||
+        claim.head !== head || window.stamp.workflowSha !== claim.head ||
         claim.stampDigest !== c.hash({ stamp: window.stamp, dispatchArmedAt: window.dispatchArmedAt }) ||
         claim.authorizationSource !== "github-rest" || claim.environment !== "factory-funded-supervision-pickup" ||
         c.json(claim.stagedScope) !== c.json(expected) || (await store.read()).ref !== snapshot.ref || !witness()) return null;
@@ -667,8 +666,15 @@ async function readPickupWitness({ store, snapshot, env, plan, runId, tick }) {
   }
 }
 
+function readPickupWitness({ store, snapshot, env, plan, runId, tick }) {
+  return readPickupScopeWitness({
+    store, snapshot, head: env.GITHUB_WORKFLOW_SHA, runId, tick,
+    witness: () => scopeWitness({ plan, selector: env.FACTORY_ORDINARY_PILOT_ISSUE, tick, now: store.now() }),
+  });
+}
+
 module.exports = { readHandoff, readPredecessor, successorSelection, verifyHandoff,
-  scopedLifecycles, scopeWitness, readPickupWitness, stagedPrimaryCurrent, triageRunway, triageCeilingMs, handoffTriageRunway,
+  scopedLifecycles, scopeWitness, readPickupWitness, readPickupScopeWitness, stagedPrimaryCurrent, triageRunway, triageCeilingMs, handoffTriageRunway,
   checkFirstMainReplacementBudget, reserveFirstMainReplacement, readFirstMainReplacementReservation,
   verifyReplacementReservation,
   replacementMutationFor: (plan, ticketId) => replacementMutation(ticketId, plan.replacement?.reviewedBase === failedReplacement.head) };

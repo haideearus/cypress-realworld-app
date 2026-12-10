@@ -47,7 +47,8 @@ concurrency:
 jobs:
   browser:
     if: >-
-      ${{ !(github.event_name == 'workflow_run' &&
+      ${{ vars.FACTORY_LIFECYCLE_MODE != 'runner-time' &&
+          !(github.event_name == 'workflow_run' &&
               github.event.workflow_run.workflow_id == 414781558 &&
               github.event.workflow_run.event == 'push' &&
               github.event.workflow_run.head_branch == 'main' &&

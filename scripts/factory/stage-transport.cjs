@@ -13,7 +13,8 @@ const { readAttemptJobs } = require("./runner-terminal.cjs");
 const { readOutcomeWitness } = require("./stage-outcome-evidence.cjs");
 const { currentPlanWeek, weeklyMainMatches } = require("./feature-contract.cjs");
 const { reconcileUnsentStage } = require("./lifecycle-recovery.cjs");
-const { isFunctionalLifecycle, functionalSource } = require("./functional-stage.cjs");
+const { isFunctionalLifecycle, lifecycleFunctionalSource, qualificationLifecycle, readQualification,
+  qualificationMatches, qualificationSource, qualificationRunway } = require("./functional-stage.cjs");
 const {
   isNormalReview,
   normalReviewEvidence,
@@ -227,16 +228,18 @@ function workerMatchesDispatch(worker, dispatch) {
 }
 
 function installedWorker(
-  { lifecycle, grant },
+  { lifecycle, grant, dispatch },
   registry = require("./stage-worker-authority.json")
 ) {
   if (registry.version !== 1 || !Array.isArray(registry.records)) return null;
   if (!["triage", "plan", "discover", "code", "review", "merge"].includes(grant.phase)) return null;
   const matches = registry.records.filter(
     (record) =>
-      c.exact(record, ["policyId", "phase", "worker"]) &&
+      (c.exact(record, ["policyId", "phase", "worker"]) ||
+        (record?.historical === true && c.exact(record, ["policyId", "phase", "worker", "historical"]))) &&
       record.policyId === lifecycle.policyId &&
-      record.phase === grant.phase
+      record.phase === grant.phase &&
+      (dispatch ? workerMatchesDispatch(record.worker ?? {}, dispatch) : !record.historical)
   );
   const worker = matches.length === 1 ? matches[0].worker : null;
   if (grant.phase === "discover")
@@ -607,7 +610,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
         !(await currentMainMatches(api, workflowSha)) ||
         !(await immutableStageTag(api, workflowSha, worker.rulesetId, {
           trialPolicy: observationTrialTagPolicy(lifecycle),
-          ordinary: require("./stage-ticket-code.cjs").ordinaryWorker(lifecycle),
+          ordinary: require("./stage-ticket-code.cjs").ordinaryWorker(lifecycle) || qualificationLifecycle(lifecycle),
         }))
       )
         return hold("HOLD_STAGE_WORKFLOW_PROVENANCE");
@@ -658,6 +661,12 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
         });
       if (functional && env.FACTORY_FUNCTIONAL_DISCOVERY_ENABLED !== "true")
         return reconcileUnsentStage({ store, snapshot, reason: "SOURCE_EVIDENCE_UNAVAILABLE" });
+      if (qualificationLifecycle(lifecycle)) {
+        const qualification = readQualification(env);
+        if (!qualificationMatches(qualification, lifecycle.head, now()) ||
+            qualificationSource(qualification).sourceKey !== lifecycle.sourceKey)
+          return reconcileUnsentStage({ store, snapshot, reason: "SOURCE_EVIDENCE_UNAVAILABLE" });
+      }
       if (weekly && (checked.ok || checked.reason === "HOLD_STAGE_WORKFLOW_PROVENANCE")) {
         const matches = await weeklyMainMatches(api, lifecycle.head);
         if (matches === false || !currentPlanWeek(lifecycle.sourceKey, now()))
@@ -722,8 +731,11 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       const workflowSha = grant.identity.workflowSha;
       const { readHandoff, handoffTriageRunway } = require("./ordinary-handoff.cjs");
       const handoff = readHandoff(env);
-      const hasRunway = () => !handoff || handoff.successor !== lifecycle.issue || lifecycle.phase !== "triage" ||
-        handoffTriageRunway(handoff, lifecycle, now(), Date.parse(services.validUntil));
+      const qualifying = qualificationLifecycle(lifecycle);
+      const hasRunway = () => qualifying
+        ? qualificationRunway(readQualification(env), lifecycle.runnerBudget.profile, now(), Date.parse(services?.validUntil))
+        : !handoff || handoff.successor !== lifecycle.issue || lifecycle.phase !== "triage" ||
+          handoffTriageRunway(handoff, lifecycle, now(), Date.parse(services.validUntil));
       if (!hasRunway()) return hold("HOLD_SUPERVISION_WINDOW");
 
       const marker = {
@@ -736,7 +748,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       };
       const stageIntent = { ...intent, dispatch: marker };
       const lifecycleDigest = c.hash(lifecycle);
-      if (dependency || observation) recoverableArm = { intent: stageIntent, lifecycleDigest };
+      if (dependency || observation || qualifying) recoverableArm = { intent: stageIntent, lifecycleDigest };
       let claim, unsent;
       try {
         claim = await store.mutateLifecycle(
@@ -781,7 +793,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
           : currentMainMatches(api, workflowSha),
         immutableStageTag(api, workflowSha, worker.rulesetId, {
           trialPolicy: observationTrialTagPolicy(lifecycle),
-          ordinary: require("./stage-ticket-code.cjs").ordinaryWorker(lifecycle),
+          ordinary: require("./stage-ticket-code.cjs").ordinaryWorker(lifecycle) || qualificationLifecycle(lifecycle),
         }),
         currentRepositoryMatches(api, worker.repositoryId),
       ]);
@@ -876,7 +888,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       }
       if (!observationRepair.trialParentAllows(lifecycle, env, now()))
         lateReason = "SOURCE_EVIDENCE_UNAVAILABLE";
-      if (functional && functionalSource(lifecycle.head, now())?.sourceKey !== lifecycle.sourceKey)
+      if (functional && lifecycleFunctionalSource(lifecycle, now())?.sourceKey !== lifecycle.sourceKey)
         lateReason = "SOURCE_EVIDENCE_CHANGED";
       if (weekly && !currentPlanWeek(lifecycle.sourceKey, now()))
         lateReason = "SOURCE_EVIDENCE_CHANGED";
@@ -966,7 +978,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
           assertObservationStageCost({ env, services, lifecycle, now: dispatchTime });
         }
       }
-      if (handoff) {
+      if (handoff || qualifying) {
         const latest = await store.read();
         if (!matchesPendingStage(latest, stageIntent, lifecycleDigest))
           return hold("HOLD_STAGE_DISPATCH_UNCONFIRMED");
@@ -1086,7 +1098,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
         grant.run.head !== lifecycle.head
       )
         return hold("HOLD_STAGE_CHANGED");
-      const worker = lookupWorker({ lifecycle, grant });
+      const worker = lookupWorker({ lifecycle, grant, dispatch: marker });
       if (
         !fitsAuthorizedWorkflow(worker, grant, lifecycle) ||
         ["workflowId", "repositoryId", "actorId", "workflowBlob"].some(
@@ -1097,7 +1109,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       const ordinary =
         ["code", "merge"].includes(grant.phase) &&
         require("./stage-ticket-code.cjs").ordinaryWorker(lifecycle);
-      if (ordinary && !(await readWorkerBlob(api, grant.run, marker)))
+      if ((ordinary || qualificationLifecycle(lifecycle)) && !(await readWorkerBlob(api, grant.run, marker)))
         return hold("HOLD_STAGE_WORKFLOW_PROVENANCE");
       const raw = await read(api, attemptPath(owner.runId));
       if (!matchesStageRun(raw, grant.run, marker)) return hold("HOLD_STAGE_RUN_PROVENANCE");
@@ -1303,7 +1315,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
         worker,
         verifiedWorker = false;
       if (includeOutcome) {
-        worker = lookupWorker({ lifecycle, grant });
+        worker = lookupWorker({ lifecycle, grant, dispatch: owner.dispatch });
         if (
           fitsAuthorizedWorkflow(worker, grant, lifecycle) &&
           worker.outcomeJob &&
@@ -1666,7 +1678,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
             grant.run !== null)
       )
         return hold("HOLD_STAGE_RUN_PROVENANCE");
-      const worker = lookupWorker({ lifecycle, grant });
+      const worker = lookupWorker({ lifecycle, grant, dispatch: owner.dispatch });
       if (
         !fitsAuthorizedWorkflow(worker, grant, lifecycle) ||
         !workerMatchesDispatch(worker, owner.dispatch) ||

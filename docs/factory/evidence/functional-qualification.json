@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "base": "cad9a78e4a2f8fd3c47f6b073f7acd8759696f96",
+  "workload": "Standard functional browser journeys against a disposable loopback PostgreSQL application",
+  "jobTimeoutMinutes": {
+    "stage": 15,
+    "observe": 8,
+    "complete": 2
+  },
+  "browserAttemptTimeoutMs": 120000,
+  "maximumBrowserAttempts": 2,
+  "cleanupMsPerJob": 300999,
+  "priorNativeWorkflowMeasurement": {
+    "runId": "48614721115",
+    "jobId": "149396315557",
+    "fixedBrowserSmokeWithRuntimeSetupSeconds": 453,
+    "disposableExtendedWeeklyBrowserSeconds": 66
+  },
+  "basis": [
+    "Retain the protected stage and observe native job ceilings of 15 and 8 minutes and the metered completion ceiling of 2 minutes.",
+    "The 453-second measured smoke with setup and a possible additional 120-second assertion replay fit inside the stage deadline less the existing cleanup allowance. The separate 66-second weekly browser measurement provides context for the disposable browser runtime. These are native CI samples, not hosted V3 measurements.",
+    "Use the existing cancellation cleanup and timestamp precision allowance. Each job contributes its full native timeout plus cleanup to the reservation.",
+    "This is a one-cadence qualification bound. Measure installation, browser, observer and completion timings during qualification before selecting a regular hosted discovery profile."
+  ]
+}

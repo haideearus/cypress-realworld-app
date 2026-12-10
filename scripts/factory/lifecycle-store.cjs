@@ -836,7 +836,7 @@ class LifecycleStore {
     }
     let checkFunctionalAdmission;
     if (
-      lifecycle.sourceKey.split(":")[2] === "functional-browser" ||
+      ["functional-browser", "functional-browser-qualification"].includes(lifecycle.sourceKey.split(":")[2]) ||
       functionalPickup !== undefined ||
       mutationId.startsWith("functional-admit:")
     ) {
@@ -3475,16 +3475,23 @@ class LifecycleStore {
     if (observationRerunProof !== undefined && !checkObservationCIRerun)
       c.fail("Observation CI rerun requires protected evidence", "HOLD_OBSERVATION_REPAIR");
     let checkStagedPickup;
-    if (stagedPickup !== undefined) {
+    const functional = require("./functional-stage.cjs");
+    const qualifying = functional.qualificationLifecycle(before);
+    if (stagedPickup !== undefined || (qualifying && change.stageIntent && !pending)) {
       const { stagedPickupCurrent, readPickupSource } = require("./stage-pickup.cjs");
-      const { proof, api, env } = stagedPickup;
+      const { proof, api, env, services } = stagedPickup ?? {};
       const scope = readPickupSource(proof, this, api);
-      if (!scope?.staged || !change.stageIntent || pending || change.stageIntent.lifecycleId !== id ||
-          scope.ordinaryScope !== before.issue || (scope.handoff && before.phase !== "triage"))
+      const matchesScope = qualifying
+        ? scope?.qualification?.sourceKey === before.sourceKey
+        : scope?.staged && scope.ordinaryScope === before.issue && (!scope.handoff || before.phase === "triage");
+      if (!matchesScope || !change.stageIntent || pending || change.stageIntent.lifecycleId !== id)
         c.fail("Stage requires the exact funded pickup scope", "HOLD_SCOPE_WITNESS");
       checkStagedPickup = async () => {
         if (!(await stagedPickupCurrent({ proof, store: this, api, env, snapshot })))
           c.fail("Funded pickup scope changed before the reservation", "HOLD_SCOPE_WITNESS");
+        if (qualifying && !functional.qualificationRunway(
+          functional.readQualification(env), before.runnerBudget.profile, this.now(), Date.parse(services?.validUntil)
+        )) c.fail("Insufficient time before the qualification expires", "HOLD_SUPERVISION_WINDOW");
       };
       await checkStagedPickup();
     }

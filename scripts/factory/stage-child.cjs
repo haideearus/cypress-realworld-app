@@ -228,14 +228,16 @@ async function main(mode, env = process.env) {
     }
     return result;
   }
-  if (["discover", "observe-discover"].includes(mode)) {
+  if (["discover-evidence", "discover", "observe-discover"].includes(mode)) {
     const { runFunctionalStage, marker } = require("./stage-functional-browser.cjs");
     const result = await runFunctionalStage({
       ...args,
       prior: env.FACTORY_PRIOR_FUNCTIONAL_RESULT,
     });
     if (result.ok) {
-      if (mode === "observe-discover") {
+      if (mode === "discover-evidence") {
+        output({ functionalAdmitted: true }, env);
+      } else if (mode === "observe-discover") {
         output({ outcome: result.outcome }, env);
         console.log(marker + JSON.stringify(result.packet));
       } else {
@@ -260,7 +262,7 @@ if (require.main === module) {
     })
     .catch(() => {
       const planMode = ["plan", "observe-plan"].includes(mode);
-      const discovery = ["discover", "observe-discover"].includes(mode);
+      const discovery = ["discover-evidence", "discover", "observe-discover"].includes(mode);
       const dependency = [
         "dependency-review",
         "dependency-review-evidence",

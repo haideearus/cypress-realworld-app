@@ -15,6 +15,7 @@ const PHASES = [
 ];
 const KINDS = ["ticket", "plan", "discovery", "release", "supervision"];
 const OBSERVATION_TRIAL_SCOPE = "observation-trial";
+const FUNCTIONAL_QUALIFICATION_SCOPE = "functional-qualification";
 const TERMINAL = new Set([
   "success",
   "failure",
@@ -40,6 +41,7 @@ const sum = (values) => {
 const emptyVector = (runnerMs) => ({ ...c.zero(), runnerMs });
 function validateProfile(profile) {
   const observationTrial = profile?.scope === OBSERVATION_TRIAL_SCOPE;
+  const functionalQualification = profile?.scope === FUNCTIONAL_QUALIFICATION_SCOPE;
   const firstMain = Object.hasOwn(profile ?? {}, "firstMainReserveMs");
   if (
     !c.exact(profile, [
@@ -51,7 +53,7 @@ function validateProfile(profile) {
       "reviewReserveMs",
       "evidenceDigest",
       "jobs",
-      ...(observationTrial ? ["scope"] : []),
+      ...(observationTrial || functionalQualification ? ["scope"] : []),
       ...(firstMain ? ["firstMainReserveMs"] : []),
     ]) ||
     profile.version !== 1 ||
@@ -118,6 +120,21 @@ function validateProfile(profile) {
     )
       c.fail("Invalid model-free observation trial runner quota profile");
     return profile;
+  }
+  if (functionalQualification) {
+    const { CLEANUP_MS, hasBounds } = require("./metered-completion-contract.cjs");
+    const discover = profile.jobs.discover;
+    if (
+      profile.kind !== "discovery" ||
+      profile.reviewReserveMs !== 0 ||
+      !c.exact(profile.jobs, ["discover", "completion"]) ||
+      discover.length !== 2 ||
+      !["stage", "observe"].every((key) => discover.some(
+        (job) => job.key === key && job.cleanupMs >= CLEANUP_MS && !job.recordsTokens
+      )) ||
+      !hasBounds({ runnerBudget: { profile } }) ||
+      sum(Object.values(profile.jobs).flat().map(bounds)) !== profile.totalRunnerMs
+    ) c.fail("Invalid model-free browser qualification runner quota profile");
   }
   if (
     profile.kind === "ticket" &&
