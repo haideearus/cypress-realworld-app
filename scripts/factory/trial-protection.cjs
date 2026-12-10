@@ -545,6 +545,8 @@ async function approveTrialJob({
         return requestApproval(endpoint, body);
       },
       inspectOnly,
+      durableSend: true,
+      approvalWindowOpen,
       matchesDeploymentCreator: creators.deployment,
     });
   } catch {

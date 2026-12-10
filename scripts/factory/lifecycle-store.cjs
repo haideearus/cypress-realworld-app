@@ -1672,6 +1672,15 @@ class LifecycleStore {
     const saved = await this.#persist(snapshot, next, mutationId, "update", {
       activeTickets: {},
       meteredCompletion: null,
+      completion: {
+        outcome: "failed",
+        runId: owner.runId,
+        runAttempt: owner.runAttempt,
+        grantId: owner.grantId,
+        outcomeDigest: terminal.outcomeDigest,
+        effectDigest: c.hash({ kind: "read-only", phase: "triage", head: lifecycle.head }),
+        failure: terminal.failure,
+      },
       intentDigest: c.hash({ archive: frozen.ref, id, retry: plan.retry }),
       checkSuccessorRecovery: async () => {
         if (!(await check())) c.fail("Failed triage recovery evidence changed", hold.reason);

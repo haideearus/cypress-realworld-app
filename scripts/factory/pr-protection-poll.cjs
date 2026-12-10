@@ -175,7 +175,7 @@ async function approveWaitingProtection({
   await approve(scope.runPath + "/deployment_protection_rule", {
     environment_name: scope.roles[role].environment,
     state: "approved",
-  });
+  }, observe);
   return result(204, "APPROVED");
 }
 
