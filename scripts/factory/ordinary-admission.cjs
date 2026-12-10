@@ -137,11 +137,11 @@ function admissionCheck({ store, snapshot, ordinaryPickup, lifecycle, mutationId
       const { readPredecessor, readPickupWitness } = require("./ordinary-handoff.cjs");
       if (!source.handoff || !(await readPredecessor({ store, snapshot, plan: source.staged })) ||
           !(await readPickupWitness({ store, snapshot, plan: source.staged,
-            env: { FACTORY_ORDINARY_PILOT_ISSUE: source.stagedSelector, GITHUB_WORKFLOW_SHA: source.workflowSha },
+            env: { ...source.pickupVariables, GITHUB_WORKFLOW_SHA: source.workflowSha },
             runId: source.runId, tick: source.window }))) invalid();
     }
     if (source.handoff && !(await require("./ordinary-handoff.cjs").verifyHandoff({
-      plan: source.handoff, store, api, snapshot, head: lifecycle.head,
+      plan: source.handoff, store, api, snapshot, head: lifecycle.head, pickupVariables: source.pickupVariables,
     }))) invalid();
     if (
       current?.number !== number ||

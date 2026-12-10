@@ -39,9 +39,20 @@ env:
          (github.head_ref == 'codex/factory-cancelled-job-accounting' &&
           github.event.pull_request.base.sha == '19f0762226b6f3b465433b5912f9209441b1001c') ||
          (github.head_ref == 'codex/factory-durable-main-retry' &&
-          github.event.pull_request.base.sha == '1a9ad1000953702554603f88e988a7bea0689934')) &&
+          github.event.pull_request.base.sha == '1a9ad1000953702554603f88e988a7bea0689934') ||
+         (github.head_ref == 'codex/factory-pickup-selector' &&
+          github.event.pull_request.base.sha == 'bdd7c09ff3bda8a58f58d56c1cecd97218555fee')) &&
         github.event.pull_request.head.repo.id == 1453935262 && github.event.pull_request.base.repo.id == 1453935262 &&
         github.actor_id == '101267861' && github.actor == 'haideearus' &&
+        github.triggering_actor == github.actor && github.run_attempt == 1 }}
+  FACTORY_PICKUP_MAIN: >-
+    ${{ vars.FACTORY_LIFECYCLE_MODE == 'runner-time' && vars.FACTORY_ENABLED == 'false' &&
+        vars.FACTORY_AUTOMATION_ENABLED == 'false' && vars.FACTORY_AUTOMERGE_ENABLED == 'false' &&
+        vars.FACTORY_DEPLOYMENT_HOLD == 'true' && github.event_name == 'push' &&
+        github.repository_id == '1453935262' && toJSON(github.event.repository.private) == 'false' &&
+        github.ref == 'refs/heads/main' && github.event.before == 'bdd7c09ff3bda8a58f58d56c1cecd97218555fee' &&
+        github.event.after == github.sha && toJSON(github.event.forced) == 'false' &&
+        github.actor_id == '356310548' && github.actor == 'haideearus-software-factory[bot]' &&
         github.triggering_actor == github.actor && github.run_attempt == 1 }}
   FACTORY_PROTECTED_CI: &protected-ci >-
     ${{ (vars.FACTORY_LIFECYCLE_MODE != '' && vars.FACTORY_LIFECYCLE_MODE != 'legacy') ||
@@ -72,7 +83,9 @@ jobs:
           ((github.head_ref == 'codex/factory-cancelled-job-accounting' &&
             github.event.pull_request.base.sha == '19f0762226b6f3b465433b5912f9209441b1001c') ||
            (github.head_ref == 'codex/factory-durable-main-retry' &&
-            github.event.pull_request.base.sha == '1a9ad1000953702554603f88e988a7bea0689934')) &&
+            github.event.pull_request.base.sha == '1a9ad1000953702554603f88e988a7bea0689934') ||
+           (github.head_ref == 'codex/factory-pickup-selector' &&
+            github.event.pull_request.base.sha == 'bdd7c09ff3bda8a58f58d56c1cecd97218555fee')) &&
           github.event.pull_request.head.repo.id == 1453935262 && 30 ||
           github.event_name == 'pull_request' && github.repository_id == '1453935262' &&
           github.base_ref == 'main' && github.head_ref == 'codex/factory-main-verify-recovery' &&
@@ -146,12 +159,12 @@ jobs:
     env:
       TEST_DATABASE_URL: postgresql://factory_test:disposable-ci-password@127.0.0.1:5432/rwa_test
     steps:
-      # The quota App must pin the exact recovery merge before its runner can start.
+      # The quota App must pin the exact recovery merge or protected release before its runner can start.
       - name: Check out the trusted admission source
         if: ${{ vars.FACTORY_LIFECYCLE_MODE == 'runner-time' }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ env.FACTORY_RECOVERY_PR == 'true' && github.sha || format('refs/heads/{0}', github.event.repository.default_branch) }}
+          ref: ${{ (env.FACTORY_RECOVERY_PR == 'true' || env.FACTORY_PICKUP_MAIN == 'true') && github.sha || format('refs/heads/{0}', github.event.repository.default_branch) }}
           persist-credentials: false
           sparse-checkout: scripts/factory
           path: .factory-admission
@@ -166,6 +179,8 @@ jobs:
         run: |
           if [[ "$FACTORY_RECOVERY_PR" == true ]]; then
             node scripts/factory/recovery-pr-qualification.cjs verify
+          elif [[ "$FACTORY_PICKUP_MAIN" == true ]]; then
+            node scripts/factory/recovery-pr-qualification.cjs main
           else
             node scripts/factory/ci-admission-cli.cjs gate
           fi

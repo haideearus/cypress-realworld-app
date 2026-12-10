@@ -23,6 +23,8 @@ const failedReplacement = {
   runId: "48516998605",
   jobId: 149049573215,
 };
+const settledPickupBase = "bdd7c09ff3bda8a58f58d56c1cecd97218555fee";
+const settledPickupLedger = "eeb5dc5cb56647b697bf7c09ee364c0b32acf06f";
 const bridgeFor = head => [recoveryBridge, failedReplacement].find(bridge => bridge.head === head);
 const replacementMutation = (ticketId, retry) => (retry ? "first-main-retry:" : "first-main-replacement:") + ticketId;
 
@@ -447,10 +449,12 @@ async function reserveFirstMainReplacement({ store, api, expectedHead }) {
   }
 }
 
-async function verifyHandoff({ plan, store, api, snapshot, head, now = store.now }) {
+async function verifyHandoff({ plan, store, api, snapshot, head, pickupVariables, now = store.now }) {
   const { state } = snapshot;
+  const carried = plan?.version === 2 && head !== plan.replacement.head;
   if (snapshot.legacy || !open(plan, state, now()) ||
-      (plan.version === 2 && head !== plan.replacement.head)) return null;
+      (carried && (plan.replacement.head !== settledPickupBase || plan.predecessor !== 372 ||
+        plan.successor !== 373))) return null;
   const originalHead = plan.version === 2 ? plan.replacement.originalHead : head;
   const successorId = state.sources[source(plan.successor)];
   const successor = successorId ? (await store.load(successorId, snapshot)).lifecycle : null;
@@ -518,7 +522,7 @@ async function verifyHandoff({ plan, store, api, snapshot, head, now = store.now
       c.json(grant) !== c.json(accounted.lifecycle.runnerBudget.grants[grantId])) return null;
   const [squashed, terminal] = await Promise.all([
     require("./native-ci-effects.cjs").verifiedSquash({ api, ticket, pullRequest: pull, item: merge, head: originalHead }),
-    plan.version === 2 ? readReplacementHandoff({ plan, store, api, snapshot, head, key }) :
+    plan.version === 2 ? readReplacementHandoff({ plan, store, api, snapshot, head, key, pickupVariables, carried }) :
       require("./ci-admission.cjs").readHistoricalSettledCI({
       api, lifecycle: release, route, key, runId: run.runId, runAttempt: 1,
     }),
@@ -529,22 +533,63 @@ async function verifyHandoff({ plan, store, api, snapshot, head, now = store.now
     ? { issue, head, pull, mainRun: terminal.run?.runId ?? run.runId } : null;
 }
 
-async function readReplacementHandoff({ plan, store, api, snapshot, head, key: originalKey }) {
-  const key = ix.routeKey({ event: "push", head, headBranch: "main" });
+async function carriedReplacement({ plan, store, api, snapshot, head, route, settlement, pickupVariables }) {
+  const { state } = snapshot;
+  const { readPickupMaintenanceMain } = require("./recovery-pr-qualification-main.cjs");
+  const [scope, archive, maintenance] = await Promise.all([
+    replacementScope({ api, store, snapshot, variables: pickupVariables }),
+    store.readJson("state.json", settledPickupLedger),
+    readPickupMaintenanceMain({ store, snapshot, head, get: path => api.request("GET", ROOT + path) }),
+  ]);
+  if (!scope || c.json(scope) !== c.json(plan) || maintenance?.head !== head ||
+      archive.version !== 3 || archive.repository !== state.repository || archive.stopped ||
+      c.json(archive.nativeCI?.[ix.routeKey(route.target)]) !== c.json(route)) return false;
+
+  const ticketId = archive.sources?.[source(plan.predecessor)];
+  const releaseId = archive.sources?.["release:" + settledPickupBase];
+  if (!ticketId || ticketId !== state.sources[source(plan.predecessor)] || releaseId !== route.lifecycleId ||
+      [ticketId, releaseId].some(id => !archive.lifecycleIndex?.[id] ||
+        c.json(archive.lifecycleIndex[id]) !== c.json(state.lifecycleIndex[id]))) return false;
+
+  const ids = [route.replacement.mutationId, settlement];
+  if (ids.some(id => !archive.mutations?.[id] ||
+      c.json(archive.mutations[id]) !== c.json(state.mutations[id]))) return false;
+
+  // The settled ledger point already contains the original and retry debits.
+  // Carry their exact selector and record forward without making a new ticket reservation.
+  const admitted = archive.mutations[ids[0]];
+  if (admitted.operation !== "admit" || admitted.lifecycleId !== releaseId ||
+      admitted.path !== "mutations/" + c.hash(ids[0]) + ".json" || !digest(admitted.digest)) return false;
+  const reservation = await store.readJson(admitted.path, settledPickupLedger, admitted.digest);
+  const receipt = reservation?.firstMainReplacement;
+  return reservation?.mutationId === ids[0] && receipt?.planDigest === c.hash(plan) &&
+    receipt.approvedSelector === c.json(plan).trimEnd() && receipt.ticketId === ticketId;
+}
+
+async function readReplacementHandoff({ plan, store, api, snapshot, head, key: originalKey, pickupVariables, carried }) {
+  if (pickupVariables && c.json(readHandoff(pickupVariables)) !== c.json(plan)) return null;
+  const replacementHead = plan.replacement.head;
+  const key = ix.routeKey({ event: "push", head: replacementHead, headBranch: "main" });
   const route = snapshot.state.nativeCI?.[key];
   const run = route?.attempts?.[1];
   if (route?.replacement?.originalKey !== originalKey || !ix.numericId(run?.runId) ||
-      snapshot.state.sources["release:" + head] !== route.lifecycleId) return null;
+      snapshot.state.sources["release:" + replacementHead] !== route.lifecycleId) return null;
   const grantId = ix.runnerGrantId(key, 1);
+  const settlement = "settle-" + grantId;
   const [{ lifecycle }, accounted] = await Promise.all([
     store.load(route.lifecycleId, snapshot),
-    mutationReceipt(store, snapshot, "settle-" + grantId, route.lifecycleId),
+    mutationReceipt(store, snapshot, settlement, route.lifecycleId),
   ]);
   const grant = lifecycle.runnerBudget?.grants?.[grantId];
   if (!accounted || !grant || c.json(accounted.lifecycle.runnerBudget.grants[grantId]) !== c.json(grant))
     return null;
-  const authorization = await verifyReplacementReservation({ store, api, snapshot, route, lifecycle, settled: true });
-  if (!authorization || c.hash(authorization.plan) !== c.hash(plan)) return null;
+  if (carried) {
+    if (!(await carriedReplacement({ plan, store, api, snapshot, head, route, settlement, pickupVariables }))) return null;
+  } else {
+    const authorization = await verifyReplacementReservation({ store, api, snapshot, route, lifecycle,
+      settled: true, variables: pickupVariables });
+    if (!authorization || c.hash(authorization.plan) !== c.hash(plan)) return null;
+  }
   const terminal = await require("./ci-admission.cjs").readHistoricalSettledCI({
     api, store, snapshot, lifecycle, route, key, runId: run.runId, runAttempt: 1,
   });

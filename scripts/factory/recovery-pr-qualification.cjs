@@ -4,9 +4,9 @@ const { GitHub, ROOT } = require("./github.cjs");
 const { OWNER, REPOSITORY } = require("./policy.cjs");
 const { LifecycleStore } = require("./lifecycle-store.cjs");
 const { CI_WORKFLOW, COMBINED_CI_WORKFLOW_BLOB, CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB,
-  CI_CLEANUP_MS, numericId, positive } = require("./native-ci-index.cjs");
+  CI_CLEANUP_MS, numericId, positive, PICKUP_CI_WORKFLOW_BLOB } = require("./native-ci-index.cjs");
 const { RECOVERY_WORKFLOW_BLOB, PREVIOUS_RECOVERY_WORKFLOW_BLOB,
-  DURABLE_RECOVERY_WORKFLOW_BLOB } = require("./initial-review-check.cjs");
+  DURABLE_RECOVERY_WORKFLOW_BLOB, PICKUP_RECOVERY_WORKFLOW_BLOB } = require("./initial-review-check.cjs");
 
 const BASE = "098d90f93a3d4accde8230f0b507fa162a94177b";
 const BRANCH = "codex/factory-main-verify-recovery";
@@ -14,6 +14,8 @@ const FOLLOW_UP_BASE = "19f0762226b6f3b465433b5912f9209441b1001c";
 const FOLLOW_UP_BRANCH = "codex/factory-cancelled-job-accounting";
 const DURABLE_BASE = "1a9ad1000953702554603f88e988a7bea0689934";
 const DURABLE_BRANCH = "codex/factory-durable-main-retry";
+const PICKUP_BASE = "bdd7c09ff3bda8a58f58d56c1cecd97218555fee";
+const PICKUP_BRANCH = "codex/factory-pickup-selector";
 const OWNER_ID = 101267861;
 const REPO_ID = 1453935262;
 const CODEX_REVIEW_APP_ID = 6022589;
@@ -44,11 +46,13 @@ const failedPath = "first-main-qualification/failed-" + BASE + ".json";
 const retryPath = "first-main-qualification/retry-" + BASE + ".json";
 const followUpPath = "first-main-qualification/" + FOLLOW_UP_BASE + ".json";
 const durablePath = "first-main-qualification/" + DURABLE_BASE + ".json";
+const pickupPath = "first-main-qualification/" + PICKUP_BASE + ".json";
 const qualificationTerminalPath = base => "first-main-qualification/terminal-" + base + ".json";
 const claimPath = (role, id) => "first-main-qualification/" + role + "-" + id + ".json";
-const planRole = (plan, kind) => kind === "verify" && [2, 3, 4].includes(plan.version) ?
+const planRole = (plan, kind) => kind === "verify" && [2, 3, 4, 5].includes(plan.version) ?
   { ...roles.verify, timeoutMinutes: plan.version === 2 ? RETRY_VERIFY_MINUTES : FOLLOW_UP_VERIFY_MINUTES } : roles[kind];
-const branchFor = base => ({ [BASE]: BRANCH, [FOLLOW_UP_BASE]: FOLLOW_UP_BRANCH, [DURABLE_BASE]: DURABLE_BRANCH })[base];
+const branchFor = base => ({ [BASE]: BRANCH, [FOLLOW_UP_BASE]: FOLLOW_UP_BRANCH, [DURABLE_BASE]: DURABLE_BRANCH,
+  [PICKUP_BASE]: PICKUP_BRANCH })[base];
 const settings = {
   FACTORY_LIFECYCLE_MODE: "runner-time", FACTORY_ENABLED: "false",
   FACTORY_AUTOMATION_ENABLED: "false", FACTORY_AUTOMERGE_ENABLED: "false", FACTORY_DEPLOYMENT_HOLD: "true",
@@ -58,6 +62,8 @@ const digest = value => c.stringMatch(c.DIGEST, value);
 const owner = actor => actor?.id === OWNER_ID && actor.login === OWNER && actor.type === "User";
 const publicRepo = repo => repo?.id === REPO_ID && repo.full_name === REPOSITORY && repo.private === false;
 const hold = reason => ({ ok: false, reason });
+const standardRunner = job => positive(job.runner_id) && job.runner_group_id === 0 &&
+  job.runner_group_name === "GitHub Actions";
 
 function matchesPull(pull, expected) {
   const base = expected.base ?? BASE;
@@ -89,19 +95,20 @@ function validPlan(plan, now = -Infinity) {
   const retry = plan?.version === 2;
   const followUp = plan?.version === 3;
   const durable = plan?.version === 4;
+  const pickup = plan?.version === 5;
   return c.exact(plan, ["version", "pull", "base", "head", "merge", "tree", "workflows", "runs",
     "approvedRunnerMs", "reviewDigest", "expiresAt", ...(retry ? ["failedDigest"] : [])]) &&
-    (retry ? digest(plan.failedDigest) : plan.version === 1 || followUp || durable) && positive(plan.pull) &&
-    plan.base === (durable ? DURABLE_BASE : followUp ? FOLLOW_UP_BASE : BASE) &&
+    (retry ? digest(plan.failedDigest) : plan.version === 1 || followUp || durable || pickup) && positive(plan.pull) &&
+    plan.base === (pickup ? PICKUP_BASE : durable ? DURABLE_BASE : followUp ? FOLLOW_UP_BASE : BASE) &&
     sha(plan.head) && sha(plan.merge) && sha(plan.tree) && plan.head !== plan.merge &&
     c.exact(plan.workflows, ["verify", "review"]) &&
-    plan.workflows.verify === (durable ? COMBINED_CI_WORKFLOW_BLOB : followUp ? CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB :
+    plan.workflows.verify === (pickup ? PICKUP_CI_WORKFLOW_BLOB : durable ? COMBINED_CI_WORKFLOW_BLOB : followUp ? CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB :
       retry ? PREVIOUS_COMBINED_CI_WORKFLOW_BLOB : FIRST_CI_WORKFLOW_BLOB) &&
-    plan.workflows.review === (durable ? DURABLE_RECOVERY_WORKFLOW_BLOB :
+    plan.workflows.review === (pickup ? PICKUP_RECOVERY_WORKFLOW_BLOB : durable ? DURABLE_RECOVERY_WORKFLOW_BLOB :
       followUp ? RECOVERY_WORKFLOW_BLOB : PREVIOUS_RECOVERY_WORKFLOW_BLOB) &&
     c.exact(plan.runs, ["verify", "review"]) && Object.values(plan.runs).every(numericId) &&
     plan.runs.verify !== plan.runs.review &&
-    plan.approvedRunnerMs === (followUp || durable ? FOLLOW_UP_CAP_MS : retry ? RETRY_CAP_MS : CAP_MS) && digest(plan.reviewDigest) &&
+    plan.approvedRunnerMs === (followUp || durable || pickup ? FOLLOW_UP_CAP_MS : retry ? RETRY_CAP_MS : CAP_MS) && digest(plan.reviewDigest) &&
     c.isCanonicalDate(plan.expiresAt) && Date.parse(plan.expiresAt) > now;
 }
 
@@ -137,6 +144,9 @@ async function durableQualificationAllowed(store, ref) {
 }
 
 async function loadQualification(store, ref, now, { base, planDigest } = {}) {
+  const pickup = await optionalRecord(store, pickupPath, ref);
+  if (base === PICKUP_BASE || (pickup && planDigest === c.hash(pickup)))
+    return validPlan(pickup, now) && pickup.version === 5 ? pickup : null;
   const durable = await optionalRecord(store, durablePath, ref);
   if (base === DURABLE_BASE || (durable && planDigest === c.hash(durable))) {
     return validPlan(durable, now) && durable.version === 4 && await durableQualificationAllowed(store, ref) ? durable : null;
@@ -158,7 +168,7 @@ function reviewMatches(review, plan, now) {
     review.version === 1 && review.outcome === "passed" && review.pull === plan.pull &&
     review.base === plan.base && review.head === plan.head && review.tree === plan.tree &&
     positive(review.reviewId) && positive(review.reviewerId) && review.reviewerId !== OWNER_ID &&
-    ["github-review", "codex-check"].includes(review.provider) &&
+    (review.provider === "codex-check" || (plan.version !== 5 && review.provider === "github-review")) &&
     typeof review.reviewer === "string" && review.reviewer.trim() === review.reviewer &&
     review.reviewer.length > 0 && review.reviewer.length <= 160 && review.reviewer !== OWNER &&
     c.isCanonicalDate(review.reviewedAt) && Date.parse(review.reviewedAt) <= now &&
@@ -224,7 +234,8 @@ async function validateClaim({ store, snapshot, get, plan, kind, complete = fals
       claim.authorizationSource !== "github-rest" || !matchesRun(run, id, plan, role, complete) ||
       roster?.total_count !== 1 || roster.jobs?.length !== 1 || job?.id !== claim.jobId || job.name !== role.job ||
       job.run_id !== Number(id) || job.run_attempt !== 1 || job.head_sha !== plan.head ||
-      !positive(job.runner_id) || job.labels?.length !== 1 || job.labels[0] !== "ubuntu-latest") return false;
+      !positive(job.runner_id) || job.labels?.length !== 1 || job.labels[0] !== "ubuntu-latest" ||
+      (plan.version === 5 && !standardRunner(job))) return false;
   if (!complete) return job.status === "in_progress" && job.conclusion === null;
   const latest = await get("/actions/runs/" + id);
   if (!matchesRun(latest, id, plan, role, complete) || latest.check_suite_id !== run.check_suite_id) return false;
@@ -251,7 +262,7 @@ async function authorizeRecoveryQualification({ kind, env, event, api, store, no
       !numericId(env.GITHUB_RUN_ID) || env.GITHUB_RUN_ATTEMPT !== "1" || env.GITHUB_JOB !== role.key ||
       env.GITHUB_REPOSITORY !== REPOSITORY || env.GITHUB_REPOSITORY_ID !== String(REPO_ID) ||
       env.GITHUB_EVENT_NAME !== "pull_request" || env.GITHUB_REF !== "refs/pull/" + pull + "/merge" ||
-      ![BASE, FOLLOW_UP_BASE, DURABLE_BASE].includes(expected.base) || env.GITHUB_HEAD_REF !== branchFor(expected.base) ||
+      ![BASE, FOLLOW_UP_BASE, DURABLE_BASE, PICKUP_BASE].includes(expected.base) || env.GITHUB_HEAD_REF !== branchFor(expected.base) ||
       env.GITHUB_BASE_REF !== "main" || env.GITHUB_ACTOR !== OWNER ||
       env.GITHUB_ACTOR_ID !== String(OWNER_ID) || env.GITHUB_TRIGGERING_ACTOR !== OWNER ||
       !Object.entries(settings).every(([name, value]) => env[name] === value) ||
@@ -285,21 +296,6 @@ async function authorizeRecoveryQualification({ kind, env, event, api, store, no
   }
 }
 
-if (require.main === module) {
-  (async () => {
-    const env = process.env;
-    const api = new GitHub({ token: env.GITHUB_TOKEN });
-    const store = new LifecycleStore(api);
-    const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
-    const result = await authorizeRecoveryQualification({ kind: process.argv[2], env, event, api, store });
-    if (!result.ok) throw Error(result.reason);
-    appendFileSync(env.GITHUB_OUTPUT, "allowed=true\nrun_id=" + result.runId + "\nattempt=1\n");
-  })().catch(() => {
-    process.stderr.write("Recovery PR qualification held or unavailable.\n");
-    process.exitCode = 1;
-  });
-}
-
 module.exports = {
   authorizeRecoveryQualification, BASE, BRANCH, roles, settings, CAP_MS, reservationPath, claimPath, runnerMs,
   validPlan, reviewMatches, independentReviewMatches, sourceMatches, matchesRun, validateClaim,
@@ -307,4 +303,23 @@ module.exports = {
   FOLLOW_UP_BASE, FOLLOW_UP_BRANCH, FOLLOW_UP_CAP_MS, PREVIOUS_COMBINED_CI_WORKFLOW_BLOB,
   followUpPath, followUpFunds, qualificationTerminalPath,
   DURABLE_BASE, DURABLE_BRANCH, durablePath, durableQualificationAllowed,
+  PICKUP_BASE, PICKUP_BRANCH, pickupPath, standardRunner,
 };
+
+if (require.main === module) {
+  (async () => {
+    const env = process.env;
+    const api = new GitHub({ token: env.GITHUB_TOKEN });
+    const store = new LifecycleStore(api);
+    const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
+    const kind = process.argv[2];
+    const authorize = kind === "main" ? require("./recovery-pr-qualification-main.cjs").authorizePickupMaintenanceMain :
+      authorizeRecoveryQualification;
+    const result = await authorize({ kind, env, event, api, store });
+    if (!result.ok) throw Error(result.reason);
+    appendFileSync(env.GITHUB_OUTPUT, "allowed=true\nrun_id=" + result.runId + "\nattempt=1\n");
+  })().catch(() => {
+    process.stderr.write("Recovery PR qualification held or unavailable.\n");
+    process.exitCode = 1;
+  });
+}

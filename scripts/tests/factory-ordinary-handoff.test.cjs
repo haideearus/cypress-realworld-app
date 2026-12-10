@@ -218,7 +218,7 @@ test("the replacement is reserved once under the original ticket in an atomic le
   const snapshot = await local.store.read();
   const { store } = local;
   const replacement = { originalHead: f.input.head, originalRunId: "125", verifyJobId: "800",
-    head: "f".repeat(40), tree: "9".repeat(40), pullRequest: 395 };
+    head: "bdd7c09ff3bda8a58f58d56c1cecd97218555fee", tree: "9".repeat(40), pullRequest: 395 };
   const staged = { ...f.input.plan, version: 2, replacement };
   const repo = { id: 1453935262, full_name: "haideearus/cypress-realworld-app", private: false };
   const bot = { id: 356310548, login: "haideearus-software-factory[bot]", type: "Bot" };
@@ -237,13 +237,16 @@ test("the replacement is reserved once under the original ticket in an atomic le
   const envName = "factory-pr-quota-ci-verify";
   let ancestryValid = true;
   let commit = { sha: replacement.head, tree: { sha: replacement.tree }, parents: [{ sha: replacement.originalHead }] };
+  let newMain;
+  let archived;
+  let historicalRef;
   const api = { async request(method, path) {
     assert.equal(method, "GET");
     if (path.includes("/actions/variables/")) {
       const name = path.split("/").at(-1);
       return { name, value: values[name] };
     }
-    if (path.endsWith("/branches/main")) return { name: "main", protected: true, commit };
+    if (path.endsWith("/branches/main")) return { name: "main", protected: true, commit: newMain ?? commit };
     if (path.endsWith("/git/ref/heads/main")) return { object: { sha: commit.sha } };
     if (path.endsWith("/actions/workflows/factory-ci.yml"))
       return { id: 414781558, path: ix.CI_WORKFLOW, state: "active" };
@@ -294,8 +297,13 @@ test("the replacement is reserved once under the original ticket in an atomic le
   t.mock.method(store, "load", async (id, view) => id === f.ticket.id ? { lifecycle: f.ticket }
     : id === f.release.id ? { lifecycle: f.release } : load(id, view));
   const readJson = store.readJson.bind(store);
-  t.mock.method(store, "readJson", async (path, ref, digest) =>
-    Object.hasOwn(f.records, path) ? f.records[path] : readJson(path, ref, digest));
+  t.mock.method(store, "readJson", async (path, ref, digest) => {
+    if (ref === "eeb5dc5cb56647b697bf7c09ee364c0b32acf06f" && archived) {
+      if (path === "state.json") return archived;
+      ref = historicalRef;
+    }
+    return Object.hasOwn(f.records, path) ? f.records[path] : readJson(path, ref, digest);
+  });
   t.mock.method(ci, "readCancelledFirstMainCI", async () =>
     ({ ok: true, terminalDigest: f.ciGrant.terminalDigest, runnerMs: f.ciGrant.actualRunnerMs }));
   const { reserveFirstMainReplacement, verifyHandoff, scopedLifecycles } = require("../factory/ordinary-handoff.cjs");
@@ -380,7 +388,7 @@ test("the replacement is reserved once under the original ticket in an atomic le
   job.id--;
   f.terminal.mock.restore();
   f.squash.mock.mockImplementation(async proof => {
-    assert.equal(proof.api, api);
+    assert.ok([api, gateApi].includes(proof.api));
     assert.equal(proof.item?.releaseSha, replacement.originalHead);
     assert.equal(proof.head, replacement.originalHead);
     return true;
@@ -411,6 +419,36 @@ test("the replacement is reserved once under the original ticket in an atomic le
   const next = await handoff();
   assert.equal(next?.issue.number, 373);
   assert.equal(next?.mainRun, "700");
+  const workerHandoff = async (overrides = {}) => verifyHandoff({ plan: staged, store, api: gateApi,
+    snapshot: await store.read(), head: replacement.head, pickupVariables: { ...values, ...overrides } });
+  assert.equal((await workerHandoff())?.issue.number, 373, "the funded runner does not have Variables REST read access");
+  assert.equal(await workerHandoff({ FACTORY_DEPLOYMENT_HOLD: "false" }), null);
+  assert.equal(await workerHandoff({ FACTORY_ORDINARY_PILOT_ISSUE: "372" }), null);
+
+  const verified = await store.read();
+  archived = structuredClone(verified.state);
+  historicalRef = verified.ref;
+  newMain = { sha: "6".repeat(40) };
+  const continuation = async () => verifyHandoff({ plan: staged, store, api: gateApi,
+    snapshot: await store.read(), head: newMain.sha, pickupVariables: values });
+  const qualification = require("../factory/recovery-pr-qualification-main.cjs");
+  let mainPassed = true;
+  t.mock.method(qualification, "readPickupMaintenanceMain", async ({ head }) =>
+    mainPassed && head === newMain.sha ? { head, pull: 397, runId: "711", runnerMs: 915_999 } : null);
+  const continued = await continuation();
+  assert.equal(continued?.issue.number, 373, "settled maintenance main can carry forward the old receipt");
+  assert.equal(continued.mainRun, "700", "the original passing ticket CI remains the handoff receipt");
+  assert.equal((await store.read()).ref, verified.ref, "the carry-forward never writes or debits a ledger entry");
+  mainPassed = false;
+  assert.equal(await continuation(), null);
+  mainPassed = true;
+  const outcome = archived.mutations["settle-" + ix.runnerGrantId(ix.routeKey(route.target), 1)];
+  const originalDigest = outcome.digest;
+  outcome.digest = "2".repeat(64);
+  assert.equal(await continuation(), null);
+  outcome.digest = originalDigest;
+  newMain = null;
+
   job.steps[2].conclusion = "skipped";
   assert.equal(await handoff(), null);
   const settledState = (await store.read()).state;

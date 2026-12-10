@@ -207,6 +207,20 @@ test("the durable-selector maintenance action is limited to one reviewed base an
   assert.equal(validPlan({ ...plan, approvedRunnerMs: FOLLOW_UP_CAP_MS + 1 }, f.store.now()), false);
 });
 
+test("the pickup maintenance PR uses its own exact base and caps verify separately from the protected push", () => {
+  const { PICKUP_BASE, FOLLOW_UP_CAP_MS, validPlan, planRole, runnerMs } = require("../factory/recovery-pr-qualification.cjs");
+  const { PICKUP_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
+  const { PICKUP_RECOVERY_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
+  const f = fixture(true);
+  const plan = { ...f.plan, version: 5, base: PICKUP_BASE, approvedRunnerMs: FOLLOW_UP_CAP_MS,
+    workflows: { verify: PICKUP_CI_WORKFLOW_BLOB, review: PICKUP_RECOVERY_WORKFLOW_BLOB } };
+  assert.equal(PICKUP_BASE, "bdd7c09ff3bda8a58f58d56c1cecd97218555fee");
+  assert.equal(validPlan(plan, f.store.now()), true);
+  assert.equal(runnerMs(planRole(plan, "verify")) + runnerMs(planRole(plan, "review")), FOLLOW_UP_CAP_MS);
+  assert.equal(validPlan({ ...plan, base: BASE }, f.store.now()), false);
+  assert.equal(validPlan({ ...plan, approvedRunnerMs: FOLLOW_UP_CAP_MS + 1 }, f.store.now()), false);
+});
+
 test("the required review succeeds only with exact independent evidence and real prior verify success", async () => {
   const f = fixture();
   assert.equal((await f.run("review")).reason, "HOLD_QUALIFICATION_VERIFY");

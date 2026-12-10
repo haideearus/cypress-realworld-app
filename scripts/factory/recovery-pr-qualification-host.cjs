@@ -6,7 +6,7 @@ const { BASE, roles, settings, runnerMs, reservationPath, claimPath,
   validPlan, reviewMatches, independentReviewMatches, sourceMatches, matchesRun, validateClaim,
   failedPath, retryPath, planRole, validRetry, optionalRecord, loadQualification,
   FOLLOW_UP_BASE, followUpPath, followUpFunds, qualificationTerminalPath,
-  DURABLE_BASE, durablePath, durableQualificationAllowed } =
+  DURABLE_BASE, durablePath, durableQualificationAllowed, PICKUP_BASE, pickupPath } =
   require("./recovery-pr-qualification.cjs");
 
 const specs = {
@@ -72,7 +72,7 @@ async function reserveQualification({ store, api, plan, review, checkCost, signa
     const now = store.now;
     if (!validPlan(plan, now()) || !reviewMatches(review, plan, now()) || c.hash(review) !== plan.reviewDigest)
       return hold("HOLD_QUALIFICATION_REVIEW");
-    const path = plan.version === 4 ? durablePath : plan.version === 3 ? followUpPath :
+    const path = plan.version === 5 ? pickupPath : plan.version === 4 ? durablePath : plan.version === 3 ? followUpPath :
       plan.version === 2 ? retryPath : reservationPath;
     const before = await store.read();
     const available = async snapshot => {
@@ -159,10 +159,12 @@ async function settleQualification({ store, api, expectedPlanDigest, signal }) {
   try {
     const snapshot = await store.read();
     if (!stopped(snapshot)) return hold("HOLD_QUALIFICATION_STOP");
-    const [durable, followUp] = await Promise.all([
-      optionalRecord(store, durablePath, snapshot.ref), optionalRecord(store, followUpPath, snapshot.ref),
+    const [pickup, durable, followUp] = await Promise.all([
+      optionalRecord(store, pickupPath, snapshot.ref), optionalRecord(store, durablePath, snapshot.ref),
+      optionalRecord(store, followUpPath, snapshot.ref),
     ]);
-    const destination = durable && c.hash(durable) === expectedPlanDigest ? qualificationTerminalPath(DURABLE_BASE) :
+    const destination = pickup && c.hash(pickup) === expectedPlanDigest ? qualificationTerminalPath(PICKUP_BASE) :
+      durable && c.hash(durable) === expectedPlanDigest ? qualificationTerminalPath(DURABLE_BASE) :
       followUp && c.hash(followUp) === expectedPlanDigest ? qualificationTerminalPath(FOLLOW_UP_BASE) : terminalPath;
     try {
       const previous = await store.readJson(destination, snapshot.ref);
@@ -203,7 +205,7 @@ async function settleQualification({ store, api, expectedPlanDigest, signal }) {
       receipt.wholeRunnerCapMs = prior.wholeRunnerCapMs;
       receipt.wholeActualRunnerMs = prior.wholeActualRunnerMs + receipt.actualRunnerMs;
     }
-    if (plan.version === 4) {
+    if ([4, 5].includes(plan.version)) {
       receipt.wholeRunnerCapMs = plan.approvedRunnerMs;
       receipt.wholeActualRunnerMs = receipt.actualRunnerMs;
     }
