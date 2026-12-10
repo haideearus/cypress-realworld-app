@@ -4,13 +4,13 @@ const c = require("../factory/lifecycle-contract.cjs");
 const { ROOT } = require("../factory/github.cjs");
 const { COMBINED_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
 const { RECOVERY_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
-const { BASE, BRANCH, roles, CAP_MS, reservationPath, claimPath, authorizeRecoveryQualification, settings } =
+const { BASE, BRANCH, roles, CAP_MS, FIRST_CI_WORKFLOW_BLOB, reservationPath, claimPath, authorizeRecoveryQualification, settings } =
   require("../factory/recovery-pr-qualification.cjs");
 
-function fixture() {
+function fixture(changedHead = false) {
   const repo = { id: 1453935262, full_name: ROOT.slice(7), private: false };
   const owner = { type: "User", id: 101267861, login: "haideearus" };
-  const [head, merge, tree] = ["1", "2", "3"].map(char => char.repeat(40));
+  const [head, merge, tree] = (changedHead ? ["4", "5", "6"] : ["1", "2", "3"]).map(char => char.repeat(40));
   const pull = { number: 395, state: "open", draft: false, user: owner, merge_commit_sha: merge,
     head: { ref: BRANCH, repo, sha: head }, base: { ref: "main", sha: BASE, repo } };
   const providerReview = { id: 850, state: "APPROVED", commit_id: head,
@@ -23,8 +23,8 @@ function fixture() {
       reviewer: providerReview.user.login, association: providerReview.author_association, submittedAt: providerReview.submitted_at,
     }) };
   const plan = { version: 1, pull: pull.number, base: BASE, head, merge, tree,
-    workflows: { verify: COMBINED_CI_WORKFLOW_BLOB, review: RECOVERY_WORKFLOW_BLOB },
-    runs: { verify: "211", review: "212" },
+    workflows: { verify: changedHead ? COMBINED_CI_WORKFLOW_BLOB : FIRST_CI_WORKFLOW_BLOB, review: RECOVERY_WORKFLOW_BLOB },
+    runs: changedHead ? { verify: "213", review: "214" } : { verify: "211", review: "212" },
     approvedRunnerMs: CAP_MS, reviewDigest: c.hash(review), expiresAt: "2026-12-10T09:00:00.000Z" };
   const snapshot = { legacy: false, ref: "6".repeat(40), state: { stopped: true, activeTickets: {} } };
   const event = { number: pull.number, action: "opened", repository: repo, sender: owner, pull_request: pull };
@@ -119,6 +119,58 @@ test("the pinned maintenance verify uses one claimed runner within the maintenan
   assert.equal((await f.run("verify")).reason, "HOLD_QUALIFICATION_STOP");
 });
 
+test("failed verify remains chargeable after expiry and only a runnerless cancelled review permits a retry", async () => {
+  const f = fixture();
+  const { settleFailedQualification } = require("../factory/recovery-pr-qualification-host.cjs");
+  const { failedPath, FIRST_CI_WORKFLOW_BLOB } = require("../factory/recovery-pr-qualification.cjs");
+  f.plan.workflows.verify = FIRST_CI_WORKFLOW_BLOB;
+  f.reads.get("/contents/" + roles.verify.workflow + "?ref=" + f.plan.merge).sha = FIRST_CI_WORKFLOW_BLOB;
+  f.plan.expiresAt = "2026-12-10T08:29:00.000Z";
+  f.verify.claim.planDigest = c.hash(f.plan);
+  f.passVerify();
+  f.verify.run.conclusion = f.verify.job.conclusion = "failure";
+  f.verify.job.completed_at = "2026-12-10T08:12:10Z";
+  Object.assign(f.review.run, { status: "completed", conclusion: "cancelled" });
+  Object.assign(f.review.job, { status: "completed", conclusion: "cancelled", runner_id: 0,
+    runner_group_id: 0, runner_name: "", runner_group_name: "", steps: [] });
+  f.reads.set("/actions/cache/usage", { full_name: ROOT.slice(7), active_caches_count: 0, active_caches_size_in_bytes: 0 });
+  const settle = () => settleFailedQualification({ store: f.store, api: f.api, expectedPlanDigest: c.hash(f.plan) });
+  assert.equal((await settle()).ok, false, "a review claim could have allocated a runner");
+  f.rows.delete(claimPath("review", "212"));
+  f.review.job.runner_id = 101;
+  assert.equal((await settle()).ok, false);
+  f.review.job.runner_id = 0;
+  const result = await settle();
+  assert.equal(result.receipt.actualRunnerMs, 730_999);
+  assert.equal(result.receipt.review.runnerMs, 0);
+  assert.deepEqual(f.rows.get(failedPath), result.receipt);
+  assert.equal((await settle()).replayed, true);
+});
+
+test("one retry stays inside the first reservation and requires a distinct exact head and run IDs", async () => {
+  const original = fixture();
+  const retry = fixture(true);
+  const { validRetry, RETRY_CAP_MS, FIRST_CI_WORKFLOW_BLOB } = require("../factory/recovery-pr-qualification.cjs");
+  original.plan.workflows.verify = FIRST_CI_WORKFLOW_BLOB;
+  const failed = { version: 1, planDigest: c.hash(original.plan), pull: original.plan.pull, head: original.plan.head,
+    actualRunnerMs: 730_999, verify: { runId: "211", runnerMs: 730_999, evidenceDigest: "a".repeat(64) },
+    review: { runId: "212", runnerMs: 0, evidenceDigest: "b".repeat(64) } };
+  Object.assign(retry.plan, { version: 2, approvedRunnerMs: RETRY_CAP_MS, failedDigest: c.hash(failed) });
+  const valid = () => validRetry(retry.plan, original.plan, failed, retry.store.now());
+  assert.equal(RETRY_CAP_MS, 3_541_998);
+  assert.equal(valid(), true);
+  retry.plan.runs.verify = original.plan.runs.verify;
+  assert.equal(valid(), false);
+  retry.plan.runs.verify = "213";
+  retry.plan.head = original.plan.head;
+  assert.equal(valid(), false);
+  retry.plan.head = "4".repeat(40);
+  failed.actualRunnerMs = CAP_MS - RETRY_CAP_MS + 1;
+  failed.verify.runnerMs = failed.actualRunnerMs;
+  retry.plan.failedDigest = c.hash(failed);
+  assert.equal(valid(), false);
+});
+
 test("the required review succeeds only with exact independent evidence and real prior verify success", async () => {
   const f = fixture();
   assert.equal((await f.run("review")).reason, "HOLD_QUALIFICATION_VERIFY");
@@ -158,11 +210,21 @@ test("the approved Codex review App can attest the exact tree without becoming a
   assert.equal((await f.run("verify")).reason, "HOLD_QUALIFICATION_EVIDENCE");
 });
 
-test("the quota App backend reserves once and approves the native review only after verified CI", async () => {
-  const f = fixture();
+for (const retry of [false, true]) test(`the quota App reserves once and waits for verified CI (${retry ? "retry" : "first run"})`, async () => {
+  const f = fixture(retry);
+  const { failedPath, retryPath, RETRY_CAP_MS } = require("../factory/recovery-pr-qualification.cjs");
   const { reserveQualification, approveQualification, settleQualification } =
     require("../factory/recovery-pr-qualification-host.cjs");
   f.rows.clear();
+  let first, failed;
+  if (retry) {
+    first = fixture().plan;
+    failed = { version: 1, planDigest: c.hash(first), pull: first.pull, head: first.head, actualRunnerMs: 730_999,
+      verify: { runId: "211", runnerMs: 730_999, evidenceDigest: "a".repeat(64) },
+      review: { runId: "212", runnerMs: 0, evidenceDigest: "b".repeat(64) } };
+    f.rows.set(reservationPath, first);
+    Object.assign(f.plan, { version: 2, failedDigest: c.hash(failed), approvedRunnerMs: RETRY_CAP_MS });
+  }
   for (const [name, value] of Object.entries(settings)) f.reads.set("/actions/variables/" + name, { name, value });
   f.reads.set("/branches/main/protection/required_status_checks", { strict: true, checks: [
     { context: "verify", app_id: 15368 }, { context: "Factory review gate", app_id: 15368 },
@@ -184,7 +246,12 @@ test("the quota App backend reserves once and approves the native review only af
   const reserve = () => reserveQualification({
     store: f.store, api: f.api, plan: f.plan, review: f.independentReview, checkCost,
   });
-  assert.equal((await reserve()).runnerMs, 4_321_998);
+  if (retry) {
+    assert.equal((await reserve()).ok, false);
+    f.rows.set(failedPath, failed);
+  }
+  assert.equal((await reserve()).runnerMs, retry ? 3_541_998 : 4_321_998);
+  if (retry) assert.deepEqual(f.rows.get(retryPath), f.plan);
   assert.equal((await reserve()).ok, false);
   const sent = [];
   const poll = async ({ scope, role, verify, claim, approve, readWaitingJob }) => {
@@ -210,11 +277,15 @@ test("the quota App backend reserves once and approves the native review only af
   assert.equal((await approve("verify")).status, 204);
   assert.equal((await approve("verify")).status, 503);
   assert.equal(sent.length, 1);
+  assert.equal(f.rows.get(claimPath("verify", f.plan.runs.verify)).runnerMs, retry ? 2_940_999 : 3_720_999);
+  f.verify.run.status = "in_progress";
+  f.verify.job.status = "in_progress";
   f.verify.job.runner_id = 100;
+  assert.deepEqual(await f.run("verify"), { ok: true, runId: f.plan.runs.verify });
   f.passVerify();
   assert.equal((await approve("review")).status, 204);
   assert.equal(sent.length, 2);
-  assert.equal(f.rows.get(claimPath("review", "212")).runnerMs, 600_999);
+  assert.equal(f.rows.get(claimPath("review", f.plan.runs.review)).runnerMs, 600_999);
   const settle = () => settleQualification({ store: f.store, api: f.api, expectedPlanDigest: c.hash(f.plan) });
   assert.equal((await settle()).reason, "HOLD_QUALIFICATION_TERMINAL");
   Object.assign(f.review.run, { status: "completed", conclusion: "success" });
@@ -226,5 +297,9 @@ test("the quota App backend reserves once and approves the native review only af
   });
   const settled = await settle();
   assert.equal(settled.receipt.actualRunnerMs, 910_999);
+  if (retry) {
+    assert.equal(settled.receipt.wholeActualRunnerMs, 1_641_998);
+    assert.equal(settled.receipt.wholeRunnerCapMs, 4_321_998);
+  }
   assert.equal((await settle()).replayed, true);
 });

@@ -3,7 +3,8 @@ const { ROOT } = require("./github.cjs");
 const { claimAndApproveWaitingJob } = require("./protected-job-claim.cjs");
 const { approveWaitingProtection } = require("./pr-protection-poll.cjs");
 const { BASE, roles, settings, runnerMs, reservationPath, claimPath,
-  validPlan, reviewMatches, independentReviewMatches, sourceMatches, matchesRun, validateClaim } =
+  validPlan, reviewMatches, independentReviewMatches, sourceMatches, matchesRun, validateClaim,
+  failedPath, retryPath, planRole, validRetry, optionalRecord, loadQualification } =
   require("./recovery-pr-qualification.cjs");
 
 const specs = {
@@ -69,13 +70,15 @@ async function reserveQualification({ store, api, plan, review, checkCost, signa
     const now = store.now;
     if (!validPlan(plan, now()) || !reviewMatches(review, plan, now()) || c.hash(review) !== plan.reviewDigest)
       return hold("HOLD_QUALIFICATION_REVIEW");
+    const path = plan.version === 2 ? retryPath : reservationPath;
     const before = await store.read();
     const available = async snapshot => {
-      try {
-        await store.readJson(reservationPath, snapshot.ref);
-        return false;
-      } catch (error) {
-        if (!missing(error)) throw error;
+      if (await optionalRecord(store, path, snapshot.ref)) return false;
+      if (plan.version === 2) {
+        const [first, failed] = await Promise.all([
+          store.readJson(reservationPath, snapshot.ref), store.readJson(failedPath, snapshot.ref, plan.failedDigest),
+        ]);
+        if (!validRetry(plan, first, failed, now()) || await optionalRecord(store, terminalPath, snapshot.ref)) return false;
       }
       const [protectedScope, ci, reviewJob, independent] = await Promise.all([
         controls({ get, snapshot, plan, checkCost, now }),
@@ -86,7 +89,7 @@ async function reserveQualification({ store, api, plan, review, checkCost, signa
     };
     if (!await available(before)) return hold("HOLD_QUALIFICATION_RESERVATION");
     const ref = await store.save(before.state, {
-      [reservationPath]: c.json(plan),
+      [path]: c.json(plan),
       ["first-main-qualification/review-" + plan.reviewDigest + ".json"]: c.json(review),
     }, before.ref, { async beforeRef() {
       const fresh = await store.read();
@@ -103,15 +106,15 @@ async function approveQualification({
   store, api, kind, expectedPlanDigest, checkCost, requestApproval, signal, inspectOnly = false,
   poll = approveWaitingProtection,
 }) {
-  const spec = Object.hasOwn(specs, kind) && specs[kind];
-  if (!spec || !c.stringMatch(c.DIGEST, expectedPlanDigest))
+  if (!Object.hasOwn(specs, kind) || !c.stringMatch(c.DIGEST, expectedPlanDigest))
     return { status: 503, code: "HOLD_QUALIFICATION_CONTEXT" };
   const read = provider(api, signal);
   const get = path => read(ROOT + path);
   async function observeBound() {
     const snapshot = await store.read();
-    const plan = await store.readJson(reservationPath, snapshot.ref, expectedPlanDigest);
-    if (!await controls({ get, snapshot, plan, checkCost, now: store.now })) return null;
+    const plan = await loadQualification(store, snapshot.ref, store.now());
+    if (!plan || c.hash(plan) !== expectedPlanDigest || !await controls({ get, snapshot, plan, checkCost, now: store.now })) return null;
+    const spec = { ...specs[kind], ...planRole(plan, kind) };
     const review = await store.readJson("first-main-qualification/review-" + plan.reviewDigest + ".json",
       snapshot.ref, plan.reviewDigest);
     if (!await independentReviewMatches(get, review, plan, store.now()) ||
@@ -119,7 +122,7 @@ async function approveQualification({
       return null;
     const observed = await waiting({ get, plan, kind });
     if (!observed || (await store.read()).ref !== snapshot.ref) return null;
-    return { snapshot, jobId: observed.jobId,
+    return { snapshot, spec, jobId: observed.jobId,
       identity: { role: kind, head: plan.head, merge: plan.merge, planDigest: expectedPlanDigest,
         runId: plan.runs[kind], runAttempt: 1, checkSuiteId: observed.checkSuiteId,
         runnerMs: runnerMs(spec), environment: spec.environment },
@@ -128,7 +131,7 @@ async function approveQualification({
   try {
     const first = await observeBound();
     if (!first) return { status: 503, code: "HOLD_QUALIFICATION_EVIDENCE" };
-    const { identity } = first;
+    const { identity, spec } = first;
     const runPath = ROOT + "/actions/runs/" + identity.runId;
     return await claimAndApproveWaitingJob({
       store, observeBound, role: kind, spec, identity, runPath, claimPath: claimPath(kind, identity.runId),
@@ -158,8 +161,8 @@ async function settleQualification({ store, api, expectedPlanDigest, signal }) {
     } catch (error) {
       if (!missing(error)) throw error;
     }
-    const plan = await store.readJson(reservationPath, snapshot.ref, expectedPlanDigest);
-    if (!validPlan(plan, store.now()) || !await sourceMatches(get, plan)) return hold("HOLD_QUALIFICATION_EVIDENCE");
+    const plan = await loadQualification(store, snapshot.ref, store.now());
+    if (!plan || c.hash(plan) !== expectedPlanDigest || !await sourceMatches(get, plan)) return hold("HOLD_QUALIFICATION_EVIDENCE");
     const readUsage = async () => {
       const [verify, review, verifyStorage, reviewStorage, caches] = await Promise.all([
         ...Object.keys(roles).map(kind => validateClaim({ store, snapshot, get, plan, kind, complete: true, includeUsage: true })),
@@ -179,6 +182,12 @@ async function settleQualification({ store, api, expectedPlanDigest, signal }) {
       approvedRunnerMs: plan.approvedRunnerMs, actualRunnerMs: verify.runnerMs + review.runnerMs,
       checks: { verify, review },
     };
+    if (plan.version === 2) {
+      const failed = await store.readJson(failedPath, snapshot.ref, plan.failedDigest);
+      const first = await store.readJson(reservationPath, snapshot.ref, failed.planDigest);
+      receipt.wholeRunnerCapMs = first.approvedRunnerMs;
+      receipt.wholeActualRunnerMs = failed.actualRunnerMs + receipt.actualRunnerMs;
+    }
     const ref = await store.save(snapshot.state, { [terminalPath]: c.json(receipt) }, snapshot.ref, {
       async beforeRef() {
         const fresh = await store.read();
@@ -193,4 +202,63 @@ async function settleQualification({ store, api, expectedPlanDigest, signal }) {
   }
 }
 
-module.exports = { reserveQualification, approveQualification, settleQualification };
+async function settleFailedQualification({ store, api, expectedPlanDigest, signal, inspectOnly = false }) {
+  if (!c.stringMatch(c.DIGEST, expectedPlanDigest)) return hold("HOLD_QUALIFICATION_CONTEXT");
+  const get = path => provider(api, signal)(ROOT + path);
+  try {
+    const snapshot = await store.read();
+    if (snapshot.legacy) return hold("HOLD_QUALIFICATION_CONTEXT");
+    const plan = await store.readJson(reservationPath, snapshot.ref, expectedPlanDigest);
+    if (!validPlan(plan) || plan.version !== 1) return hold("HOLD_QUALIFICATION_CONTEXT");
+    const prior = await optionalRecord(store, failedPath, snapshot.ref);
+    if (prior) return prior.planDigest === expectedPlanDigest ? { ok: true, replayed: true, receipt: prior } :
+      hold("HOLD_QUALIFICATION_RESERVATION");
+    if (await optionalRecord(store, terminalPath, snapshot.ref) || !await sourceMatches(get, plan))
+      return hold("HOLD_QUALIFICATION_EVIDENCE");
+
+    async function readFailure() {
+      const id = plan.runs.review;
+      const path = "/actions/runs/" + id;
+      const [verify, reviewClaim, run, attempt, roster, verifyStorage, reviewStorage, caches] = await Promise.all([
+        validateClaim({ store, snapshot, get, plan, kind: "verify", complete: "failure", includeUsage: true }),
+        optionalRecord(store, claimPath("review", id), snapshot.ref),
+        get(path), get(path + "/attempts/1"), get(path + "/attempts/1/jobs?per_page=100"),
+        get("/actions/runs/" + plan.runs.verify + "/artifacts?per_page=100"),
+        get(path + "/artifacts?per_page=100"), get("/actions/cache/usage"),
+      ]);
+      const job = roster?.jobs?.[0];
+      if (!verify || reviewClaim || !matchesRun(run, id, plan, roles.review, "cancelled") ||
+          !matchesRun(attempt, id, plan, roles.review, "cancelled") ||
+          !Number.isSafeInteger(run.check_suite_id) || run.check_suite_id < 1 || attempt.check_suite_id !== run.check_suite_id ||
+          roster?.total_count !== 1 || roster.jobs?.length !== 1 || !Number.isSafeInteger(job?.id) || job.id < 1 ||
+          job.name !== roles.review.job || job.status !== "completed" || job.conclusion !== "cancelled" ||
+          job.run_id !== Number(id) || job.run_attempt !== 1 || job.head_sha !== plan.head ||
+          ![0, null].includes(job.runner_id) || ![0, null].includes(job.runner_group_id) ||
+          ![null, ""].includes(job.runner_name) || ![null, ""].includes(job.runner_group_name) ||
+          !Array.isArray(job.steps) || job.steps.length !== 0 ||
+          [verifyStorage, reviewStorage].some(storage => storage?.total_count !== 0 || storage.artifacts?.length !== 0) ||
+          caches?.full_name !== ROOT.slice(7) || caches.active_caches_count !== 0 || caches.active_caches_size_in_bytes !== 0)
+        return null;
+      return { version: 1, planDigest: expectedPlanDigest, pull: plan.pull, head: plan.head,
+        actualRunnerMs: verify.runnerMs, verify, review: { runId: id, jobId: job.id, runnerMs: 0,
+          evidenceDigest: c.hash({ run, attempt, job }) } };
+    }
+
+    const receipt = await readFailure();
+    if (!receipt || (await store.read()).ref !== snapshot.ref) return hold("HOLD_QUALIFICATION_TERMINAL");
+    if (inspectOnly) return { ok: true, receipt, ref: snapshot.ref };
+    const ref = await store.save(snapshot.state, { [failedPath]: c.json(receipt) }, snapshot.ref, {
+      async beforeRef() {
+        const fresh = await store.read();
+        if (fresh.ref !== snapshot.ref || !await sourceMatches(get, plan) ||
+            c.json(await readFailure()) !== c.json(receipt) || (await store.read()).ref !== fresh.ref)
+          c.fail("Failed recovery PR evidence changed");
+      },
+    });
+    return { ok: true, ref, receipt };
+  } catch {
+    return hold("HOLD_QUALIFICATION_EVIDENCE");
+  }
+}
+
+module.exports = { reserveQualification, approveQualification, settleQualification, settleFailedQualification };

@@ -62,7 +62,11 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: >-
-      ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+      ${{ github.event_name == 'pull_request' && github.repository_id == '1453935262' &&
+          github.base_ref == 'main' && github.head_ref == 'codex/factory-main-verify-recovery' &&
+          github.event.pull_request.base.sha == '098d90f93a3d4accde8230f0b507fa162a94177b' &&
+          github.event.pull_request.head.repo.id == 1453935262 && 44 ||
+          github.repository == 'haideearus/cypress-realworld-app' &&
           github.repository_id == '1453935262' && toJSON(github.event.repository.private) == 'false' &&
           (vars.FACTORY_LIFECYCLE_MODE == '' || vars.FACTORY_LIFECYCLE_MODE == 'legacy') &&
           github.actor == 'haideearus' && github.actor_id == '101267861' &&

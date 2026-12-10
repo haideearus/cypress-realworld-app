@@ -22,14 +22,14 @@ function loadWorkflow() {
   return yaml.load(fs.readFileSync(workflow, "utf8"));
 }
 test("the first native gate stays required and its reserved job binds the exact workflow bytes", () => {
-  const { WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
+  const { RECOVERY_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
   const gitBlob = spawnSync("git", ["-c", "core.autocrlf=input", "hash-object", workflow], {
     cwd: root,
     encoding: "utf8",
   });
   assert.equal(gitBlob.status, 0, gitBlob.stderr);
   const gate = loadWorkflow().jobs.gate;
-  assert.equal(gitBlob.stdout.trim(), WORKFLOW_BLOB);
+  assert.equal(gitBlob.stdout.trim(), RECOVERY_WORKFLOW_BLOB);
   assert.equal(gate.name, "Factory review gate");
   assert.equal(gate.if, undefined);
   assert.equal(
@@ -39,6 +39,21 @@ test("the first native gate stays required and its reserved job binds the exact 
   assert.equal(gate["timeout-minutes"], 5);
   assert.equal(gate.permissions.actions, "read");
   assert.equal(gate.permissions.contents, "read");
+});
+test("the original protected base review workflow remains pinned when its commit is available", (t) => {
+  const { WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
+  const { BASE } = require("../factory/recovery-pr-qualification.cjs");
+  const options = { cwd: root, encoding: "utf8" };
+  const baseCommit = spawnSync("git", ["rev-parse", "--verify", "--quiet", `${BASE}^{commit}`], options);
+  if (baseCommit.status === 1) return t.skip("The original protected base is outside this checkout's history");
+  assert.equal(baseCommit.status, 0, baseCommit.stderr);
+  const legacyWorkflow = `${BASE}:.github/workflows/factory-review-status.yml`;
+  const type = spawnSync("git", ["cat-file", "-t", legacyWorkflow], options);
+  assert.equal(type.status, 0, type.stderr);
+  assert.equal(type.stdout.trim(), "blob");
+  const gitBlob = spawnSync("git", ["rev-parse", "--verify", legacyWorkflow], options);
+  assert.equal(gitBlob.status, 0, gitBlob.stderr);
+  assert.equal(gitBlob.stdout.trim(), WORKFLOW_BLOB);
 });
 function inlineStep(id, trustedRoot = root) {
   const flow = loadWorkflow();
@@ -138,6 +153,7 @@ test("required review status is a native pull-request job with trusted base code
   assert.equal(job.name, "Factory review gate");
   assert.deepEqual(job.permissions, {
     actions: "read",
+    checks: "read",
     contents: "read",
     "pull-requests": "read",
     issues: "read",
@@ -149,10 +165,15 @@ test("required review status is a native pull-request job with trusted base code
   assert.notEqual(verify["continue-on-error"], true);
   assert.equal(verify.name, "Verify exact-head review with current trusted main");
   assert.equal(verify.env.FACTORY_VERIFIER_SHA, "${{ steps.main.outputs.sha }}");
-  const checkout = job.steps.find((s) => s.uses?.startsWith("actions/checkout@"));
+  const checkouts = job.steps.filter((s) => s.uses?.startsWith("actions/checkout@"));
+  assert.equal(checkouts.length, 2);
+  const checkout = checkouts.find((s) => s.with.ref === "${{ steps.main.outputs.sha }}");
   assert.equal(checkout.with.repository, "${{ github.repository }}");
-  assert.equal(checkout.with.ref, "${{ steps.main.outputs.sha }}");
+  assert.equal(checkout.if, "${{ env.FACTORY_RECOVERY_PR != 'true' }}");
   assert.equal(checkout.with["persist-credentials"], false);
+  const recoveryCheckout = checkouts.find((s) => s.with.ref === "${{ github.sha }}");
+  assert.equal(recoveryCheckout.if, "${{ env.FACTORY_RECOVERY_PR == 'true' }}");
+  assert.equal(recoveryCheckout.with["persist-credentials"], false);
   assert.doesNotMatch(JSON.stringify(flow), /secrets\.|CLAUDE|ANTHROPIC|OPENAI|workflow_dispatch/);
   for (const step of job.steps) if (step.uses) assert.match(step.uses, /@[a-f0-9]{40}$/);
 });

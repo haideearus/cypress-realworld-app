@@ -12,6 +12,8 @@ const OWNER_ID = 101267861;
 const REPO_ID = 1453935262;
 const CODEX_REVIEW_APP_ID = 6022589;
 const CODEX_EVIDENCE_CHECK = "Factory bootstrap independent review";
+const FIRST_CI_WORKFLOW_BLOB = "ec8bd4044e49c0dd21da55560babafcffc7cfcf1";
+const RETRY_VERIFY_MINUTES = 44;
 const roles = Object.freeze({
   verify: { workflow: CI_WORKFLOW, workflowId: 414781558, job: "verify", key: "verify",
     environment: "factory-pr-quota-ci-verify", timeoutMinutes: 57 },
@@ -27,8 +29,13 @@ const required = {
 };
 const runnerMs = role => role.timeoutMinutes * 60_000 + CI_CLEANUP_MS;
 const CAP_MS = Object.values(roles).reduce((sum, role) => sum + runnerMs(role), 0);
+const RETRY_CAP_MS = runnerMs({ timeoutMinutes: RETRY_VERIFY_MINUTES }) + runnerMs(roles.review);
 const reservationPath = "first-main-qualification/" + BASE + ".json";
+const failedPath = "first-main-qualification/failed-" + BASE + ".json";
+const retryPath = "first-main-qualification/retry-" + BASE + ".json";
 const claimPath = (role, id) => "first-main-qualification/" + role + "-" + id + ".json";
+const planRole = (plan, kind) => plan.version === 2 && kind === "verify" ?
+  { ...roles.verify, timeoutMinutes: RETRY_VERIFY_MINUTES } : roles[kind];
 const settings = {
   FACTORY_LIFECYCLE_MODE: "runner-time", FACTORY_ENABLED: "false",
   FACTORY_AUTOMATION_ENABLED: "false", FACTORY_AUTOMERGE_ENABLED: "false", FACTORY_DEPLOYMENT_HOLD: "true",
@@ -47,7 +54,7 @@ function matchesPull(pull, expected) {
 
 function matchesRun(run, id, expected, role, complete = false) {
   const status = complete === "waiting" ? run?.status === "waiting" && run.conclusion === null :
-    complete ? run?.status === "completed" && run.conclusion === "success" :
+    complete ? run?.status === "completed" && run.conclusion === (complete === true ? "success" : complete) :
       run?.status === "in_progress" && run.conclusion === null;
   const pull = run?.pull_requests?.[0];
   return run?.id === Number(id) && run.run_attempt === 1 && run.workflow_id === role.workflowId &&
@@ -62,15 +69,43 @@ function matchesRun(run, id, expected, role, complete = false) {
     status;
 }
 
-function validPlan(plan, now) {
+function validPlan(plan, now = -Infinity) {
+  const retry = plan?.version === 2;
   return c.exact(plan, ["version", "pull", "base", "head", "merge", "tree", "workflows", "runs",
-    "approvedRunnerMs", "reviewDigest", "expiresAt"]) && plan.version === 1 && positive(plan.pull) &&
+    "approvedRunnerMs", "reviewDigest", "expiresAt", ...(retry ? ["failedDigest"] : [])]) &&
+    (retry ? digest(plan.failedDigest) : plan.version === 1) && positive(plan.pull) &&
     plan.base === BASE && sha(plan.head) && sha(plan.merge) && sha(plan.tree) && plan.head !== plan.merge &&
-    c.exact(plan.workflows, ["verify", "review"]) && plan.workflows.verify === COMBINED_CI_WORKFLOW_BLOB &&
+    c.exact(plan.workflows, ["verify", "review"]) &&
+    plan.workflows.verify === (retry ? COMBINED_CI_WORKFLOW_BLOB : FIRST_CI_WORKFLOW_BLOB) &&
     plan.workflows.review === RECOVERY_WORKFLOW_BLOB &&
     c.exact(plan.runs, ["verify", "review"]) && Object.values(plan.runs).every(numericId) &&
-    plan.runs.verify !== plan.runs.review && plan.approvedRunnerMs === CAP_MS && digest(plan.reviewDigest) &&
+    plan.runs.verify !== plan.runs.review && plan.approvedRunnerMs === (retry ? RETRY_CAP_MS : CAP_MS) && digest(plan.reviewDigest) &&
     c.isCanonicalDate(plan.expiresAt) && Date.parse(plan.expiresAt) > now;
+}
+
+function validRetry(plan, first, failed, now) {
+  return validPlan(plan, now) && plan.version === 2 && validPlan(first) && first.version === 1 &&
+    failed?.version === 1 && failed.planDigest === c.hash(first) && failed.pull === first.pull && failed.head === first.head &&
+    positive(failed.actualRunnerMs) && failed.actualRunnerMs === failed.verify?.runnerMs &&
+    failed.verify.runId === first.runs.verify && failed.review?.runnerMs === 0 && failed.review.runId === first.runs.review &&
+    digest(failed.verify.evidenceDigest) && digest(failed.review.evidenceDigest) &&
+    c.hash(failed) === plan.failedDigest && failed.actualRunnerMs + plan.approvedRunnerMs <= first.approvedRunnerMs &&
+    plan.pull === first.pull && plan.head !== first.head && plan.merge !== first.merge && plan.tree !== first.tree &&
+    Object.values(plan.runs).every(id => !Object.values(first.runs).includes(id));
+}
+
+async function optionalRecord(store, path, ref) {
+  try { return await store.readJson(path, ref); }
+  catch (error) { if (error?.status !== 404) throw error; }
+  return null;
+}
+
+async function loadQualification(store, ref, now) {
+  const first = await store.readJson(reservationPath, ref);
+  const failed = await optionalRecord(store, failedPath, ref);
+  if (!failed) return validPlan(first, now) && first.version === 1 ? first : null;
+  const retry = await optionalRecord(store, retryPath, ref);
+  return validRetry(retry, first, failed, now) ? retry : null;
 }
 
 function reviewMatches(review, plan, now) {
@@ -129,7 +164,7 @@ async function sourceMatches(get, plan) {
 }
 
 async function validateClaim({ store, snapshot, get, plan, kind, complete = false, includeUsage = false }) {
-  const role = roles[kind];
+  const role = planRole(plan, kind);
   const id = plan.runs[kind];
   const [claim, run, roster] = await Promise.all([
     store.readJson(claimPath(kind, id), snapshot.ref),
@@ -148,15 +183,15 @@ async function validateClaim({ store, snapshot, get, plan, kind, complete = fals
       !positive(job.runner_id) || job.labels?.length !== 1 || job.labels[0] !== "ubuntu-latest") return false;
   if (!complete) return job.status === "in_progress" && job.conclusion === null;
   const latest = await get("/actions/runs/" + id);
-  if (!matchesRun(latest, id, plan, role, true) || latest.check_suite_id !== run.check_suite_id) return false;
+  if (!matchesRun(latest, id, plan, role, complete) || latest.check_suite_id !== run.check_suite_id) return false;
   const elapsed = Date.parse(job.completed_at) - Date.parse(job.started_at);
   const precision = job.started_at?.length === 20 || job.completed_at?.length === 20 ? 999 : 0;
-  const passed = job.status === "completed" && job.conclusion === "success" &&
+  const passed = job.status === "completed" && job.conclusion === (complete === true ? "success" : complete) &&
     Number.isSafeInteger(elapsed) && elapsed >= 0 && elapsed + precision <= runnerMs(role) &&
-    Array.isArray(job.steps) && required[kind].every(name => {
+    Array.isArray(job.steps) && (complete === "failure" || required[kind].every(name => {
       const steps = job.steps.filter(step => step?.name === name);
       return steps.length === 1 && steps[0].status === "completed" && steps[0].conclusion === "success";
-    });
+    }));
   return passed && (includeUsage ? {
     runId: id, runAttempt: 1, checkSuiteId: run.check_suite_id, jobId: job.id,
     runnerMs: elapsed + precision, evidenceDigest: c.hash({ claim, run, job }),
@@ -184,8 +219,8 @@ async function authorizeRecoveryQualification({ kind, env, event, api, store, no
         snapshot.state.stageIntent || snapshot.state.meteredCompletion)
       return hold("HOLD_QUALIFICATION_STOP");
     const get = path => api.request("GET", ROOT + path);
-    const plan = await store.readJson(reservationPath, snapshot.ref);
-    if (!validPlan(plan, now()) || plan.pull !== pull || plan.head !== expected.head ||
+    const plan = await loadQualification(store, snapshot.ref, now());
+    if (!plan || plan.pull !== pull || plan.head !== expected.head ||
         plan.merge !== env.GITHUB_SHA || plan.runs[kind] !== env.GITHUB_RUN_ID)
       return hold("HOLD_QUALIFICATION_RESERVATION");
     const [sourceOK, claimOK, review] = await Promise.all([
@@ -223,4 +258,5 @@ if (require.main === module) {
 module.exports = {
   authorizeRecoveryQualification, BASE, BRANCH, roles, settings, CAP_MS, reservationPath, claimPath, runnerMs,
   validPlan, reviewMatches, independentReviewMatches, sourceMatches, matchesRun, validateClaim,
+  FIRST_CI_WORKFLOW_BLOB, RETRY_CAP_MS, failedPath, retryPath, planRole, validRetry, optionalRecord, loadQualification,
 };
