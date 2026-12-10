@@ -75,6 +75,65 @@ test("only the exact committed transfer permits reusing a queued successor", () 
   assert.equal(recoveryHistory({ plan, state: history, lifecycle: moved }), null);
 });
 
+test("failed successor triage retains settled time and withdraws only an unused accounting retry", () => {
+  const { transferFailedTriage, matchesFailedTriage } = require("../factory/failed-triage-recovery.cjs");
+  const { lifecycle: initial, intent, entry, state, plan } = fixture();
+  const at = Date.parse("2026-12-10T17:07:25Z");
+  function bindAndSettle(lifecycle, id, runId, key, ms) {
+    const { identity } = lifecycle.runnerBudget.grants[id];
+    const run = { ...identity, runId, runAttempt: 1 };
+    const bound = r.bindRunnerGrant(lifecycle, id, run);
+    const jobs = [{ ...run, key, jobId: runId, status: "completed", conclusion: "failure",
+      startedAt: new Date(at).toISOString(), completedAt: new Date(at + ms).toISOString() }];
+    if (key === "stage") jobs.push({ ...run, key: "observe", jobId: "191", status: "completed",
+      conclusion: "skipped", startedAt: null, completedAt: null });
+    const settlement = r.settleGrant({ lifecycle: bound, grantId: id,
+      terminalEvidence: { run, jobs, evidenceDigest: c.hash(jobs) } });
+    assert.ok(settlement.settled);
+    return settlement.lifecycle;
+  }
+  const withTriage = bindAndSettle(initial, intent.grantId, "190", "stage", 18000);
+  const withAccounting = bindAndSettle(withTriage, entry.grantId, "192", "complete", 22000);
+  const { companionId } = require("../factory/metered-completion-contract.cjs");
+  const retryId = companionId(intent.grantId, 2);
+  const identity = { ...initial.runnerBudget.grants[entry.grantId].identity, requestKey: retryId };
+  const reserved = r.reserveStage({ lifecycle: withAccounting, phase: "completion", grantId: retryId, identity });
+  assert.ok(reserved.decision.ok);
+  const lifecycle = { ...reserved.lifecycle, status: "running" };
+  const owner = { lifecycleId: lifecycle.id, grantId: intent.grantId, runId: "190", runAttempt: 1 };
+  const pending = { ...entry, grantId: retryId, attempt: 2 };
+  const timingId = "stage-timing:" + c.hash(intent.grantId);
+  const settledId = "completion-settle:" + c.hash(entry.grantId);
+  const retryMutationId = "completion-retry:" + c.hash(entry.grantId);
+  const mutations = Object.fromEntries([timingId, settledId, retryMutationId].map(id => [id, {
+    lifecycleId: lifecycle.id, operation: "update", path: "mutations/" + c.hash(id) + ".json", digest: c.hash(id),
+  }]));
+  const snapshot = { legacy: false, state: { ...state, stageIntent: null,
+    activeTickets: { [lifecycle.id]: owner }, meteredCompletion: pending, mutations,
+    lifecycleIndex: { [lifecycle.id]: { digest: c.hash(lifecycle) } } } };
+  const frozen = { lifecycleId: lifecycle.id, head: oldHead, digest: c.hash(lifecycle),
+    ownerDigest: c.hash(owner), entryDigest: c.hash(pending), stageGrantId: intent.grantId,
+    companionGrantId: entry.grantId, pendingGrantId: retryId,
+    receipts: Object.fromEntries(Object.entries(mutations).map(([id, pointer]) => [id, pointer.digest])) };
+  const scoped = { ...plan, retry: { head } };
+  assert.equal(matchesFailedTriage(snapshot, frozen), true);
+  const moved = transferFailedTriage({ snapshot, lifecycle, plan: scoped, frozen });
+  assert.equal(moved.status, "queued");
+  assert.equal(moved.head, head);
+  assert.deepEqual(moved.consumed, lifecycle.consumed);
+  assert.deepEqual(moved.approved, lifecycle.approved);
+  assert.deepEqual(moved.reviewReserve, lifecycle.reviewReserve);
+  assert.equal(moved.reserved.runnerMs, 0);
+  assert.equal(moved.runnerBudget.grants[retryId].status, "unsent");
+  for (const id of [intent.grantId, entry.grantId])
+    assert.deepEqual(moved.runnerBudget.grants[id], lifecycle.runnerBudget.grants[id]);
+  for (const replacement of [{ stopped: true }, { meteredCompletion: { ...pending, dispatch: {} } },
+    { activeTickets: { ...snapshot.state.activeTickets, another: owner } }, { mutations: {} }]) {
+    const changed = { ...snapshot, state: { ...snapshot.state, ...replacement } };
+    assert.equal(transferFailedTriage({ snapshot: changed, lifecycle, plan: scoped, frozen }), null);
+  }
+});
+
 test("concurrent recovery wakes write one atomic retirement and preserve the original allowance", async t => {
   const { root, lifecycle, intent, entry, plan } = fixture();
   const { store } = await f.setup({ selectRunnerProfile: () => ({ ok: true, digest: root.policyId }) });

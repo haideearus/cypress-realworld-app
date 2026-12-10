@@ -3664,6 +3664,78 @@ async function retryStageFixture(options = {}) {
   };
 }
 
+test("exact terminal triage settles once and retries when GitHub skipped its observer", async (t) => {
+  for (const conclusion of ["failure", "timed_out"]) {
+    await t.test(conclusion, async () => {
+      const fixture = await retryStageFixture({ phase: "triage" });
+      const { s, load } = fixture;
+      const snapshot = await s.store.read();
+      const owner = snapshot.state.activeTickets[s.ticket.id];
+      const transport = s.create();
+      const input = { store: s.store, api: s.inputs.api, transport, owner };
+      s.state.terminal = true;
+      s.state.runOverrides = { conclusion };
+      s.state.jobOverrides = { conclusion, runner_id: 17 };
+      s.state.observerOverrides = {
+        conclusion: "skipped", started_at: null, completed_at: null, runner_id: null, steps: [],
+      };
+      const observed = await transport.readTerminal(input);
+      assert.equal(observed.ok, true, observed.reason);
+      await s.store.mutateLifecycle({
+        expectedRef: snapshot.ref, id: owner.lifecycleId, mutationId: "stage-timing:" + c.hash(owner.grantId),
+      }, ({ lifecycle }) => {
+        const debited = r.settleGrant({ lifecycle, grantId: owner.grantId, terminalEvidence: observed.evidence });
+        assert.equal(debited.settled, true);
+        return { lifecycle: debited.lifecycle };
+      });
+      const charged = await load();
+      const { completeOwnedStage } = require("../factory/stage-completion.cjs");
+      const completed = await completeOwnedStage(input);
+      assert.equal(completed.ok, true, completed.reason);
+      const queued = await load();
+      assert.equal(queued.phase, "triage");
+      assert.equal(queued.status, "queued");
+      assert.equal(queued.reason, "STAGE_RETRY_SCHEDULED");
+      assert.equal(queued.stageFailure.errorCode, "INFRASTRUCTURE_UNAVAILABLE");
+      assert.deepEqual(queued.approved, charged.approved);
+      assert.deepEqual(queued.consumed, charged.consumed);
+      assert.deepEqual(queued.runnerBudget.grants, charged.runnerBudget.grants);
+      assert.ok(Date.parse(queued.nextEligibleAt) > s.clock.value);
+      const released = await s.store.read();
+      assert.deepEqual(released.state.activeTickets, {});
+      await completeOwnedStage(input);
+      assert.equal((await s.store.read()).ref, released.ref);
+      assert.equal(s.state.posts, 1, "settlement does not dispatch the retry");
+    });
+  }
+});
+
+test("triage cannot infer a failure without an exact failed producer and skipped observer", async (t) => {
+  const cases = [
+    { name: "passing producer", run: "success", producer: "success", runner: 17, observer: "skipped" },
+    { name: "unassigned producer", run: "failure", producer: "failure", runner: null, observer: "skipped" },
+    { name: "attempted observer", run: "failure", producer: "failure", runner: 17, observer: "failure" },
+  ];
+  for (const { name, run, producer, runner, observer } of cases) {
+    await t.test(name, async () => {
+      const { s } = await retryStageFixture({ phase: "triage" });
+      const snapshot = await s.store.read();
+      const owner = snapshot.state.activeTickets[s.ticket.id];
+      s.state.terminal = true;
+      s.state.runOverrides = { conclusion: run };
+      s.state.jobOverrides = { conclusion: producer, runner_id: runner };
+      s.state.observerOverrides = {
+        conclusion: observer,
+        ...(observer === "skipped" ? { started_at: null, completed_at: null, runner_id: null } : {}),
+        steps: [],
+      };
+      const result = await s.create().readOutcome({ store: s.store, api: s.inputs.api, owner });
+      assert.equal(result.reason, runner ? "HOLD_STAGE_OUTCOME_EVIDENCE" : "HOLD_STAGE_JOB_ROSTER");
+      assert.equal(result.outcome, undefined);
+    });
+  }
+});
+
 test("an unchanged deterministic failure parks the same lifecycle after a delayed retry", async () => {
   const fixture = await retryStageFixture();
   const { s, load } = fixture;
@@ -4229,6 +4301,47 @@ test("only a child matching the exact pending dispatch can wait briefly for bind
   assert.equal(waits, 0);
   assert.deepEqual(await runTriage({ ...options, sleep }), { ok: true, outcome: "passed" });
   assert.equal(waits, 1);
+});
+
+test("the model-free triage child waits for status propagation on its exact bound attempt", async () => {
+  const s = await setup({ phase: "triage", witnessed: true });
+  const adapter = s.create();
+  const { owner } = await adapter.dispatch(s.inputs);
+  const { runTriage } = require("../factory/stage-child.cjs");
+  let time = now;
+  const options = {
+    ...s.inputs,
+    transport: adapter,
+    mode: "stage",
+    env: childEnvironment(s, "stage"),
+    inputs: { grant_id: grantId, controller_sha: hostHead, nonce: owner.dispatch.nonce },
+    now: () => time,
+  };
+  s.state.runOverrides = { status: "queued" };
+  let waits = 0;
+  const sleep = async ms => {
+    waits++;
+    time += ms;
+    if (waits === 2) s.state.runOverrides = { status: "in_progress" };
+  };
+  assert.deepEqual(await runTriage({ ...options, sleep }), { ok: true, outcome: "passed" });
+  assert.equal(waits, 2);
+
+  s.state.runOverrides = { status: "queued", head_sha: "e".repeat(40) };
+  assert.equal((await runTriage({ ...options, sleep })).reason, "HOLD_STAGE_RUN_PROVENANCE");
+  assert.equal(waits, 2);
+
+  s.state.runOverrides = { status: "waiting" };
+  const overDeadline = async () => { time += 60 * 60_000; };
+  assert.equal((await runTriage({ ...options, sleep: overDeadline })).reason, "HOLD_TRIAGE_RUN_METADATA_PENDING");
+
+  const stopDuringWait = async ms => {
+    time += ms;
+    const snapshot = await s.store.read();
+    await s.store.save({ ...snapshot.state, stopped: true }, {}, snapshot.ref);
+    s.state.runOverrides = { status: "in_progress" };
+  };
+  assert.equal((await runTriage({ ...options, sleep: stopDuringWait })).reason, "FACTORY_STOPPED");
 });
 
 test("the stage definition bounds both jobs and supplies OAuth only to admitted coding or review", () => {

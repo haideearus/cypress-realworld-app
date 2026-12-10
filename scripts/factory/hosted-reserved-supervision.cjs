@@ -288,6 +288,20 @@ function createHostedSupervisor(host) {
           view = await store.read();
         }
         const active = !view.state.stopped && enabled;
+        if (staged?.retry) {
+          const { frozen, retryMutationId } = require("./failed-triage-recovery.cjs");
+          if (staged.retry.head !== main.commit.sha) return { code: "HOLD_FAILED_TRIAGE_RECOVERY" };
+          if (!view.state.mutations[retryMutationId(frozen.lifecycleId, staged.retry)] && active && freshCost) {
+            const retry = await store.recoverFailedTriage({ expectedRef: view.ref, plan: staged, api: reader,
+              async current() {
+                if (!current() || !(await confirmStaged())) return false;
+                const { lifecycle } = await store.load(frozen.lifecycleId, view);
+                return handoffTriageRunway(staged, lifecycle, now() + PICKUP_WINDOW_MS, Date.parse(services.validUntil)) && current();
+              } });
+            if (!retry.ok) return { code: retry.reason };
+            view = await store.read();
+          }
+        }
         const entry = view.state.meteredCompletion;
         const { lifecycle } = entry ? await store.load(entry.lifecycleId, view) : {};
         const companion = lifecycle?.runnerBudget?.grants?.[entry.grantId];

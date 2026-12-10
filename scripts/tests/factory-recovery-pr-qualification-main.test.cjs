@@ -4,15 +4,21 @@ const c = require("../factory/lifecycle-contract.cjs");
 const { ROOT } = require("../factory/github.cjs");
 const qualification = require("../factory/recovery-pr-qualification.cjs");
 const main = require("../factory/recovery-pr-qualification-main.cjs");
-const { PICKUP_RECOVERY_WORKFLOW_BLOB, SUCCESSOR_RECOVERY_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
-const { CI_WORKFLOW, PICKUP_CI_WORKFLOW_BLOB, SUCCESSOR_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
+const { triageRecoveryState } = require("./helpers/frozen-triage-recovery-fixture.cjs");
+const { PICKUP_RECOVERY_WORKFLOW_BLOB, SUCCESSOR_RECOVERY_WORKFLOW_BLOB, TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
+const { CI_WORKFLOW, PICKUP_CI_WORKFLOW_BLOB, SUCCESSOR_CI_WORKFLOW_BLOB, TRIAGE_RECOVERY_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
 
-function fixture({ failedMs = 0, prUsageMs = 200_000, successor = false } = {}) {
+function fixture({ failedMs = 0, prUsageMs = 200_000, successor = false, triageRecovery = false } = {}) {
   const { FOLLOW_UP_CAP_MS, PICKUP_TOTAL_CAP_MS, qualificationTerminalPath } = qualification;
-  const base = successor ? qualification.SUCCESSOR_BASE : qualification.PICKUP_BASE;
-  const branch = successor ? qualification.SUCCESSOR_BRANCH : qualification.PICKUP_BRANCH;
-  const workflows = successor ? { verify: SUCCESSOR_CI_WORKFLOW_BLOB, review: SUCCESSOR_RECOVERY_WORKFLOW_BLOB }
-    : { verify: PICKUP_CI_WORKFLOW_BLOB, review: PICKUP_RECOVERY_WORKFLOW_BLOB };
+  const base = triageRecovery ? qualification.TRIAGE_RECOVERY_BASE :
+    successor ? qualification.SUCCESSOR_BASE : qualification.PICKUP_BASE;
+  const branch = triageRecovery ? qualification.TRIAGE_RECOVERY_BRANCH :
+    successor ? qualification.SUCCESSOR_BRANCH : qualification.PICKUP_BRANCH;
+  const workflows = triageRecovery ? { verify: TRIAGE_RECOVERY_CI_WORKFLOW_BLOB, review: TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB } :
+    successor ? { verify: SUCCESSOR_CI_WORKFLOW_BLOB, review: SUCCESSOR_RECOVERY_WORKFLOW_BLOB } :
+      { verify: PICKUP_CI_WORKFLOW_BLOB, review: PICKUP_RECOVERY_WORKFLOW_BLOB };
+  const prPath = triageRecovery ? qualification.triageRecoveryPath :
+    successor ? qualification.successorPath : qualification.pickupPath;
   const { planPath, terminalPath } = main.mainPaths(base);
   const repo = { id: 1453935262, full_name: ROOT.slice(7), private: false };
   const owner = { type: "User", id: 101267861, login: "haideearus" };
@@ -27,7 +33,7 @@ function fixture({ failedMs = 0, prUsageMs = 200_000, successor = false } = {}) 
     reviewId: 150, reviewerId: 6022589, reviewer: "independent-reviewer", reviewedAt: "2026-12-10T08:18:00.000Z",
     evidenceDigest: c.hash({ id: 150, app: 6022589, head: prHead, subject, name: providerReview.name,
       completedAt: providerReview.completed_at }) };
-  const pr = { version: successor ? 7 : 5, pull, base, head: prHead, merge, tree, approvedRunnerMs: FOLLOW_UP_CAP_MS,
+  const pr = { version: triageRecovery ? 8 : successor ? 7 : 5, pull, base, head: prHead, merge, tree, approvedRunnerMs: FOLLOW_UP_CAP_MS,
     workflows,
     runs: { verify: "201", review: "202" }, reviewDigest: c.hash(review), expiresAt: "2026-12-10T09:00:00.000Z" };
   const usage = (runId, runnerMs) => ({ runId, runAttempt: 1, jobId: Number(runId) + 10,
@@ -38,7 +44,7 @@ function fixture({ failedMs = 0, prUsageMs = 200_000, successor = false } = {}) 
     verify: usage("198", failedMs), review: { runId: "199", jobId: 209, runnerMs: 0, evidenceDigest: "b".repeat(64) } } : null;
   if (failed) Object.assign(pr, { version: 6, failedDigest: c.hash(failed) });
   const prReceipt = { version: 1, planDigest: c.hash(pr), pull, head: prHead, approvedRunnerMs: FOLLOW_UP_CAP_MS,
-    actualRunnerMs: prUsageMs, wholeRunnerCapMs: failed || successor ? PICKUP_TOTAL_CAP_MS : FOLLOW_UP_CAP_MS,
+    actualRunnerMs: prUsageMs, wholeRunnerCapMs: failed || successor || triageRecovery ? PICKUP_TOTAL_CAP_MS : FOLLOW_UP_CAP_MS,
     wholeActualRunnerMs: prUsageMs + failedMs,
     checks: { verify: usage("201", prUsageMs - 50_000), review: usage("202", 50_000) } };
   const plan = { version: 1, head, pull, runId: "203", qualificationDigest: c.hash(pr),
@@ -57,7 +63,7 @@ function fixture({ failedMs = 0, prUsageMs = 200_000, successor = false } = {}) 
     runnerMs: qualification.runnerMs(qualification.roles.verify), runId: "203", runAttempt: 1, checkSuiteId: 223,
     head, merge: head, jobId: 213, deploymentId: 300, deploymentStatusId: 400, authorizationSource: "github-rest" };
   const records = new Map([
-    [planPath, plan], [successor ? qualification.successorPath : qualification.pickupPath, first],
+    [planPath, plan], [prPath, first],
     [qualificationTerminalPath(base), prReceipt],
     ["first-main-qualification/review-" + pr.reviewDigest + ".json", review],
     [qualification.claimPath("main", "203"), claim],
@@ -76,7 +82,7 @@ function fixture({ failedMs = 0, prUsageMs = 200_000, successor = false } = {}) 
     ["/actions/runs/203/artifacts?per_page=100", { total_count: 0, artifacts: [] }],
     ["/actions/cache/usage", { full_name: ROOT.slice(7), active_caches_count: 0, active_caches_size_in_bytes: 0 }],
   ]);
-  const snapshot = { legacy: false, ref, state: { stopped: !successor, activeTickets: {} } };
+  const snapshot = { legacy: false, ref, state: triageRecovery ? triageRecoveryState() : { stopped: !successor, activeTickets: {} } };
   if (successor) {
     const { lifecycleId, digest, mutationDigest, stageGrantId, companionGrantId } = qualification.frozenClaim;
     Object.assign(snapshot.state, { sources: { "issue:373": lifecycleId }, lifecycleIndex: { [lifecycleId]: { digest } },
@@ -148,6 +154,69 @@ test("the successor release uses only the frozen pair and its own settled qualif
   assert.equal((await f.read(c.hash(settled.receipt))).runId, "203");
   f.reads.get("/check-runs/150").conclusion = "failure";
   assert.equal(await f.read(c.hash(settled.receipt)), null);
+});
+
+test("the triage recovery gates keep the exact bound failure and unarmed companion", () => {
+  const base = "89ec8f58145f301054a05d050dbe39ed3ac83b6e";
+  const state = triageRecoveryState();
+  const id = state.sources["issue:373"];
+  const names = Object.keys(state.mutations);
+  const view = { legacy: false, state, ref: "f64dbc1169e936256f451fa3f83c0da8b887f172" };
+  assert.equal(qualification.qualificationQuiescent(view, base), true);
+  assert.equal(qualification.qualificationQuiescent({ ...view, ref: "a".repeat(40) }, base), true);
+  for (const drift of [
+    draft => { draft.stopped = true; },
+    draft => { draft.stageIntent = { lifecycleId: id }; },
+    draft => { draft.activeTickets[id].runAttempt = 2; },
+    draft => { draft.activeTickets[id].dispatch.nonce = "b".repeat(64); },
+    draft => { draft.activeTickets.other = {}; },
+    draft => { draft.lifecycleIndex[id].digest = "b".repeat(64); },
+    draft => { draft.meteredCompletion.dispatch = {}; },
+    draft => { draft.meteredCompletion.attempt = 3; },
+    draft => { draft.mutations[names[0]].digest = "b".repeat(64); },
+    draft => { delete draft.mutations[names[1]]; },
+    draft => { draft.mutations[names[2]].path = "mutations/moved.json"; },
+  ]) {
+    const changed = structuredClone(state);
+    drift(changed);
+    assert.equal(qualification.qualificationQuiescent({ ...view, state: changed }, base), false);
+  }
+  assert.equal(qualification.qualificationQuiescent(view, qualification.SUCCESSOR_BASE), false);
+});
+
+test("the prior successor qualification remains read-only history with its exact receipt after main advances", async () => {
+  const f = fixture({ successor: true });
+  f.pass();
+  const settled = await f.settle();
+  assert.equal(settled.ok, true);
+  f.gitMain.commit.sha = "a".repeat(40);
+  const args = { store: f.store, snapshot: f.snapshot, get: f.get, head: f.head,
+    base: qualification.SUCCESSOR_BASE, receiptDigest: c.hash(settled.receipt) };
+  assert.equal(await main.readPickupMaintenanceMain(args), null);
+  const historical = { ...args, historical: true };
+  assert.equal((await main.readPickupMaintenanceMain(historical))?.runId, "203");
+  assert.equal(await main.readPickupMaintenanceMain({ ...historical, receiptDigest: undefined }), null);
+  f.gitMain.protected = false;
+  assert.equal(await main.readPickupMaintenanceMain(historical), null);
+});
+
+test("the triage recovery main job requires its exact PR and settles under the original maintenance cap", async () => {
+  const f = fixture({ triageRecovery: true });
+  assert.deepEqual(await f.authorize(), { ok: true, runId: "203" });
+  const pr = f.reads.get("/pulls/" + f.plan.pull);
+  pr.head.ref = qualification.SUCCESSOR_BRANCH;
+  assert.equal((await f.authorize()).ok, false);
+  pr.head.ref = "codex/factory-triage-recovery";
+  const before = structuredClone(f.snapshot.state);
+  f.pass();
+  const settled = await f.settle();
+  assert.equal(settled.ok, true);
+  assert.equal(settled.receipt.wholeRunnerCapMs, 6_422_997);
+  assert.equal(settled.receipt.wholeActualRunnerMs, 1_340_999);
+  assert.deepEqual(f.snapshot.state, before);
+  assert.equal(f.records.has(main.mainPaths(qualification.SUCCESSOR_BASE).terminalPath), false);
+  assert.equal(await f.read(), null);
+  assert.equal((await f.read(c.hash(settled.receipt)))?.runId, "203");
 });
 
 test("protected pickup release verifies the landed tree, immutable PR budget and exact main runner claim", async () => {

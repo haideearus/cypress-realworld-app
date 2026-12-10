@@ -65,13 +65,13 @@ function recoveryHistory({ plan, state, lifecycle }) {
     c.json(completion.identity) === c.json(identity) ? [stage[0], identity.requestKey] : null;
 }
 
-async function recoveryRelease({ plan, api, store, snapshot, oldHead }) {
+async function recoveryRelease({ plan, api, store, snapshot, oldHead, historical = false }) {
   const target = plan.recovery;
   const { SUCCESSOR_BASE, frozenClaim } = require("./recovery-pr-qualification.cjs");
   if (!validRecovery(target) || target.priorHead !== oldHead || oldHead !== SUCCESSOR_BASE ||
       target.claimRef !== frozenClaim.ref || target.claimDigest !== frozenClaim.digest) return false;
   const { readPickupMaintenanceMain } = require("./recovery-pr-qualification-main.cjs");
-  const receipt = await readPickupMaintenanceMain({ store, snapshot, head: target.head, base: SUCCESSOR_BASE,
+  const receipt = await readPickupMaintenanceMain({ store, snapshot, head: target.head, base: SUCCESSOR_BASE, historical,
     receiptDigest: target.mainReceiptDigest, get: path => api.request("GET", ROOT + path) });
   return receipt?.head === target.head && receipt.pull === target.pull && receipt.runId === target.mainRun;
 }

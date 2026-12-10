@@ -4,7 +4,8 @@ const { CI_WORKFLOW, numericId, positive } = require("./native-ci-index.cjs");
 const { factoryBot, factoryDeploymentScope } = require("./main-ci-protection.cjs");
 const { claimAndApproveWaitingJob, owner } = require("./protected-job-claim.cjs");
 const { approveWaitingProtection } = require("./pr-protection-poll.cjs");
-const { PICKUP_BASE, PICKUP_BRANCH, SUCCESSOR_BASE, SUCCESSOR_BRANCH, qualificationQuiescent, pickupFailedPath,
+const { PICKUP_BASE, PICKUP_BRANCH, SUCCESSOR_BASE, SUCCESSOR_BRANCH, TRIAGE_RECOVERY_BASE, TRIAGE_RECOVERY_BRANCH,
+  qualificationQuiescent, pickupFailedPath,
   qualificationTerminalPath, FOLLOW_UP_CAP_MS, PICKUP_TOTAL_CAP_MS, claimPath,
   loadQualification, roles, planRole, runnerMs, settings, independentReviewMatches, optionalRecord, standardRunner } =
   require("./recovery-pr-qualification.cjs");
@@ -12,6 +13,11 @@ const { PICKUP_BASE, PICKUP_BRANCH, SUCCESSOR_BASE, SUCCESSOR_BRANCH, qualificat
 const mainPaths = base => ({ planPath: "first-main-qualification/pickup-main-" + base + ".json",
   terminalPath: "first-main-qualification/terminal-pickup-main-" + base + ".json" });
 const { planPath: pickupMainPath, terminalPath: pickupMainTerminalPath } = mainPaths(PICKUP_BASE);
+const mainQualifications = {
+  [PICKUP_BASE]: { branch: PICKUP_BRANCH, versions: [5, 6] },
+  [SUCCESSOR_BASE]: { branch: SUCCESSOR_BRANCH, versions: [7] },
+  [TRIAGE_RECOVERY_BASE]: { branch: TRIAGE_RECOVERY_BRANCH, versions: [8] },
+};
 const spec = { ...roles.verify, id: 29289083488, ruleId: 74884439 };
 const mainCapMs = runnerMs(spec);
 const wholeRunnerCapMs = PICKUP_TOTAL_CAP_MS;
@@ -36,7 +42,7 @@ function boundedPRUsage(pr, receipt, priorRunnerMs) {
   return c.exact(receipt, ["version", "planDigest", "pull", "head", "approvedRunnerMs", "actualRunnerMs", "checks",
     "wholeRunnerCapMs", "wholeActualRunnerMs"]) && receipt.version === 1 && receipt.planDigest === c.hash(pr) &&
     receipt.pull === pr.pull && receipt.head === pr.head && receipt.approvedRunnerMs === FOLLOW_UP_CAP_MS &&
-    receipt.wholeRunnerCapMs === ([6, 7].includes(pr.version) ? wholeRunnerCapMs : FOLLOW_UP_CAP_MS) &&
+    receipt.wholeRunnerCapMs === ([6, 7, 8].includes(pr.version) ? wholeRunnerCapMs : FOLLOW_UP_CAP_MS) &&
     receipt.wholeActualRunnerMs === receipt.actualRunnerMs + priorRunnerMs &&
     receipt.wholeActualRunnerMs + mainCapMs <= wholeRunnerCapMs &&
     c.exact(receipt.checks, ["verify", "review"]) && Object.entries(receipt.checks).every(([kind, check]) =>
@@ -53,13 +59,13 @@ async function landedQualification({ store, snapshot, get, plan, base, historica
     get("/branches/main"), get("/pulls/" + plan.pull), get("/git/commits/" + plan.head),
     get("/contents/" + CI_WORKFLOW + "?ref=" + plan.head),
   ]);
-  const successor = base === SUCCESSOR_BASE;
-  if (!pr || !(successor ? pr.version === 7 : [5, 6].includes(pr.version)) || pr.pull !== plan.pull ||
+  const { branch: branchName, versions } = mainQualifications[base];
+  if (!pr || !versions.includes(pr.version) || pr.pull !== plan.pull ||
       [pr.head, pr.merge].includes(plan.head) || Object.values(pr.runs).includes(plan.runId) ||
       branch?.name !== "main" || branch.protected !== true || (!historical && branch.commit?.sha !== plan.head) ||
       pull?.number !== plan.pull || pull.state !== "closed" || pull.merged !== true || pull.draft !== false ||
       pull.merge_commit_sha !== plan.head || !owner(pull.user) || !factoryBot(pull.merged_by) ||
-      pull.head?.sha !== pr.head || pull.head.ref !== (successor ? SUCCESSOR_BRANCH : PICKUP_BRANCH) || !publicRepo(pull.head.repo) ||
+      pull.head?.sha !== pr.head || pull.head.ref !== branchName || !publicRepo(pull.head.repo) ||
       pull.base?.sha !== base || pull.base.ref !== "main" || !publicRepo(pull.base.repo) ||
       !Number.isFinite(Date.parse(pull.merged_at)) || Date.parse(pull.merged_at) >= Date.parse(pr.expiresAt) ||
       commit?.sha !== plan.head || commit.tree?.sha !== pr.tree ||
@@ -134,7 +140,7 @@ async function authorizePickupMaintenanceMain({ env, event, api, store }) {
       env.GITHUB_ACTOR_ID !== "356310548" || env.GITHUB_ACTOR !== "haideearus-software-factory[bot]" ||
       env.GITHUB_TRIGGERING_ACTOR !== env.GITHUB_ACTOR ||
       !Object.entries(settings).every(([name, value]) => env[name] === value) ||
-      ![PICKUP_BASE, SUCCESSOR_BASE].includes(base) || event.after !== env.GITHUB_SHA || event.ref !== env.GITHUB_REF || event.forced !== false ||
+      !Object.hasOwn(mainQualifications, base) || event.after !== env.GITHUB_SHA || event.ref !== env.GITHUB_REF || event.forced !== false ||
       !publicRepo(event.repository) || !factoryBot(event.sender)) return hold("HOLD_QUALIFICATION_CONTEXT");
   try {
     const snapshot = await store.read();
@@ -188,7 +194,7 @@ async function observeWaiting({ store, snapshot, get, plan, checkCost, base }) {
 }
 
 async function reservePickupMaintenanceMain({ store, api, plan, checkCost, signal, base = PICKUP_BASE }) {
-  if (![PICKUP_BASE, SUCCESSOR_BASE].includes(base)) return hold("HOLD_QUALIFICATION_CONTEXT");
+  if (!Object.hasOwn(mainQualifications, base)) return hold("HOLD_QUALIFICATION_CONTEXT");
   const { planPath, terminalPath } = mainPaths(base);
   const get = path => provider(api, signal)(ROOT + path);
   const available = async snapshot => !await optionalRecord(store, planPath, snapshot.ref) &&
@@ -219,7 +225,7 @@ async function approvePickupMaintenanceMain({ store, api, expectedPlanDigest, ch
     return observed ? { snapshot, identity: claimIdentity(plan, observed.run), jobId: observed.job.id } : null;
   };
   try {
-    if (!digest(expectedPlanDigest) || ![PICKUP_BASE, SUCCESSOR_BASE].includes(base))
+    if (!digest(expectedPlanDigest) || !Object.hasOwn(mainQualifications, base))
       return { status: 503, code: "HOLD_QUALIFICATION_CONTEXT" };
     const first = await observeBound();
     const deployment = factoryDeploymentScope();
@@ -254,7 +260,7 @@ async function terminalReceipt({ store, snapshot, get, plan, base, historical })
 
 async function settlePickupMaintenanceMain({ store, api, expectedPlanDigest, signal, base = PICKUP_BASE }) {
   try {
-    if (!digest(expectedPlanDigest) || ![PICKUP_BASE, SUCCESSOR_BASE].includes(base)) return hold("HOLD_QUALIFICATION_CONTEXT");
+    if (!digest(expectedPlanDigest) || !Object.hasOwn(mainQualifications, base)) return hold("HOLD_QUALIFICATION_CONTEXT");
     const { planPath, terminalPath } = mainPaths(base);
     const get = path => provider(api, signal)(ROOT + path);
     const snapshot = await store.read();
@@ -280,8 +286,8 @@ async function settlePickupMaintenanceMain({ store, api, expectedPlanDigest, sig
 
 async function readPickupMaintenanceMain({ store, snapshot, get, head, historical = false, base = PICKUP_BASE, receiptDigest }) {
   try {
-    if (snapshot.legacy || !sha(head) || ![PICKUP_BASE, SUCCESSOR_BASE].includes(base) ||
-        (base === SUCCESSOR_BASE && (historical || !digest(receiptDigest)))) return null;
+    if (snapshot.legacy || !sha(head) || !Object.hasOwn(mainQualifications, base) ||
+        (base !== PICKUP_BASE && !digest(receiptDigest)) || (base === TRIAGE_RECOVERY_BASE && historical)) return null;
     const { planPath, terminalPath } = mainPaths(base);
     const saved = await store.readJson(terminalPath, snapshot.ref, receiptDigest);
     if (saved?.head !== head || !digest(saved.planDigest)) return null;
