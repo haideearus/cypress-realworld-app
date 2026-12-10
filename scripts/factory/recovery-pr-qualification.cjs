@@ -11,7 +11,7 @@ const BRANCH = "codex/factory-main-verify-recovery";
 const OWNER_ID = 101267861;
 const REPO_ID = 1453935262;
 const CODEX_REVIEW_APP_ID = 6022589;
-const CODEX_EVIDENCE_CHECK = "Factory independent review evidence";
+const CODEX_EVIDENCE_CHECK = "Factory bootstrap independent review";
 const roles = Object.freeze({
   verify: { workflow: CI_WORKFLOW, workflowId: 414781558, job: "verify", key: "verify",
     environment: "factory-pr-quota-ci-verify", timeoutMinutes: 57 },

@@ -142,7 +142,7 @@ test("the approved Codex review App can attest the exact tree without becoming a
   const checkedAt = "2026-12-10T08:25:00Z";
   const { pull, base, head, tree } = f.plan;
   const subject = c.hash({ pull, base, head, tree });
-  const evidence = { id: 865, head_sha: head, name: "Factory independent review evidence",
+  const evidence = { id: 865, head_sha: head, name: "Factory bootstrap independent review",
     status: "completed", conclusion: "success", external_id: "factory-recovery:" + subject,
     completed_at: checkedAt, app: { id: 6022589 } };
   const review = { ...f.independentReview, provider: "codex-check", reviewId: evidence.id,
