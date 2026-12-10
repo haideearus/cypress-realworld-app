@@ -695,7 +695,8 @@ class LifecycleStore {
     if (snapshot.state.stopped || snapshot.state.sources[lifecycle.sourceKey] ||
         snapshot.state.nativeCI?.[key] || snapshot.state.mutations[mutationId])
       return { ok: false, reason: "HOLD_FIRST_MAIN_REPLACEMENT_USED" };
-    const marker = { originalKey: receipt.originalKey, mutationId };
+    const marker = { originalKey: receipt.originalKey, mutationId,
+      ...(receipt.previousCI ? { previousKey: receipt.previousCI.key } : {}) };
     const saved = await this.#persist(snapshot, lifecycle, mutationId, "admit", {
       sourceKey: lifecycle.sourceKey,
       intentDigest: c.hash({ mutationId, profileId: receipt.profileId, planDigest: receipt.planDigest }),

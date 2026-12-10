@@ -10,7 +10,9 @@ const WORKFLOW = ".github/workflows/factory-review-status.yml";
 const WORKFLOW_BLOB = "cf263abffc203782477c34ff8447dfcb36c7b7b9";
 const PREVIOUS_RECOVERY_WORKFLOW_BLOB = "69591b23884d11cd5d5f60ddd613cf7a61a24084";
 const RECOVERY_WORKFLOW_BLOB = "5eac69ef4c1ed594ff1eb61a520f4468e767a393";
-const protectedWorkflow = (blob) => [WORKFLOW_BLOB, PREVIOUS_RECOVERY_WORKFLOW_BLOB, RECOVERY_WORKFLOW_BLOB].includes(blob);
+const DURABLE_RECOVERY_WORKFLOW_BLOB = "ede8faa90b6afa2c8879a19ded30086e9ca2000b";
+const protectedWorkflow = (blob) => [WORKFLOW_BLOB, PREVIOUS_RECOVERY_WORKFLOW_BLOB,
+  RECOVERY_WORKFLOW_BLOB, DURABLE_RECOVERY_WORKFLOW_BLOB].includes(blob);
 const PRE_PROTECTION_BLOB = "a24aaad3fea812d97b86d50c81604513e7d9f7e0";
 const proofs = new WeakMap();
 const hold = () => ({ ok: false, reason: "HOLD_NATIVE_INITIAL_REVIEW" });
@@ -248,6 +250,7 @@ module.exports = {
   WORKFLOW,
   WORKFLOW_BLOB,
   RECOVERY_WORKFLOW_BLOB,
+  DURABLE_RECOVERY_WORKFLOW_BLOB,
   PREVIOUS_RECOVERY_WORKFLOW_BLOB,
   protectedWorkflow,
   grantIdFor,

@@ -23,7 +23,7 @@ const { verifyWeeklyTestedMain } = require("./feature-run.cjs");
 const { productionIncident } = require("./feature-priority.cjs");
 const { installedRoleCapability, installedPilotCapability } = require("./runtime-authority.cjs");
 const { readHandoff, readPredecessor, verifyHandoff, scopedLifecycles, stagedPrimaryCurrent,
-  reserveFirstMainReplacement } =
+  reserveFirstMainReplacement, replacementMutationFor } =
   require("./ordinary-handoff.cjs");
 const { heldCodeQueuedReason } = require("./pilot-runtime-scope.cjs");
 
@@ -245,7 +245,7 @@ function createHostedSupervisor(host) {
           lifecycleIds: scopedLifecycles(before, staged, false) });
         let view = await store.read();
         if (staged?.version === 2 && staged.replacement.head === main.commit.sha &&
-            !view.state.mutations["first-main-replacement:" + view.state.sources["issue:" + staged.predecessor]] &&
+            !view.state.mutations[replacementMutationFor(staged, view.state.sources["issue:" + staged.predecessor])] &&
             enabled && current() && await scopedForward(view)) {
           const reserved = await reserveFirstMainReplacement({
             store, api: decisionApi, expectedHead: main.commit.sha,

@@ -13,6 +13,18 @@ const recoveryBridge = {
   tree: "20821e7993451b92901b8191853c11ab4bdc7b8e",
   candidate: "74f307cc0dee2b0005d313ddd7bd985993640b4b",
 };
+const failedReplacement = {
+  pull: 395,
+  original: recoveryBridge.original,
+  parent: recoveryBridge.head,
+  head: "1a9ad1000953702554603f88e988a7bea0689934",
+  tree: "3f38d6ea1863569b97a3ec37862b0ba72605530b",
+  candidate: "c78c2bc9c7aa64ba0f2dd7db0e8ab1042fc49247",
+  runId: "48516998605",
+  jobId: 149049573215,
+};
+const bridgeFor = head => [recoveryBridge, failedReplacement].find(bridge => bridge.head === head);
+const replacementMutation = (ticketId, retry) => (retry ? "first-main-retry:" : "first-main-replacement:") + ticketId;
 
 const fields = [
   "version", "predecessor", "successor", "predecessorCriteriaHash", "successorCriteriaHash", "prior", "expiresAt",
@@ -49,13 +61,14 @@ function readHandoff(env) {
 
 function validReplacementTarget(target) {
   const bridge = Object.hasOwn(target ?? {}, "reviewedBase");
+  const reviewed = bridgeFor(target?.reviewedBase);
   return c.exact(target, ["originalHead", "originalRunId", "verifyJobId", "head", "tree", "pullRequest",
     ...(bridge ? ["reviewedBase"] : [])]) &&
     [target.originalHead, target.head, target.tree].every(value => c.stringMatch(c.SHA, value)) &&
     target.originalHead !== target.head && ix.numericId(target.originalRunId) &&
     ix.numericId(target.verifyJobId) && ix.positive(target.pullRequest) &&
-    (!bridge || (target.originalHead === recoveryBridge.original && target.reviewedBase === recoveryBridge.head &&
-      target.head !== recoveryBridge.head && target.pullRequest !== recoveryBridge.pull));
+    (!bridge || (reviewed && target.originalHead === reviewed.original &&
+      target.head !== reviewed.head && target.pullRequest !== reviewed.pull));
 }
 
 function open(plan, state, now) {
@@ -177,6 +190,9 @@ async function checkFirstMainReplacementBudget({
     api, lifecycle: release, route, key, runId: target.runId, verifyJobId: target.verifyJobId,
   });
   if (!terminal.ok) return terminal;
+  const retry = plan.replacement?.reviewedBase === failedReplacement.head;
+  const previousCI = retry ? await previousReplacementCost({ store, api, snapshot, originalKey: key, ticket }) : null;
+  if (retry && !previousCI) return hold("HOLD_FIRST_MAIN_ACCOUNTING");
   const [fresh, currentMain] = await Promise.all([
     store.read(), api.request("GET", ROOT + "/branches/main"),
   ]);
@@ -186,7 +202,8 @@ async function checkFirstMainReplacementBudget({
     return hold("HOLD_FIRST_MAIN_ACCOUNTING");
   const replacementRunnerMs = ix.ciTimeouts(ix.COMBINED_CI_WORKFLOW_BLOB).verify * 60000 + ix.CI_CLEANUP_MS;
   const cap = plan.prior.capMs;
-  const remainingRunnerMs = cap - ticket.consumed.runnerMs - terminal.runnerMs - replacementRunnerMs;
+  const remainingRunnerMs = cap - ticket.consumed.runnerMs - terminal.runnerMs -
+    (previousCI?.runnerMs ?? 0) - replacementRunnerMs;
   if (!Number.isSafeInteger(remainingRunnerMs) || remainingRunnerMs < 0)
     return hold("RUN_RESOURCES_EXHAUSTED");
   return {
@@ -194,7 +211,44 @@ async function checkFirstMainReplacementBudget({
     ticketId: ticket.id, ticketPolicyId: ticket.policyId, originalKey: key,
     settlementDigest: state.mutations["settle-" + grantId].digest,
     originalRunnerMs: terminal.runnerMs, replacementRunnerMs, remainingRunnerMs, wholeTicketCapMs: cap,
+    ...(previousCI ? { previousCI } : {}),
   };
+}
+
+async function previousReplacementCost({ store, api, snapshot, originalKey, ticket }) {
+  const { state } = snapshot;
+  const key = ix.routeKey({ event: "push", headBranch: "main", head: failedReplacement.head });
+  const route = state.nativeCI?.[key];
+  const initialMutation = replacementMutation(ticket.id, false);
+  const pointer = state.mutations[initialMutation];
+  if (!route || route.lifecycleId !== state.sources["release:" + failedReplacement.head] ||
+      route.replacement?.originalKey !== originalKey || route.replacement.mutationId !== initialMutation ||
+      route.replacement.previousKey !== undefined || pointer?.lifecycleId !== route.lifecycleId ||
+      pointer.operation !== "admit" || !digest(pointer.digest)) return null;
+  const grantId = ix.runnerGrantId(key, 1);
+  const settlement = "settle-" + grantId;
+  const [{ lifecycle }, accounted, reservation] = await Promise.all([
+    store.load(route.lifecycleId, snapshot),
+    mutationReceipt(store, snapshot, settlement, route.lifecycleId),
+    store.readJson(pointer.path, snapshot.ref, pointer.digest),
+  ]);
+  const reserved = reservation?.firstMainReplacement;
+  const grant = lifecycle.runnerBudget?.grants?.[grantId];
+  if (reservation?.mutationId !== initialMutation || reservation.lifecycle?.id !== lifecycle.id ||
+      reserved?.ticketId !== ticket.id || reserved.originalKey !== originalKey ||
+      reserved.replacement?.head !== failedReplacement.head || reserved.replacement.tree !== failedReplacement.tree ||
+      reserved.replacement.pullRequest !== failedReplacement.pull || !accounted ||
+      !c.exact(lifecycle.runnerBudget?.grants, [grantId]) ||
+      !grant || c.json(accounted.lifecycle.runnerBudget.grants[grantId]) !== c.json(grant) ||
+      !ix.positive(grant.actualRunnerMs) || grant.actualRunnerMs > grant.runnerMs ||
+      grant.runnerMs !== reserved.replacementRunnerMs || lifecycle.reserved.runnerMs !== 0 ||
+      lifecycle.consumed.runnerMs !== grant.actualRunnerMs) return null;
+  const result = await require("./ci-admission.cjs").readFailedFirstMainCI({
+    api, store, snapshot, lifecycle, route, key, runId: failedReplacement.runId, jobId: failedReplacement.jobId,
+  });
+  return result.ok && result.terminalDigest === grant.terminalDigest && result.runnerMs === grant.actualRunnerMs
+    ? { key, terminalDigest: result.terminalDigest, settlementDigest: state.mutations[settlement].digest, runnerMs: result.runnerMs }
+    : null;
 }
 
 async function replacementScope({ api, store, snapshot, variables }) {
@@ -220,14 +274,17 @@ async function reviewedReplacement(api, target) {
   const { publicRepository } = require("./stage-dispatch-contract.cjs");
   const parent = target.reviewedBase ?? target.originalHead;
   if (target.reviewedBase) {
+    const prior = bridgeFor(parent);
+    if (!prior) return false;
+    const previous = prior.parent ?? prior.original;
     const [bridge, merged] = await Promise.all([
-      api.request("GET", ROOT + "/git/commits/" + recoveryBridge.head),
-      api.request("GET", ROOT + "/pulls/" + recoveryBridge.pull),
+      api.request("GET", ROOT + "/git/commits/" + prior.head),
+      api.request("GET", ROOT + "/pulls/" + prior.pull),
     ]);
-    if (bridge?.sha !== recoveryBridge.head || bridge.tree?.sha !== recoveryBridge.tree ||
-        bridge.parents?.length !== 1 || bridge.parents[0]?.sha !== recoveryBridge.original ||
-        merged?.number !== recoveryBridge.pull || merged.merged !== true || merged.merge_commit_sha !== recoveryBridge.head ||
-        merged.head?.sha !== recoveryBridge.candidate || merged.base?.sha !== recoveryBridge.original ||
+    if (bridge?.sha !== prior.head || bridge.tree?.sha !== prior.tree ||
+        bridge.parents?.length !== 1 || bridge.parents[0]?.sha !== previous ||
+        merged?.number !== prior.pull || merged.merged !== true || merged.merge_commit_sha !== prior.head ||
+        merged.head?.sha !== prior.candidate || merged.base?.sha !== previous ||
         merged.base?.ref !== "main" || !factoryBot(merged.merged_by) ||
         !publicRepository(merged.base.repo, "1453935262") || !publicRepository(merged.head.repo, "1453935262")) return false;
   }
@@ -269,7 +326,8 @@ async function verifyReplacementReservation({ store, api, snapshot, route, lifec
       c.json(receipt.replacement) !== c.json(plan.replacement) ||
       !c.stringMatch(c.SHA, receipt.ledgerParent) || receipt.ledgerParent === snapshot.ref ||
       receipt.originalKey !== marker.originalKey || receipt.profileId !== lifecycle.policyId ||
-      marker.mutationId !== "first-main-replacement:" + receipt.ticketId)
+      marker.previousKey !== receipt.previousCI?.key ||
+      marker.mutationId !== replacementMutation(receipt.ticketId, Boolean(receipt.previousCI)))
     return null;
   const replacement = plan.replacement;
   if (Object.values(state.nativeMerges ?? {}).some(item => item.releaseSha === replacement.head))
@@ -312,6 +370,9 @@ async function verifyReplacementReservation({ store, api, snapshot, route, lifec
       budget.terminalDigest !== receipt.originalTerminalDigest || budget.settlementDigest !== receipt.originalSettlementDigest ||
       budget.originalRunnerMs !== receipt.originalRunnerMs || budget.replacementRunnerMs !== receipt.replacementRunnerMs ||
       budget.wholeTicketCapMs !== receipt.wholeTicketCapMs || budget.remainingRunnerMs !== receipt.remainingRunnerMs ||
+      c.json(budget.previousCI) !== c.json(receipt.previousCI) ||
+      (receipt.previousCI && parent.mutations?.["settle-" + ix.runnerGrantId(receipt.previousCI.key, 1)]?.digest !==
+        receipt.previousCI.settlementDigest) ||
       (await store.read()).ref !== snapshot.ref || !open(plan, state, store.now())) return null;
   return { receipt, plan };
 }
@@ -343,7 +404,7 @@ async function reserveFirstMainReplacement({ store, api, expectedHead }) {
     };
     const key = ix.routeKey(target);
     const grantId = ix.runnerGrantId(key, 1);
-    const mutationId = "first-main-replacement:" + budget.ticketId;
+    const mutationId = replacementMutation(budget.ticketId, Boolean(budget.previousCI));
     if (snapshot.state.mutations[mutationId] || snapshot.state.nativeCI?.[key] ||
         snapshot.state.sources["release:" + target.head])
       return hold("HOLD_FIRST_MAIN_REPLACEMENT_USED");
@@ -355,6 +416,7 @@ async function reserveFirstMainReplacement({ store, api, expectedHead }) {
       originalSettlementDigest: budget.settlementDigest,
       originalRunnerMs: budget.originalRunnerMs, replacementRunnerMs: budget.replacementRunnerMs,
       wholeTicketCapMs: budget.wholeTicketCapMs, remainingRunnerMs: budget.remainingRunnerMs,
+      ...(budget.previousCI ? { previousCI: budget.previousCI } : {}),
       profileId: selected.digest,
     };
     const root = require("./native-ci-effects.cjs").releaseRoot(target.head, c.hash(receipt), selected.profile);
@@ -498,7 +560,8 @@ function scopedLifecycles({ state }, plan, includeSuccessor = true) {
     .map(item => state.sources["release:" + item.releaseSha]);
   if (plan.version === 2) {
     const route = state.nativeCI?.[ix.routeKey({ event: "push", head: plan.replacement.head, headBranch: "main" })];
-    if (route?.replacement?.mutationId === "first-main-replacement:" + primary) releases.push(route.lifecycleId);
+    if (route?.replacement?.mutationId === replacementMutation(primary, Boolean(route.replacement.previousKey)))
+      releases.push(route.lifecycleId);
   }
   return new Set([primary, successor, ...releases].filter(Boolean));
 }
@@ -536,4 +599,5 @@ async function readPickupWitness({ store, snapshot, env, plan, runId, tick }) {
 module.exports = { readHandoff, readPredecessor, successorSelection, verifyHandoff,
   scopedLifecycles, scopeWitness, readPickupWitness, stagedPrimaryCurrent, triageRunway, triageCeilingMs,
   checkFirstMainReplacementBudget, reserveFirstMainReplacement, readFirstMainReplacementReservation,
-  verifyReplacementReservation };
+  verifyReplacementReservation,
+  replacementMutationFor: (plan, ticketId) => replacementMutation(ticketId, plan.replacement?.reviewedBase === failedReplacement.head) };

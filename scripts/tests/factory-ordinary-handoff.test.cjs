@@ -388,6 +388,18 @@ test("the replacement is reserved once under the original ticket in an atomic le
   const handoff = async () => verifyHandoff({ plan: staged, store, api, snapshot: await store.read(), head: replacement.head });
   assert.equal(await handoff(), null);
   run.status = job.status = "completed";
+  run.conclusion = job.conclusion = "failure";
+  job.started_at = "2026-12-07T16:00:00.000Z";
+  job.completed_at = "2026-12-07T16:00:30.000Z";
+  job.steps = [
+    { number: 5, name: "Verify the live ledger before running candidate code", status: "completed", conclusion: "failure" },
+    { number: 6, name: "Require current runner-time admission", status: "completed", conclusion: "skipped" },
+    { number: 7, name: "Run actions/checkout@test", status: "completed", conclusion: "skipped" },
+    { number: 32, name: "API and browser regression tests without cloud recording", status: "completed", conclusion: "skipped" },
+  ];
+  assert.equal((await ci.readFailedMainAdmissionJob({ api, runId: "700", head: replacement.head, jobId: job.id })).ok, true);
+  job.steps[2].conclusion = "success";
+  assert.equal((await ci.readFailedMainAdmissionJob({ api, runId: "700", head: replacement.head, jobId: job.id })).ok, false);
   run.conclusion = job.conclusion = "success";
   job.started_at = "2026-12-07T16:00:00.000Z";
   job.completed_at = "2026-12-07T16:05:00.000Z";
@@ -401,6 +413,21 @@ test("the replacement is reserved once under the original ticket in an atomic le
   assert.equal(next?.mainRun, "700");
   job.steps[2].conclusion = "skipped";
   assert.equal(await handoff(), null);
+  const settledState = (await store.read()).state;
+  const prior = structuredClone(settledState.nativeCI);
+  const priorKey = ix.routeKey(route.target);
+  prior[priorKey].target.workflowBlob = ix.CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB;
+  const retryHead = "7".repeat(40);
+  const retryId = "lc-" + c.hash("release:" + retryHead);
+  const retryTarget = { ...route.target, head: retryHead, workflowSha: retryHead };
+  const retryKey = ix.routeKey(retryTarget);
+  const retry = { lifecycleId: retryId, target: retryTarget, attempts: {}, replacement: {
+    originalKey: route.replacement.originalKey, previousKey: priorKey, mutationId: "first-main-retry:" + f.ticket.id,
+  } };
+  const lifecycles = { ...settledState.lifecycleIndex, [retryId]: {} };
+  assert.doesNotThrow(() => ix.validateIndex({ ...prior, [retryKey]: retry }, lifecycles));
+  retry.replacement.previousKey = retry.replacement.originalKey;
+  assert.throws(() => ix.validateIndex({ ...prior, [retryKey]: retry }, lifecycles), /Invalid native CI route/);
 });
 
 test("incomplete product protection, moved ledger, Stop, held predecessor and old debit drift block admission", async t => {

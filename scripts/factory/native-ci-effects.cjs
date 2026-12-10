@@ -111,7 +111,7 @@ async function claimSquashCI({
       base === head ||
       !ix.ciTimeouts(workflowBlob) ||
       (await ci.workflowAt(api, head)) !== workflowBlob ||
-      (workflowBlob === ix.COMBINED_CI_WORKFLOW_BLOB && !ci.hasCIJobBounds(lifecycle, workflowBlob)) ||
+      (ix.isCombinedCI(workflowBlob) && !ci.hasCIJobBounds(lifecycle, workflowBlob)) ||
       !correctPull(pr, pullRequest, head, repositoryId, "agent/factory-" + lifecycle.issue) ||
       pr.state !== "open" ||
       pr.merged !== false ||
