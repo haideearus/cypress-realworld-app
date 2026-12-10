@@ -440,7 +440,11 @@ test("existing #372 first-main gates still use the primary of a staged handoff",
   assert.equal(await offRunnerCISettingsMatch(read, { issue: 372, requireDeploymentHold: true,
     verifyPrimary: async () => false }), false);
   assert.equal(await offRunnerCISettingsMatch(read, { issue: 373, requireDeploymentHold: true }), false);
+  const replacementApproval = { issue: 372, requireDeploymentHold: true, requireStaged: true,
+    verifyPrimary: async staged => staged.predecessor === 372 };
+  assert.equal(await offRunnerCISettingsMatch(read, replacementApproval), true);
   variables.FACTORY_ORDINARY_PILOT_ISSUE = "372";
+  assert.equal(await offRunnerCISettingsMatch(read, replacementApproval), false);
   assert.equal(await offRunnerCISettingsMatch(read, { issue: 372, requireDeploymentHold: true }), true);
 });
 
