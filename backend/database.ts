@@ -595,8 +595,11 @@ export const updateTransactionById = (transactionId: string, edits: Partial<Tran
   const sender = getUserById(senderId);
   const receiver = getUserById(receiverId);
 
-  // if payment, debit sender's balance for payment amount
-  if (isRequestTransaction(transaction)) {
+  // only transfer funds when a request is being accepted; declining must not move balances
+  if (
+    isRequestTransaction(transaction) &&
+    edits.requestStatus === TransactionRequestStatus.accepted
+  ) {
     debitPayAppBalance(receiver, transaction);
     creditPayAppBalance(sender, transaction);
     edits.status = TransactionStatus.complete;
