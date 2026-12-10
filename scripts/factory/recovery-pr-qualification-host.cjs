@@ -8,7 +8,7 @@ const { BASE, roles, settings, runnerMs, reservationPath, claimPath,
   FOLLOW_UP_BASE, followUpPath, followUpFunds, qualificationTerminalPath,
   DURABLE_BASE, durablePath, durableQualificationAllowed, PICKUP_BASE, pickupPath, pickupFailedPath, pickupRetryPath,
   PICKUP_TOTAL_CAP_MS, validPickupRetry, SUCCESSOR_BASE, successorPath, TRIAGE_RECOVERY_BASE,
-  triageRecoveryPath, qualificationQuiescent } =
+  triageRecoveryPath, DURABLE_APPROVAL_BASE, durableApprovalPath, qualificationQuiescent } =
   require("./recovery-pr-qualification.cjs");
 
 const specs = {
@@ -74,7 +74,8 @@ async function reserveQualification({ store, api, plan, review, checkCost, signa
     const now = store.now;
     if (!validPlan(plan, now()) || !reviewMatches(review, plan, now()) || c.hash(review) !== plan.reviewDigest)
       return hold("HOLD_QUALIFICATION_REVIEW");
-    const path = plan.version === 8 ? triageRecoveryPath : plan.version === 7 ? successorPath :
+    const path = plan.version === 9 ? durableApprovalPath : plan.version === 8 ? triageRecoveryPath :
+      plan.version === 7 ? successorPath :
       plan.version === 6 ? pickupRetryPath : plan.version === 5 ? pickupPath :
       plan.version === 4 ? durablePath : plan.version === 3 ? followUpPath :
       plan.version === 2 ? retryPath : reservationPath;
@@ -172,13 +173,15 @@ async function settleQualification({ store, api, expectedPlanDigest, signal }) {
   const get = path => provider(api, signal)(ROOT + path);
   try {
     const snapshot = await store.read();
-    const [pickup, pickupRetry, durable, followUp, successor, triageRecovery] = await Promise.all([
+    const [pickup, pickupRetry, durable, followUp, successor, triageRecovery, durableApproval] = await Promise.all([
       optionalRecord(store, pickupPath, snapshot.ref), optionalRecord(store, pickupRetryPath, snapshot.ref),
       optionalRecord(store, durablePath, snapshot.ref),
       optionalRecord(store, followUpPath, snapshot.ref),
       optionalRecord(store, successorPath, snapshot.ref), optionalRecord(store, triageRecoveryPath, snapshot.ref),
+      optionalRecord(store, durableApprovalPath, snapshot.ref),
     ]);
-    const recoveryBase = triageRecovery && c.hash(triageRecovery) === expectedPlanDigest ? TRIAGE_RECOVERY_BASE :
+    const recoveryBase = durableApproval && c.hash(durableApproval) === expectedPlanDigest ? DURABLE_APPROVAL_BASE :
+      triageRecovery && c.hash(triageRecovery) === expectedPlanDigest ? TRIAGE_RECOVERY_BASE :
       successor && c.hash(successor) === expectedPlanDigest ? SUCCESSOR_BASE : null;
     if (!qualificationQuiescent(snapshot, recoveryBase ?? BASE)) return hold("HOLD_QUALIFICATION_STOP");
     const destination = recoveryBase ? qualificationTerminalPath(recoveryBase) :
@@ -224,8 +227,8 @@ async function settleQualification({ store, api, expectedPlanDigest, signal }) {
       receipt.wholeRunnerCapMs = prior.wholeRunnerCapMs;
       receipt.wholeActualRunnerMs = prior.wholeActualRunnerMs + receipt.actualRunnerMs;
     }
-    if ([4, 5, 7, 8].includes(plan.version)) {
-      receipt.wholeRunnerCapMs = [7, 8].includes(plan.version) ? PICKUP_TOTAL_CAP_MS : plan.approvedRunnerMs;
+    if ([4, 5, 7, 8, 9].includes(plan.version)) {
+      receipt.wholeRunnerCapMs = [7, 8, 9].includes(plan.version) ? PICKUP_TOTAL_CAP_MS : plan.approvedRunnerMs;
       receipt.wholeActualRunnerMs = receipt.actualRunnerMs;
     }
     if (plan.version === 6) {

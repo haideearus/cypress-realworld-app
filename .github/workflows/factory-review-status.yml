@@ -26,7 +26,9 @@ env:
          (github.head_ref == 'codex/factory-unarmed-triage' &&
           github.event.pull_request.base.sha == '6f3717add166a7ffad5335a2c0fd6d2b3e7e0dfd') ||
          (github.head_ref == 'codex/factory-triage-recovery' &&
-          github.event.pull_request.base.sha == '89ec8f58145f301054a05d050dbe39ed3ac83b6e')) &&
+          github.event.pull_request.base.sha == '89ec8f58145f301054a05d050dbe39ed3ac83b6e') ||
+         (github.head_ref == 'codex/factory-durable-approval' &&
+          github.event.pull_request.base.sha == 'cad9a78e4a2f8fd3c47f6b073f7acd8759696f96')) &&
         github.event.pull_request.head.repo.id == 1453935262 && github.event.pull_request.base.repo.id == 1453935262 &&
         github.actor_id == '101267861' && github.actor == 'haideearus' &&
         github.triggering_actor == github.actor && github.run_attempt == 1 }}

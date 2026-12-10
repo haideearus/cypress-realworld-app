@@ -5,10 +5,10 @@ const { OWNER, REPOSITORY } = require("./policy.cjs");
 const { LifecycleStore } = require("./lifecycle-store.cjs");
 const { CI_WORKFLOW, COMBINED_CI_WORKFLOW_BLOB, CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB,
   CI_CLEANUP_MS, numericId, positive, PICKUP_CI_WORKFLOW_BLOB, SUCCESSOR_CI_WORKFLOW_BLOB,
-  TRIAGE_RECOVERY_CI_WORKFLOW_BLOB } = require("./native-ci-index.cjs");
+  TRIAGE_RECOVERY_CI_WORKFLOW_BLOB, DURABLE_APPROVAL_CI_WORKFLOW_BLOB } = require("./native-ci-index.cjs");
 const { RECOVERY_WORKFLOW_BLOB, PREVIOUS_RECOVERY_WORKFLOW_BLOB,
   DURABLE_RECOVERY_WORKFLOW_BLOB, PICKUP_RECOVERY_WORKFLOW_BLOB, SUCCESSOR_RECOVERY_WORKFLOW_BLOB,
-  TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB } = require("./initial-review-check.cjs");
+  TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB, DURABLE_APPROVAL_REVIEW_WORKFLOW_BLOB } = require("./initial-review-check.cjs");
 
 const BASE = "098d90f93a3d4accde8230f0b507fa162a94177b";
 const BRANCH = "codex/factory-main-verify-recovery";
@@ -22,6 +22,8 @@ const SUCCESSOR_BASE = "6f3717add166a7ffad5335a2c0fd6d2b3e7e0dfd";
 const SUCCESSOR_BRANCH = "codex/factory-unarmed-triage";
 const TRIAGE_RECOVERY_BASE = "89ec8f58145f301054a05d050dbe39ed3ac83b6e";
 const TRIAGE_RECOVERY_BRANCH = "codex/factory-triage-recovery";
+const DURABLE_APPROVAL_BASE = "cad9a78e4a2f8fd3c47f6b073f7acd8759696f96";
+const DURABLE_APPROVAL_BRANCH = "codex/factory-durable-approval";
 const frozenClaim = {
   ref: "a5f577854ff7d5f6b27c6f20e7e8106aaa2bfbfd",
   lifecycleId: "lc-7c26c53c5da3b847c05c6116bef6e347853570385f3fb6f0aa53a680b7b1a1e9",
@@ -42,6 +44,15 @@ const frozenTriageFailure = Object.freeze({
   stageTimingDigest: "669aa7622c991e20df02943061c270fcad2168a30b469827a44cb5adae87524a",
   completionSettlementDigest: "e5101cc1478910eb53ccbfe9967542b2b27294f244b0229c2306360e3ec15472",
   completionRetryDigest: "9fe67d551a6c5e66391b07a6abb15746124c48e0fc772ce59d188a321d3ef229",
+});
+const frozenCompletedTriage = Object.freeze({
+  ref: "8c029871d5ad076c3109ef5073960f0e408324f1",
+  lifecycleId: frozenClaim.lifecycleId,
+  digest: "68f1e63f18fce1f3c7b1e149b5bc143a6d4061d76a37ab02dcda14837314ff4e",
+  releaseId: "stage-release:4a281a6773df5a9f7f13d4859137d8616d2893c25a73844d8465fcfee2da7f3c",
+  releaseDigest: "7f5af38dcf256acdd19bf008ae38de3e759791939aec8a97bd68ab8b32e670d8",
+  transferId: "failed-triage-recovery:7e5a5dbbf793d6c890e2002e70a999da84f4d468086e88a9a641f50b31a6bf18",
+  transferDigest: "499314febf0dfe1639900280a38f2316c88d7ed825d71e15072d16d30c9cc182",
 });
 const OWNER_ID = 101267861;
 const REPO_ID = 1453935262;
@@ -79,12 +90,14 @@ const pickupFailedPath = "first-main-qualification/failed-" + PICKUP_BASE + ".js
 const pickupRetryPath = "first-main-qualification/retry-" + PICKUP_BASE + ".json";
 const successorPath = "first-main-qualification/" + SUCCESSOR_BASE + ".json";
 const triageRecoveryPath = "first-main-qualification/" + TRIAGE_RECOVERY_BASE + ".json";
+const durableApprovalPath = "first-main-qualification/" + DURABLE_APPROVAL_BASE + ".json";
 const qualificationTerminalPath = base => "first-main-qualification/terminal-" + base + ".json";
 const claimPath = (role, id) => "first-main-qualification/" + role + "-" + id + ".json";
-const planRole = (plan, kind) => kind === "verify" && [2, 3, 4, 5, 6, 7, 8].includes(plan.version) ?
+const planRole = (plan, kind) => kind === "verify" && [2, 3, 4, 5, 6, 7, 8, 9].includes(plan.version) ?
   { ...roles.verify, timeoutMinutes: plan.version === 2 ? RETRY_VERIFY_MINUTES : FOLLOW_UP_VERIFY_MINUTES } : roles[kind];
 const branchFor = base => ({ [BASE]: BRANCH, [FOLLOW_UP_BASE]: FOLLOW_UP_BRANCH, [DURABLE_BASE]: DURABLE_BRANCH,
-  [PICKUP_BASE]: PICKUP_BRANCH, [SUCCESSOR_BASE]: SUCCESSOR_BRANCH, [TRIAGE_RECOVERY_BASE]: TRIAGE_RECOVERY_BRANCH })[base];
+  [PICKUP_BASE]: PICKUP_BRANCH, [SUCCESSOR_BASE]: SUCCESSOR_BRANCH, [TRIAGE_RECOVERY_BASE]: TRIAGE_RECOVERY_BRANCH,
+  [DURABLE_APPROVAL_BASE]: DURABLE_APPROVAL_BRANCH })[base];
 const settings = {
   FACTORY_LIFECYCLE_MODE: "runner-time", FACTORY_ENABLED: "false",
   FACTORY_AUTOMATION_ENABLED: "false", FACTORY_AUTOMERGE_ENABLED: "false", FACTORY_DEPLOYMENT_HOLD: "true",
@@ -113,11 +126,23 @@ function frozenTriageFailureCurrent(state) {
     ["stage-timing:" + c.hash(stageGrantId), frozen.stageTimingDigest],
     ["completion-settle:" + c.hash(settledCompanionGrantId), frozen.completionSettlementDigest],
     ["completion-retry:" + c.hash(settledCompanionGrantId), frozen.completionRetryDigest],
-  ].every(([key, digest]) => {
-    const pointer = state.mutations?.[key];
-    return pointer?.digest === digest && pointer.lifecycleId === lifecycleId &&
-      pointer.operation === "update" && pointer.path === "mutations/" + c.hash(key) + ".json";
-  });
+  ].every(([key, digest]) => immutableUpdatePointer(state, lifecycleId, key, digest));
+}
+
+function immutableUpdatePointer(state, lifecycleId, key, digest) {
+  const pointer = state.mutations?.[key];
+  return pointer?.digest === digest && pointer.lifecycleId === lifecycleId &&
+    pointer.operation === "update" && pointer.path === "mutations/" + c.hash(key) + ".json";
+}
+
+function completedTriageCurrent(state) {
+  const { lifecycleId, digest, releaseId, releaseDigest, transferId, transferDigest } = frozenCompletedTriage;
+  const index = state.lifecycleIndex?.[lifecycleId];
+  return state.version === 3 && state.stopped === false && state.stageIntent === null &&
+    !Object.hasOwn(state, "meteredCompletion") && state.sources?.["issue:373"] === lifecycleId &&
+    index?.digest === digest && index.path === "lifecycles/" + lifecycleId + ".json" &&
+    immutableUpdatePointer(state, lifecycleId, releaseId, releaseDigest) &&
+    immutableUpdatePointer(state, lifecycleId, transferId, transferDigest);
 }
 
 function qualificationQuiescent(snapshot, base) {
@@ -125,6 +150,7 @@ function qualificationQuiescent(snapshot, base) {
   if (snapshot.legacy) return false;
   if (base === TRIAGE_RECOVERY_BASE) return frozenTriageFailureCurrent(state);
   if (Object.keys(state.activeTickets).length) return false;
+  if (base === DURABLE_APPROVAL_BASE) return completedTriageCurrent(state);
   if (base !== SUCCESSOR_BASE) return state.stopped === true && !state.stageIntent && !state.meteredCompletion;
   const { lifecycleId, digest, mutationDigest, stageGrantId, companionGrantId } = frozenClaim;
   const claim = state.mutations?.["stage-claim:" + c.hash(stageGrantId)];
@@ -167,22 +193,23 @@ function validPlan(plan, now = -Infinity) {
   const durable = plan?.version === 4;
   const pickupRetry = plan?.version === 6;
   const pickup = plan?.version === 5 || pickupRetry;
+  const durableApproval = plan?.version === 9;
   const triageRecovery = plan?.version === 8;
   const successor = plan?.version === 7;
   const hasFailed = retry || pickupRetry;
   return c.exact(plan, ["version", "pull", "base", "head", "merge", "tree", "workflows", "runs",
     "approvedRunnerMs", "reviewDigest", "expiresAt", ...(hasFailed ? ["failedDigest"] : [])]) &&
-    (hasFailed ? digest(plan.failedDigest) : plan.version === 1 || followUp || durable || pickup || successor || triageRecovery) && positive(plan.pull) &&
-    plan.base === (triageRecovery ? TRIAGE_RECOVERY_BASE : successor ? SUCCESSOR_BASE : pickup ? PICKUP_BASE : durable ? DURABLE_BASE : followUp ? FOLLOW_UP_BASE : BASE) &&
+    (hasFailed ? digest(plan.failedDigest) : plan.version === 1 || followUp || durable || pickup || successor || triageRecovery || durableApproval) && positive(plan.pull) &&
+    plan.base === (durableApproval ? DURABLE_APPROVAL_BASE : triageRecovery ? TRIAGE_RECOVERY_BASE : successor ? SUCCESSOR_BASE : pickup ? PICKUP_BASE : durable ? DURABLE_BASE : followUp ? FOLLOW_UP_BASE : BASE) &&
     sha(plan.head) && sha(plan.merge) && sha(plan.tree) && plan.head !== plan.merge &&
     c.exact(plan.workflows, ["verify", "review"]) &&
-    plan.workflows.verify === (triageRecovery ? TRIAGE_RECOVERY_CI_WORKFLOW_BLOB : successor ? SUCCESSOR_CI_WORKFLOW_BLOB : pickup ? PICKUP_CI_WORKFLOW_BLOB : durable ? COMBINED_CI_WORKFLOW_BLOB : followUp ? CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB :
+    plan.workflows.verify === (durableApproval ? DURABLE_APPROVAL_CI_WORKFLOW_BLOB : triageRecovery ? TRIAGE_RECOVERY_CI_WORKFLOW_BLOB : successor ? SUCCESSOR_CI_WORKFLOW_BLOB : pickup ? PICKUP_CI_WORKFLOW_BLOB : durable ? COMBINED_CI_WORKFLOW_BLOB : followUp ? CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB :
       retry ? PREVIOUS_COMBINED_CI_WORKFLOW_BLOB : FIRST_CI_WORKFLOW_BLOB) &&
-    plan.workflows.review === (triageRecovery ? TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB : successor ? SUCCESSOR_RECOVERY_WORKFLOW_BLOB : pickup ? PICKUP_RECOVERY_WORKFLOW_BLOB : durable ? DURABLE_RECOVERY_WORKFLOW_BLOB :
+    plan.workflows.review === (durableApproval ? DURABLE_APPROVAL_REVIEW_WORKFLOW_BLOB : triageRecovery ? TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB : successor ? SUCCESSOR_RECOVERY_WORKFLOW_BLOB : pickup ? PICKUP_RECOVERY_WORKFLOW_BLOB : durable ? DURABLE_RECOVERY_WORKFLOW_BLOB :
       followUp ? RECOVERY_WORKFLOW_BLOB : PREVIOUS_RECOVERY_WORKFLOW_BLOB) &&
     c.exact(plan.runs, ["verify", "review"]) && Object.values(plan.runs).every(numericId) &&
     plan.runs.verify !== plan.runs.review &&
-    plan.approvedRunnerMs === (followUp || durable || pickup || successor || triageRecovery ? FOLLOW_UP_CAP_MS : retry ? RETRY_CAP_MS : CAP_MS) && digest(plan.reviewDigest) &&
+    plan.approvedRunnerMs === (followUp || durable || pickup || successor || triageRecovery || durableApproval ? FOLLOW_UP_CAP_MS : retry ? RETRY_CAP_MS : CAP_MS) && digest(plan.reviewDigest) &&
     c.isCanonicalDate(plan.expiresAt) && Date.parse(plan.expiresAt) > now;
 }
 
@@ -236,6 +263,7 @@ async function durableQualificationAllowed(store, ref) {
 
 async function loadQualification(store, ref, now, { base, planDigest } = {}) {
   for (const [qualifiedBase, path, version] of [
+    [DURABLE_APPROVAL_BASE, durableApprovalPath, 9],
     [TRIAGE_RECOVERY_BASE, triageRecoveryPath, 8],
     [SUCCESSOR_BASE, successorPath, 7],
   ]) {
@@ -275,7 +303,7 @@ function reviewMatches(review, plan, now) {
     review.version === 1 && review.outcome === "passed" && review.pull === plan.pull &&
     review.base === plan.base && review.head === plan.head && review.tree === plan.tree &&
     positive(review.reviewId) && positive(review.reviewerId) && review.reviewerId !== OWNER_ID &&
-    (review.provider === "codex-check" || (![5, 6, 7, 8].includes(plan.version) && review.provider === "github-review")) &&
+    (review.provider === "codex-check" || (![5, 6, 7, 8, 9].includes(plan.version) && review.provider === "github-review")) &&
     typeof review.reviewer === "string" && review.reviewer.trim() === review.reviewer &&
     review.reviewer.length > 0 && review.reviewer.length <= 160 && review.reviewer !== OWNER &&
     c.isCanonicalDate(review.reviewedAt) && Date.parse(review.reviewedAt) <= now &&
@@ -309,6 +337,59 @@ async function independentReviewMatches(get, review, plan, now) {
   });
 }
 
+const durableApprovalFiles = new Set([
+  ".github/workflows/factory-ci.yml",
+  ".github/workflows/factory-review-status.yml",
+  ".github/workflows/factory-functional-discovery.yml",
+  ".github/workflows/factory-funded-supervision.yml",
+  ".github/workflows/factory-lifecycle-stage.yml",
+  "docs/factory/FUNCTIONAL-DISCOVERY.md",
+  "docs/factory/evidence/functional-qualification.json",
+  "scripts/factory/functional-finding.cjs",
+  "scripts/factory/functional-stage.cjs",
+  "scripts/factory/hosted-reserved-supervision.cjs",
+  "scripts/factory/hosted-supervision-github.cjs",
+  "scripts/factory/initial-review-check.cjs",
+  "scripts/factory/lifecycle-store.cjs",
+  "scripts/factory/metered-completion-authority.json",
+  "scripts/factory/metered-completion.cjs",
+  "scripts/factory/native-ci-index.cjs",
+  "scripts/factory/ordinary-handoff.cjs",
+  "scripts/factory/pr-protection-host.cjs",
+  "scripts/factory/pr-protection-poll.cjs",
+  "scripts/factory/protected-job-claim.cjs",
+  "scripts/factory/recovery-pr-qualification-host.cjs",
+  "scripts/factory/recovery-pr-qualification-main.cjs",
+  "scripts/factory/recovery-pr-qualification.cjs",
+  "scripts/factory/resource-policy.cjs",
+  "scripts/factory/resource-profiles.json",
+  "scripts/factory/stage-child.cjs",
+  "scripts/factory/stage-functional-browser.cjs",
+  "scripts/factory/stage-pickup.cjs",
+  "scripts/factory/stage-transport.cjs",
+  "scripts/factory/stage-worker-authority.json",
+  "scripts/factory/supervision-authority.json",
+  "scripts/factory/trial-protection.cjs",
+  "scripts/tests/factory-gate-status.test.cjs",
+  "scripts/tests/factory-lane-parity.test.cjs",
+  "scripts/tests/factory-native-ci-gate.test.cjs",
+  "scripts/tests/factory-recovery-pr-qualification-main.test.cjs",
+  "scripts/tests/factory-recovery-pr-qualification.test.cjs",
+  "scripts/tests/factory-trial-protection.test.cjs",
+  "scripts/tests/helpers/frozen-triage-recovery-fixture.cjs",
+]);
+
+async function durableApprovalScope(get, plan, pull) {
+  if (plan.version !== 9) return true;
+  const count = pull?.changed_files;
+  if (!positive(count) || count > durableApprovalFiles.size) return false;
+  const files = await get("/pulls/" + plan.pull + "/files?per_page=100");
+  return Array.isArray(files) && files.length === count &&
+    files.every(file => durableApprovalFiles.has(file?.filename) &&
+      !Object.hasOwn(file, "previous_filename") && ["added", "modified"].includes(file.status)) &&
+    new Set(files.map(file => file.filename)).size === count;
+}
+
 async function sourceMatches(get, plan) {
   const [main, pull, merge, head, verifyBlob, reviewBlob] = await Promise.all([
     get("/branches/main"), get("/pulls/" + plan.pull), get("/git/commits/" + plan.merge),
@@ -321,7 +402,8 @@ async function sourceMatches(get, plan) {
     merge.parents?.length === 2 && merge.parents[0]?.sha === plan.base && merge.parents[1]?.sha === plan.head &&
     head?.sha === plan.head && head.tree?.sha === plan.tree &&
     verifyBlob?.type === "file" && verifyBlob.path === roles.verify.workflow && verifyBlob.sha === plan.workflows.verify &&
-    reviewBlob?.type === "file" && reviewBlob.path === roles.review.workflow && reviewBlob.sha === plan.workflows.review;
+    reviewBlob?.type === "file" && reviewBlob.path === roles.review.workflow && reviewBlob.sha === plan.workflows.review &&
+    await durableApprovalScope(get, plan, pull);
 }
 
 async function validateClaim({ store, snapshot, get, plan, kind, complete = false, includeUsage = false }) {
@@ -342,7 +424,7 @@ async function validateClaim({ store, snapshot, get, plan, kind, complete = fals
       roster?.total_count !== 1 || roster.jobs?.length !== 1 || job?.id !== claim.jobId || job.name !== role.job ||
       job.run_id !== Number(id) || job.run_attempt !== 1 || job.head_sha !== plan.head ||
       !positive(job.runner_id) || job.labels?.length !== 1 || job.labels[0] !== "ubuntu-latest" ||
-      ([5, 6, 7, 8].includes(plan.version) && !standardRunner(job))) return false;
+      ([5, 6, 7, 8, 9].includes(plan.version) && !standardRunner(job))) return false;
   if (!complete) return job.status === "in_progress" && job.conclusion === null;
   const latest = await get("/actions/runs/" + id);
   if (!matchesRun(latest, id, plan, role, complete) || latest.check_suite_id !== run.check_suite_id) return false;
@@ -412,6 +494,7 @@ module.exports = {
   PICKUP_BASE, PICKUP_BRANCH, pickupPath, pickupFailedPath, pickupRetryPath, PICKUP_TOTAL_CAP_MS, validPickupRetry, standardRunner,
   SUCCESSOR_BASE, SUCCESSOR_BRANCH, successorPath, frozenClaim, qualificationQuiescent,
   TRIAGE_RECOVERY_BASE, TRIAGE_RECOVERY_BRANCH, triageRecoveryPath, frozenTriageFailure,
+  DURABLE_APPROVAL_BASE, DURABLE_APPROVAL_BRANCH, durableApprovalPath, frozenCompletedTriage, durableApprovalScope,
 };
 
 if (require.main === module) {

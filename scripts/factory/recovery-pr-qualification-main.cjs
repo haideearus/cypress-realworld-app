@@ -5,7 +5,7 @@ const { factoryBot, factoryDeploymentScope } = require("./main-ci-protection.cjs
 const { claimAndApproveWaitingJob, owner } = require("./protected-job-claim.cjs");
 const { approveWaitingProtection } = require("./pr-protection-poll.cjs");
 const { PICKUP_BASE, PICKUP_BRANCH, SUCCESSOR_BASE, SUCCESSOR_BRANCH, TRIAGE_RECOVERY_BASE, TRIAGE_RECOVERY_BRANCH,
-  qualificationQuiescent, pickupFailedPath,
+  DURABLE_APPROVAL_BASE, DURABLE_APPROVAL_BRANCH, durableApprovalScope, qualificationQuiescent, pickupFailedPath,
   qualificationTerminalPath, FOLLOW_UP_CAP_MS, PICKUP_TOTAL_CAP_MS, claimPath,
   loadQualification, roles, planRole, runnerMs, settings, independentReviewMatches, optionalRecord, standardRunner } =
   require("./recovery-pr-qualification.cjs");
@@ -17,6 +17,7 @@ const mainQualifications = {
   [PICKUP_BASE]: { branch: PICKUP_BRANCH, versions: [5, 6] },
   [SUCCESSOR_BASE]: { branch: SUCCESSOR_BRANCH, versions: [7] },
   [TRIAGE_RECOVERY_BASE]: { branch: TRIAGE_RECOVERY_BRANCH, versions: [8] },
+  [DURABLE_APPROVAL_BASE]: { branch: DURABLE_APPROVAL_BRANCH, versions: [9] },
 };
 const spec = { ...roles.verify, id: 29289083488, ruleId: 74884439 };
 const mainCapMs = runnerMs(spec);
@@ -42,7 +43,7 @@ function boundedPRUsage(pr, receipt, priorRunnerMs) {
   return c.exact(receipt, ["version", "planDigest", "pull", "head", "approvedRunnerMs", "actualRunnerMs", "checks",
     "wholeRunnerCapMs", "wholeActualRunnerMs"]) && receipt.version === 1 && receipt.planDigest === c.hash(pr) &&
     receipt.pull === pr.pull && receipt.head === pr.head && receipt.approvedRunnerMs === FOLLOW_UP_CAP_MS &&
-    receipt.wholeRunnerCapMs === ([6, 7, 8].includes(pr.version) ? wholeRunnerCapMs : FOLLOW_UP_CAP_MS) &&
+    receipt.wholeRunnerCapMs === ([6, 7, 8, 9].includes(pr.version) ? wholeRunnerCapMs : FOLLOW_UP_CAP_MS) &&
     receipt.wholeActualRunnerMs === receipt.actualRunnerMs + priorRunnerMs &&
     receipt.wholeActualRunnerMs + mainCapMs <= wholeRunnerCapMs &&
     c.exact(receipt.checks, ["verify", "review"]) && Object.entries(receipt.checks).every(([kind, check]) =>
@@ -70,7 +71,8 @@ async function landedQualification({ store, snapshot, get, plan, base, historica
       !Number.isFinite(Date.parse(pull.merged_at)) || Date.parse(pull.merged_at) >= Date.parse(pr.expiresAt) ||
       commit?.sha !== plan.head || commit.tree?.sha !== pr.tree ||
       commit.parents?.length !== 1 || commit.parents[0]?.sha !== base ||
-      file?.type !== "file" || file.path !== CI_WORKFLOW || file.sha !== pr.workflows.verify)
+      file?.type !== "file" || file.path !== CI_WORKFLOW || file.sha !== pr.workflows.verify ||
+      !(await durableApprovalScope(get, pr, pull)))
     return null;
   const failure = pr.version === 6 ? await store.readJson(pickupFailedPath, snapshot.ref, pr.failedDigest) : null;
   if ((failure && [failure.verify.runId, failure.review.runId].includes(plan.runId)) ||
@@ -287,7 +289,7 @@ async function settlePickupMaintenanceMain({ store, api, expectedPlanDigest, sig
 async function readPickupMaintenanceMain({ store, snapshot, get, head, historical = false, base = PICKUP_BASE, receiptDigest }) {
   try {
     if (snapshot.legacy || !sha(head) || !Object.hasOwn(mainQualifications, base) ||
-        (base !== PICKUP_BASE && !digest(receiptDigest)) || (base === TRIAGE_RECOVERY_BASE && historical)) return null;
+        (base !== PICKUP_BASE && !digest(receiptDigest)) || (base === DURABLE_APPROVAL_BASE && historical)) return null;
     const { planPath, terminalPath } = mainPaths(base);
     const saved = await store.readJson(terminalPath, snapshot.ref, receiptDigest);
     if (saved?.head !== head || !digest(saved.planDigest)) return null;

@@ -280,9 +280,10 @@ test("the approved Codex review App can attest the exact tree without becoming a
   assert.equal((await f.run("verify")).reason, "HOLD_QUALIFICATION_EVIDENCE");
 });
 
-for (const version of [1, 2, 8]) test(`the quota App reserves once and waits for verified CI (version ${version})`, async () => {
+for (const version of [1, 2, 8, 9]) test(`the quota App reserves once and waits for verified CI (version ${version})`, async () => {
   const retry = version === 2;
-  const triageRecovery = version === 8;
+  const durableApproval = version === 9;
+  const triageRecovery = version >= 8;
   const f = fixture(retry);
   const { failedPath, retryPath, RETRY_CAP_MS } = require("../factory/recovery-pr-qualification.cjs");
   const { reserveQualification, approveQualification, settleQualification } =
@@ -315,28 +316,38 @@ for (const version of [1, 2, 8]) test(`the quota App reserves once and waits for
     });
   }
   if (triageRecovery) {
-    const { TRIAGE_RECOVERY_BASE, TRIAGE_RECOVERY_BRANCH, FOLLOW_UP_CAP_MS } =
-      require("../factory/recovery-pr-qualification.cjs");
-    const { TRIAGE_RECOVERY_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
-    const { TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
-    const { triageRecoveryState } = require("./helpers/frozen-triage-recovery-fixture.cjs");
-    f.snapshot.state = triageRecoveryState();
+    const { TRIAGE_RECOVERY_BASE, TRIAGE_RECOVERY_BRANCH, DURABLE_APPROVAL_BASE, DURABLE_APPROVAL_BRANCH,
+      FOLLOW_UP_CAP_MS } = require("../factory/recovery-pr-qualification.cjs");
+    const { TRIAGE_RECOVERY_CI_WORKFLOW_BLOB, DURABLE_APPROVAL_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
+    const { TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB, DURABLE_APPROVAL_REVIEW_WORKFLOW_BLOB } =
+      require("../factory/initial-review-check.cjs");
+    const { triageRecoveryState, durableApprovalState } = require("./helpers/frozen-triage-recovery-fixture.cjs");
+    const releaseBase = durableApproval ? DURABLE_APPROVAL_BASE : TRIAGE_RECOVERY_BASE;
+    const branch = durableApproval ? DURABLE_APPROVAL_BRANCH : TRIAGE_RECOVERY_BRANCH;
+    const workflows = durableApproval
+      ? { verify: DURABLE_APPROVAL_CI_WORKFLOW_BLOB, review: DURABLE_APPROVAL_REVIEW_WORKFLOW_BLOB }
+      : { verify: TRIAGE_RECOVERY_CI_WORKFLOW_BLOB, review: TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB };
+    f.snapshot.state = durableApproval ? durableApprovalState() : triageRecoveryState();
     const pull = f.reads.get("/pulls/395");
-    pull.head.ref = TRIAGE_RECOVERY_BRANCH;
-    pull.base.sha = TRIAGE_RECOVERY_BASE;
-    f.reads.get("/branches/main").commit.sha = TRIAGE_RECOVERY_BASE;
-    f.reads.get("/git/commits/" + f.plan.merge).parents[0].sha = TRIAGE_RECOVERY_BASE;
-    Object.assign(f.plan, { version, base: TRIAGE_RECOVERY_BASE, approvedRunnerMs: FOLLOW_UP_CAP_MS,
-      workflows: { verify: TRIAGE_RECOVERY_CI_WORKFLOW_BLOB, review: TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB } });
+    pull.head.ref = branch;
+    pull.base.sha = releaseBase;
+    f.reads.get("/branches/main").commit.sha = releaseBase;
+    f.reads.get("/git/commits/" + f.plan.merge).parents[0].sha = releaseBase;
+    Object.assign(f.plan, { version, base: releaseBase, approvedRunnerMs: FOLLOW_UP_CAP_MS, workflows });
+    if (durableApproval) {
+      const fileNames = ["scripts/factory/protected-job-claim.cjs", "scripts/factory/functional-finding.cjs"];
+      pull.changed_files = fileNames.length;
+      f.reads.set("/pulls/395/files?per_page=100", fileNames.map(filename => ({ filename, status: "modified" })));
+    }
     for (const [kind, role] of Object.entries(roles)) {
-      f[kind].run.head_branch = TRIAGE_RECOVERY_BRANCH;
+      f[kind].run.head_branch = branch;
       f.reads.get("/contents/" + role.workflow + "?ref=" + f.plan.merge).sha = f.plan.workflows[kind];
     }
     const subject = c.hash({ pull: f.plan.pull, base: f.plan.base, head: f.plan.head, tree: f.plan.tree });
     const check = { id: 850, app: { id: 6022589 }, head_sha: f.plan.head, name: "Factory bootstrap independent review",
       status: "completed", conclusion: "success", external_id: "factory-recovery:" + subject, completed_at: "2026-12-10T08:25:00Z" };
     f.reads.set("/check-runs/850", check);
-    Object.assign(f.independentReview, { base: TRIAGE_RECOVERY_BASE, provider: "codex-check", reviewerId: check.app.id,
+    Object.assign(f.independentReview, { base: releaseBase, provider: "codex-check", reviewerId: check.app.id,
       evidenceDigest: c.hash({ id: check.id, app: check.app.id, head: check.head_sha, subject, name: check.name,
         completedAt: check.completed_at }) });
     f.plan.reviewDigest = c.hash(f.independentReview);
@@ -357,6 +368,16 @@ for (const version of [1, 2, 8]) test(`the quota App reserves once and waits for
     f.reads.get("/check-runs/850").conclusion = "failure";
     assert.equal((await reserve()).ok, false);
     f.reads.get("/check-runs/850").conclusion = "success";
+  }
+  if (durableApproval) {
+    const files = f.reads.get("/pulls/395/files?per_page=100");
+    const original = files[0].filename;
+    files[0].filename = "src/App.tsx";
+    assert.equal((await reserve()).ok, false);
+    files[0].filename = original;
+    files[0].previous_filename = "src/App.tsx";
+    assert.equal((await reserve()).ok, false);
+    delete files[0].previous_filename;
   }
   assert.equal((await reserve()).runnerMs, triageRecovery ? 2_701_998 : retry ? 3_541_998 : 4_321_998);
   if (retry) assert.deepEqual(f.rows.get(retryPath), f.plan);
@@ -391,7 +412,7 @@ for (const version of [1, 2, 8]) test(`the quota App reserves once and waits for
   f.verify.job.status = "in_progress";
   f.verify.job.runner_id = 100;
   if (triageRecovery) Object.assign(f.verify.job, { runner_group_id: 0, runner_group_name: "GitHub Actions" });
-  assert.deepEqual(await f.run("verify", triageRecovery ? { GITHUB_HEAD_REF: "codex/factory-triage-recovery" } : {}),
+  assert.deepEqual(await f.run("verify", triageRecovery ? { GITHUB_HEAD_REF: f.verify.run.head_branch } : {}),
     { ok: true, runId: f.plan.runs.verify });
   f.passVerify();
   assert.equal((await approve("review")).status, 204);
@@ -410,8 +431,8 @@ for (const version of [1, 2, 8]) test(`the quota App reserves once and waits for
   const settled = await settle();
   assert.equal(settled.receipt.actualRunnerMs, 910_999);
   if (triageRecovery) {
-    const { qualificationTerminalPath, TRIAGE_RECOVERY_BASE } = require("../factory/recovery-pr-qualification.cjs");
-    const saved = f.rows.get(qualificationTerminalPath(TRIAGE_RECOVERY_BASE));
+    const { qualificationTerminalPath } = require("../factory/recovery-pr-qualification.cjs");
+    const saved = f.rows.get(qualificationTerminalPath(f.plan.base));
     assert.deepEqual(settled.receipt, saved);
     assert.equal(saved.wholeRunnerCapMs, 6_422_997);
     assert.equal(saved.wholeActualRunnerMs, 910_999);

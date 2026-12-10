@@ -28,4 +28,21 @@ function triageRecoveryState() {
   return state;
 }
 
-module.exports = { triageRecoveryState };
+function durableApprovalState() {
+  const id = "lc-7c26c53c5da3b847c05c6116bef6e347853570385f3fb6f0aa53a680b7b1a1e9";
+  const release = "stage-release:4a281a6773df5a9f7f13d4859137d8616d2893c25a73844d8465fcfee2da7f3c";
+  const transfer = "failed-triage-recovery:7e5a5dbbf793d6c890e2002e70a999da84f4d468086e88a9a641f50b31a6bf18";
+  const pointer = (key, digest) => ({ lifecycleId: id, operation: "update",
+    path: "mutations/" + c.hash(key) + ".json", digest });
+  const state = { version: 3, stopped: false, stageIntent: null, activeTickets: {}, sources: { "issue:373": id },
+    lifecycleIndex: { [id]: { path: "lifecycles/" + id + ".json",
+      digest: "68f1e63f18fce1f3c7b1e149b5bc143a6d4061d76a37ab02dcda14837314ff4e" } },
+    mutations: {
+      [release]: pointer(release, "7f5af38dcf256acdd19bf008ae38de3e759791939aec8a97bd68ab8b32e670d8"),
+      [transfer]: pointer(transfer, "499314febf0dfe1639900280a38f2316c88d7ed825d71e15072d16d30c9cc182"),
+    },
+  };
+  return state;
+}
+
+module.exports = { triageRecoveryState, durableApprovalState };
