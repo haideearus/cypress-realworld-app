@@ -1654,11 +1654,12 @@ class LifecycleStore {
         !matchesFailedTriage({ state: archive })) return hold;
 
     const transport = require("./stage-transport.cjs").createStageTransport();
-    const terminal = await transport.readTerminal({ store: this, api, owner });
-    const stage = terminal.evidence?.jobs.find(job => job.key === "stage");
-    const observer = terminal.evidence?.jobs.find(job => job.key === "observe");
-    if (!terminal.ok || !["failure", "timed_out"].includes(stage?.conclusion) || !stage.startedAt ||
-        observer?.conclusion !== "skipped" || observer.startedAt !== null || observer.completedAt !== null ||
+    const terminal = await transport.readOutcome({ store: this, api, owner });
+    const evidenceDigest = terminal.evidence?.evidenceDigest;
+    if (!terminal.ok || terminal.outcome !== "failed" || !c.stringMatch(c.DIGEST, evidenceDigest) ||
+        terminal.failure?.errorCode !== "INFRASTRUCTURE_UNAVAILABLE" ||
+        terminal.failure.evidenceDigest !== evidenceDigest ||
+        terminal.outcomeDigest !== c.hash({ phase: "triage", failure: evidenceDigest }) ||
         !require("./resource-policy.cjs").settleGrant({ lifecycle, grantId: frozen.stageGrantId,
           terminalEvidence: terminal.evidence }).replayed) return hold;
 
