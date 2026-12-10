@@ -140,6 +140,10 @@ function triageRunway(profile, now, deadline) {
   return ix.positive(ceiling) && Number.isSafeInteger(now) && Number.isSafeInteger(deadline) && deadline - now >= ceiling;
 }
 
+function handoffTriageRunway(plan, lifecycle, now, costDeadline) {
+  return triageRunway(lifecycle.runnerBudget.profile, now, Math.min(Date.parse(plan.expiresAt), costDeadline));
+}
+
 // This read-only check sizes a replacement. It cannot create a runner grant.
 async function checkFirstMainReplacementBudget({
   plan, store, api, snapshot, target, protectedHead = target.head, allowSuccessor = false,
@@ -642,7 +646,7 @@ async function readPickupWitness({ store, snapshot, env, plan, runId, tick }) {
 }
 
 module.exports = { readHandoff, readPredecessor, successorSelection, verifyHandoff,
-  scopedLifecycles, scopeWitness, readPickupWitness, stagedPrimaryCurrent, triageRunway, triageCeilingMs,
+  scopedLifecycles, scopeWitness, readPickupWitness, stagedPrimaryCurrent, triageRunway, triageCeilingMs, handoffTriageRunway,
   checkFirstMainReplacementBudget, reserveFirstMainReplacement, readFirstMainReplacementReservation,
   verifyReplacementReservation,
   replacementMutationFor: (plan, ticketId) => replacementMutation(ticketId, plan.replacement?.reviewedBase === failedReplacement.head) };

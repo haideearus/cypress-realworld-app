@@ -1,4 +1,5 @@
 const { setTimeout: delay } = require("node:timers/promises");
+const { json } = require("./lifecycle-contract.cjs");
 const { ROOT } = require("./github.cjs");
 const { LifecycleStore } = require("./lifecycle-store.cjs");
 const { assertZeroCostConfig } = require("./cost-guard.cjs");
@@ -12,6 +13,7 @@ const { runSponsorTick, loadWindow, fundedTimerTitle, readWaitingSupervisionRese
 const { pickupWindowStart, PICKUP_WINDOW_MS } = require("./wake-contract.cjs");
 const { reconcileNativeCI } = require("./ci-admission.cjs");
 const { superviseCompletion } = require("./metered-completion.cjs");
+const { receiverIdentity, hasBounds } = require("./metered-completion-contract.cjs");
 const { reconcileExpiredReviewObserver } = require("./lifecycle-recovery.cjs");
 const { createStageTransport } = require("./stage-transport.cjs");
 const { STAGE_WORKFLOW, validDispatch } = require("./stage-dispatch-contract.cjs");
@@ -23,7 +25,7 @@ const { verifyWeeklyTestedMain } = require("./feature-run.cjs");
 const { productionIncident } = require("./feature-priority.cjs");
 const { installedRoleCapability, installedPilotCapability } = require("./runtime-authority.cjs");
 const { readHandoff, readPredecessor, verifyHandoff, scopedLifecycles, stagedPrimaryCurrent,
-  reserveFirstMainReplacement, replacementMutationFor } =
+  reserveFirstMainReplacement, replacementMutationFor, successorSelection, handoffTriageRunway } =
   require("./ordinary-handoff.cjs");
 const { heldCodeQueuedReason } = require("./pilot-runtime-scope.cjs");
 
@@ -55,7 +57,8 @@ const waitingForStamp = (rows, stamp) => rows.filter(item =>
   item.display_title === fundedTimerTitle(stamp.tick, stamp.nonce) && item.status === "waiting"
 );
 
-async function superviseHostedWindow({ snapshot, reconcile, fundedRun, approveFunded, eligible, sponsor, waitForFunded, current }) {
+async function superviseHostedWindow({ snapshot, reconcile, fundedRun, approveFunded, eligible, sponsor, waitForFunded,
+  current, recoverable = async () => false }) {
   const accounting = await reconcile();
   if (accounting?.code) return accounting;
   const view = await snapshot();
@@ -64,7 +67,7 @@ async function superviseHostedWindow({ snapshot, reconcile, fundedRun, approveFu
   if (!current()) return { code: "HOLD_SUPERVISION_WINDOW" };
   let run = await fundedRun(view);
   if (!run) {
-    if (openWork(view.state)) return { code: "WORKER_BUSY" };
+    if (openWork(view.state) && !(await recoverable(view))) return { code: "WORKER_BUSY" };
     if (!(await eligible(view))) return { code: "IDLE" };
     if (!current()) return { code: "HOLD_SUPERVISION_WINDOW" };
     const sent = await sponsor(view);
@@ -105,6 +108,7 @@ async function eligibleOrdinary({ reader, store, view, env, head, now, signal, s
     const handoff = await verifyHandoff({ plan: staged, store, api: reader, snapshot: view, head, now });
     if (handoff) return !(await productionIncident(reader)) && !(await drillIssueReason(reader, handoff.issue));
   }
+  if (openWork(view.state)) return false;
   let incident;
   for (let page = 1; page <= MAX_QUEUE_PAGES; page++) {
     signal.throwIfAborted();
@@ -127,6 +131,31 @@ async function eligibleOrdinary({ reader, store, view, env, head, now, signal, s
     if (rows.length < 100) break;
   }
   return false;
+}
+
+async function recoverableScopedTriage({ store, view, staged, head, now, costDeadline }) {
+  const { state } = view;
+  const intent = state.stageIntent;
+  const entry = state.meteredCompletion;
+  if (!staged || view.legacy || state.stopped || intent?.phase !== "triage" ||
+      Object.hasOwn(intent, "dispatch") || Object.keys(state.activeTickets).length ||
+      !entry || entry.lifecycleId !== intent.lifecycleId || entry.stageGrantId !== intent.grantId ||
+      entry.dispatch !== null || Object.hasOwn(entry, "attempt") ||
+      state.sources["issue:" + staged.successor] !== intent.lifecycleId) return false;
+  const { lifecycle } = await store.load(intent.lifecycleId, view);
+  if (!successorSelection({ plan: staged, state, lifecycle, now }) || lifecycle.status !== "queued" ||
+      (lifecycle.nextEligibleAt !== null && Date.parse(lifecycle.nextEligibleAt) > now) ||
+      lifecycle.head !== head || !hasBounds(lifecycle)) return false;
+  const { grants, profile } = lifecycle.runnerBudget;
+  const stage = grants[intent.grantId];
+  if (stage.run !== null || stage.identity.workflowPath !== STAGE_WORKFLOW ||
+      stage.identity.workflowSha !== head || stage.identity.head !== head ||
+      !profile.jobs.triage?.length || profile.jobs.triage.some(job => job.recordsTokens !== false)) return false;
+  const identity = receiverIdentity(stage.identity);
+  const completion = grants[identity.requestKey];
+  return entry.grantId === identity.requestKey && completion?.status === "reserved" && completion.run === null &&
+    json(completion.identity) === json(identity) &&
+    handoffTriageRunway(staged, lifecycle, now, costDeadline);
 }
 
 async function bindPendingStage({ store, api, reader, view, transport, signal }) {
@@ -230,8 +259,10 @@ function createHostedSupervisor(host) {
     const sponsorInput = { api, configApi, store, env, services, tick, signal, expectedControllerSha: main.commit.sha };
     const transport = createStageTransport();
     const eligible = view => eligibleOrdinary({ reader, store, view, env, head: main.commit.sha, now, signal, staged });
+    const recoverable = view => recoverableScopedTriage({ store, view, staged, head: main.commit.sha,
+      now: now(), costDeadline: Date.parse(services.validUntil) });
     return superviseHostedWindow({
-      current, snapshot: () => store.read(), fundedRun,
+      current, snapshot: () => store.read(), fundedRun, recoverable,
       async reconcile() {
         await runSponsorTick({ ...sponsorInput, recoverOnly: true });
         const freshCost = costCurrent();
@@ -287,14 +318,16 @@ function createHostedSupervisor(host) {
         if (!(await scopedForward(view)) || !current()) return { ok: false, reason: "HOLD_SUPERVISION_WINDOW" };
         await ensureStageTag(main.commit.sha);
         const latest = await store.read();
-        if (!current() || latest.ref !== view.ref || latest.state.stopped || openWork(latest.state))
+        if (latest.ref !== view.ref || latest.state.stopped ||
+            (openWork(latest.state) && !(await recoverable(latest))) || !current())
           return { ok: false, reason: "HOLD_SUPERVISION_LEDGER_CHANGED" };
         return runSponsorTick(sponsorInput);
       },
       async approveFunded(runId) {
         if (staged) {
           const view = await store.read();
-          if (openWork(view.state) || !(await confirmStaged()) || !(await eligible(view)) || !current() ||
+          if (view.state.stopped || (openWork(view.state) && !(await recoverable(view))) ||
+              !(await confirmStaged()) || !(await eligible(view)) || !current() ||
               (await store.read()).ref !== view.ref) return { status: 503, code: "HOLD_SCOPED_SUPERVISION" };
         }
         return decision({ runId, role: "supervision-pickup" });
@@ -311,4 +344,5 @@ function createHostedSupervisor(host) {
   };
 }
 
-module.exports = { createHostedSupervisor, superviseHostedWindow, waitingForStamp, eligiblePhase, scopedLifecycles };
+module.exports = { createHostedSupervisor, superviseHostedWindow, waitingForStamp, eligiblePhase, scopedLifecycles,
+  recoverableScopedTriage };

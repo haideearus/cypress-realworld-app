@@ -575,10 +575,14 @@ test("the funded pickup witness refuses an unapproved selector, a copied claim, 
 });
 
 test("the successor only starts with the complete configured triage and companion runway", () => {
-  const { triageRunway } = require("../factory/ordinary-handoff.cjs");
+  const { triageRunway, handoffTriageRunway } = require("../factory/ordinary-handoff.cjs");
   const { profile } = require("../factory/resource-policy.cjs").selectProfile("ticket");
   const expiry = Date.parse(plan.expiresAt);
+  const lifecycle = { runnerBudget: { profile } };
   assert.equal(triageRunway(profile, expiry - 2402997, expiry), true);
   assert.equal(triageRunway(profile, expiry - 2402996, expiry), false);
   assert.equal(triageRunway(profile, expiry, expiry), false);
+  assert.equal(handoffTriageRunway(plan, lifecycle, expiry - 2402997, expiry + 1), true);
+  assert.equal(handoffTriageRunway(plan, lifecycle, expiry - 2402997, expiry - 1), false);
+  assert.equal(handoffTriageRunway(plan, lifecycle, expiry - 2402996, expiry + 1), false);
 });

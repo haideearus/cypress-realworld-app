@@ -1,5 +1,6 @@
 const c = require("./lifecycle-contract.cjs");
 const resource = require("./resource-policy.cjs");
+const { STAGE_WORKFLOW, matchesPendingStage } = require("./stage-dispatch-contract.cjs");
 
 const workerPhases = new Set([
   "triage",
@@ -99,7 +100,7 @@ async function claimStage({
   )
     return hold("HOLD_STAGE_CHANGED");
   if (lifecycle.kind === "plan") {
-    if (identity?.workflowPath !== require("./stage-dispatch-contract.cjs").STAGE_WORKFLOW)
+    if (identity?.workflowPath !== STAGE_WORKFLOW)
       return hold("HOLD_STAGE_WORKFLOW_PROVENANCE");
     if (
       identity.workflowSha !== lifecycle.head ||
@@ -180,13 +181,13 @@ async function claimStage({
         ...(dependencyReviewProof ? { dependencyReviewProof } : {}),
       })
     );
-    const fresh = await store.read();
-    return !result.replayed &&
-      !fresh.legacy &&
-      !fresh.state.stopped &&
-      fresh.state.lifecycleIndex[lifecycle.id]?.digest === c.hash(result.lifecycle) &&
-      same(fresh.state.stageIntent, stageIntent)
-      ? { ok: true, stageIntent, ref: fresh.ref }
+    if (result.replayed) return hold("HOLD_STAGE_CHANGED");
+    const lifecycleDigest = c.hash(result.lifecycle);
+    let fresh = await store.read();
+    // An acknowledged update can be followed by a read from before the update.
+    if (fresh.ref === expectedRef && result.ref !== expectedRef) fresh = await store.read();
+    return !fresh.legacy && !fresh.state.stopped && matchesPendingStage(fresh, stageIntent, lifecycleDigest)
+      ? { ok: true, stageIntent, lifecycleDigest, ref: fresh.ref }
       : hold("HOLD_STAGE_CHANGED");
   } catch (error) {
     if (error?.code === "REF_CONFLICT") return hold("HOLD_STAGE_CHANGED");

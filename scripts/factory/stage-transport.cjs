@@ -721,6 +721,11 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
         return reconcileUnsentStage({ store, snapshot, reason: "SOURCE_EVIDENCE_UNAVAILABLE" });
       const { worker } = checked;
       const workflowSha = grant.identity.workflowSha;
+      const { readHandoff, handoffTriageRunway } = require("./ordinary-handoff.cjs");
+      const handoff = readHandoff(env);
+      const hasRunway = () => !handoff || handoff.successor !== lifecycle.issue || lifecycle.phase !== "triage" ||
+        handoffTriageRunway(handoff, lifecycle, now(), Date.parse(services.validUntil));
+      if (!hasRunway()) return hold("HOLD_SUPERVISION_WINDOW");
 
       const marker = {
         workflowId: worker.workflowId,
@@ -962,11 +967,12 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
           assertObservationStageCost({ env, services, lifecycle, now: dispatchTime });
         }
       }
-      if (require("./ordinary-handoff.cjs").readHandoff(env)) {
+      if (handoff) {
         const latest = await store.read();
         if (!matchesPendingStage(latest, stageIntent, lifecycleDigest))
           return hold("HOLD_STAGE_DISPATCH_UNCONFIRMED");
-        if (!(await require("./stage-pickup.cjs").stagedPickupCurrent({ proof: pickupProof, store, api, env, snapshot: latest })))
+        if (!(await require("./stage-pickup.cjs").stagedPickupCurrent({ proof: pickupProof, store, api, env, snapshot: latest })) ||
+            !hasRunway())
           return await withdrawArmedIntent({ store, snapshot: latest, intent: stageIntent, lifecycleDigest,
             reason: latest.state.stopped ? "OWNER_STOP" : "SOURCE_EVIDENCE_CHANGED" });
       }

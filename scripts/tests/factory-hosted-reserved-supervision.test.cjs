@@ -1,6 +1,9 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { createHostedSupervisor, superviseHostedWindow, waitingForStamp } = require("../factory/hosted-reserved-supervision.cjs");
+const { createHostedSupervisor, superviseHostedWindow, waitingForStamp,
+  recoverableScopedTriage } = require("../factory/hosted-reserved-supervision.cjs");
+const { STAGE_WORKFLOW } = require("../factory/stage-dispatch-contract.cjs");
+const { receiverIdentity, TIMEOUT_MINUTES, CLEANUP_MS } = require("../factory/metered-completion-contract.cjs");
 
 function fixture({ stopped = false, busy = false, eligible = false, funded = null } = {}) {
   const calls = [];
@@ -39,6 +42,81 @@ test("an existing funded job and fresh eligible work both use one exact callback
     const f = fixture(options);
     assert.deepEqual(await superviseHostedWindow(f.input), { code: "SUPERVISION_APPROVED" });
     assert.deepEqual(f.calls, calls);
+  }
+});
+
+test("a verified unarmed triage can use a funded wake without opening another ticket slot", async () => {
+  const f = fixture({ eligible: true });
+  const view = await f.input.snapshot();
+  view.state.stageIntent = { phase: "triage", lifecycleId: "admitted-ticket", grantId: "original-grant" };
+  f.input.recoverable = async snapshot => snapshot.state.stageIntent === view.state.stageIntent;
+  assert.deepEqual(await superviseHostedWindow(f.input), { code: "SUPERVISION_APPROVED" });
+  assert.deepEqual(f.calls, ["reconcile", "eligible", "sponsor", "approve 123"]);
+  assert.equal(view.state.stageIntent.grantId, "original-grant");
+});
+
+test("an unverified unarmed or armed intent continues to hold ordinary admission", async () => {
+  for (const dispatch of [undefined, { nonce: "already-armed" }]) {
+    const f = fixture({ eligible: true });
+    const view = await f.input.snapshot();
+    view.state.stageIntent = { phase: "triage", lifecycleId: "admitted-ticket", grantId: "original-grant" };
+    if (dispatch) view.state.stageIntent.dispatch = dispatch;
+    f.input.recoverable = async () => false;
+    assert.deepEqual(await superviseHostedWindow(f.input), { code: "WORKER_BUSY" });
+    assert.deepEqual(f.calls, ["reconcile"]);
+  }
+});
+
+test("scoped recovery authorizes only the original model-free pair on the current protected head", async () => {
+  const head = "a".repeat(40);
+  const now = Date.parse("2026-12-10T14:55:00.000Z");
+  const deadline = now + 60 * 60 * 1000;
+  const staged = { successor: 373, successorCriteriaHash: "b".repeat(64), expiresAt: new Date(deadline).toISOString() };
+  const intent = { phase: "triage", lifecycleId: "admitted-ticket", grantId: "original-grant" };
+  const stage = { phase: "triage", status: "reserved", run: null, identity: {
+    requestKey: intent.grantId, head, workflowSha: head, workflowPath: STAGE_WORKFLOW,
+  } };
+  const receive = receiverIdentity(stage.identity);
+  const completion = { phase: "completion", status: "reserved", run: null, identity: receive };
+  const entry = { lifecycleId: intent.lifecycleId, stageGrantId: intent.grantId, grantId: receive.requestKey,
+    dispatch: null };
+  const lifecycle = { id: intent.lifecycleId, kind: "ticket", issue: 373, sourceKey: "issue:373", head, phase: "triage",
+    status: "queued", criteriaHash: staged.successorCriteriaHash, nextEligibleAt: null, runnerBudget: {
+      grants: { [intent.grantId]: stage, [receive.requestKey]: completion },
+      profile: { jobs: {
+        triage: [{ key: "triage", timeoutMinutes: 24, cleanupMs: CLEANUP_MS, recordsTokens: false }],
+        completion: [{ key: "complete", timeoutMinutes: TIMEOUT_MINUTES, cleanupMs: CLEANUP_MS, recordsTokens: false }],
+      } },
+    } };
+  const input = { head, now, costDeadline: deadline, staged, view: { legacy: false, state: {
+    stopped: false, stageIntent: intent, activeTickets: {}, meteredCompletion: entry,
+    sources: { [lifecycle.sourceKey]: lifecycle.id },
+  } } };
+  const check = ({ settings = input, ticket = lifecycle } = {}) => recoverableScopedTriage({
+    ...settings, store: { load: async () => ({ lifecycle: ticket }) },
+  });
+  assert.equal(await check(), true);
+  for (const change of [
+    { stopped: true },
+    { stageIntent: { ...intent, dispatch: { nonce: "already-armed" } } },
+    { activeTickets: { other: {} } },
+    { meteredCompletion: null },
+    { meteredCompletion: { ...entry, dispatch: { nonce: "already-armed" } } },
+    { meteredCompletion: { ...entry, grantId: "another-grant" } },
+    { meteredCompletion: { ...entry, attempt: 2 } },
+    { sources: { "issue:373": "other" } },
+  ]) assert.equal(await check({ settings: { ...input, view: { state: { ...input.view.state, ...change } } } }), false);
+  for (const change of [
+    { head: "c".repeat(40) }, { costDeadline: now + CLEANUP_MS }, { staged: null },
+    { staged: { ...staged, expiresAt: new Date(now).toISOString() } },
+  ]) assert.equal(await check({ settings: { ...input, ...change } }), false);
+  for (const change of [
+    { criteriaHash: "d".repeat(64) }, { status: "running" }, { nextEligibleAt: new Date(now + 1000).toISOString() },
+  ]) assert.equal(await check({ ticket: { ...lifecycle, ...change } }), false);
+  for (const grant of [undefined, { ...completion, run: { runId: "123" } },
+    { ...completion, identity: { ...receive, workflowSha: "c".repeat(40) } }]) {
+    const grants = { [intent.grantId]: stage, ...(grant ? { [receive.requestKey]: grant } : {}) };
+    assert.equal(await check({ ticket: { ...lifecycle, runnerBudget: { ...lifecycle.runnerBudget, grants } } }), false);
   }
 });
 

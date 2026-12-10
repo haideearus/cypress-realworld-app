@@ -81,6 +81,36 @@ test("one pending dispatch reserves the worker lane across simultaneous wakes", 
   );
 });
 
+test("an acknowledged stage claim survives one stale read of its parent", async t => {
+  const { store, first } = await setup();
+  const read = store.read.bind(store);
+  const mutate = store.mutateLifecycle.bind(store);
+  const before = await read();
+  let stale = false;
+  t.mock.method(store, "mutateLifecycle", async (...args) => {
+    const saved = await mutate(...args);
+    stale = true;
+    return saved;
+  });
+  t.mock.method(store, "read", async () => {
+    if (!stale) return read();
+    stale = false;
+    return before;
+  });
+  const grantId = "dispatch-stale-read";
+  const claim = await engine().claimStage({
+    store, selection: engine().selectNextStage({ state: before.state, now: time, queue: [first] }),
+    expectedRef: before.ref, grantId, identity: identity(first, grantId),
+  });
+  const current = await read();
+  assert.equal(claim.ok, true);
+  assert.equal(claim.ref, current.ref);
+  assert.equal(current.state.stageIntent.grantId, grantId);
+  const { lifecycle } = await store.load(first.id, current);
+  assert.deepEqual(Object.keys(lifecycle.runnerBudget.grants), [grantId]);
+  assert.equal(lifecycle.consumed.runnerMs, 0);
+});
+
 test("a bound attempt owns the slot until proven terminal and next source remains queued", async () => {
   const s = await setup();
   const before = await s.store.read();
