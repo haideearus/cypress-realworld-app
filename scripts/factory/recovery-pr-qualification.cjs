@@ -350,6 +350,7 @@ const durableApprovalFiles = new Set([
   "scripts/factory/hosted-reserved-supervision.cjs",
   "scripts/factory/hosted-supervision-github.cjs",
   "scripts/factory/initial-review-check.cjs",
+  "scripts/factory/lifecycle-engine.cjs",
   "scripts/factory/lifecycle-store.cjs",
   "scripts/factory/metered-completion-authority.json",
   "scripts/factory/metered-completion.cjs",
