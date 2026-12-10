@@ -3,13 +3,17 @@ const c = require("./lifecycle-contract.cjs");
 const { GitHub, ROOT } = require("./github.cjs");
 const { OWNER, REPOSITORY } = require("./policy.cjs");
 const { LifecycleStore } = require("./lifecycle-store.cjs");
-const { CI_WORKFLOW, COMBINED_CI_WORKFLOW_BLOB, CI_CLEANUP_MS, numericId, positive } = require("./native-ci-index.cjs");
-const { RECOVERY_WORKFLOW_BLOB, PREVIOUS_RECOVERY_WORKFLOW_BLOB } = require("./initial-review-check.cjs");
+const { CI_WORKFLOW, COMBINED_CI_WORKFLOW_BLOB, CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB,
+  CI_CLEANUP_MS, numericId, positive } = require("./native-ci-index.cjs");
+const { RECOVERY_WORKFLOW_BLOB, PREVIOUS_RECOVERY_WORKFLOW_BLOB,
+  DURABLE_RECOVERY_WORKFLOW_BLOB } = require("./initial-review-check.cjs");
 
 const BASE = "098d90f93a3d4accde8230f0b507fa162a94177b";
 const BRANCH = "codex/factory-main-verify-recovery";
 const FOLLOW_UP_BASE = "19f0762226b6f3b465433b5912f9209441b1001c";
 const FOLLOW_UP_BRANCH = "codex/factory-cancelled-job-accounting";
+const DURABLE_BASE = "1a9ad1000953702554603f88e988a7bea0689934";
+const DURABLE_BRANCH = "codex/factory-durable-main-retry";
 const OWNER_ID = 101267861;
 const REPO_ID = 1453935262;
 const CODEX_REVIEW_APP_ID = 6022589;
@@ -39,11 +43,12 @@ const reservationPath = "first-main-qualification/" + BASE + ".json";
 const failedPath = "first-main-qualification/failed-" + BASE + ".json";
 const retryPath = "first-main-qualification/retry-" + BASE + ".json";
 const followUpPath = "first-main-qualification/" + FOLLOW_UP_BASE + ".json";
+const durablePath = "first-main-qualification/" + DURABLE_BASE + ".json";
 const qualificationTerminalPath = base => "first-main-qualification/terminal-" + base + ".json";
 const claimPath = (role, id) => "first-main-qualification/" + role + "-" + id + ".json";
-const planRole = (plan, kind) => kind === "verify" && [2, 3].includes(plan.version) ?
+const planRole = (plan, kind) => kind === "verify" && [2, 3, 4].includes(plan.version) ?
   { ...roles.verify, timeoutMinutes: plan.version === 2 ? RETRY_VERIFY_MINUTES : FOLLOW_UP_VERIFY_MINUTES } : roles[kind];
-const branchFor = base => base === FOLLOW_UP_BASE ? FOLLOW_UP_BRANCH : BRANCH;
+const branchFor = base => ({ [BASE]: BRANCH, [FOLLOW_UP_BASE]: FOLLOW_UP_BRANCH, [DURABLE_BASE]: DURABLE_BRANCH })[base];
 const settings = {
   FACTORY_LIFECYCLE_MODE: "runner-time", FACTORY_ENABLED: "false",
   FACTORY_AUTOMATION_ENABLED: "false", FACTORY_AUTOMERGE_ENABLED: "false", FACTORY_DEPLOYMENT_HOLD: "true",
@@ -83,15 +88,20 @@ function matchesRun(run, id, expected, role, complete = false) {
 function validPlan(plan, now = -Infinity) {
   const retry = plan?.version === 2;
   const followUp = plan?.version === 3;
+  const durable = plan?.version === 4;
   return c.exact(plan, ["version", "pull", "base", "head", "merge", "tree", "workflows", "runs",
     "approvedRunnerMs", "reviewDigest", "expiresAt", ...(retry ? ["failedDigest"] : [])]) &&
-    (retry ? digest(plan.failedDigest) : plan.version === 1 || followUp) && positive(plan.pull) &&
-    plan.base === (followUp ? FOLLOW_UP_BASE : BASE) && sha(plan.head) && sha(plan.merge) && sha(plan.tree) && plan.head !== plan.merge &&
+    (retry ? digest(plan.failedDigest) : plan.version === 1 || followUp || durable) && positive(plan.pull) &&
+    plan.base === (durable ? DURABLE_BASE : followUp ? FOLLOW_UP_BASE : BASE) &&
+    sha(plan.head) && sha(plan.merge) && sha(plan.tree) && plan.head !== plan.merge &&
     c.exact(plan.workflows, ["verify", "review"]) &&
-    plan.workflows.verify === (followUp ? COMBINED_CI_WORKFLOW_BLOB : retry ? PREVIOUS_COMBINED_CI_WORKFLOW_BLOB : FIRST_CI_WORKFLOW_BLOB) &&
-    plan.workflows.review === (followUp ? RECOVERY_WORKFLOW_BLOB : PREVIOUS_RECOVERY_WORKFLOW_BLOB) &&
+    plan.workflows.verify === (durable ? COMBINED_CI_WORKFLOW_BLOB : followUp ? CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB :
+      retry ? PREVIOUS_COMBINED_CI_WORKFLOW_BLOB : FIRST_CI_WORKFLOW_BLOB) &&
+    plan.workflows.review === (durable ? DURABLE_RECOVERY_WORKFLOW_BLOB :
+      followUp ? RECOVERY_WORKFLOW_BLOB : PREVIOUS_RECOVERY_WORKFLOW_BLOB) &&
     c.exact(plan.runs, ["verify", "review"]) && Object.values(plan.runs).every(numericId) &&
-    plan.runs.verify !== plan.runs.review && plan.approvedRunnerMs === (followUp ? FOLLOW_UP_CAP_MS : retry ? RETRY_CAP_MS : CAP_MS) && digest(plan.reviewDigest) &&
+    plan.runs.verify !== plan.runs.review &&
+    plan.approvedRunnerMs === (followUp || durable ? FOLLOW_UP_CAP_MS : retry ? RETRY_CAP_MS : CAP_MS) && digest(plan.reviewDigest) &&
     c.isCanonicalDate(plan.expiresAt) && Date.parse(plan.expiresAt) > now;
 }
 
@@ -119,7 +129,18 @@ async function followUpFunds(store, ref) {
     prior.wholeActualRunnerMs + FOLLOW_UP_CAP_MS <= CAP_MS;
 }
 
+async function durableQualificationAllowed(store, ref) {
+  const prior = await store.readJson(qualificationTerminalPath(FOLLOW_UP_BASE), ref,
+    "34f137ada76804a623f3d212fdbaefb3582556a9609fed3ebe7fab4202731d4f");
+  return prior.pull === 395 && prior.wholeRunnerCapMs === CAP_MS && positive(prior.wholeActualRunnerMs) &&
+    prior.wholeActualRunnerMs <= CAP_MS;
+}
+
 async function loadQualification(store, ref, now, { base, planDigest } = {}) {
+  const durable = await optionalRecord(store, durablePath, ref);
+  if (base === DURABLE_BASE || (durable && planDigest === c.hash(durable))) {
+    return validPlan(durable, now) && durable.version === 4 && await durableQualificationAllowed(store, ref) ? durable : null;
+  }
   const followUp = await optionalRecord(store, followUpPath, ref);
   if (base === FOLLOW_UP_BASE || (followUp && planDigest === c.hash(followUp))) {
     return validPlan(followUp, now) && followUp.version === 3 && await followUpFunds(store, ref) ? followUp : null;
@@ -230,7 +251,7 @@ async function authorizeRecoveryQualification({ kind, env, event, api, store, no
       !numericId(env.GITHUB_RUN_ID) || env.GITHUB_RUN_ATTEMPT !== "1" || env.GITHUB_JOB !== role.key ||
       env.GITHUB_REPOSITORY !== REPOSITORY || env.GITHUB_REPOSITORY_ID !== String(REPO_ID) ||
       env.GITHUB_EVENT_NAME !== "pull_request" || env.GITHUB_REF !== "refs/pull/" + pull + "/merge" ||
-      ![BASE, FOLLOW_UP_BASE].includes(expected.base) || env.GITHUB_HEAD_REF !== branchFor(expected.base) ||
+      ![BASE, FOLLOW_UP_BASE, DURABLE_BASE].includes(expected.base) || env.GITHUB_HEAD_REF !== branchFor(expected.base) ||
       env.GITHUB_BASE_REF !== "main" || env.GITHUB_ACTOR !== OWNER ||
       env.GITHUB_ACTOR_ID !== String(OWNER_ID) || env.GITHUB_TRIGGERING_ACTOR !== OWNER ||
       !Object.entries(settings).every(([name, value]) => env[name] === value) ||
@@ -285,4 +306,5 @@ module.exports = {
   FIRST_CI_WORKFLOW_BLOB, RETRY_CAP_MS, failedPath, retryPath, planRole, validRetry, optionalRecord, loadQualification,
   FOLLOW_UP_BASE, FOLLOW_UP_BRANCH, FOLLOW_UP_CAP_MS, PREVIOUS_COMBINED_CI_WORKFLOW_BLOB,
   followUpPath, followUpFunds, qualificationTerminalPath,
+  DURABLE_BASE, DURABLE_BRANCH, durablePath, durableQualificationAllowed,
 };

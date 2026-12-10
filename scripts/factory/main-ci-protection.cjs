@@ -19,7 +19,7 @@ const configuration = {
   FACTORY_NATIVE_CI_SETTLEMENT: "supervised",
   FACTORY_METERED_COMPLETION: "reserved",
 };
-async function offRunnerCISettingsMatch(read, { issue, requireDeploymentHold = false, verifyPrimary }) {
+async function offRunnerCISettingsMatch(read, { issue, requireDeploymentHold = false, requireStaged = false, verifyPrimary }) {
   const variables = Object.entries({
     ...configuration,
     FACTORY_ENABLED: "true",
@@ -48,7 +48,7 @@ async function offRunnerCISettingsMatch(read, { issue, requireDeploymentHold = f
   const selector = { FACTORY_ORDINARY_PILOT_ISSUE: pin, FACTORY_ORDINARY_PICKUP_ENABLED: enabled };
   const staged = require("./ordinary-handoff.cjs").readHandoff(selector);
   return scopeAllows(ordinaryScope(selector), issue) &&
-    (!staged || (typeof verifyPrimary === "function" && await verifyPrimary(staged)));
+    (staged ? typeof verifyPrimary === "function" && await verifyPrimary(staged) : !requireStaged);
 }
 function factoryDeploymentScope() {
   if (witness.version !== 1 || !ix.numericId(witness.evidenceRunId) ||
@@ -98,7 +98,7 @@ async function observeFirstMainCI({ read, store, found, runId, spec, checkCost, 
     if (!approval || approval.receipt.replacementRunnerMs !== grant.runnerMs) return null;
     const [latest, settings] = await Promise.all([
       read(ROOT + "/actions/runs/" + runId),
-      offRunnerCISettingsMatch(read, { issue: approval.plan.predecessor, requireDeploymentHold: true,
+      offRunnerCISettingsMatch(read, { issue: approval.plan.predecessor, requireDeploymentHold: true, requireStaged: true,
         verifyPrimary: plan => c.hash(plan) === approval.receipt.planDigest }),
     ]);
     const scope = factoryDeploymentScope();
@@ -111,6 +111,7 @@ async function observeFirstMainCI({ read, store, found, runId, spec, checkCost, 
         repositoryId, phase: "ci", lifecycleId: lifecycle.id, grantId, policyId, workflowId,
         workflowBlob: target.workflowBlob, head, base: approval.receipt.replacement.originalHead,
         pull: approval.receipt.replacement.pullRequest, actorId, ticketId: approval.receipt.ticketId,
+        ...(approval.receipt.approvedSelector === undefined ? {} : { selectorDigest: approval.receipt.planDigest }),
         replacementMutationId: route.replacement.mutationId, runId, runAttempt: 1,
         checkSuiteId: raw.check_suite_id, environment: spec.environment, environmentId: spec.id,
         stagedDeadline: Date.parse(approval.plan.expiresAt), runnerMs: grant.runnerMs,

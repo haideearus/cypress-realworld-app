@@ -4,16 +4,18 @@ const { FACTORY_APP_ID } = require("./discovery-contract.cjs");
 const CI_WORKFLOW = ".github/workflows/factory-ci.yml";
 // Bind the checked job bounds and runner classes to these exact workflow bytes.
 const CI_WORKFLOW_BLOB = "61416a2324d2700501d5f8a1ad3f03fcdef76d39";
-const COMBINED_CI_WORKFLOW_BLOB = "08a98bc4f9629be4313700e059fbcc360a87d834";
+const CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB = "08a98bc4f9629be4313700e059fbcc360a87d834";
+const COMBINED_CI_WORKFLOW_BLOB = "052438f144d3ac42225276a8aad44b0ee7fc7fe7";
 // GitHub enforces cancellation five minutes after it starts. Include timestamp precision.
 const CI_CLEANUP_MS = 300000 + 999;
 const CI_TIMEOUTS = Object.freeze({ admission: 2, app: 30, discovery_image: 25, verify: 2 });
 const COMBINED_CI_TIMEOUTS = Object.freeze({
   verify: CI_TIMEOUTS.admission + CI_TIMEOUTS.app + CI_TIMEOUTS.discovery_image,
 });
+const isCombinedCI = (blob) => [COMBINED_CI_WORKFLOW_BLOB, CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB].includes(blob);
 function ciTimeouts(workflowBlob) {
   if (workflowBlob === CI_WORKFLOW_BLOB) return CI_TIMEOUTS;
-  if (workflowBlob === COMBINED_CI_WORKFLOW_BLOB) return COMBINED_CI_TIMEOUTS;
+  if (isCombinedCI(workflowBlob)) return COMBINED_CI_TIMEOUTS;
   return null;
 }
 const numeric = /^[1-9]\d*$/;
@@ -93,10 +95,10 @@ function validateIndex(index, lifecycles) {
       (Object.hasOwn(record, "reviewRetry") && !validReviewRetry(index, record, key)) ||
       (Object.hasOwn(record, "replacement") &&
         (!validFirstMainReplacement(index, record, key) ||
-          replacements.has(record.replacement.originalKey)))
+          replacements.has(record.replacement.previousKey ?? record.replacement.originalKey)))
     )
       c.fail("Invalid native CI route");
-    if (record.replacement) replacements.add(record.replacement.originalKey);
+    if (record.replacement) replacements.add(record.replacement.previousKey ?? record.replacement.originalKey);
     const attempts = Object.entries(record.attempts);
     const first = record.attempts["1"];
     for (const [attempt, binding] of attempts) {
@@ -118,12 +120,23 @@ function validateIndex(index, lifecycles) {
 }
 function validFirstMainReplacement(index, record, key) {
   const replacement = record.replacement;
-  if (!c.exact(replacement, ["originalKey", "mutationId"]) ||
+  const retry = Object.hasOwn(replacement ?? {}, "previousKey");
+  if (!c.exact(replacement, retry ? ["originalKey", "mutationId", "previousKey"] : ["originalKey", "mutationId"]) ||
       !c.stringMatch(c.DIGEST, replacement.originalKey) ||
-      !/^first-main-replacement:lc-[a-f0-9]{64}$/.test(replacement.mutationId) ||
+      !(retry ? /^first-main-retry:lc-[a-f0-9]{64}$/ : /^first-main-replacement:lc-[a-f0-9]{64}$/)
+        .test(replacement.mutationId) ||
       replacement.originalKey === key) return false;
   const original = index[replacement.originalKey];
-  return record.target.event === "push" && record.target.workflowBlob === COMBINED_CI_WORKFLOW_BLOB &&
+  if (retry) {
+    const previous = index[replacement.previousKey];
+    if (!c.stringMatch(c.DIGEST, replacement.previousKey) || replacement.previousKey === key ||
+        !previous?.replacement || Object.hasOwn(previous.replacement, "previousKey") ||
+        previous.replacement.originalKey !== replacement.originalKey || !c.exact(previous.attempts, ["1"]) ||
+        previous.lifecycleId === record.lifecycleId ||
+        previous.replacement.mutationId.replace(/^first-main-replacement:/, "first-main-retry:") !== replacement.mutationId)
+      return false;
+  }
+  return record.target.event === "push" && isCombinedCI(record.target.workflowBlob) &&
     record.target.workflowSha === record.target.head &&
     !record.publication && !record.initialReview && !record.reviewRetry &&
     Object.keys(record.attempts).every(attempt => attempt === "1") &&
@@ -446,6 +459,8 @@ module.exports = {
   CI_WORKFLOW,
   CI_WORKFLOW_BLOB,
   COMBINED_CI_WORKFLOW_BLOB,
+  CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB,
+  isCombinedCI,
   ciTimeouts,
   CI_CLEANUP_MS,
   CI_TIMEOUTS,

@@ -361,7 +361,20 @@ test("the replacement is reserved once under the original ticket in an atomic le
   run.status = job.status = "in_progress";
   job.runner_id = 1;
   assert.equal((await gate()).ok, true);
+  const { replacement: _replacement, ...priorPlan } = staged;
+  const queued = { ...values, FACTORY_ORDINARY_PILOT_ISSUE: JSON.stringify({ ...priorPlan, version: 1 }) };
+  assert.equal((await gate(queued)).ok, true, "approved reservation must survive a stale queue-time selector");
+  assert.equal((await gate({ ...queued, FACTORY_ORDINARY_PICKUP_ENABLED: "true" })).ok, false);
   assert.equal((await gate({ ...values, FACTORY_DEPLOYMENT_HOLD: "false" })).ok, false);
+  const approvalPath = "native-ci-protection/700-ci-verify.json";
+  const approvedRead = store.readJson;
+  const claimRead = t.mock.method(store, "readJson", async (...args) => {
+    const data = await approvedRead(...args);
+    return args[0] === approvalPath ? { ...data, selectorDigest: "a".repeat(64) } : data;
+  });
+  assert.equal((await gate(queued)).ok, false, "the quota claim must authorize the exact durable selector");
+  claimRead.mock.restore();
+  assert.equal((await gate(queued)).ok, true);
   job.id++;
   assert.equal((await gate()).ok, false);
   job.id--;
@@ -375,6 +388,18 @@ test("the replacement is reserved once under the original ticket in an atomic le
   const handoff = async () => verifyHandoff({ plan: staged, store, api, snapshot: await store.read(), head: replacement.head });
   assert.equal(await handoff(), null);
   run.status = job.status = "completed";
+  run.conclusion = job.conclusion = "failure";
+  job.started_at = "2026-12-07T16:00:00.000Z";
+  job.completed_at = "2026-12-07T16:00:30.000Z";
+  job.steps = [
+    { number: 5, name: "Verify the live ledger before running candidate code", status: "completed", conclusion: "failure" },
+    { number: 6, name: "Require current runner-time admission", status: "completed", conclusion: "skipped" },
+    { number: 7, name: "Run actions/checkout@test", status: "completed", conclusion: "skipped" },
+    { number: 32, name: "API and browser regression tests without cloud recording", status: "completed", conclusion: "skipped" },
+  ];
+  assert.equal((await ci.readFailedMainAdmissionJob({ api, runId: "700", head: replacement.head, jobId: job.id })).ok, true);
+  job.steps[2].conclusion = "success";
+  assert.equal((await ci.readFailedMainAdmissionJob({ api, runId: "700", head: replacement.head, jobId: job.id })).ok, false);
   run.conclusion = job.conclusion = "success";
   job.started_at = "2026-12-07T16:00:00.000Z";
   job.completed_at = "2026-12-07T16:05:00.000Z";
@@ -388,6 +413,21 @@ test("the replacement is reserved once under the original ticket in an atomic le
   assert.equal(next?.mainRun, "700");
   job.steps[2].conclusion = "skipped";
   assert.equal(await handoff(), null);
+  const settledState = (await store.read()).state;
+  const prior = structuredClone(settledState.nativeCI);
+  const priorKey = ix.routeKey(route.target);
+  prior[priorKey].target.workflowBlob = ix.CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB;
+  const retryHead = "7".repeat(40);
+  const retryId = "lc-" + c.hash("release:" + retryHead);
+  const retryTarget = { ...route.target, head: retryHead, workflowSha: retryHead };
+  const retryKey = ix.routeKey(retryTarget);
+  const retry = { lifecycleId: retryId, target: retryTarget, attempts: {}, replacement: {
+    originalKey: route.replacement.originalKey, previousKey: priorKey, mutationId: "first-main-retry:" + f.ticket.id,
+  } };
+  const lifecycles = { ...settledState.lifecycleIndex, [retryId]: {} };
+  assert.doesNotThrow(() => ix.validateIndex({ ...prior, [retryKey]: retry }, lifecycles));
+  retry.replacement.previousKey = retry.replacement.originalKey;
+  assert.throws(() => ix.validateIndex({ ...prior, [retryKey]: retry }, lifecycles), /Invalid native CI route/);
 });
 
 test("incomplete product protection, moved ledger, Stop, held predecessor and old debit drift block admission", async t => {
@@ -427,7 +467,11 @@ test("existing #372 first-main gates still use the primary of a staged handoff",
   assert.equal(await offRunnerCISettingsMatch(read, { issue: 372, requireDeploymentHold: true,
     verifyPrimary: async () => false }), false);
   assert.equal(await offRunnerCISettingsMatch(read, { issue: 373, requireDeploymentHold: true }), false);
+  const replacementApproval = { issue: 372, requireDeploymentHold: true, requireStaged: true,
+    verifyPrimary: async staged => staged.predecessor === 372 };
+  assert.equal(await offRunnerCISettingsMatch(read, replacementApproval), true);
   variables.FACTORY_ORDINARY_PILOT_ISSUE = "372";
+  assert.equal(await offRunnerCISettingsMatch(read, replacementApproval), false);
   assert.equal(await offRunnerCISettingsMatch(read, { issue: 372, requireDeploymentHold: true }), true);
 });
 

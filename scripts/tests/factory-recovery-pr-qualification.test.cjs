@@ -174,11 +174,11 @@ test("one retry stays inside the first reservation and requires a distinct exact
 test("the accounting follow-up spends only the leftover maintenance allowance", async () => {
   const { FOLLOW_UP_BASE, FOLLOW_UP_CAP_MS, followUpFunds, validPlan, planRole, runnerMs } =
     require("../factory/recovery-pr-qualification.cjs");
-  const { COMBINED_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
+  const { CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
   const { RECOVERY_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
   const f = fixture(true);
   const plan = { ...f.plan, version: 3, base: FOLLOW_UP_BASE, approvedRunnerMs: FOLLOW_UP_CAP_MS,
-    workflows: { verify: COMBINED_CI_WORKFLOW_BLOB, review: RECOVERY_WORKFLOW_BLOB } };
+    workflows: { verify: CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB, review: RECOVERY_WORKFLOW_BLOB } };
   assert.equal(validPlan(plan, f.store.now()), true);
   assert.equal(runnerMs(planRole(plan, "verify")), 2_100_999);
   assert.equal(FOLLOW_UP_CAP_MS, 2_701_998);
@@ -192,6 +192,19 @@ test("the accounting follow-up spends only the leftover maintenance allowance", 
   assert.equal(await followUpFunds(store, f.snapshot.ref), true);
   prior.wholeActualRunnerMs += 67_004;
   assert.equal(await followUpFunds(store, f.snapshot.ref), false);
+});
+
+test("the durable-selector maintenance action is limited to one reviewed base and a measured quota", () => {
+  const { DURABLE_BASE, FOLLOW_UP_CAP_MS, validPlan, planRole, runnerMs } = require("../factory/recovery-pr-qualification.cjs");
+  const { COMBINED_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
+  const { DURABLE_RECOVERY_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
+  const f = fixture(true);
+  const plan = { ...f.plan, version: 4, base: DURABLE_BASE, approvedRunnerMs: FOLLOW_UP_CAP_MS,
+    workflows: { verify: COMBINED_CI_WORKFLOW_BLOB, review: DURABLE_RECOVERY_WORKFLOW_BLOB } };
+  assert.equal(validPlan(plan, f.store.now()), true);
+  assert.equal(runnerMs(planRole(plan, "verify")) + runnerMs(planRole(plan, "review")), FOLLOW_UP_CAP_MS);
+  assert.equal(validPlan({ ...plan, base: BASE }, f.store.now()), false);
+  assert.equal(validPlan({ ...plan, approvedRunnerMs: FOLLOW_UP_CAP_MS + 1 }, f.store.now()), false);
 });
 
 test("the required review succeeds only with exact independent evidence and real prior verify success", async () => {
