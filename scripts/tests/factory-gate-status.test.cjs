@@ -22,14 +22,14 @@ function loadWorkflow() {
   return yaml.load(fs.readFileSync(workflow, "utf8"));
 }
 test("the first native gate stays required and its reserved job binds the exact workflow bytes", () => {
-  const { SUCCESSOR_RECOVERY_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
+  const { TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
   const gitBlob = spawnSync("git", ["-c", "core.autocrlf=input", "hash-object", workflow], {
     cwd: root,
     encoding: "utf8",
   });
   assert.equal(gitBlob.status, 0, gitBlob.stderr);
   const gate = loadWorkflow().jobs.gate;
-  assert.equal(gitBlob.stdout.trim(), SUCCESSOR_RECOVERY_WORKFLOW_BLOB);
+  assert.equal(gitBlob.stdout.trim(), TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB);
   assert.equal(gate.name, "Factory review gate");
   assert.equal(gate.if, undefined);
   assert.equal(

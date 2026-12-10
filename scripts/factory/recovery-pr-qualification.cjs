@@ -4,9 +4,11 @@ const { GitHub, ROOT } = require("./github.cjs");
 const { OWNER, REPOSITORY } = require("./policy.cjs");
 const { LifecycleStore } = require("./lifecycle-store.cjs");
 const { CI_WORKFLOW, COMBINED_CI_WORKFLOW_BLOB, CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB,
-  CI_CLEANUP_MS, numericId, positive, PICKUP_CI_WORKFLOW_BLOB, SUCCESSOR_CI_WORKFLOW_BLOB } = require("./native-ci-index.cjs");
+  CI_CLEANUP_MS, numericId, positive, PICKUP_CI_WORKFLOW_BLOB, SUCCESSOR_CI_WORKFLOW_BLOB,
+  TRIAGE_RECOVERY_CI_WORKFLOW_BLOB } = require("./native-ci-index.cjs");
 const { RECOVERY_WORKFLOW_BLOB, PREVIOUS_RECOVERY_WORKFLOW_BLOB,
-  DURABLE_RECOVERY_WORKFLOW_BLOB, PICKUP_RECOVERY_WORKFLOW_BLOB, SUCCESSOR_RECOVERY_WORKFLOW_BLOB } = require("./initial-review-check.cjs");
+  DURABLE_RECOVERY_WORKFLOW_BLOB, PICKUP_RECOVERY_WORKFLOW_BLOB, SUCCESSOR_RECOVERY_WORKFLOW_BLOB,
+  TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB } = require("./initial-review-check.cjs");
 
 const BASE = "098d90f93a3d4accde8230f0b507fa162a94177b";
 const BRANCH = "codex/factory-main-verify-recovery";
@@ -18,6 +20,8 @@ const PICKUP_BASE = "bdd7c09ff3bda8a58f58d56c1cecd97218555fee";
 const PICKUP_BRANCH = "codex/factory-pickup-selector";
 const SUCCESSOR_BASE = "6f3717add166a7ffad5335a2c0fd6d2b3e7e0dfd";
 const SUCCESSOR_BRANCH = "codex/factory-unarmed-triage";
+const TRIAGE_RECOVERY_BASE = "89ec8f58145f301054a05d050dbe39ed3ac83b6e";
+const TRIAGE_RECOVERY_BRANCH = "codex/factory-triage-recovery";
 const frozenClaim = {
   ref: "a5f577854ff7d5f6b27c6f20e7e8106aaa2bfbfd",
   lifecycleId: "lc-7c26c53c5da3b847c05c6116bef6e347853570385f3fb6f0aa53a680b7b1a1e9",
@@ -26,6 +30,19 @@ const frozenClaim = {
   stageGrantId: "pickup:05974464254c8a32cbef31c4512247ebbce21673e329b00b645cb6fb4bb09d89",
   companionGrantId: "completion:0e93c1f929ca4ce554fb5f756f7fe2fc938d54b72215c90956fcdb860d39747e",
 };
+const frozenTriageFailure = Object.freeze({
+  ref: "f64dbc1169e936256f451fa3f83c0da8b887f172",
+  lifecycleId: frozenClaim.lifecycleId,
+  digest: "d0b294c8b04b99cf9005d9eb33441b5dbc130e87c7ca8000c9ed4fdfe78670c1",
+  ownerDigest: "4ed57534da1b686cbdf7d43d73cda9e6fe70155d484bd294bed132fbf1fca075",
+  runId: "48599616214",
+  stageGrantId: "pickup:c4056c9c7407b87e20ae13df3f999e72ec3b0a044a96991e22bdd7fde02487e1",
+  settledCompanionGrantId: "completion:8898e75e9ad354f2463074d3030a6c70bb4ce2946deec9bbd8163de40de31c26",
+  companionGrantId: "completion:c3744ed3a95d9e8b28dad1caa48aa497bdd6f55ca2a7e8e07d73ca2becfd8f64",
+  stageTimingDigest: "669aa7622c991e20df02943061c270fcad2168a30b469827a44cb5adae87524a",
+  completionSettlementDigest: "e5101cc1478910eb53ccbfe9967542b2b27294f244b0229c2306360e3ec15472",
+  completionRetryDigest: "9fe67d551a6c5e66391b07a6abb15746124c48e0fc772ce59d188a321d3ef229",
+});
 const OWNER_ID = 101267861;
 const REPO_ID = 1453935262;
 const CODEX_REVIEW_APP_ID = 6022589;
@@ -61,12 +78,13 @@ const pickupPath = "first-main-qualification/" + PICKUP_BASE + ".json";
 const pickupFailedPath = "first-main-qualification/failed-" + PICKUP_BASE + ".json";
 const pickupRetryPath = "first-main-qualification/retry-" + PICKUP_BASE + ".json";
 const successorPath = "first-main-qualification/" + SUCCESSOR_BASE + ".json";
+const triageRecoveryPath = "first-main-qualification/" + TRIAGE_RECOVERY_BASE + ".json";
 const qualificationTerminalPath = base => "first-main-qualification/terminal-" + base + ".json";
 const claimPath = (role, id) => "first-main-qualification/" + role + "-" + id + ".json";
-const planRole = (plan, kind) => kind === "verify" && [2, 3, 4, 5, 6, 7].includes(plan.version) ?
+const planRole = (plan, kind) => kind === "verify" && [2, 3, 4, 5, 6, 7, 8].includes(plan.version) ?
   { ...roles.verify, timeoutMinutes: plan.version === 2 ? RETRY_VERIFY_MINUTES : FOLLOW_UP_VERIFY_MINUTES } : roles[kind];
 const branchFor = base => ({ [BASE]: BRANCH, [FOLLOW_UP_BASE]: FOLLOW_UP_BRANCH, [DURABLE_BASE]: DURABLE_BRANCH,
-  [PICKUP_BASE]: PICKUP_BRANCH, [SUCCESSOR_BASE]: SUCCESSOR_BRANCH })[base];
+  [PICKUP_BASE]: PICKUP_BRANCH, [SUCCESSOR_BASE]: SUCCESSOR_BRANCH, [TRIAGE_RECOVERY_BASE]: TRIAGE_RECOVERY_BRANCH })[base];
 const settings = {
   FACTORY_LIFECYCLE_MODE: "runner-time", FACTORY_ENABLED: "false",
   FACTORY_AUTOMATION_ENABLED: "false", FACTORY_AUTOMERGE_ENABLED: "false", FACTORY_DEPLOYMENT_HOLD: "true",
@@ -79,9 +97,34 @@ const hold = reason => ({ ok: false, reason });
 const standardRunner = job => positive(job.runner_id) && job.runner_group_id === 0 &&
   job.runner_group_name === "GitHub Actions";
 
+function frozenTriageFailureCurrent(state) {
+  const frozen = frozenTriageFailure;
+  const { lifecycleId, stageGrantId, companionGrantId, settledCompanionGrantId } = frozen;
+  const owner = state.activeTickets?.[lifecycleId];
+  const index = state.lifecycleIndex?.[lifecycleId];
+  if (state.version !== 3 || state.stopped !== false || state.stageIntent !== null ||
+      state.sources?.["issue:373"] !== lifecycleId || index?.path !== "lifecycles/" + lifecycleId + ".json" ||
+      index.digest !== frozen.digest || Object.keys(state.activeTickets).length !== 1 ||
+      owner?.runId !== frozen.runId || c.hash(owner) !== frozen.ownerDigest ||
+      c.json(state.meteredCompletion) !== c.json({
+        lifecycleId, stageGrantId, grantId: companionGrantId, dispatch: null, attempt: 2,
+      })) return false;
+  return [
+    ["stage-timing:" + c.hash(stageGrantId), frozen.stageTimingDigest],
+    ["completion-settle:" + c.hash(settledCompanionGrantId), frozen.completionSettlementDigest],
+    ["completion-retry:" + c.hash(settledCompanionGrantId), frozen.completionRetryDigest],
+  ].every(([key, digest]) => {
+    const pointer = state.mutations?.[key];
+    return pointer?.digest === digest && pointer.lifecycleId === lifecycleId &&
+      pointer.operation === "update" && pointer.path === "mutations/" + c.hash(key) + ".json";
+  });
+}
+
 function qualificationQuiescent(snapshot, base) {
   const { state } = snapshot;
-  if (snapshot.legacy || Object.keys(state.activeTickets).length) return false;
+  if (snapshot.legacy) return false;
+  if (base === TRIAGE_RECOVERY_BASE) return frozenTriageFailureCurrent(state);
+  if (Object.keys(state.activeTickets).length) return false;
   if (base !== SUCCESSOR_BASE) return state.stopped === true && !state.stageIntent && !state.meteredCompletion;
   const { lifecycleId, digest, mutationDigest, stageGrantId, companionGrantId } = frozenClaim;
   const claim = state.mutations?.["stage-claim:" + c.hash(stageGrantId)];
@@ -124,21 +167,22 @@ function validPlan(plan, now = -Infinity) {
   const durable = plan?.version === 4;
   const pickupRetry = plan?.version === 6;
   const pickup = plan?.version === 5 || pickupRetry;
+  const triageRecovery = plan?.version === 8;
   const successor = plan?.version === 7;
   const hasFailed = retry || pickupRetry;
   return c.exact(plan, ["version", "pull", "base", "head", "merge", "tree", "workflows", "runs",
     "approvedRunnerMs", "reviewDigest", "expiresAt", ...(hasFailed ? ["failedDigest"] : [])]) &&
-    (hasFailed ? digest(plan.failedDigest) : plan.version === 1 || followUp || durable || pickup || successor) && positive(plan.pull) &&
-    plan.base === (successor ? SUCCESSOR_BASE : pickup ? PICKUP_BASE : durable ? DURABLE_BASE : followUp ? FOLLOW_UP_BASE : BASE) &&
+    (hasFailed ? digest(plan.failedDigest) : plan.version === 1 || followUp || durable || pickup || successor || triageRecovery) && positive(plan.pull) &&
+    plan.base === (triageRecovery ? TRIAGE_RECOVERY_BASE : successor ? SUCCESSOR_BASE : pickup ? PICKUP_BASE : durable ? DURABLE_BASE : followUp ? FOLLOW_UP_BASE : BASE) &&
     sha(plan.head) && sha(plan.merge) && sha(plan.tree) && plan.head !== plan.merge &&
     c.exact(plan.workflows, ["verify", "review"]) &&
-    plan.workflows.verify === (successor ? SUCCESSOR_CI_WORKFLOW_BLOB : pickup ? PICKUP_CI_WORKFLOW_BLOB : durable ? COMBINED_CI_WORKFLOW_BLOB : followUp ? CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB :
+    plan.workflows.verify === (triageRecovery ? TRIAGE_RECOVERY_CI_WORKFLOW_BLOB : successor ? SUCCESSOR_CI_WORKFLOW_BLOB : pickup ? PICKUP_CI_WORKFLOW_BLOB : durable ? COMBINED_CI_WORKFLOW_BLOB : followUp ? CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB :
       retry ? PREVIOUS_COMBINED_CI_WORKFLOW_BLOB : FIRST_CI_WORKFLOW_BLOB) &&
-    plan.workflows.review === (successor ? SUCCESSOR_RECOVERY_WORKFLOW_BLOB : pickup ? PICKUP_RECOVERY_WORKFLOW_BLOB : durable ? DURABLE_RECOVERY_WORKFLOW_BLOB :
+    plan.workflows.review === (triageRecovery ? TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB : successor ? SUCCESSOR_RECOVERY_WORKFLOW_BLOB : pickup ? PICKUP_RECOVERY_WORKFLOW_BLOB : durable ? DURABLE_RECOVERY_WORKFLOW_BLOB :
       followUp ? RECOVERY_WORKFLOW_BLOB : PREVIOUS_RECOVERY_WORKFLOW_BLOB) &&
     c.exact(plan.runs, ["verify", "review"]) && Object.values(plan.runs).every(numericId) &&
     plan.runs.verify !== plan.runs.review &&
-    plan.approvedRunnerMs === (followUp || durable || pickup || successor ? FOLLOW_UP_CAP_MS : retry ? RETRY_CAP_MS : CAP_MS) && digest(plan.reviewDigest) &&
+    plan.approvedRunnerMs === (followUp || durable || pickup || successor || triageRecovery ? FOLLOW_UP_CAP_MS : retry ? RETRY_CAP_MS : CAP_MS) && digest(plan.reviewDigest) &&
     c.isCanonicalDate(plan.expiresAt) && Date.parse(plan.expiresAt) > now;
 }
 
@@ -191,11 +235,15 @@ async function durableQualificationAllowed(store, ref) {
 }
 
 async function loadQualification(store, ref, now, { base, planDigest } = {}) {
-  if (base === SUCCESSOR_BASE || (base === undefined && planDigest)) {
-    const successor = await optionalRecord(store, successorPath, ref);
-    if (base === SUCCESSOR_BASE || (successor && planDigest === c.hash(successor)))
-      return validPlan(successor, now) && successor.version === 7 &&
-        (planDigest === undefined || planDigest === c.hash(successor)) ? successor : null;
+  for (const [qualifiedBase, path, version] of [
+    [TRIAGE_RECOVERY_BASE, triageRecoveryPath, 8],
+    [SUCCESSOR_BASE, successorPath, 7],
+  ]) {
+    if (base !== qualifiedBase && (base !== undefined || !planDigest)) continue;
+    const plan = await optionalRecord(store, path, ref);
+    if (base === qualifiedBase || (plan && planDigest === c.hash(plan)))
+      return validPlan(plan, now) && plan.version === version &&
+        (planDigest === undefined || planDigest === c.hash(plan)) ? plan : null;
   }
   const pickup = await optionalRecord(store, pickupPath, ref);
   const pickupRetry = pickup && await optionalRecord(store, pickupRetryPath, ref);
@@ -227,7 +275,7 @@ function reviewMatches(review, plan, now) {
     review.version === 1 && review.outcome === "passed" && review.pull === plan.pull &&
     review.base === plan.base && review.head === plan.head && review.tree === plan.tree &&
     positive(review.reviewId) && positive(review.reviewerId) && review.reviewerId !== OWNER_ID &&
-    (review.provider === "codex-check" || (![5, 6, 7].includes(plan.version) && review.provider === "github-review")) &&
+    (review.provider === "codex-check" || (![5, 6, 7, 8].includes(plan.version) && review.provider === "github-review")) &&
     typeof review.reviewer === "string" && review.reviewer.trim() === review.reviewer &&
     review.reviewer.length > 0 && review.reviewer.length <= 160 && review.reviewer !== OWNER &&
     c.isCanonicalDate(review.reviewedAt) && Date.parse(review.reviewedAt) <= now &&
@@ -294,7 +342,7 @@ async function validateClaim({ store, snapshot, get, plan, kind, complete = fals
       roster?.total_count !== 1 || roster.jobs?.length !== 1 || job?.id !== claim.jobId || job.name !== role.job ||
       job.run_id !== Number(id) || job.run_attempt !== 1 || job.head_sha !== plan.head ||
       !positive(job.runner_id) || job.labels?.length !== 1 || job.labels[0] !== "ubuntu-latest" ||
-      ([5, 6, 7].includes(plan.version) && !standardRunner(job))) return false;
+      ([5, 6, 7, 8].includes(plan.version) && !standardRunner(job))) return false;
   if (!complete) return job.status === "in_progress" && job.conclusion === null;
   const latest = await get("/actions/runs/" + id);
   if (!matchesRun(latest, id, plan, role, complete) || latest.check_suite_id !== run.check_suite_id) return false;
@@ -363,6 +411,7 @@ module.exports = {
   DURABLE_BASE, DURABLE_BRANCH, durablePath, durableQualificationAllowed,
   PICKUP_BASE, PICKUP_BRANCH, pickupPath, pickupFailedPath, pickupRetryPath, PICKUP_TOTAL_CAP_MS, validPickupRetry, standardRunner,
   SUCCESSOR_BASE, SUCCESSOR_BRANCH, successorPath, frozenClaim, qualificationQuiescent,
+  TRIAGE_RECOVERY_BASE, TRIAGE_RECOVERY_BRANCH, triageRecoveryPath, frozenTriageFailure,
 };
 
 if (require.main === module) {

@@ -8,6 +8,7 @@ const CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB = "08a98bc4f9629be4313700e059fbcc360
 const COMBINED_CI_WORKFLOW_BLOB = "052438f144d3ac42225276a8aad44b0ee7fc7fe7";
 const PICKUP_CI_WORKFLOW_BLOB = "f89bc596e04c88bceb030b57ecb1cbabbb9d01ae";
 const SUCCESSOR_CI_WORKFLOW_BLOB = "29fa37da7e91bc5d3326c68f9c3bf2b8dde5d7e2";
+const TRIAGE_RECOVERY_CI_WORKFLOW_BLOB = "591ebc6c138e25a705d137f121be8263de992005";
 // GitHub enforces cancellation five minutes after it starts. Include timestamp precision.
 const CI_CLEANUP_MS = 300000 + 999;
 const CI_TIMEOUTS = Object.freeze({ admission: 2, app: 30, discovery_image: 25, verify: 2 });
@@ -15,7 +16,7 @@ const COMBINED_CI_TIMEOUTS = Object.freeze({
   verify: CI_TIMEOUTS.admission + CI_TIMEOUTS.app + CI_TIMEOUTS.discovery_image,
 });
 const isCombinedCI = (blob) => [COMBINED_CI_WORKFLOW_BLOB, CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB,
-  PICKUP_CI_WORKFLOW_BLOB, SUCCESSOR_CI_WORKFLOW_BLOB].includes(blob);
+  PICKUP_CI_WORKFLOW_BLOB, SUCCESSOR_CI_WORKFLOW_BLOB, TRIAGE_RECOVERY_CI_WORKFLOW_BLOB].includes(blob);
 function ciTimeouts(workflowBlob) {
   if (workflowBlob === CI_WORKFLOW_BLOB) return CI_TIMEOUTS;
   if (isCombinedCI(workflowBlob)) return COMBINED_CI_TIMEOUTS;
@@ -464,6 +465,7 @@ module.exports = {
   COMBINED_CI_WORKFLOW_BLOB,
   PICKUP_CI_WORKFLOW_BLOB,
   SUCCESSOR_CI_WORKFLOW_BLOB,
+  TRIAGE_RECOVERY_CI_WORKFLOW_BLOB,
   CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB,
   isCombinedCI,
   ciTimeouts,
