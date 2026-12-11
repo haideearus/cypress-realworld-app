@@ -6,6 +6,7 @@ const { claimAndApproveWaitingJob, owner } = require("./protected-job-claim.cjs"
 const { approveWaitingProtection } = require("./pr-protection-poll.cjs");
 const { PICKUP_BASE, PICKUP_BRANCH, SUCCESSOR_BASE, SUCCESSOR_BRANCH, TRIAGE_RECOVERY_BASE, TRIAGE_RECOVERY_BRANCH,
   DURABLE_APPROVAL_BASE, DURABLE_APPROVAL_BRANCH, durableApprovalScope, qualificationQuiescent, pickupFailedPath,
+  durableApprovalFailedPath, DURABLE_APPROVAL_RETRY_MAIN_MINUTES,
   qualificationTerminalPath, FOLLOW_UP_CAP_MS, PICKUP_TOTAL_CAP_MS, claimPath,
   loadQualification, roles, planRole, runnerMs, settings, independentReviewMatches, optionalRecord, standardRunner } =
   require("./recovery-pr-qualification.cjs");
@@ -17,10 +18,10 @@ const mainQualifications = {
   [PICKUP_BASE]: { branch: PICKUP_BRANCH, versions: [5, 6] },
   [SUCCESSOR_BASE]: { branch: SUCCESSOR_BRANCH, versions: [7] },
   [TRIAGE_RECOVERY_BASE]: { branch: TRIAGE_RECOVERY_BRANCH, versions: [8] },
-  [DURABLE_APPROVAL_BASE]: { branch: DURABLE_APPROVAL_BRANCH, versions: [9] },
+  [DURABLE_APPROVAL_BASE]: { branch: DURABLE_APPROVAL_BRANCH, versions: [9, 10] },
 };
 const spec = { ...roles.verify, id: 29289083488, ruleId: 74884439 };
-const mainCapMs = runnerMs(spec);
+const mainCapFor = pr => runnerMs(pr.version === 10 ? { timeoutMinutes: DURABLE_APPROVAL_RETRY_MAIN_MINUTES } : spec);
 const wholeRunnerCapMs = PICKUP_TOTAL_CAP_MS;
 const requiredSteps = [
   "Verify the live ledger before running candidate code", "Require current runner-time admission",
@@ -39,11 +40,11 @@ function validPickupMain(plan, now = -Infinity, base = PICKUP_BASE) {
     Date.parse(plan.expiresAt) > now;
 }
 
-function boundedPRUsage(pr, receipt, priorRunnerMs) {
+function boundedPRUsage(pr, receipt, priorRunnerMs, mainCapMs) {
   return c.exact(receipt, ["version", "planDigest", "pull", "head", "approvedRunnerMs", "actualRunnerMs", "checks",
     "wholeRunnerCapMs", "wholeActualRunnerMs"]) && receipt.version === 1 && receipt.planDigest === c.hash(pr) &&
     receipt.pull === pr.pull && receipt.head === pr.head && receipt.approvedRunnerMs === FOLLOW_UP_CAP_MS &&
-    receipt.wholeRunnerCapMs === ([6, 7, 8, 9].includes(pr.version) ? wholeRunnerCapMs : FOLLOW_UP_CAP_MS) &&
+    receipt.wholeRunnerCapMs === ([6, 7, 8, 9, 10].includes(pr.version) ? wholeRunnerCapMs : FOLLOW_UP_CAP_MS) &&
     receipt.wholeActualRunnerMs === receipt.actualRunnerMs + priorRunnerMs &&
     receipt.wholeActualRunnerMs + mainCapMs <= wholeRunnerCapMs &&
     c.exact(receipt.checks, ["verify", "review"]) && Object.entries(receipt.checks).every(([kind, check]) =>
@@ -74,12 +75,14 @@ async function landedQualification({ store, snapshot, get, plan, base, historica
       file?.type !== "file" || file.path !== CI_WORKFLOW || file.sha !== pr.workflows.verify ||
       !(await durableApprovalScope(get, pr, pull)))
     return null;
-  const failure = pr.version === 6 ? await store.readJson(pickupFailedPath, snapshot.ref, pr.failedDigest) : null;
+  const failurePath = pr.version === 10 ? durableApprovalFailedPath : pr.version === 6 ? pickupFailedPath : null;
+  const failure = failurePath ? await store.readJson(failurePath, snapshot.ref, pr.failedDigest) : null;
+  const mainCapMs = mainCapFor(pr);
   if ((failure && [failure.verify.runId, failure.review.runId].includes(plan.runId)) ||
-      !boundedPRUsage(pr, receipt, failure?.actualRunnerMs ?? 0)) return null;
+      !boundedPRUsage(pr, receipt, failure?.actualRunnerMs ?? 0, mainCapMs)) return null;
   const review = await store.readJson("first-main-qualification/review-" + pr.reviewDigest + ".json", snapshot.ref, pr.reviewDigest);
   if (!await independentReviewMatches(get, review, pr, Date.parse(pull.merged_at))) return null;
-  return { receipt, mergedAt: pull.merged_at };
+  return { receipt, mergedAt: pull.merged_at, mainCapMs };
 }
 
 async function readMainJob(get, plan, status, mergedAt) {
@@ -104,7 +107,7 @@ async function readMainJob(get, plan, status, mergedAt) {
   return runner ? { run, job } : null;
 }
 
-function claimIdentity(plan, run) {
+function claimIdentity(plan, run, mainCapMs) {
   return { role: "main", head: plan.head, merge: plan.head, planDigest: c.hash(plan), runId: plan.runId, runAttempt: 1,
     checkSuiteId: run.check_suite_id, runnerMs: mainCapMs, environment: spec.environment };
 }
@@ -115,7 +118,8 @@ async function readMainClaim({ store, snapshot, get, plan, landing, status }) {
   ]);
   if (!row) return null;
   const { run, job } = row;
-  const identity = claimIdentity(plan, run);
+  const { mainCapMs } = landing;
+  const identity = claimIdentity(plan, run, mainCapMs);
   if (!c.exact(claim, ["version", "claimId", "jobId", "deploymentId", "deploymentStatusId", "authorizationSource",
     ...Object.keys(identity)]) || claim.version !== 1 || !c.stringMatch(/^[a-f0-9-]{36}$/, claim.claimId) ||
       claim.jobId !== job.id || !positive(claim.deploymentId) || !positive(claim.deploymentStatusId) ||
@@ -192,7 +196,8 @@ async function observeWaiting({ store, snapshot, get, plan, checkCost, base }) {
       !same(protection.checks?.map(({ context, app_id }) => [context, app_id]).sort(),
         [["Factory review gate", 15368], ["verify", 15368]])) return null;
   const observed = await readMainJob(get, plan, "waiting", landing.mergedAt);
-  return observed && await checkCost() === true && (await store.read()).ref === snapshot.ref ? observed : null;
+  return observed && await checkCost() === true && (await store.read()).ref === snapshot.ref ?
+    { ...observed, mainCapMs: landing.mainCapMs } : null;
 }
 
 async function reservePickupMaintenanceMain({ store, api, plan, checkCost, signal, base = PICKUP_BASE }) {
@@ -204,13 +209,14 @@ async function reservePickupMaintenanceMain({ store, api, plan, checkCost, signa
     await observeWaiting({ store, snapshot, get, plan, checkCost, base });
   try {
     const before = await store.read();
-    if (!await available(before)) return hold("HOLD_QUALIFICATION_RESERVATION");
+    const observed = await available(before);
+    if (!observed) return hold("HOLD_QUALIFICATION_RESERVATION");
     const ref = await store.save(before.state, { [planPath]: c.json(plan) }, before.ref, {
       async beforeRef() {
         if (!await available(before)) c.fail("Pickup maintenance reservation prerequisites changed");
       },
     });
-    return { ok: true, ref, runnerMs: mainCapMs, wholeRunnerCapMs };
+    return { ok: true, ref, runnerMs: observed.mainCapMs, wholeRunnerCapMs };
   } catch {
     return hold("HOLD_QUALIFICATION_EVIDENCE");
   }
@@ -224,7 +230,7 @@ async function approvePickupMaintenanceMain({ store, api, expectedPlanDigest, ch
     const snapshot = await store.read();
     const plan = await store.readJson(mainPaths(base).planPath, snapshot.ref, expectedPlanDigest);
     const observed = await observeWaiting({ store, snapshot, get, plan, checkCost, base });
-    return observed ? { snapshot, identity: claimIdentity(plan, observed.run), jobId: observed.job.id } : null;
+    return observed ? { snapshot, identity: claimIdentity(plan, observed.run, observed.mainCapMs), jobId: observed.job.id } : null;
   };
   try {
     if (!digest(expectedPlanDigest) || !Object.hasOwn(mainQualifications, base))
@@ -238,7 +244,7 @@ async function approvePickupMaintenanceMain({ store, api, expectedPlanDigest, ch
       claimPath: claimPath("main", identity.runId), approveWaitingProtection: poll, requestApproval, read, signal, inspectOnly,
       matchesDeploymentCreator: factoryBot,
       scope: { ...deployment, runId: Number(identity.runId), runPath, runHead: identity.head, refSha: identity.head, isPr: false,
-        environments: { [spec.environment]: spec.id }, roles: { main: { ...spec, runnerMs: mainCapMs } } },
+      environments: { [spec.environment]: spec.id }, roles: { main: { ...spec, runnerMs: identity.runnerMs } } },
       async readWaitingJob() {
         const latest = await observeBound();
         return same(latest?.identity, identity) ? { jobId: latest.jobId } : null;

@@ -106,6 +106,30 @@ function fixture(changedHead = false) {
   };
 }
 
+test("the durable approval gets one same-PR retry under the original whole cap", () => {
+  const { validDurableApprovalRetry, FOLLOW_UP_CAP_MS, PICKUP_TOTAL_CAP_MS, runnerMs,
+    DURABLE_APPROVAL_RETRY_MAIN_MINUTES, DURABLE_APPROVAL_FAILED_PLAN_DIGEST } =
+    require("../factory/recovery-pr-qualification.cjs");
+  const { DURABLE_APPROVAL_RETRY_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
+  const first = require("./helpers/frozen-triage-recovery-fixture.cjs").failedDurableApprovalPlan();
+  assert.equal(c.hash(first), DURABLE_APPROVAL_FAILED_PLAN_DIGEST);
+  const failed = { version: 1, planDigest: c.hash(first), pull: first.pull, head: first.head, actualRunnerMs: 681999,
+    verify: { runId: first.runs.verify, runAttempt: 1, checkSuiteId: 300, jobId: 149516996977, runnerMs: 681999,
+      evidenceDigest: "a".repeat(64) },
+    review: { runId: first.runs.review, jobId: 149516999735, runnerMs: 0, evidenceDigest: "b".repeat(64) } };
+  const retry = { ...fixture(true).plan, version: 10, pull: first.pull, base: first.base, approvedRunnerMs: FOLLOW_UP_CAP_MS,
+    workflows: { ...first.workflows, verify: DURABLE_APPROVAL_RETRY_CI_WORKFLOW_BLOB }, failedDigest: c.hash(failed) };
+  const max = retry.approvedRunnerMs + runnerMs({ timeoutMinutes: DURABLE_APPROVAL_RETRY_MAIN_MINUTES });
+  assert.equal(PICKUP_TOTAL_CAP_MS - failed.actualRunnerMs - max, 38_001);
+  assert.equal(validDurableApprovalRetry(retry, first, failed), true);
+  assert.equal(validDurableApprovalRetry({ ...retry, pull: 401 }, first, failed), false);
+  assert.equal(validDurableApprovalRetry({ ...retry, head: first.head }, first, failed), false);
+  assert.equal(validDurableApprovalRetry({ ...retry, runs: first.runs }, first, failed), false);
+  assert.equal(validDurableApprovalRetry({ ...retry, workflows: first.workflows }, first, failed), false);
+  const reviewed = { ...failed, review: { ...failed.review, runnerMs: 1 } };
+  assert.equal(validDurableApprovalRetry({ ...retry, failedDigest: c.hash(reviewed) }, first, reviewed), false);
+});
+
 test("the pinned maintenance verify uses one claimed runner within the maintenance action quota", async () => {
   const f = fixture();
   assert.equal(CAP_MS, 4_321_998);

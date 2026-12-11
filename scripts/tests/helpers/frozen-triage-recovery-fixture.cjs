@@ -45,4 +45,16 @@ function durableApprovalState() {
   return state;
 }
 
-module.exports = { triageRecoveryState, durableApprovalState };
+function failedDurableApprovalPlan() {
+  return {
+    version: 9, pull: 400, base: "cad9a78e4a2f8fd3c47f6b073f7acd8759696f96",
+    head: "ff43147a725ea5e9a159b2bf7fdbe943750cb928", merge: "760bd8a82d657c132a3202c46a2ccb9749df17cf",
+    tree: "35158fd9b70f5daf490a618d5569e60ba15f31d3",
+    workflows: { verify: "037372bda3b5b41865e1438601f1b493c7424480", review: "a018d6c97f22649c6f09c50c9cf99746f5d49db9" },
+    runs: { verify: "48648458904", review: "48648459000" }, approvedRunnerMs: 2_701_998,
+    reviewDigest: "2b621866577a447776d1bb1e4aef5cae5fed0fc242cac7229a46853761f31d70",
+    expiresAt: "2026-12-10T22:16:21.172Z",
+  };
+}
+
+module.exports = { triageRecoveryState, durableApprovalState, failedDurableApprovalPlan };

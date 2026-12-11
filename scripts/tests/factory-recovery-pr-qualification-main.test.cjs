@@ -4,19 +4,22 @@ const c = require("../factory/lifecycle-contract.cjs");
 const { ROOT } = require("../factory/github.cjs");
 const qualification = require("../factory/recovery-pr-qualification.cjs");
 const main = require("../factory/recovery-pr-qualification-main.cjs");
-const { triageRecoveryState, durableApprovalState } = require("./helpers/frozen-triage-recovery-fixture.cjs");
+const { triageRecoveryState, durableApprovalState, failedDurableApprovalPlan } = require("./helpers/frozen-triage-recovery-fixture.cjs");
 const { PICKUP_RECOVERY_WORKFLOW_BLOB, SUCCESSOR_RECOVERY_WORKFLOW_BLOB, TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB, DURABLE_APPROVAL_REVIEW_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
-const { CI_WORKFLOW, PICKUP_CI_WORKFLOW_BLOB, SUCCESSOR_CI_WORKFLOW_BLOB, TRIAGE_RECOVERY_CI_WORKFLOW_BLOB, DURABLE_APPROVAL_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
+const { CI_WORKFLOW, PICKUP_CI_WORKFLOW_BLOB, SUCCESSOR_CI_WORKFLOW_BLOB, TRIAGE_RECOVERY_CI_WORKFLOW_BLOB,
+  DURABLE_APPROVAL_CI_WORKFLOW_BLOB, DURABLE_APPROVAL_RETRY_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
 
 function fixture({ failedMs = 0, prUsageMs = 200_000, successor = false, triageRecovery = false, durableApproval = false } = {}) {
   const { FOLLOW_UP_CAP_MS, PICKUP_TOTAL_CAP_MS, qualificationTerminalPath } = qualification;
+  const approvalRetry = durableApproval && failedMs > 0;
   const base = durableApproval ? qualification.DURABLE_APPROVAL_BASE :
     triageRecovery ? qualification.TRIAGE_RECOVERY_BASE :
     successor ? qualification.SUCCESSOR_BASE : qualification.PICKUP_BASE;
   const branch = durableApproval ? qualification.DURABLE_APPROVAL_BRANCH :
     triageRecovery ? qualification.TRIAGE_RECOVERY_BRANCH :
     successor ? qualification.SUCCESSOR_BRANCH : qualification.PICKUP_BRANCH;
-  const workflows = durableApproval ? { verify: DURABLE_APPROVAL_CI_WORKFLOW_BLOB, review: DURABLE_APPROVAL_REVIEW_WORKFLOW_BLOB } :
+  const workflows = durableApproval ? { verify: approvalRetry ? DURABLE_APPROVAL_RETRY_CI_WORKFLOW_BLOB : DURABLE_APPROVAL_CI_WORKFLOW_BLOB,
+    review: DURABLE_APPROVAL_REVIEW_WORKFLOW_BLOB } :
     triageRecovery ? { verify: TRIAGE_RECOVERY_CI_WORKFLOW_BLOB, review: TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB } :
     successor ? { verify: SUCCESSOR_CI_WORKFLOW_BLOB, review: SUCCESSOR_RECOVERY_WORKFLOW_BLOB } :
       { verify: PICKUP_CI_WORKFLOW_BLOB, review: PICKUP_RECOVERY_WORKFLOW_BLOB };
@@ -28,7 +31,7 @@ function fixture({ failedMs = 0, prUsageMs = 200_000, successor = false, triageR
   const owner = { type: "User", id: 101267861, login: "haideearus" };
   const actor = { type: "Bot", id: 356310548, login: "haideearus-software-factory[bot]" };
   const [prHead, merge, tree, head, ref] = ["1", "2", "3", "4", "5"].map(value => value.repeat(40));
-  const pull = 397;
+  const pull = approvalRetry ? 400 : 397;
   const subject = c.hash({ pull, base, head: prHead, tree });
   const providerReview = { id: 150, app: { id: 6022589 }, head_sha: prHead, name: "Factory bootstrap independent review",
     status: "completed", conclusion: "success", external_id: "factory-recovery:" + subject,
@@ -42,11 +45,11 @@ function fixture({ failedMs = 0, prUsageMs = 200_000, successor = false, triageR
     runs: { verify: "201", review: "202" }, reviewDigest: c.hash(review), expiresAt: "2026-12-10T09:00:00.000Z" };
   const usage = (runId, runnerMs) => ({ runId, runAttempt: 1, jobId: Number(runId) + 10,
     checkSuiteId: Number(runId) + 20, runnerMs, evidenceDigest: "a".repeat(64) });
-  const first = failedMs ? { ...pr, head: "7".repeat(40), merge: "8".repeat(40), tree: "9".repeat(40),
+  const first = approvalRetry ? failedDurableApprovalPlan() : failedMs ? { ...pr, head: "7".repeat(40), merge: "8".repeat(40), tree: "9".repeat(40),
     runs: { verify: "198", review: "199" } } : pr;
   const failed = failedMs ? { version: 1, planDigest: c.hash(first), pull, head: first.head, actualRunnerMs: failedMs,
-    verify: usage("198", failedMs), review: { runId: "199", jobId: 209, runnerMs: 0, evidenceDigest: "b".repeat(64) } } : null;
-  if (failed) Object.assign(pr, { version: 6, failedDigest: c.hash(failed) });
+    verify: usage(first.runs.verify, failedMs), review: { runId: first.runs.review, jobId: 209, runnerMs: 0, evidenceDigest: "b".repeat(64) } } : null;
+  if (failed) Object.assign(pr, { version: approvalRetry ? 10 : 6, failedDigest: c.hash(failed) });
   const prReceipt = { version: 1, planDigest: c.hash(pr), pull, head: prHead, approvedRunnerMs: FOLLOW_UP_CAP_MS,
     actualRunnerMs: prUsageMs, wholeRunnerCapMs: failed || successor || triageRecovery || durableApproval ? PICKUP_TOTAL_CAP_MS : FOLLOW_UP_CAP_MS,
     wholeActualRunnerMs: prUsageMs + failedMs,
@@ -64,7 +67,7 @@ function fixture({ failedMs = 0, prUsageMs = 200_000, successor = false, triageR
     status: "in_progress", conclusion: null };
   const claim = { version: 1, claimId: "2a27ba1d-7a29-4df9-82cc-49225f7109b6", role: "main",
     planDigest: c.hash(plan), environment: qualification.roles.verify.environment,
-    runnerMs: qualification.runnerMs(qualification.roles.verify), runId: "203", runAttempt: 1, checkSuiteId: 223,
+    runnerMs: approvalRetry ? 3_000_999 : qualification.runnerMs(qualification.roles.verify), runId: "203", runAttempt: 1, checkSuiteId: 223,
     head, merge: head, jobId: 213, deploymentId: 300, deploymentStatusId: 400, authorizationSource: "github-rest" };
   const records = new Map([
     [planPath, plan], [prPath, first],
@@ -73,8 +76,8 @@ function fixture({ failedMs = 0, prUsageMs = 200_000, successor = false, triageR
     [qualification.claimPath("main", "203"), claim],
   ]);
   if (failed) {
-    records.set(qualification.pickupFailedPath, failed);
-    records.set(qualification.pickupRetryPath, pr);
+    records.set(approvalRetry ? qualification.durableApprovalFailedPath : qualification.pickupFailedPath, failed);
+    records.set(approvalRetry ? qualification.durableApprovalRetryPath : qualification.pickupRetryPath, pr);
   }
   const gitMain = { name: "main", protected: true, commit: { sha: head } };
   const landed = { sha: head, tree: { sha: tree }, parents: [{ sha: base }] };
@@ -286,6 +289,26 @@ test("the durable approval main stays tied to the exact reviewed file scope and 
   assert.equal(settled.receipt.wholeActualRunnerMs, 1_340_999);
   assert.equal(await f.read(), null);
   assert.equal((await f.read(c.hash(settled.receipt)))?.runId, "203");
+});
+
+test("the durable approval retry carries failed usage into its exact first-main claim", async () => {
+  const f = fixture({ durableApproval: true, failedMs: 681_999 });
+  assert.deepEqual(await f.authorize(), { ok: true, runId: "203" });
+  f.claim.runnerMs = 3_720_999;
+  assert.equal((await f.authorize()).ok, false);
+  f.claim.runnerMs = 3_000_999;
+  const files = f.reads.get("/pulls/400/files?per_page=100");
+  files[0].filename = "scripts/tests/factory-ticket-trial-workflow.test.cjs";
+  assert.equal((await f.authorize()).ok, true);
+  f.pass();
+  f.job.completed_at = "2026-12-10T09:15:01Z";
+  assert.equal((await f.settle()).ok, false);
+  f.job.completed_at = "2026-12-10T09:15:00Z";
+  const settled = await f.settle();
+  assert.equal(settled.ok, true);
+  assert.equal(settled.receipt.wholeRunnerCapMs, 6_422_997);
+  assert.equal(settled.receipt.wholeActualRunnerMs, 3_882_998);
+  assert.equal((await f.read(c.hash(settled.receipt))).runId, "203");
 });
 
 test("protected pickup release verifies the landed tree, immutable PR budget and exact main runner claim", async () => {

@@ -5,7 +5,8 @@ const { OWNER, REPOSITORY } = require("./policy.cjs");
 const { LifecycleStore } = require("./lifecycle-store.cjs");
 const { CI_WORKFLOW, COMBINED_CI_WORKFLOW_BLOB, CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB,
   CI_CLEANUP_MS, numericId, positive, PICKUP_CI_WORKFLOW_BLOB, SUCCESSOR_CI_WORKFLOW_BLOB,
-  TRIAGE_RECOVERY_CI_WORKFLOW_BLOB, DURABLE_APPROVAL_CI_WORKFLOW_BLOB } = require("./native-ci-index.cjs");
+  TRIAGE_RECOVERY_CI_WORKFLOW_BLOB, DURABLE_APPROVAL_CI_WORKFLOW_BLOB,
+  DURABLE_APPROVAL_RETRY_CI_WORKFLOW_BLOB } = require("./native-ci-index.cjs");
 const { RECOVERY_WORKFLOW_BLOB, PREVIOUS_RECOVERY_WORKFLOW_BLOB,
   DURABLE_RECOVERY_WORKFLOW_BLOB, PICKUP_RECOVERY_WORKFLOW_BLOB, SUCCESSOR_RECOVERY_WORKFLOW_BLOB,
   TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB, DURABLE_APPROVAL_REVIEW_WORKFLOW_BLOB } = require("./initial-review-check.cjs");
@@ -24,6 +25,8 @@ const TRIAGE_RECOVERY_BASE = "89ec8f58145f301054a05d050dbe39ed3ac83b6e";
 const TRIAGE_RECOVERY_BRANCH = "codex/factory-triage-recovery";
 const DURABLE_APPROVAL_BASE = "cad9a78e4a2f8fd3c47f6b073f7acd8759696f96";
 const DURABLE_APPROVAL_BRANCH = "codex/factory-durable-approval";
+const DURABLE_APPROVAL_FAILED_PLAN_DIGEST = "f00c1eec3d454f1e016c1506afa58ba840cbda4488a2f59b9d602907960c8b9e";
+const DURABLE_APPROVAL_RETRY_MAIN_MINUTES = 45;
 const frozenClaim = {
   ref: "a5f577854ff7d5f6b27c6f20e7e8106aaa2bfbfd",
   lifecycleId: "lc-7c26c53c5da3b847c05c6116bef6e347853570385f3fb6f0aa53a680b7b1a1e9",
@@ -91,9 +94,11 @@ const pickupRetryPath = "first-main-qualification/retry-" + PICKUP_BASE + ".json
 const successorPath = "first-main-qualification/" + SUCCESSOR_BASE + ".json";
 const triageRecoveryPath = "first-main-qualification/" + TRIAGE_RECOVERY_BASE + ".json";
 const durableApprovalPath = "first-main-qualification/" + DURABLE_APPROVAL_BASE + ".json";
+const durableApprovalFailedPath = "first-main-qualification/failed-" + DURABLE_APPROVAL_BASE + ".json";
+const durableApprovalRetryPath = "first-main-qualification/retry-" + DURABLE_APPROVAL_BASE + ".json";
 const qualificationTerminalPath = base => "first-main-qualification/terminal-" + base + ".json";
 const claimPath = (role, id) => "first-main-qualification/" + role + "-" + id + ".json";
-const planRole = (plan, kind) => kind === "verify" && [2, 3, 4, 5, 6, 7, 8, 9].includes(plan.version) ?
+const planRole = (plan, kind) => kind === "verify" && [2, 3, 4, 5, 6, 7, 8, 9, 10].includes(plan.version) ?
   { ...roles.verify, timeoutMinutes: plan.version === 2 ? RETRY_VERIFY_MINUTES : FOLLOW_UP_VERIFY_MINUTES } : roles[kind];
 const branchFor = base => ({ [BASE]: BRANCH, [FOLLOW_UP_BASE]: FOLLOW_UP_BRANCH, [DURABLE_BASE]: DURABLE_BRANCH,
   [PICKUP_BASE]: PICKUP_BRANCH, [SUCCESSOR_BASE]: SUCCESSOR_BRANCH, [TRIAGE_RECOVERY_BASE]: TRIAGE_RECOVERY_BRANCH,
@@ -193,17 +198,19 @@ function validPlan(plan, now = -Infinity) {
   const durable = plan?.version === 4;
   const pickupRetry = plan?.version === 6;
   const pickup = plan?.version === 5 || pickupRetry;
-  const durableApproval = plan?.version === 9;
+  const durableApprovalRetry = plan?.version === 10;
+  const durableApproval = plan?.version === 9 || durableApprovalRetry;
   const triageRecovery = plan?.version === 8;
   const successor = plan?.version === 7;
-  const hasFailed = retry || pickupRetry;
+  const hasFailed = retry || pickupRetry || durableApprovalRetry;
   return c.exact(plan, ["version", "pull", "base", "head", "merge", "tree", "workflows", "runs",
     "approvedRunnerMs", "reviewDigest", "expiresAt", ...(hasFailed ? ["failedDigest"] : [])]) &&
     (hasFailed ? digest(plan.failedDigest) : plan.version === 1 || followUp || durable || pickup || successor || triageRecovery || durableApproval) && positive(plan.pull) &&
+    (!durableApprovalRetry || plan.pull === 400) &&
     plan.base === (durableApproval ? DURABLE_APPROVAL_BASE : triageRecovery ? TRIAGE_RECOVERY_BASE : successor ? SUCCESSOR_BASE : pickup ? PICKUP_BASE : durable ? DURABLE_BASE : followUp ? FOLLOW_UP_BASE : BASE) &&
     sha(plan.head) && sha(plan.merge) && sha(plan.tree) && plan.head !== plan.merge &&
     c.exact(plan.workflows, ["verify", "review"]) &&
-    plan.workflows.verify === (durableApproval ? DURABLE_APPROVAL_CI_WORKFLOW_BLOB : triageRecovery ? TRIAGE_RECOVERY_CI_WORKFLOW_BLOB : successor ? SUCCESSOR_CI_WORKFLOW_BLOB : pickup ? PICKUP_CI_WORKFLOW_BLOB : durable ? COMBINED_CI_WORKFLOW_BLOB : followUp ? CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB :
+    plan.workflows.verify === (durableApprovalRetry ? DURABLE_APPROVAL_RETRY_CI_WORKFLOW_BLOB : durableApproval ? DURABLE_APPROVAL_CI_WORKFLOW_BLOB : triageRecovery ? TRIAGE_RECOVERY_CI_WORKFLOW_BLOB : successor ? SUCCESSOR_CI_WORKFLOW_BLOB : pickup ? PICKUP_CI_WORKFLOW_BLOB : durable ? COMBINED_CI_WORKFLOW_BLOB : followUp ? CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB :
       retry ? PREVIOUS_COMBINED_CI_WORKFLOW_BLOB : FIRST_CI_WORKFLOW_BLOB) &&
     plan.workflows.review === (durableApproval ? DURABLE_APPROVAL_REVIEW_WORKFLOW_BLOB : triageRecovery ? TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB : successor ? SUCCESSOR_RECOVERY_WORKFLOW_BLOB : pickup ? PICKUP_RECOVERY_WORKFLOW_BLOB : durable ? DURABLE_RECOVERY_WORKFLOW_BLOB :
       followUp ? RECOVERY_WORKFLOW_BLOB : PREVIOUS_RECOVERY_WORKFLOW_BLOB) &&
@@ -224,9 +231,8 @@ function validRetry(plan, first, failed, now) {
     Object.values(plan.runs).every(id => !Object.values(first.runs).includes(id));
 }
 
-function validPickupRetry(plan, first, failed, now) {
-  return validPlan(plan, now) && plan.version === 6 && validPlan(first) && first.version === 5 &&
-    c.exact(failed, ["version", "planDigest", "pull", "head", "actualRunnerMs", "verify", "review"]) &&
+function boundedNewHead(plan, first, failed, extraReserveMs) {
+  return c.exact(failed, ["version", "planDigest", "pull", "head", "actualRunnerMs", "verify", "review"]) &&
     failed.version === 1 && failed.planDigest === c.hash(first) && failed.pull === first.pull && failed.head === first.head &&
     c.exact(failed.verify, ["runId", "runAttempt", "checkSuiteId", "jobId", "runnerMs", "evidenceDigest"]) &&
     c.exact(failed.review, ["runId", "jobId", "runnerMs", "evidenceDigest"]) &&
@@ -236,9 +242,20 @@ function validPickupRetry(plan, first, failed, now) {
     failed.review.runnerMs === 0 && failed.review.runId === first.runs.review &&
     [failed.verify.jobId, failed.review.jobId].every(positive) && failed.verify.jobId !== failed.review.jobId &&
     digest(failed.verify.evidenceDigest) && digest(failed.review.evidenceDigest) && c.hash(failed) === plan.failedDigest &&
-    failed.actualRunnerMs + plan.approvedRunnerMs <= PICKUP_TOTAL_CAP_MS &&
+    failed.actualRunnerMs + plan.approvedRunnerMs + extraReserveMs <= PICKUP_TOTAL_CAP_MS &&
     plan.pull === first.pull && plan.head !== first.head && plan.merge !== first.merge && plan.tree !== first.tree &&
     Object.values(plan.runs).every(id => !Object.values(first.runs).includes(id));
+}
+
+function validPickupRetry(plan, first, failed, now) {
+  return validPlan(plan, now) && plan.version === 6 && validPlan(first) && first.version === 5 &&
+    boundedNewHead(plan, first, failed, 0);
+}
+
+function validDurableApprovalRetry(plan, first, failed, now) {
+  return validPlan(plan, now) && plan.version === 10 && validPlan(first) && first.version === 9 &&
+    c.hash(first) === DURABLE_APPROVAL_FAILED_PLAN_DIGEST &&
+    boundedNewHead(plan, first, failed, runnerMs({ timeoutMinutes: DURABLE_APPROVAL_RETRY_MAIN_MINUTES }));
 }
 
 async function optionalRecord(store, path, ref) {
@@ -262,8 +279,17 @@ async function durableQualificationAllowed(store, ref) {
 }
 
 async function loadQualification(store, ref, now, { base, planDigest } = {}) {
+  if (base === DURABLE_APPROVAL_BASE || (base === undefined && planDigest)) {
+    const first = await optionalRecord(store, durableApprovalPath, ref);
+    const retry = first && await optionalRecord(store, durableApprovalRetryPath, ref);
+    const selected = row => row && (planDigest === undefined || planDigest === c.hash(row));
+    if (base === DURABLE_APPROVAL_BASE || (first && selected(first)) || (retry && selected(retry))) {
+      const failed = first && await optionalRecord(store, durableApprovalFailedPath, ref);
+      if (failed) return validDurableApprovalRetry(retry, first, failed, now) && selected(retry) ? retry : null;
+      return validPlan(first, now) && first.version === 9 && !retry && selected(first) ? first : null;
+    }
+  }
   for (const [qualifiedBase, path, version] of [
-    [DURABLE_APPROVAL_BASE, durableApprovalPath, 9],
     [TRIAGE_RECOVERY_BASE, triageRecoveryPath, 8],
     [SUCCESSOR_BASE, successorPath, 7],
   ]) {
@@ -380,13 +406,20 @@ const durableApprovalFiles = new Set([
   "scripts/tests/helpers/frozen-triage-recovery-fixture.cjs",
 ]);
 
+const durableApprovalRetryFiles = new Set([
+  ...durableApprovalFiles,
+  "scripts/tests/factory-first-main-bootstrap-listeners.test.cjs",
+  "scripts/tests/factory-ticket-trial-workflow.test.cjs",
+]);
+
 async function durableApprovalScope(get, plan, pull) {
-  if (plan.version !== 9) return true;
+  if (![9, 10].includes(plan.version)) return true;
+  const allowed = plan.version === 10 ? durableApprovalRetryFiles : durableApprovalFiles;
   const count = pull?.changed_files;
-  if (!positive(count) || count > durableApprovalFiles.size) return false;
+  if (!positive(count) || count > allowed.size) return false;
   const files = await get("/pulls/" + plan.pull + "/files?per_page=100");
   return Array.isArray(files) && files.length === count &&
-    files.every(file => durableApprovalFiles.has(file?.filename) &&
+    files.every(file => allowed.has(file?.filename) &&
       !Object.hasOwn(file, "previous_filename") && ["added", "modified"].includes(file.status)) &&
     new Set(files.map(file => file.filename)).size === count;
 }
@@ -496,6 +529,8 @@ module.exports = {
   SUCCESSOR_BASE, SUCCESSOR_BRANCH, successorPath, frozenClaim, qualificationQuiescent,
   TRIAGE_RECOVERY_BASE, TRIAGE_RECOVERY_BRANCH, triageRecoveryPath, frozenTriageFailure,
   DURABLE_APPROVAL_BASE, DURABLE_APPROVAL_BRANCH, durableApprovalPath, frozenCompletedTriage, durableApprovalScope,
+  DURABLE_APPROVAL_FAILED_PLAN_DIGEST, DURABLE_APPROVAL_RETRY_MAIN_MINUTES,
+  durableApprovalFailedPath, durableApprovalRetryPath, validDurableApprovalRetry,
 };
 
 if (require.main === module) {

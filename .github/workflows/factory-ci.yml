@@ -88,7 +88,11 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: >-
-      ${{ github.event_name == 'pull_request' && github.repository_id == '1453935262' &&
+      ${{ github.event_name == 'push' && github.repository_id == '1453935262' &&
+          github.ref == 'refs/heads/main' &&
+          github.event.before == 'cad9a78e4a2f8fd3c47f6b073f7acd8759696f96' &&
+          github.event.after == github.sha && 45 ||
+          github.event_name == 'pull_request' && github.repository_id == '1453935262' &&
           github.base_ref == 'main' &&
           ((github.head_ref == 'codex/factory-cancelled-job-accounting' &&
             github.event.pull_request.base.sha == '19f0762226b6f3b465433b5912f9209441b1001c') ||
