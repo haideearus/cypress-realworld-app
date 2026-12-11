@@ -1,0 +1,31 @@
+name: Factory Claude budget qualification
+on:
+  push:
+    branches: [ops/claude-budget-4494-qualification]
+
+permissions:
+  contents: read
+
+jobs:
+  fixture:
+    if: >-
+      ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+          github.repository_id == '1453935262' && github.event.repository.private == false &&
+          github.event.created && !github.event.deleted && github.run_attempt == 1 &&
+          github.actor_id == '101267861' && github.actor == github.triggering_actor }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 4494f971ff05b08e4666e2c410cab480866d1e17
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.20.0'
+      - name: Verify the exact recovery candidate with simulated Claude receipts
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '4494f971ff05b08e4666e2c410cab480866d1e17'
+          node --test scripts/tests/factory-code-timeout-receipt.test.cjs scripts/tests/factory-resource-policy.test.cjs
