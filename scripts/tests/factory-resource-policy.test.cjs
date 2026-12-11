@@ -12,9 +12,9 @@ const one = (key, recordsTokens = false) => ({
   cleanupMs: 1000,
   recordsTokens,
 });
-function makeRoot() {
+function makeRoot({ capped = false } = {}) {
   const { initializeRunnerBudget } = get();
-  return initializeRunnerBudget(fixtures.lifecycle("issue:10"), {
+  const lifecycle = initializeRunnerBudget(fixtures.lifecycle("issue:10"), {
     version: 1,
     kind: "ticket",
     model: "claude-sonnet-5",
@@ -29,7 +29,69 @@ function makeRoot() {
       merge: [one("merge")],
     },
   });
+  if (capped) lifecycle.runnerBudget.claudeUsageCapMicroUsd = 1500000;
+  return lifecycle;
 }
+test("the installed ordinary profile starts new tickets with the Claude cap and the same runner policy", () => {
+  const { profile, digest } = get().selectProfile("ticket");
+  const lifecycle = get().initializeRunnerBudget(fixtures.lifecycle("issue:10"), profile);
+  assert.equal(lifecycle.policyId, digest);
+  assert.equal(lifecycle.runnerBudget.claudeUsageCapMicroUsd, 1500000);
+});
+test("one Claude estimate funds coding, review and retries on a ticket", () => {
+  const root = makeRoot({ capped: true });
+  assert.equal(root.runnerBudget.claudeUsageCapMicroUsd, 1500000);
+  const code = reserve(root, "code", "code-budget");
+  assert.equal(code.decision.ok, true);
+  assert.equal(code.grant.claudeUsageMicroUsd, 1200000);
+  assert.equal(reserve(code.lifecycle, "code", "retry-before-settlement").decision.reason,
+    "CLAUDE_RUN_BUDGET_EXHAUSTED");
+  const id = "code-budget";
+  const bound = get().bindRunnerGrant(code.lifecycle, id, run(id));
+  const completed = settle(bound, id, [terminal(id, "model", "501", 0, 1000)]);
+  assert.equal(completed.settled, true);
+  assert.equal(reserve(completed.lifecycle, "review", "review-budget").grant.claudeUsageMicroUsd, 300000);
+  const receipt = {
+    eventId: c.hash("budget final"),
+    lifecycleId: root.id,
+    grantId: id,
+    identity: { workflowPath: run(id).workflowPath, workflowSha: sha, head: sha,
+      runId: "50", runAttempt: 1, jobId: "501" },
+    sessionId: c.hash("budget session"),
+    model: "all",
+    sourceDigest: digest,
+    kind: "final",
+    delta: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    duplicate: false,
+    reportedComplete: true,
+    complete: true,
+    accounting: "delta",
+    observedAt: time(1000),
+    policyDigest: digest,
+    estimatedUsageMicroUsd: 650000,
+  };
+  receipt.values = receipt.delta;
+  const accounted = get().recordTokenReceipts({ lifecycle: completed.lifecycle, grantId: id, receipts: [receipt] });
+  assert.equal(reserve(accounted, "review", "review-budget").grant.claudeUsageMicroUsd, 850000);
+  assert.equal(reserve(accounted, "code", "retry-after-settlement").grant.claudeUsageMicroUsd, 550000);
+  const replay = get().recordTokenReceipts({ lifecycle: accounted, grantId: id, receipts: [receipt] });
+  assert.deepEqual(replay, accounted);
+
+  const partial = { ...receipt, complete: false, reportedComplete: false };
+  const recordEstimate = estimatedUsageMicroUsd => get().recordTokenReceipts({
+    lifecycle: completed.lifecycle, grantId: id, receipts: [{ ...partial, estimatedUsageMicroUsd }],
+  });
+  assert.equal(reserve(recordEstimate(650000), "review", "review-budget").grant.claudeUsageMicroUsd, 300000);
+  assert.equal(reserve(recordEstimate(1500001), "review", "review-budget").decision.reason,
+    "CLAUDE_RUN_BUDGET_EXHAUSTED");
+});
+
+test("a model-free stage uses no Claude allowance", () => {
+  const root = makeRoot({ capped: true });
+  const ci = reserve(root, "ci", "model-free");
+  assert.equal(ci.decision.ok, true);
+  assert.equal(ci.grant.claudeUsageMicroUsd, undefined);
+});
 const expected = (id) => ({
   workflowPath: ".github/workflows/factory-ci.yml",
   workflowSha: sha,

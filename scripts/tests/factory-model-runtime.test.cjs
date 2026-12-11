@@ -69,6 +69,52 @@ function setup(options = {}) {
     },
   };
 }
+test("the Claude SDK gets only this job's reserved allowance minus response headroom", async () => {
+  let invocation;
+  const s = setup({
+    async *query(request) {
+      invocation = request;
+      yield f.assistant("m1", 3);
+      yield f.result(3, { total_cost_usd: 0.21 });
+    },
+  });
+  const result = await s.run({ grant: { ...f.grant("code", f.toolPolicy("code")), claudeUsageMicroUsd: 500000 } });
+  assert.equal(result.status, "completed");
+  assert.equal(invocation.options.maxBudgetUsd, 0.45);
+  assert.equal(s.receipts.at(-1).estimatedUsageMicroUsd, 210000);
+});
+
+test("a Claude budget stop retains the terminal usage estimate", async () => {
+  const s = setup({
+    async *query() {
+      yield f.assistant("m1", 3);
+      yield { ...f.result(3), subtype: "error_max_budget_usd", is_error: true, total_cost_usd: 0.51 };
+    },
+  });
+  const result = await s.run({ grant: { ...f.grant("code", f.toolPolicy("code")), claudeUsageMicroUsd: 500000 } });
+  assert.equal(result.reason, "CLAUDE_RUN_BUDGET_EXHAUSTED");
+  assert.equal(s.receipts.at(-1).estimatedUsageMicroUsd, 510000);
+});
+
+test("a known Claude overrun stops even when the SDK token result is partial", async () => {
+  const s = setup({
+    async *query() {
+      yield f.assistant("m1", 3);
+      yield f.result(3, { modelUsage: {}, total_cost_usd: 0.51 });
+    },
+  });
+  const result = await s.run({ grant: { ...f.grant("code", f.toolPolicy("code")), claudeUsageMicroUsd: 500000 } });
+  assert.equal(result.reason, "CLAUDE_RUN_BUDGET_EXHAUSTED");
+  assert.equal(s.receipts.at(-1).reportedComplete, false);
+  assert.equal(s.receipts.at(-1).estimatedUsageMicroUsd, 510000);
+});
+
+test("production holds old grants before any model call when the run has no Claude allowance", async () => {
+  const s = setup({ production: true });
+  assert.equal((await s.run()).reason, "HOLD_CLAUDE_RUN_BUDGET_MIGRATION");
+  assert.equal(s.calls(), 0);
+});
+
 test("paid paths, missing capability or malformed grant hold before provider construction", async () => {
   for (const options of [
     { capability: f.capability({ verified: false }) },

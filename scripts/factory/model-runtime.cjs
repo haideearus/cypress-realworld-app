@@ -110,6 +110,7 @@ function reservePilotLaunchWitness(env, grant) {
   }
 }
 function validateGrant(value, role, toolPolicy) {
+  const usageBudget = Object.hasOwn(value ?? {}, "claudeUsageMicroUsd");
   if (
     !c.exact(value, [
       "id",
@@ -122,12 +123,15 @@ function validateGrant(value, role, toolPolicy) {
       "controllerVersion",
       "acceptanceDigest",
       "toolPolicyDigest",
+      ...(usageBudget ? ["claudeUsageMicroUsd"] : []),
     ]) ||
     !c.stringMatch(c.MUTATION, value.id) ||
     !c.stringMatch(c.ID, value.lifecycleId) ||
     !c.stringMatch(c.SHA, value.head) ||
     !c.stringMatch(c.DIGEST, value.policyId) ||
     value.role !== role ||
+    (usageBudget && (!Number.isSafeInteger(value.claudeUsageMicroUsd) ||
+      value.claudeUsageMicroUsd < 1 || value.claudeUsageMicroUsd > 1500000)) ||
     !["code", "review", "plan", "discover"].includes(role) ||
     value.controllerVersion !== authority.controllerVersion() ||
     !c.stringMatch(c.DIGEST, value.acceptanceDigest) ||
@@ -289,6 +293,8 @@ function createRuntime({
       if (!firstPass) validateCapability(cap, role);
       roles.validateToolPolicy(role, toolPolicy);
       validateGrant(grant, role, toolPolicy);
+      if ((production || !query) && grant.claudeUsageMicroUsd === undefined)
+        return held("HOLD_CLAUDE_RUN_BUDGET_MIGRATION");
       if (firstPass) {
         verifyPilotLaunch(cap, role, grant, initialEnv, initialCost, now());
         if (typeof authorizeLaunch !== "function" || !Number.isSafeInteger(runnerDeadlineAt))
@@ -350,7 +356,7 @@ function createRuntime({
     const externalStop = () => stop("STOPPED", true);
     signal?.addEventListener("abort", externalStop, { once: true });
     const outcome = (reason) => ({
-      status: ["RUN_RESOURCES_EXHAUSTED", "RUNNER_RESOURCES_EXHAUSTED"].includes(reason)
+      status: ["RUN_RESOURCES_EXHAUSTED", "RUNNER_RESOURCES_EXHAUSTED", "CLAUDE_RUN_BUDGET_EXHAUSTED"].includes(reason)
         ? "held-resources"
         : "held-evidence",
       reason,
@@ -494,6 +500,10 @@ function createRuntime({
         checkpoint: null,
         options: {
           model: "claude-sonnet-5",
+          ...(grant.claudeUsageMicroUsd === undefined ? {} : {
+            // The SDK evaluates the threshold after receiving a response.
+            maxBudgetUsd: (grant.claudeUsageMicroUsd * 9) / 10000000,
+          }),
           sessionId,
           env: includedEnvironment(launchEnv, configurationDirectory),
           persistSession: false,
@@ -625,8 +635,16 @@ function createRuntime({
         if (receipt.duplicate) continue;
         const terminal = event.type === "result",
           success = terminal && event.subtype === "success" && event.is_error === false;
-        if (terminal && event.is_error) stop("MODEL_STAGE_FAILED");
-        // Report tokens as observations. Only the runner deadline can exhaust this stage allocation.
+        const estimatedUsageMicroUsd = typeof event.total_cost_usd === "number"
+          ? Math.ceil(event.total_cost_usd * 1000000) : undefined;
+        const hasEstimate = grant.claudeUsageMicroUsd !== undefined && terminal &&
+          event.subtype !== "error_during_execution" && Number.isSafeInteger(estimatedUsageMicroUsd) &&
+          estimatedUsageMicroUsd > 0;
+        if (grant.claudeUsageMicroUsd !== undefined && terminal &&
+          (event.subtype === "error_max_budget_usd" ||
+            (hasEstimate && estimatedUsageMicroUsd > grant.claudeUsageMicroUsd))) {
+          stop("CLAUDE_RUN_BUDGET_EXHAUSTED");
+        } else if (terminal && event.is_error) stop("MODEL_STAGE_FAILED");
         await wait(
           onReceipt({
             ...receipt,
@@ -634,6 +652,7 @@ function createRuntime({
             accounting: "delta",
             observedAt: new Date(now()).toISOString(),
             policyDigest: boundaryCost.policyDigest,
+            ...(hasEstimate ? { estimatedUsageMicroUsd } : {}),
           })
         );
         checkTime();

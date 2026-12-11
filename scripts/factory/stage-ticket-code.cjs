@@ -29,7 +29,9 @@ const maxPacketBytes = 96000;
 const maxDecodedCodeBytes = 6 * (500000 + 20000 + 50 * 240) + maxPacketBytes + 8192;
 const gzipHeader = Buffer.from("1f8b08000000000000", "hex");
 const packetLimit = "HOLD_ORDINARY_CODE_PACKET_LIMIT";
-const isCodePublicationHold = (reason) => reason === packetLimit || reason === seed.seedHold;
+const claudeBudgetExhausted = "CLAUDE_RUN_BUDGET_EXHAUSTED";
+const isCodePublicationHold = (reason) =>
+  [packetLimit, seed.seedHold, claudeBudgetExhausted].includes(reason);
 const chunkBytes = 3000;
 const maxChunks = Math.ceil((maxPacketBytes * 4) / (3 * chunkBytes));
 const maxObserverJobId = String(Number.MAX_SAFE_INTEGER);
@@ -268,6 +270,7 @@ function readCodeReceipt({ log, lifecycle, grant, evidence, witness, dispatchNon
     const packet = decodeCodePacket(wire, dispatchNonce);
     const maxBytes = wire.version === 2 ? maxDecodedCodeBytes : maxPacketBytes;
     return packet && validatePacket(packet, identity, grant.run, Date.parse(model.startedAt), end, undefined, maxBytes) &&
+      (packet.publicationHold !== claudeBudgetExhausted || Boolean(grant.claudeUsageMicroUsd)) &&
       (packet.publicationHold !== seed.seedHold || seed.matchesSeedContext(lifecycle, grant)) &&
       ((packet.publicationHold !== seed.seedHold && !seed.usesSeedEvidence(packet.bundle)) ||
         seed.hasReportedSeedUsage(packet.receipts)) &&
@@ -439,6 +442,7 @@ async function runTicketCode({
           cost.policyDigest,
           wire.version === 2 ? maxDecodedCodeBytes : maxPacketBytes
         ) ||
+        (packet.publicationHold === claudeBudgetExhausted && !grant.claudeUsageMicroUsd) ||
         (packet.publicationHold === seed.seedHold && !seeded) ||
         ((packet.publicationHold === seed.seedHold || seed.usesSeedEvidence(packet.bundle)) &&
           !seed.hasReportedSeedUsage(packet.receipts)) ||
@@ -507,6 +511,9 @@ async function runTicketCode({
           controllerVersion: controllerVersion(),
           acceptanceDigest: lifecycle.criteriaHash,
           toolPolicyDigest: c.hash(toolPolicy),
+          ...(grant.claudeUsageMicroUsd === undefined ? {} : {
+            claudeUsageMicroUsd: grant.claudeUsageMicroUsd,
+          }),
         },
         onReceipt(receipt) {
           if (droppedReceipts) return;
@@ -537,9 +544,10 @@ async function runTicketCode({
       result.reason === "RUNNER_RESOURCES_EXHAUSTED" &&
       result.usageComplete === false &&
       result.reservedRetained === true;
-    const seedResult = seeded && !observed && !runnerTimeout;
+    const claudeBudgetHold = result.reason === claudeBudgetExhausted;
+    const seedResult = seeded && !observed && !runnerTimeout && !claudeBudgetHold;
     const invalidSeedOutput = seedResult && result.reason === "HOLD_OUTPUT_EVIDENCE";
-    if (result.status !== "completed" && !observed && !runnerTimeout && !invalidSeedOutput)
+    if (result.status !== "completed" && !observed && !runnerTimeout && !invalidSeedOutput && !claudeBudgetHold)
       return hold(result.reason || "HOLD_ORDINARY_CODE_RESULT");
     if (!runnerTimeout && droppedReceipts) return hold("HOLD_ORDINARY_CODE_RECEIPT_LIMIT");
     if (seedResult && !seed.hasReportedSeedUsage(receipts)) return hold("HOLD_ORDINARY_CODE_USAGE");
@@ -561,13 +569,15 @@ async function runTicketCode({
     } else if (observed) {
       const { scope, source, observedAt, resetAt } = observed;
       packet = { ...identity, providerWait: { scope, source, observedAt, resetAt }, receipts };
+    } else if (claudeBudgetHold) {
+      packet = { ...identity, publicationHold: claudeBudgetExhausted, receipts };
     } else if (seedResult && !seedBundle) {
       packet = { ...identity, publicationHold: seed.seedHold, receipts };
     } else {
       const bundle = seedBundle ?? collectCode({ cwd, grantId: run.requestKey, head });
       packet = { ...identity, bundle, receipts };
     }
-    const pack = packet.publicationHold === seed.seedHold ||
+    const pack = isCodePublicationHold(packet.publicationHold) ||
       (losslessCodePacket(packet) && observedPacketBytes(packet) > maxPacketBytes);
     const maxBytes = pack ? maxDecodedCodeBytes : maxPacketBytes;
     if (packetBytes(packet) > maxBytes) return hold(packetLimit);
@@ -583,7 +593,7 @@ async function runTicketCode({
     }
     if (!wire) return hold(packetLimit);
     // The model has stopped. Use the existing cleanup window to authenticate its usage evidence.
-    const confirmed = await refresh({ useCleanupWindow: seeded || runnerTimeout });
+    const confirmed = await refresh({ useCleanupWindow: seeded || runnerTimeout || claudeBudgetHold });
     return confirmed.ok ? { ok: true, packet: wire } : confirmed;
   } catch (error) {
     return hold(

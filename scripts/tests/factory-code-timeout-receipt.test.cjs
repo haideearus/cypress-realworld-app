@@ -17,7 +17,7 @@ const runtime = require("./helpers/runtime-fixture.cjs");
 
 const dispatchNonce = "b".repeat(64);
 
-function fixture(t, { observerJobId = 61, reason } = {}) {
+function fixture(t, { observerJobId = 61, reason, claudeUsageMicroUsd } = {}) {
   const cwd = mkdtempSync(join(tmpdir(), "factory-code-timeout-fixture-"));
   t.after(() => rmSync(cwd, { force: true, recursive: true }));
   const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -55,7 +55,10 @@ function fixture(t, { observerJobId = 61, reason } = {}) {
     runAttempt: 1,
     requestKey: "code-f44",
   };
-  const grant = { phase: "code", status: "reserved", run, identity: { head } };
+  const grant = {
+    phase: "code", status: "reserved", run, identity: { head },
+    ...(claudeUsageMicroUsd === undefined ? {} : { claudeUsageMicroUsd }),
+  };
   const lifecycle = {
     id: "lc-" + "c".repeat(64),
     kind: "ticket",
@@ -140,6 +143,7 @@ function fixture(t, { observerJobId = 61, reason } = {}) {
       expiredJob = false,
       finish = false,
       finishBeforeWatchdog = false,
+      claudeBudgetStop = false,
       providerWait = false,
       sourceContent,
       stopped = false,
@@ -178,6 +182,13 @@ function fixture(t, { observerJobId = 61, reason } = {}) {
             if (providerWait) {
               yield { type: "rate_limit_event", uuid: "quota", session_id: runtime.sessionId,
                 rate_limit_info: { status: "rejected", rateLimitType: "seven_day", resetsAt: (at + 60000) / 1000 } };
+              return;
+            }
+            if (claudeBudgetStop) {
+              assert.equal(options.maxBudgetUsd, 1.08);
+              yield runtime.result(24, {
+                subtype: "error_max_budget_usd", is_error: true, total_cost_usd: 1.12,
+              });
               return;
             }
             if (finishBeforeWatchdog) {
@@ -406,6 +417,18 @@ test("a valid provider wait and every snapshot survive a packet above the legacy
   assert.ok(result.receipts.every(row => row.kind === "snapshot"));
   assert.equal(result.receipts.reduce((total, row) => total + row.values.inputTokens, 0),
     snapshotTokenCounts.reduce((sum, value) => sum + value, 0));
+});
+
+test("a Claude cap stop transports usage without a publishable patch", async (t) => {
+  const s = fixture(t, { claudeUsageMicroUsd: 1200000 });
+  const produced = await s.launch({ claudeBudgetStop: true });
+  assert.equal(produced.ok, true, produced.reason);
+  const observed = await s.observe(produced.packet);
+  assert.equal(observed.ok, true, observed.reason);
+  const result = s.read(observed.receipt);
+  assert.equal(result.publicationHold, "CLAUDE_RUN_BUDGET_EXHAUSTED");
+  assert.equal(result.bundle, undefined);
+  assert.equal(result.receipts.at(-1).estimatedUsageMicroUsd, 1120000);
 });
 
 test("small completed coding packets preserve the legacy format and data", async (t) => {
