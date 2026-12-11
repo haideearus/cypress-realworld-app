@@ -164,8 +164,10 @@ async function claimStage({
     Object.assign(reserved.lifecycle, { status: "queued", reason: null, nextEligibleAt: null });
   }
   const stageIntent = { lifecycleId: lifecycle.id, grantId, phase: lifecycle.phase };
-  const stagedPickup = env && require("./ordinary-handoff.cjs").readHandoff(env)
-    ? { proof: pickupProof, api, env } : undefined;
+  const functional = require("./functional-stage.cjs");
+  const stagedPickup = (env && require("./ordinary-handoff.cjs").readHandoff(env)) ||
+    functional.qualificationLifecycle(lifecycle)
+    ? { proof: pickupProof, api, env, services } : undefined;
   try {
     const result = await store.mutateLifecycle(
       {
@@ -201,6 +203,8 @@ async function claimStage({
         "WEEKLY_PLAN_WINDOW_CLOSED",
         "HOLD_WEEKLY_PLAN_HEAD",
         "HOLD_STAGE_WORKFLOW_PROVENANCE",
+        "HOLD_SCOPE_WITNESS",
+        "HOLD_SUPERVISION_WINDOW",
         "QUOTA_RESET_UNKNOWN",
         "PROVIDER_QUOTA_EXHAUSTED",
       ].includes(error?.code)

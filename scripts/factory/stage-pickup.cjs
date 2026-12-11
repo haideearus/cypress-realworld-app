@@ -21,6 +21,7 @@ const {
 } = require("./feature-origin.cjs");
 const { productionIncident } = require("./feature-priority.cjs");
 const functionalFinding = require("./functional-finding.cjs");
+const functionalStage = require("./functional-stage.cjs");
 const observationRepair = require("./observation-repair.cjs");
 const ordinary = require("./ordinary-admission.cjs");
 const {
@@ -87,9 +88,20 @@ function readPickupSource(proof, store, api, observation) {
 }
 
 async function stagedPickupCurrent({ proof, store, api, env, snapshot }) {
-  const { readHandoff, readPredecessor, readPickupWitness } = require("./ordinary-handoff.cjs");
+  const { readHandoff, readPredecessor, readPickupWitness, readPickupScopeWitness } = require("./ordinary-handoff.cjs");
   const plan = readHandoff(env);
   const source = readPickupSource(proof, store, api);
+  const qualification = functionalStage.readQualification(env);
+  if (qualification || source?.qualification) {
+    return Boolean(
+      qualification && source?.qualification && source.funded &&
+      source.qualification.sourceKey === functionalStage.qualificationSource(qualification).sourceKey &&
+      await readPickupScopeWitness({
+        store, snapshot, head: source.workflowSha, runId: source.runId, tick: source.window,
+        witness: () => functionalStage.qualificationWitness(qualification, env, source.window, store.now()),
+      })
+    );
+  }
   if (!plan) return !source?.staged;
   return Boolean(source?.staged && source.funded && c.json(source.staged) === c.json(plan) &&
     await readPredecessor({ plan, store, snapshot }) && await readPickupWitness({
@@ -185,9 +197,16 @@ async function verifyPickupSource({ store, api, env, inputs, trigger, event }) {
     if (!admission.ok) return null;
   }
 
-  const { readHandoff, readPredecessor, readPickupWitness, verifyHandoff } = require("./ordinary-handoff.cjs");
+  const { readHandoff, readPredecessor, readPickupWitness, verifyHandoff, readPickupScopeWitness } = require("./ordinary-handoff.cjs");
   const staged = readHandoff(env);
-  const snapshot = staged ? await store.read() : null;
+  const qualification = functionalStage.readQualification(env);
+  if (qualification === null || (qualification &&
+    (!funded || !functionalStage.qualificationMatches(qualification, raw.head_sha, now)))) return null;
+  const snapshot = staged || qualification ? await store.read() : null;
+  if (qualification && !(await readPickupScopeWitness({
+    store, snapshot, head: raw.head_sha, runId, tick: window,
+    witness: () => functionalStage.qualificationWitness(qualification, env, window, store.now()),
+  }))) return null;
   if (staged && (!funded || !(await readPredecessor({ plan: staged, store, snapshot })) ||
       !(await readPickupWitness({ store, snapshot, env, plan: staged, tick: window, runId })))) return null;
   // The protected pickup claim authenticates the queued selector before the worker uses it.
@@ -208,6 +227,7 @@ async function verifyPickupSource({ store, api, env, inputs, trigger, event }) {
       window,
       source: trigger === "workflow_run" ? "completion" : funded ? "timer" : trigger,
       ...(funded ? { funded: true } : {}),
+      ...(qualification ? { qualification: functionalStage.qualificationSource(qualification) } : {}),
       ...(staged ? { staged, pickupVariables, ...(handoff ? { handoff } : {}) } : {}),
       ...(ordinaryScope
         ? {
@@ -366,7 +386,7 @@ async function sendUnarmed({
   if (f.isFunctionalLifecycle(lifecycle)) {
     const matches = await require("./feature-contract.cjs").weeklyMainMatches(api, lifecycle.head);
     const sameCadence =
-      f.functionalSource(lifecycle.head, now())?.sourceKey === lifecycle.sourceKey;
+      f.lifecycleFunctionalSource(lifecycle, now())?.sourceKey === lifecycle.sourceKey;
     if (matches === false || !sameCadence)
       return reconcileUnsentStage({ store, snapshot, reason: "SOURCE_EVIDENCE_CHANGED" });
     if (
@@ -667,6 +687,9 @@ async function pickup({
   if (trial === null) return hold("HOLD_OBSERVATION_TRIAL");
   const pinnedPilot = Boolean(env.FACTORY_ORDINARY_PILOT_ISSUE);
   const pickupSource = readPickupSource(proof, store, api);
+  const qualification = functionalStage.readQualification(env);
+  if (qualification === null || (qualification && (!pickupSource?.funded || !pickupSource.qualification)))
+    return hold("HOLD_FUNCTIONAL_SOURCE");
   const handoff = pickupSource?.handoff;
   const pilotIssue = pinnedPilot ? handoff?.successor ?? ordinary.ordinaryScope(env) : null;
   if (
@@ -685,6 +708,12 @@ async function pickup({
     if (trigger === "issues" && !eventSource?.issue) return hold("HOLD_STAGE_PICKUP_PROVENANCE");
     if (snapshot.state.stageIntent) {
       if (eventSource) return hold("WORKER_BUSY");
+      if (qualification && (!await stagedPickupCurrent({ proof, store, api, env, snapshot }) ||
+          !await functionalStage.recoverableQualification({
+            store, view: snapshot, qualification, head: pickupSource.workflowSha, now: now(),
+            costDeadline: Date.parse(services.validUntil),
+          })))
+        return hold("WORKER_BUSY");
       const resume = snapshot.state.stageIntent.dispatch ? recoverPendingStage : sendUnarmed;
       const pending = await resume({
         store,
@@ -846,6 +875,14 @@ async function pickup({
     };
 
     if (pinnedPilot && eventSource) return hold("HOLD_ORDINARY_ADMISSION");
+
+    if (qualification) {
+      const discovery = await functionalStage.prepareFunctionalDiscovery({
+        store, api, env, services, proof, expectedRef: snapshot.ref,
+      });
+      if (!discovery.ok) return discovery;
+      return await claim(discovery.lifecycle, discovery.snapshot, discovery.admit) ?? hold("NO_ELIGIBLE_STAGE");
+    }
 
     if (trial) {
       if (
@@ -1173,6 +1210,16 @@ async function settleTrialOwner({ store, api, publicationApi, transport }, trial
   }
 }
 
+function pickupCompletionAllowed(snapshot, { staged, qualification }) {
+  const entry = snapshot?.state.meteredCompletion;
+  if (!entry || (!staged && !qualification)) return true;
+  if (qualification) {
+    const key = functionalStage.qualificationSource(qualification).sourceKey;
+    return snapshot.state.sources[key] === entry.lifecycleId;
+  }
+  return require("./ordinary-handoff.cjs").scopedLifecycles(snapshot, staged).has(entry.lifecycleId);
+}
+
 async function supervisePickup(input) {
   const { store, env, services, trigger } = input;
   const pick = env?.FACTORY_ENABLED === "true" && env.FACTORY_AUTOMATION_ENABLED === "true";
@@ -1215,11 +1262,14 @@ async function supervisePickup(input) {
   if (!admitted.ok) return admitted;
 
   const staged = readPickupSource(proof, store, input.api)?.staged;
-  const scopedView = staged ? await store.read() : null;
+  const qualification = functionalStage.readQualification(env);
+  const scopedView = staged || qualification ? await store.read() : null;
   const { scopedLifecycles } = require("./ordinary-handoff.cjs");
   const lifecycleIds = staged ? scopedLifecycles(scopedView, staged, false) : undefined;
-  const entry = scopedView?.state.meteredCompletion;
-  const completionAllowed = !staged || !entry || scopedLifecycles(scopedView, staged).has(entry.lifecycleId);
+  const completionAllowed = pickupCompletionAllowed(scopedView, { staged, qualification });
+  const qualificationIds = qualification
+    ? new Set([scopedView.state.sources[functionalStage.qualificationSource(qualification).sourceKey]].filter(Boolean))
+    : undefined;
   const completionAccounting = completion && completionAllowed
     ? await completion.superviseCompletion({
         store,
@@ -1229,6 +1279,7 @@ async function supervisePickup(input) {
         expectedActorId: env.FACTORY_METERED_COMPLETION_ACTOR_ID,
         env,
         services,
+        lifecycleIds: qualificationIds,
         ...(scopedTrial ? { trial } : {}),
       })
     : null;
@@ -1240,7 +1291,7 @@ async function supervisePickup(input) {
       scopedCostHold = hold(error?.code === "PAID_PATH_FORBIDDEN" ? error.code : "HOLD_COST_CONFIGURATION");
     }
   }
-  const reviewAccounting = metered && !scopedTrial
+  const reviewAccounting = metered && !scopedTrial && !qualification
     ? await require("./review-check-refresh.cjs").superviseReviewCheck({
         store,
         api: input.api,
@@ -1251,7 +1302,7 @@ async function supervisePickup(input) {
       })
     : null;
   const nativeCIAccounting =
-    metered && !scopedTrial && env.FACTORY_NATIVE_CI_SETTLEMENT === "supervised"
+    metered && !scopedTrial && !qualification && env.FACTORY_NATIVE_CI_SETTLEMENT === "supervised"
       ? await require("./ci-admission.cjs").reconcileNativeCI({
           store,
           api: input.api,
@@ -1298,7 +1349,7 @@ async function supervisePickup(input) {
     if (!metered) trialSettlement = await settleTrialOwner(input, trial);
   }
   let publication = null;
-  if (!staged && trial === undefined && env.FACTORY_FUNCTIONAL_DISCOVERY_ENABLED === "true") {
+  if (!staged && !qualification && trial === undefined && env.FACTORY_FUNCTIONAL_DISCOVERY_ENABLED === "true") {
     const publicationApi = input.publicationApi ?? input.api;
     if (publicationApi === input.api) {
       publication = await functionalFinding.publishFunctionalFinding(verifiedInput);
@@ -1498,4 +1549,5 @@ module.exports = {
   pickupContext,
   assertPickupCost,
   stagedPickupCurrent,
+  pickupCompletionAllowed,
 };

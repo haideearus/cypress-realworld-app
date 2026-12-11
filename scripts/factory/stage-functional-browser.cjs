@@ -8,7 +8,8 @@ const {
   isObservationAssertion,
   validateFunctionalResult,
 } = require("./functional-discovery-contract.cjs");
-const { isFunctionalLifecycle } = require("./functional-stage.cjs");
+const { isFunctionalLifecycle, qualificationLifecycle, readQualification,
+  qualificationMatches, qualificationSource } = require("./functional-stage.cjs");
 const { boundStageFingerprint } = require("./stage-dispatch-contract.cjs");
 const { identifyStageJobs } = require("./stage-read-job.cjs");
 const { createStageTransport } = require("./stage-transport.cjs");
@@ -137,7 +138,7 @@ async function runFunctionalStage({
   const observer = mode === "observe-discover";
   const jobKey = observer ? "observe" : "stage";
   if (
-    !["discover", "observe-discover"].includes(mode) ||
+    !["discover-evidence", "discover", "observe-discover"].includes(mode) ||
     env?.GITHUB_JOB !== jobKey ||
     env.FACTORY_FUNCTIONAL_DISCOVERY_ENABLED !== "true"
   )
@@ -163,11 +164,19 @@ async function runFunctionalStage({
     const { lifecycle } = await store.load(permission.lifecycleId, snapshot);
     const run = lifecycle.runnerBudget?.grants[permission.grantId]?.run;
     if (!run || !isFunctionalLifecycle(lifecycle)) return hold("HOLD_FUNCTIONAL_SOURCE");
+    const qualification = qualificationLifecycle(lifecycle);
+    const qualificationCurrent = () => {
+      if (!qualification) return mode !== "discover-evidence";
+      const plan = readQualification(env);
+      return qualificationMatches(plan, lifecycle.head, now(), false) &&
+        qualificationSource(plan).sourceKey === lifecycle.sourceKey;
+    };
     const job = await identifyStageJobs(api, run, permission, jobKey, now(), false);
     if (!job) return hold("HOLD_STAGE_JOB_PROVENANCE");
     const identity = stageIdentity(lifecycle, run, job.jobId);
 
     const eligible = async () => {
+      if (!qualificationCurrent()) return false;
       if ((await weeklyMainMatches(api, lifecycle.head)) !== true) return false;
       const fresh = await store.read();
       if (
@@ -180,6 +189,7 @@ async function runFunctionalStage({
       return now() + job.jobCleanupMs < job.jobDeadline;
     };
     if (!(await eligible())) return hold("HOLD_FUNCTIONAL_SOURCE");
+    if (mode === "discover-evidence") return { ok: true };
     if (observer) {
       if (typeof prior !== "string" || Buffer.byteLength(prior) > 4096)
         return hold("HOLD_FUNCTIONAL_RESULT");
@@ -218,7 +228,7 @@ async function runFunctionalStage({
       await (runBrowser || runDisposableChecks)({
         env,
         beforeAttempt,
-        observations: env.FACTORY_OBSERVATION_INTAKE_ENABLED === "true",
+        observations: !qualification && env.FACTORY_OBSERVATION_INTAKE_ENABLED === "true",
       })
     );
     if (fenced || !(await eligible())) return hold("HOLD_FUNCTIONAL_SOURCE");

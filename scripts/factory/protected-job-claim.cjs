@@ -27,23 +27,35 @@ async function claimAndApproveWaitingJob({
   approveWaitingProtection,
   requestApproval,
   inspectOnly = false,
+  durableSend = false,
+  approvalWindowOpen = () => true,
   matchesDeploymentCreator = owner,
 }) {
   let verified;
   let committed;
   const claimId = randomUUID();
+  const deliveryPath = claimPath.replace(/\.json$/, "-delivery.json");
   let approvalSent = false;
+  async function optionalRecord(path, snapshot) {
+    try { return await store.readJson(path, snapshot.ref); }
+    catch (error) { if (!notFound(error)) throw error; return undefined; }
+  }
+  const pendingDelivery = (claimDigest) => ({ version: 1, claimDigest, status: "pending" });
   async function availableSnapshot(proof) {
     const latest = await observeBound();
     if (!latest || !same(latest.identity, identity) || !verified || !same(proof, verified))
       return null;
-    try {
-      await store.readJson(claimPath, latest.snapshot.ref);
+    const snapshot = latest.snapshot;
+    const existing = await optionalRecord(claimPath, snapshot);
+    if (existing !== undefined) {
+      if (!durableSend || !c.stringMatch(/^[a-f0-9-]{36}$/, existing?.claimId) ||
+          !same(existing, { version: 1, claimId: existing.claimId, ...proof }) ||
+          !same(await optionalRecord(deliveryPath, snapshot), pendingDelivery(c.hash(c.json(existing)))))
+        return null;
+    } else if (durableSend && (await optionalRecord(deliveryPath, snapshot)) !== undefined) {
       return null;
-    } catch (error) {
-      if (!notFound(error)) throw error;
     }
-    return (await store.read()).ref === latest.snapshot.ref ? latest.snapshot : null;
+    return (await store.read()).ref === snapshot.ref ? { snapshot, existing } : null;
   }
   return await approveWaitingProtection({
     scope,
@@ -95,18 +107,24 @@ async function claimAndApproveWaitingJob({
     },
     async claim(proof) {
       if (inspectOnly) return false;
-      const snapshot = await availableSnapshot(proof);
-      if (!snapshot) return false;
+      const current = await availableSnapshot(proof);
+      if (!current) return false;
+      const { snapshot, existing } = current;
       // Competing callers must produce different Git commits even in the same second.
-      const record = { version: 1, claimId, ...proof };
+      const record = existing ?? { version: 1, claimId, ...proof };
       signal?.throwIfAborted();
       const content = c.json(record);
-      await store.save(snapshot.state, { [claimPath]: content }, snapshot.ref);
-      committed = c.hash(content);
+      const claimDigest = c.hash(content);
+      if (existing === undefined) {
+        const files = { [claimPath]: content };
+        if (durableSend) files[deliveryPath] = c.json(pendingDelivery(claimDigest));
+        await store.save(snapshot.state, files, snapshot.ref);
+      }
+      committed = { claimDigest, claimId: record.claimId };
       verified = null;
       return true;
     },
-    async approve(endpoint, body) {
+    async approve(endpoint, body, readCurrentProof) {
       if (inspectOnly) throw Error("Inspection cannot issue a protection decision");
       const latest = await observeBound();
       if (
@@ -115,17 +133,43 @@ async function claimAndApproveWaitingJob({
         !verified ||
         !latest ||
         !same(latest.identity, identity) ||
-        c.hash(c.json({ version: 1, claimId, ...verified })) !== committed ||
+        c.hash(c.json({ version: 1, claimId: committed.claimId, ...verified })) !== committed.claimDigest ||
         endpoint !== `${runPath}/deployment_protection_rule` ||
         !same(body, { environment_name: spec.environment, state: "approved" })
       )
         throw Error("Native protection authorization changed");
-      await store.readJson(claimPath, latest.snapshot.ref, committed);
+      const { snapshot } = latest;
+      await store.readJson(claimPath, snapshot.ref, committed.claimDigest);
       if ((await store.read()).ref !== latest.snapshot.ref)
         throw Error("Native protection ledger changed");
       signal?.throwIfAborted();
       if (approvalSent) throw Error("Native protection approval already sent");
       approvalSent = true;
+      if (durableSend) {
+        if (typeof readCurrentProof !== "function")
+          throw Error("Native protection verification unavailable");
+        if (!approvalWindowOpen()) throw Error("Native protection approval window changed");
+        const pending = pendingDelivery(committed.claimDigest);
+        if (!same(await optionalRecord(deliveryPath, snapshot), pending))
+          throw Error("Native protection approval delivery already started");
+        // A callback may be retried after a saved claim only while delivery has
+        // not started. A unique send ID makes simultaneous CAS writes compete.
+        const sending = { ...pending, status: "sending", sendId: claimId };
+        const sendingRef = await store.save(snapshot.state, { [deliveryPath]: c.json(sending) }, snapshot.ref, {
+          async beforeRef() {
+            signal?.throwIfAborted();
+            if ((await store.read()).ref !== snapshot.ref || !approvalWindowOpen())
+              throw Error("Native protection approval window changed");
+            signal?.throwIfAborted();
+          },
+        });
+        const currentProof = await readCurrentProof();
+        if (!currentProof ||
+            c.hash(c.json({ version: 1, claimId: committed.claimId, ...currentProof })) !== committed.claimDigest ||
+            (await store.read()).ref !== sendingRef)
+          throw Error("Native protection authorization changed while recording delivery");
+        signal?.throwIfAborted();
+      }
       return requestApproval(endpoint, body);
     },
   });

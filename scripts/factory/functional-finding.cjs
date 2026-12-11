@@ -66,6 +66,7 @@ async function readFunctionalResult(store, id, snapshot) {
   const { lifecycle } = await store.load(id, view);
   if (
     !isFunctionalLifecycle(lifecycle) ||
+    require("./functional-stage.cjs").qualificationLifecycle(lifecycle) ||
     lifecycle.status !== "completed" ||
     !["FUNCTIONAL_FAILURE_CONFIRMED", "FUNCTIONAL_HEALTHY"].includes(lifecycle.reason)
   )

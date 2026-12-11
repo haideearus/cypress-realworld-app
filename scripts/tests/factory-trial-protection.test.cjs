@@ -101,6 +101,7 @@ function fixture(role) {
   const claimed = new Map(),
     posts = [];
   const behavior = { verified: true, terminal: true, now: Date.parse(date), witness: true };
+  let commits = 0;
   const store = {
     read: async () => ({ ...snapshot }),
     now: () => behavior.now,
@@ -110,10 +111,12 @@ function fixture(role) {
       if (digest) assert.equal(c.hash(claimed.get(path)), digest);
       return JSON.parse(claimed.get(path));
     },
-    async save(_state, records, parent) {
+    async save(_state, records, parent, { beforeRef } = {}) {
+      if (beforeRef) await beforeRef();
       assert.equal(parent, snapshot.ref);
       for (const [path, content] of Object.entries(records)) claimed.set(path, content);
-      snapshot.ref = "two";
+      snapshot.ref = String(++commits);
+      return snapshot.ref;
     },
   };
   const path = isComplete ? WORKFLOW : STAGE_WORKFLOW;
@@ -297,6 +300,17 @@ function fixture(role) {
   };
 }
 
+function assertDelivery(f, status) {
+  const pending = [...f.claimed].find(([path]) => path.endsWith("-delivery.json"));
+  assert.ok(pending);
+  const [deliveryPath, content] = pending;
+  const claimPath = deliveryPath.replace(/-delivery\.json$/, ".json");
+  assert.equal(f.claimed.size, 2);
+  const record = JSON.parse(content);
+  assert.equal(record.status, status);
+  assert.equal(record.claimDigest, c.hash(f.claimed.get(claimPath)));
+}
+
 for (const role of ["trial-stage", "trial-observe", "trial-complete"]) {
   test(role + " never allocates a runner from the scoped ruleset response", async () => {
     const f = fixture(role);
@@ -311,7 +325,7 @@ for (const role of ["trial-stage", "trial-observe", "trial-complete"]) {
     assert.equal((await approveTrialJob({ ...f.input, inspectOnly: true })).code, "READY");
     assert.equal(f.claimed.size, 0);
     assert.equal((await approveTrialJob(f.input)).code, "APPROVED");
-    assert.equal(f.claimed.size, 1);
+    assertDelivery(f, "sending");
     assert.equal((await approveTrialJob(f.input)).code, "HOLD_RESERVATION");
     assert.equal(f.posts.length, 1);
   });
@@ -340,6 +354,79 @@ function makeOrdinary(role = "trial-stage") {
   f.input.ordinaryCostDeadline = (time) => (time < costDeadline ? costDeadline : null);
   return f;
 }
+
+async function interruptApproval(f) {
+  const result = await approveTrialJob({
+    ...f.input,
+    approveWaitingProtection(args) {
+      return approveWaitingProtection({
+        ...args,
+        async claim(proof) {
+          assert.equal(await args.claim(proof), true);
+          throw Error("interrupted before attempting approval");
+        },
+      });
+    },
+  });
+  assert.equal(result.code, "HOLD_TRIAL_EVIDENCE");
+  assert.equal(f.posts.length, 0);
+  assertDelivery(f, "pending");
+}
+
+test("an interrupted claim resumes while the original protected job is still waiting", async () => {
+  const f = makeOrdinary();
+  await interruptApproval(f);
+  assert.equal((await approveTrialJob({ ...f.input, inspectOnly: true })).code, "READY");
+  assert.equal((await approveTrialJob(f.input)).code, "APPROVED");
+  assert.equal((await approveTrialJob(f.input)).code, "HOLD_RESERVATION");
+  assert.equal(f.posts.length, 1);
+});
+
+test("racing recoveries issue one callback for an interrupted approval", async () => {
+  const f = makeOrdinary();
+  await interruptApproval(f);
+  const results = await Promise.all([approveTrialJob(f.input), approveTrialJob(f.input)]);
+  assert.equal(results.filter(({ code }) => code === "APPROVED").length, 1);
+  assert.equal(f.posts.length, 1);
+  assertDelivery(f, "sending");
+});
+
+test("an interrupted approval stays held when the waiting status changes", async () => {
+  const f = makeOrdinary();
+  await interruptApproval(f);
+  f.status.id++;
+  assert.equal((await approveTrialJob(f.input)).code, "HOLD_RESERVATION");
+  assert.equal(f.posts.length, 0);
+  assertDelivery(f, "pending");
+});
+
+test("an ambiguous approval response remains held and cannot send a second callback", async () => {
+  const f = makeOrdinary();
+  const result = await approveTrialJob({
+    ...f.input,
+    async requestApproval(...args) {
+      f.posts.push(args);
+      throw Error("callback acknowledgment unavailable");
+    },
+  });
+  assert.equal(result.code, "HOLD_TRIAL_EVIDENCE");
+  assert.equal((await approveTrialJob(f.input)).code, "HOLD_RESERVATION");
+  assert.equal(f.posts.length, 1);
+});
+
+test("a Stop committed while recording delivery prevents the approval callback", async () => {
+  const f = makeOrdinary();
+  await interruptApproval(f);
+  const save = f.input.store.save;
+  f.input.store.save = async (...args) => {
+    const ref = await save(...args);
+    f.snapshot.state.stopped = true;
+    f.snapshot.ref = "operator-stop";
+    return ref;
+  };
+  assert.notEqual((await approveTrialJob(f.input)).code, "APPROVED");
+  assert.equal(f.posts.length, 0);
+});
 
 for (const role of ["trial-stage", "trial-observe"]) {
   test(role + " can use the exact reviewed ruleset when the ordinary App cannot see bypass actors", async () => {
@@ -408,7 +495,7 @@ test("the ordinary trial gate approves only the exact pinned issue before the ze
     return stored;
   };
   assert.notEqual((await approveTrialJob(late.input)).code, "APPROVED");
-  assert.equal(late.claimed.size, 1);
+  assertDelivery(late, "pending");
   assert.equal(late.posts.length, 0);
 });
 
@@ -444,7 +531,7 @@ for (const role of ["trial-stage", "trial-observe"]) {
       return row;
     };
     assert.notEqual((await approveTrialJob(f.input)).code, "APPROVED");
-    assert.equal(f.claimed.size, 1);
+    assertDelivery(f, "pending");
     assert.equal(f.posts.length, 0);
   });
 
@@ -558,7 +645,7 @@ test("stopping after the approval claim keeps the bound completion off the runne
   };
   assert.equal((await approveTrialJob(f.input)).code, "HOLD_PROVIDER_PROOF");
   assert.equal(f.posts.length, 0);
-  assert.equal(f.claimed.size, 1);
+  assertDelivery(f, "pending");
 });
 
 test("the watcher reads only the trial's bound run ids and prevents approvals after stop", async () => {

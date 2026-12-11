@@ -735,13 +735,16 @@ test("only the unmodified combined workflow receives its checked verify bounds",
   const actual = workflowBlob(file);
   const index = require("../factory/native-ci-index.cjs");
   const definition = load(file);
-  assert.equal(actual, index.TRIAGE_RECOVERY_CI_WORKFLOW_BLOB);
+  assert.equal(actual, index.DURABLE_APPROVAL_RETRY_CI_WORKFLOW_BLOB);
+  assert.deepEqual(index.ciTimeouts(index.DURABLE_APPROVAL_CI_WORKFLOW_BLOB), { verify: 57 });
+  assert.deepEqual(index.ciTimeouts(index.TRIAGE_RECOVERY_CI_WORKFLOW_BLOB), { verify: 57 });
   assert.deepEqual(index.ciTimeouts(index.SUCCESSOR_CI_WORKFLOW_BLOB), { verify: 57 });
   assert.deepEqual(index.ciTimeouts(actual), { verify: 57 });
   assert.deepEqual(index.ciTimeouts(index.COMBINED_CI_WORKFLOW_BLOB), { verify: 57 });
   assert.equal(index.ciTimeouts(CI_WORKFLOW_BLOB), CI_TIMEOUTS);
   assert.equal(index.ciTimeouts(workflowBlob(file.replace("|| 57", "|| 58"))), null);
   assert.match(definition.jobs.verify["timeout-minutes"], /32 \|\| 57/);
+  assert.match(definition.jobs.verify["timeout-minutes"], /github\.event\.before == 'cad9a78e4a2f8fd3c47f6b073f7acd8759696f96' &&\s*github\.event\.after == github\.sha && 45/);
   assert.equal(definition.jobs.verify["runs-on"], "ubuntu-latest");
   assert.doesNotMatch(file, /continue-on-error:/);
 });

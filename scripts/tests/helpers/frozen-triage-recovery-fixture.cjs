@@ -28,4 +28,33 @@ function triageRecoveryState() {
   return state;
 }
 
-module.exports = { triageRecoveryState };
+function durableApprovalState() {
+  const id = "lc-7c26c53c5da3b847c05c6116bef6e347853570385f3fb6f0aa53a680b7b1a1e9";
+  const release = "stage-release:4a281a6773df5a9f7f13d4859137d8616d2893c25a73844d8465fcfee2da7f3c";
+  const transfer = "failed-triage-recovery:7e5a5dbbf793d6c890e2002e70a999da84f4d468086e88a9a641f50b31a6bf18";
+  const pointer = (key, digest) => ({ lifecycleId: id, operation: "update",
+    path: "mutations/" + c.hash(key) + ".json", digest });
+  const state = { version: 3, stopped: false, stageIntent: null, activeTickets: {}, sources: { "issue:373": id },
+    lifecycleIndex: { [id]: { path: "lifecycles/" + id + ".json",
+      digest: "68f1e63f18fce1f3c7b1e149b5bc143a6d4061d76a37ab02dcda14837314ff4e" } },
+    mutations: {
+      [release]: pointer(release, "7f5af38dcf256acdd19bf008ae38de3e759791939aec8a97bd68ab8b32e670d8"),
+      [transfer]: pointer(transfer, "499314febf0dfe1639900280a38f2316c88d7ed825d71e15072d16d30c9cc182"),
+    },
+  };
+  return state;
+}
+
+function failedDurableApprovalPlan() {
+  return {
+    version: 9, pull: 400, base: "cad9a78e4a2f8fd3c47f6b073f7acd8759696f96",
+    head: "ff43147a725ea5e9a159b2bf7fdbe943750cb928", merge: "760bd8a82d657c132a3202c46a2ccb9749df17cf",
+    tree: "35158fd9b70f5daf490a618d5569e60ba15f31d3",
+    workflows: { verify: "037372bda3b5b41865e1438601f1b493c7424480", review: "a018d6c97f22649c6f09c50c9cf99746f5d49db9" },
+    runs: { verify: "48648458904", review: "48648459000" }, approvedRunnerMs: 2_701_998,
+    reviewDigest: "2b621866577a447776d1bb1e4aef5cae5fed0fc242cac7229a46853761f31d70",
+    expiresAt: "2026-12-10T22:16:21.172Z",
+  };
+}
+
+module.exports = { triageRecoveryState, durableApprovalState, failedDurableApprovalPlan };

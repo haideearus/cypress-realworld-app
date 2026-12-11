@@ -128,13 +128,36 @@ function ordinarySupervisionGate({ api, env, store }) {
           throw error;
         }
       };
-      const [pin, broad, enabled, automatic, scoped] = await Promise.all([
-        readVariable("FACTORY_ORDINARY_PILOT_ISSUE"),
-        readVariable("FACTORY_ORDINARY_PICKUP_ENABLED"),
-        readVariable("FACTORY_ENABLED"),
-        readVariable("FACTORY_AUTOMATION_ENABLED"),
-        readVariable("FACTORY_OBSERVATION_TRIAL_POLICY"),
-      ]);
+      const functional = require("./functional-stage.cjs");
+      const variables = [
+        "FACTORY_ORDINARY_PILOT_ISSUE", "FACTORY_ORDINARY_PICKUP_ENABLED", "FACTORY_ENABLED",
+        "FACTORY_AUTOMATION_ENABLED", "FACTORY_OBSERVATION_TRIAL_POLICY", functional.qualificationVariable,
+      ];
+      const values = await Promise.all(variables.map(readVariable));
+      const [pin, broad, enabled, automatic, scoped, qualification] = values;
+      if (qualification) {
+        const controls = ["FACTORY_DEPLOYMENT_HOLD", "FACTORY_EXTERNAL_PICKUP_ENABLED",
+          "FACTORY_FUNCTIONAL_DISCOVERY_ENABLED"];
+        const controlValues = await Promise.all(controls.map(readVariable));
+        const allValues = [...values, ...controlValues];
+        const config = Object.fromEntries([...variables, ...controls].map((name, i) => [name, allValues[i]]));
+        const plan = functional.readQualification(config);
+        const snapshot = await store.read();
+        const costDeadline = ordinaryCostDeadline(env, now);
+        if (!functional.qualificationMatches(plan, funded.head, now) || snapshot.legacy ||
+            snapshot.state.stopped || Object.keys(snapshot.state.activeTickets).length || costDeadline === null)
+          return false;
+        const profile = (store.selectRunnerProfile || require("./resource-policy.cjs").selectProfile)(
+          "discovery", functional.qualificationProfileScope
+        );
+        if (!profile.ok || !functional.qualificationRunway(plan, profile.profile, now, costDeadline))
+          return false;
+        if ((snapshot.state.stageIntent || snapshot.state.meteredCompletion) &&
+            !(await functional.recoverableQualification({
+              store, view: snapshot, qualification: plan, head: funded.head, now, costDeadline,
+            }))) return false;
+        return functional.qualificationWitness(plan, config, funded.tick, now);
+      }
       const selector = { FACTORY_ORDINARY_PILOT_ISSUE: pin, FACTORY_ORDINARY_PICKUP_ENABLED: broad };
       if (enabled !== "true" || automatic !== "true" || scoped !== "" ||
           require("./ordinary-admission.cjs").ordinaryScope(selector) === null) return false;

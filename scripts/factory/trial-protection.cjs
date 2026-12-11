@@ -87,13 +87,22 @@ function ordinary(store, snapshot, lifecycle) {
   );
 }
 
+function qualification(store, lifecycle) {
+  const functional = require("./functional-stage.cjs");
+  if (!functional.qualificationLifecycle(lifecycle) || !functional.isFunctionalLifecycle(lifecycle) ||
+      lifecycle.status !== "running" || !hasBounds(lifecycle)) return false;
+  const selected = (store.selectRunnerProfile || selectProfile)("discovery", functional.qualificationProfileScope);
+  return selected?.ok === true && selected.digest === lifecycle.policyId &&
+    !Object.values(lifecycle.runnerBudget.grants).some(({ status }) => status === "overrun");
+}
+
 async function trialCandidates(store, snapshot, lifecycleIds) {
   const candidates = [];
   if (snapshot.state.stopped) return candidates;
   const [owner] = Object.values(snapshot.state.activeTickets ?? {});
   if (!owner?.dispatch || owner.runAttempt !== 1 || (lifecycleIds && !lifecycleIds.has(owner.lifecycleId))) return candidates;
   const { lifecycle } = await store.load(owner.lifecycleId, snapshot);
-  if (!trial(lifecycle) && !ordinary(store, snapshot, lifecycle)) return candidates;
+  if (!trial(lifecycle) && !ordinary(store, snapshot, lifecycle) && !qualification(store, lifecycle)) return candidates;
   candidates.push({ runId: owner.runId, roles: ["trial-stage", "trial-observe"] });
   const entry = snapshot.state.meteredCompletion;
   const run =
@@ -177,12 +186,14 @@ async function approveTrialJob({
       return null;
     const { lifecycle } = await store.load(owner.lifecycleId, snapshot);
     const scopedTrial = trial(lifecycle);
-    if (!scopedTrial && !ordinary(store, snapshot, lifecycle)) return null;
+    const scopedQualification = qualification(store, lifecycle);
+    if (!scopedTrial && !scopedQualification && !ordinary(store, snapshot, lifecycle)) return null;
     const policy = scopedTrial ? parseObservationTrialPolicy(lifecycle.observationTrial) : null;
     let approvalDeadlineMs;
     let ordinaryDeadlineMs;
     let ordinaryScopeEnv;
     let triageStartDeadlineMs;
+    let qualificationStartDeadlineMs;
     if (scopedTrial) {
       if (
         !observationTrialWindowOpen(policy, store.now()) ||
@@ -218,6 +229,29 @@ async function approveTrialJob({
         scoped !== "" ||
         (lifecycle.phase === "merge" && automerge !== "true")
       ) return null;
+      const functional = require("./functional-stage.cjs");
+      if (scopedQualification) {
+        const [qualificationRaw, hold, external, functionalEnabled] = await Promise.all([
+          variable(functional.qualificationVariable, true), variable("FACTORY_DEPLOYMENT_HOLD"), variable("FACTORY_EXTERNAL_PICKUP_ENABLED"),
+          variable("FACTORY_FUNCTIONAL_DISCOVERY_ENABLED"),
+        ]);
+        const plan = functional.readQualification({
+          ...ordinaryScopeEnv,
+          [functional.qualificationVariable]: qualificationRaw,
+          FACTORY_DEPLOYMENT_HOLD: hold,
+          FACTORY_EXTERNAL_PICKUP_ENABLED: external,
+          FACTORY_FUNCTIONAL_DISCOVERY_ENABLED: functionalEnabled,
+        });
+        if (!functional.qualificationMatches(plan, lifecycle.head, store.now(), false) ||
+            functional.qualificationSource(plan).sourceKey !== lifecycle.sourceKey)
+          return null;
+        approvalDeadlineMs = Math.min(approvalDeadlineMs, Date.parse(plan.expiresAt));
+        if (role === "trial-stage") {
+          if (!functional.qualificationRunway(plan, lifecycle.runnerBudget.profile, store.now(), approvalDeadlineMs))
+            return null;
+          qualificationStartDeadlineMs = approvalDeadlineMs - lifecycle.runnerBudget.profile.totalRunnerMs;
+        }
+      }
       const { readHandoff, stagedPrimaryCurrent, verifyHandoff, triageRunway, triageCeilingMs } = require("./ordinary-handoff.cjs");
       const plan = readHandoff(ordinaryScopeEnv);
       if (plan) {
@@ -225,7 +259,7 @@ async function approveTrialJob({
             !(await stagedPrimaryCurrent({ plan, store, snapshot }))) return null;
         approvalDeadlineMs = Math.min(approvalDeadlineMs, Date.parse(plan.expiresAt));
       }
-      if (!scopeAllows(ordinaryScope(ordinaryScopeEnv), lifecycle.issue)) {
+      if (!scopedQualification && !scopeAllows(ordinaryScope(ordinaryScopeEnv), lifecycle.issue)) {
         if (lifecycle.phase !== "triage" || plan?.successor !== lifecycle.issue ||
             (role === "trial-stage" && !triageRunway(lifecycle.runnerBudget.profile, store.now(), approvalDeadlineMs)) ||
             !(await verifyHandoff({ plan, store, api, snapshot, head: lifecycle.head }))) return null;
@@ -385,7 +419,7 @@ async function approveTrialJob({
           return null;
         approvalDeadlineMs = deadline;
       }
-      const worker = workerFor({ lifecycle, grant });
+      const worker = workerFor({ lifecycle, grant, dispatch: marker });
       if (
         !worker ||
         !["workflowId", "workflowBlob", "repositoryId", "actorId"].every(
@@ -427,7 +461,7 @@ async function approveTrialJob({
         return null;
     }
     const job = profile.jobs[grant.phase].find(({ key }) => key === spec.job);
-    if (!job || (scopedTrial && job.recordsTokens) || store.now() >= approvalDeadlineMs)
+    if (!job || ((scopedTrial || scopedQualification) && job.recordsTokens) || store.now() >= approvalDeadlineMs)
       return null;
     return {
       snapshot,
@@ -450,6 +484,7 @@ async function approveTrialJob({
         runnerMs: job.timeoutMinutes * 60000 + job.cleanupMs,
         approvalDeadlineMs,
         ...(triageStartDeadlineMs === undefined ? {} : { triageStartDeadlineMs }),
+        ...(qualificationStartDeadlineMs === undefined ? {} : { qualificationStartDeadlineMs }),
         ...(scopedTrial ? {} : { ordinary: true }),
       },
     };
@@ -462,6 +497,7 @@ async function approveTrialJob({
     const approvalWindowOpen = () =>
       store.now() < identity.approvalDeadlineMs &&
       (identity.triageStartDeadlineMs === undefined || store.now() <= identity.triageStartDeadlineMs) &&
+      (identity.qualificationStartDeadlineMs === undefined || store.now() <= identity.qualificationStartDeadlineMs) &&
       (!identity.ordinary || ordinaryCostDeadline?.(store.now()) === first.ordinaryDeadlineMs);
     const siblings = completing ? ["trial-complete"] : ["trial-stage", "trial-observe"];
     const expectedJobs = siblings.map((key) => trialRoles[key].job);
@@ -545,6 +581,8 @@ async function approveTrialJob({
         return requestApproval(endpoint, body);
       },
       inspectOnly,
+      durableSend: true,
+      approvalWindowOpen,
       matchesDeploymentCreator: creators.deployment,
     });
   } catch {

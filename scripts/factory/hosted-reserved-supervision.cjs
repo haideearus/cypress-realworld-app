@@ -28,6 +28,7 @@ const { readHandoff, readPredecessor, verifyHandoff, scopedLifecycles, stagedPri
   reserveFirstMainReplacement, replacementMutationFor, successorSelection, handoffTriageRunway } =
   require("./ordinary-handoff.cjs");
 const { heldCodeQueuedReason } = require("./pilot-runtime-scope.cjs");
+const functional = require("./functional-stage.cjs");
 
 const expected = {
   FACTORY_ENABLED: "true",
@@ -44,7 +45,8 @@ const expected = {
   FACTORY_OBSERVATION_TRIAL_POLICY: "",
   FACTORY_MAX_CONCURRENT_TICKETS: "1",
 };
-const optional = ["FACTORY_AUTOMERGE_ENABLED", "FACTORY_ACTIVITY_ISSUE_NUMBER"];
+const optional = ["FACTORY_AUTOMERGE_ENABLED", "FACTORY_ACTIVITY_ISSUE_NUMBER",
+  "FACTORY_FUNCTIONAL_DISCOVERY_ENABLED", functional.qualificationVariable];
 const scopes = new Map([
   ...Object.entries(roles).map(([role, spec]) => [role, spec.environment]),
   ...Object.entries(trialRoles).map(([role, spec]) => [role, spec.environment]),
@@ -133,6 +135,26 @@ async function eligibleOrdinary({ reader, store, view, env, head, now, signal, s
   return false;
 }
 
+async function eligibleQualification({ reader, store, view, qualification, head, now, costDeadline,
+  recoverable = async () => false }) {
+  if (!functional.qualificationMatches(qualification, head, now()) ||
+      (openWork(view.state) && !(await recoverable(view))) ||
+      Object.values(view.state.nativeMerges ?? {}).some((effect) => effect.resolution === null && effect.releaseSha === null))
+    return false;
+  const source = functional.qualificationSource(qualification);
+  const id = view.state.sources[source.sourceKey];
+  if (id) {
+    const { lifecycle } = await store.load(id, view);
+    if (!functional.isFunctionalLifecycle(lifecycle) || lifecycle.status !== "queued") return false;
+  }
+  const profile = (store.selectRunnerProfile || require("./resource-policy.cjs").selectProfile)(
+    "discovery", functional.qualificationProfileScope
+  );
+  if (!profile.ok || !functional.qualificationRunway(qualification, profile.profile, now(), costDeadline))
+    return false;
+  return (await verifyWeeklyTestedMain(reader, head)).ok && !(await productionIncident(reader));
+}
+
 async function recoverableScopedTriage({ store, view, staged, head, now, costDeadline }) {
   const { state } = view;
   const intent = state.stageIntent;
@@ -188,9 +210,12 @@ function createHostedSupervisor(host) {
       await makeHostedClients({ sponsorPrivateKey, quotaPrivateKey }, { signal, now });
     const live = await settings(configApi);
     const staged = readHandoff(live);
+    const qualification = functional.readQualification(live);
+    if (qualification === null) return { code: "HOLD_FUNCTIONAL_SOURCE" };
     if (!Object.entries(expected).every(([name, value]) => {
       if (["FACTORY_ENABLED", "FACTORY_AUTOMATION_ENABLED"].includes(name)) return ["true", "false"].includes(live[name]);
       if (staged && ["FACTORY_ORDINARY_PICKUP_ENABLED", "FACTORY_ORDINARY_PILOT_ISSUE"].includes(name)) return true;
+      if (qualification && name === "FACTORY_ORDINARY_PICKUP_ENABLED") return live[name] === "false";
       return live[name] === value;
     }) ||
       !["true", "false"].includes(live.FACTORY_AUTOMERGE_ENABLED)) return { code: "HOLD_SUPERVISION_MODE" };
@@ -220,15 +245,24 @@ function createHostedSupervisor(host) {
         return row?.name === name && row.value === live[name];
       })
     )).every(Boolean);
-    const allowed = view => scopedLifecycles(view, staged);
+    const qualificationKey = qualification && functional.qualificationSource(qualification).sourceKey;
+    const allowed = view => qualification
+      ? new Set([view.state.sources[qualificationKey]].filter(Boolean))
+      : scopedLifecycles(view, staged);
+    const foreground = view => qualification ? new Set() : scopedLifecycles(view, staged, false);
     const api = { ...provider, async request(method, path, body, options) {
       if (method === "POST" && path.endsWith("/dispatches") &&
           (!(await scopedForward()) || !current())) throw Error("Hosted workflow dispatch authorization ended");
       return provider.request(method, path, body, options);
     } };
     const store = new LifecycleStore(api, { writeEnabled: true, now });
-    const scopedForward = async snapshot => !staged ||
-      (await confirmStaged() && await stagedPrimaryCurrent({ plan: staged, store, snapshot: snapshot ?? await store.read() }));
+    const scopedForward = async snapshot => {
+      if (!qualification) return !staged ||
+        (await confirmStaged() && await stagedPrimaryCurrent({ plan: staged, store, snapshot: snapshot ?? await store.read() }));
+      const currentSettings = await settings(configApi);
+      return currentSettings[functional.qualificationVariable] === live[functional.qualificationVariable] &&
+        functional.qualificationMatches(functional.readQualification(currentSettings), main.commit.sha, now(), false);
+    };
     const decisionApi = { ...reader, request(method, path, body) {
       return method === "GET" ? reader.request(method, path, body) : api.request(method, path, body);
     } };
@@ -258,9 +292,15 @@ function createHostedSupervisor(host) {
     };
     const sponsorInput = { api, configApi, store, env, services, tick, signal, expectedControllerSha: main.commit.sha };
     const transport = createStageTransport();
-    const eligible = view => eligibleOrdinary({ reader, store, view, env, head: main.commit.sha, now, signal, staged });
-    const recoverable = view => recoverableScopedTriage({ store, view, staged, head: main.commit.sha,
-      now: now(), costDeadline: Date.parse(services.validUntil) });
+    const recoverable = view => qualification
+      ? functional.recoverableQualification({ store, view, qualification, head: main.commit.sha,
+        now: now(), costDeadline: Date.parse(services.validUntil) })
+      : recoverableScopedTriage({ store, view, staged, head: main.commit.sha,
+        now: now(), costDeadline: Date.parse(services.validUntil) });
+    const eligible = view => qualification
+      ? eligibleQualification({ reader, store, view, qualification, head: main.commit.sha, now,
+        costDeadline: Date.parse(services.validUntil), recoverable })
+      : eligibleOrdinary({ reader, store, view, env, head: main.commit.sha, now, signal, staged });
     return superviseHostedWindow({
       current, snapshot: () => store.read(), fundedRun, recoverable,
       async reconcile() {
@@ -269,11 +309,11 @@ function createHostedSupervisor(host) {
         const enabled = live.FACTORY_ENABLED === "true" && live.FACTORY_AUTOMATION_ENABLED === "true";
         const before = await store.read();
         const recovery = await reconcileExpiredReviewObserver({ store, api: reader, cancel: cancelExpiredReview,
-          lifecycleIds: scopedLifecycles(before, staged, false), signal });
+          lifecycleIds: foreground(before), signal });
         if (recovery.ok) return { code: "EXPIRED_REVIEW_OBSERVER_SETTLED" };
         if (recovery.reason === "HOLD_EXPIRED_REVIEW_OBSERVER") return { code: recovery.reason };
         await reconcileNativeCI({ store, api: decisionApi, bindWaiting: enabled && freshCost && await scopedForward(before),
-          lifecycleIds: scopedLifecycles(before, staged, false) });
+          lifecycleIds: foreground(before) });
         let view = await store.read();
         if (staged?.version === 2 && staged.replacement.head === main.commit.sha &&
             !view.state.mutations[replacementMutationFor(staged, view.state.sources["issue:" + staged.predecessor])] &&
@@ -308,13 +348,13 @@ function createHostedSupervisor(host) {
         const accountingOnly = companion?.run &&
           (companion.status === "reserved" ||
             (companion.status === "settled" && !view.state.activeTickets[entry.lifecycleId]));
-        if (entry && (!staged || allowed(view).has(entry.lifecycleId)) &&
+        if (entry && ((!staged && !qualification) || allowed(view).has(entry.lifecycleId)) &&
             (accountingOnly || (active && freshCost && await scopedForward(view))))
           await superviseCompletion({ store, api, readApi: decisionApi, env, services, expectedActorId: actorId,
-            transport });
+            transport, lifecycleIds: qualification ? allowed(view) : undefined });
         if (view.state.stopped || !active) return { code: "STOPPED" };
         if (!freshCost) return { code: "HOLD_COST_CONFIGURATION" };
-        if (!staged && (!installedRoleCapability("code") || !installedRoleCapability("review")))
+        if (!staged && !qualification && (!installedRoleCapability("code") || !installedRoleCapability("review")))
           return { code: "HOLD_RUNTIME_CAPABILITY" };
         let reconciled = await store.read();
         if (!(await scopedForward(reconciled))) return { code: "HOLD_SCOPED_SUPERVISION" };
@@ -330,13 +370,13 @@ function createHostedSupervisor(host) {
           reconciled = await store.read();
           if (!(await scopedForward(reconciled))) return { code: "HOLD_SCOPED_SUPERVISION" };
         }
-        const pending = !staged || allowed(reconciled).has(reconciled.state.stageIntent?.lifecycleId)
+        const pending = (!staged && !qualification) || allowed(reconciled).has(reconciled.state.stageIntent?.lifecycleId)
           ? await bindPendingStage({ store, api: decisionApi, reader, view: reconciled, transport, signal }) : null;
         if (pending && !pending.ok) return { code: pending.reason };
         const scanView = await store.read();
         if (!(await scopedForward(scanView))) return { code: "HOLD_SCOPED_SUPERVISION" };
         const scan = await scanOnce({ store, api: reader, decide: decision, signal,
-          lifecycleIds: scopedLifecycles(scanView, staged, false), trialLifecycleIds: allowed(scanView) });
+          lifecycleIds: foreground(scanView), trialLifecycleIds: allowed(scanView) });
         if (scan.status >= 400) return { code: "HOLD_PROTECTION_SCAN_EVIDENCE" };
       },
       eligible,
@@ -350,10 +390,10 @@ function createHostedSupervisor(host) {
         return runSponsorTick(sponsorInput);
       },
       async approveFunded(runId) {
-        if (staged) {
+        if (staged || qualification) {
           const view = await store.read();
           if (view.state.stopped || (openWork(view.state) && !(await recoverable(view))) ||
-              !(await confirmStaged()) || !(await eligible(view)) || !current() ||
+              !(await scopedForward(view)) || !(await eligible(view)) || !current() ||
               (await store.read()).ref !== view.ref) return { status: 503, code: "HOLD_SCOPED_SUPERVISION" };
         }
         return decision({ runId, role: "supervision-pickup" });
@@ -371,4 +411,4 @@ function createHostedSupervisor(host) {
 }
 
 module.exports = { createHostedSupervisor, superviseHostedWindow, waitingForStamp, eligiblePhase, scopedLifecycles,
-  recoverableScopedTriage };
+  recoverableScopedTriage, eligibleQualification };

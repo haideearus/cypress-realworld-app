@@ -212,6 +212,43 @@
           ]
         }
       }
+    },
+    {
+      "digest": "51465c1001a4484c206f9952a4e415f0b0f51c8f0cce2eced8f281eca23d211a",
+      "profile": {
+        "version": 1,
+        "kind": "discovery",
+        "scope": "functional-qualification",
+        "model": "claude-sonnet-5",
+        "runtime": "factory-supervisor-sdk@0.3.322",
+        "totalRunnerMs": 2402997,
+        "reviewReserveMs": 0,
+        "evidenceDigest": "c1022ac2b63286b53e35179adeee5e348998bfd16fda4b453f05605ef03f517e",
+        "jobs": {
+          "discover": [
+            {
+              "key": "stage",
+              "timeoutMinutes": 15,
+              "cleanupMs": 300999,
+              "recordsTokens": false
+            },
+            {
+              "key": "observe",
+              "timeoutMinutes": 8,
+              "cleanupMs": 300999,
+              "recordsTokens": false
+            }
+          ],
+          "completion": [
+            {
+              "key": "complete",
+              "timeoutMinutes": 2,
+              "cleanupMs": 300999,
+              "recordsTokens": false
+            }
+          ]
+        }
+      }
     }
   ]
 }
