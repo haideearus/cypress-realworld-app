@@ -40,7 +40,7 @@ test("each V3 job always requires its own quota environment before runner alloca
 test("an active trial isolates the model review steps while keeping their ordinary path", () => {
   for (const role of ["stage", "observe"])
     for (const expression of [
-      "vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' ||",
+      "(vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' && vars.FACTORY_FUNCTIONAL_DISCOVERY_QUALIFICATION == '') ||",
       "github.actor_id == '356310548'",
       "github.actor == 'haideearus-software-factory[bot]'",
       "github.actor == github.triggering_actor",
@@ -56,6 +56,7 @@ test("an active trial isolates the model review steps while keeping their ordina
   for (const step of [admission, setup, model, reviewWitness])
     assert.match(step.if, /vars\.FACTORY_OBSERVATION_TRIAL_POLICY == ''/);
 
+  assert.match(admission.if, /vars\.FACTORY_FUNCTIONAL_DISCOVERY_QUALIFICATION == ''/);
   assert.match(setup.if, /steps\.review_admission\.outputs\.reviewAdmitted == 'true'/);
   assert.match(model.if, /steps\.review_admission\.outputs\.reviewAdmitted == 'true'/);
   assert.match(find(stage, "code_admission").if, /vars\.FACTORY_OBSERVATION_TRIAL_POLICY == ''/);
