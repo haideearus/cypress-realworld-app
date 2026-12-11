@@ -2563,6 +2563,7 @@ class LifecycleStore {
     }
     if (withheld && !resource.hasReportedModelUsage(metered.runnerBudget.grants[owner.grantId]))
       withheldReason = "HOLD_ORDINARY_CODE_USAGE";
+    const budgetStop = result?.publicationHold === "CLAUDE_RUN_BUDGET_EXHAUSTED";
     metered = { ...metered };
     delete metered.codeCheckpoint;
     const outcomeDigest = result ? c.hash(result) : evidence.evidenceDigest;
@@ -2583,10 +2584,16 @@ class LifecycleStore {
         now,
       });
     } else {
+      const noCodingBalance = budgetStop && resource.availableClaudeUsage(metered.runnerBudget, "code") === 0;
+      let reason = "HOLD_ORDINARY_CODE_OUTCOME";
+      if (budgetStop) {
+        reason = noCodingBalance ? "CLAUDE_RUN_BUDGET_EXHAUSTED" : "HOLD_CODE_BUDGET_CONTINUATION";
+        if (withheldReason === "HOLD_ORDINARY_CODE_USAGE") reason = withheldReason;
+      }
       completed = {
         ...metered,
-        status: "held-evidence",
-        reason: "HOLD_ORDINARY_CODE_OUTCOME",
+        status: reason === "CLAUDE_RUN_BUDGET_EXHAUSTED" ? "held-resources" : "held-evidence",
+        reason,
         nextEligibleAt: null,
       };
     }
@@ -2606,7 +2613,8 @@ class LifecycleStore {
         },
         providerWait: completed.status === "waiting-provider",
       });
-      return { ok: true, lifecycle: saved.lifecycle, ref: saved.ref, reason: withheld ? withheldReason : completed.reason };
+      return { ok: true, lifecycle: saved.lifecycle, ref: saved.ref,
+        reason: withheld && !budgetStop ? withheldReason : completed.reason };
     } catch (error) {
       if (error?.code === "REF_CONFLICT") return hold("HOLD_STAGE_CHANGED");
       throw error;

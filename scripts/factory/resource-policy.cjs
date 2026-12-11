@@ -375,11 +375,12 @@ function claudeUsageCharge(grant) {
   if (grant.status === "settled" && grant.terminalModelJobIds.length === 0) return 0;
   if (grant.status !== "settled") return grant.claudeUsageMicroUsd;
   const [job] = grant.terminalModelJobIds;
-  const final = Object.values(grant.tokenEvents).find(event => event.jobId === job && event.kind === "final");
-  if (final?.estimatedUsageMicroUsd === undefined) return grant.claudeUsageMicroUsd;
-  return final.complete || final.reportedComplete
-    ? final.estimatedUsageMicroUsd
-    : Math.max(final.estimatedUsageMicroUsd, grant.claudeUsageMicroUsd);
+  const events = Object.values(grant.tokenEvents).filter(event => event.jobId === job);
+  const finals = events.filter(event => event.kind === "final" && event.estimatedUsageMicroUsd !== undefined);
+  const measured = sum(finals.map(event => event.estimatedUsageMicroUsd));
+  const sessionCount = new Set(events.map(event => event.sessionId)).size;
+  return sessionCount && finals.length === sessionCount && finals.every(event => event.complete || event.reportedComplete)
+    ? measured : Math.max(measured, grant.claudeUsageMicroUsd);
 }
 
 function availableClaudeUsage(budget, phase) {
@@ -548,19 +549,23 @@ function summarizeTokenEvents(grant, totals) {
         (event.kind !== "final" || !TOKEN_KEYS.every((name) => Object.hasOwn(event.values, name))))
     )
       c.fail("Invalid token observation journal");
-    if (sessions.has(event.jobId) && sessions.get(event.jobId) !== event.sessionId)
+    const jobSessions = sessions.get(event.jobId) ?? new Set();
+    jobSessions.add(event.sessionId);
+    if (jobSessions.size > (grant.phase === "code" && grant.claudeUsageMicroUsd ? 2 : 1))
       c.fail("Token receipt session conflict");
-    sessions.set(event.jobId, event.sessionId);
+    sessions.set(event.jobId, jobSessions);
     if (event.kind === "final") {
-      if (finals.has(event.jobId)) c.fail("Conflicting final token receipts");
-      finals.set(event.jobId, event.complete);
+      const sessionKey = event.jobId + ":" + event.sessionId;
+      if (finals.has(sessionKey)) c.fail("Conflicting final token receipts");
+      finals.set(sessionKey, event.complete);
     }
     for (const [name, value] of Object.entries(event.values))
       totals[name] = sum([totals[name], value]);
   }
   if (
     grant.terminalModelJobIds.length &&
-    grant.terminalModelJobIds.every((job) => finals.get(job) === true)
+    grant.terminalModelJobIds.every(job => sessions.has(job) &&
+      [...sessions.get(job)].every(session => finals.get(job + ":" + session) === true))
   )
     return "reported";
   return events.length ? "incomplete" : "none";
@@ -570,10 +575,12 @@ function summarizeTokenEvents(grant, totals) {
 // Keep that gap visible in tokenCoverage. Runner time still caps all processes.
 function hasReportedModelUsage(grant) {
   if (grant?.status !== "settled" || !grant.terminalModelJobIds?.length) return false;
-  const reported = new Set(Object.values(grant.tokenEvents).filter((event) =>
+  const events = Object.values(grant.tokenEvents);
+  const reported = new Set(events.filter((event) =>
     event.kind === "final" && (event.complete === true || event.reportedComplete === true)
-  ).map((event) => event.jobId));
-  return grant.terminalModelJobIds.every((jobId) => reported.has(jobId));
+  ).map(event => event.jobId + ":" + event.sessionId));
+  return grant.terminalModelJobIds.every(jobId => events.some(event => event.jobId === jobId)) &&
+    events.every(event => reported.has(event.jobId + ":" + event.sessionId));
 }
 const tokenReceiptFields = [
   "eventId",
@@ -833,6 +840,7 @@ module.exports = {
   validateBudget,
   assertBudgetTransition,
   available,
+  availableClaudeUsage,
   stageRunnerMs,
   reserveStage,
   validUnsentReason,

@@ -13,6 +13,7 @@ const { secretLike } = require("./artifacts.cjs"),
   { normalizeUsage, identity } = require("./usage-receipts.cjs");
 const RUNTIME = "factory-supervisor-sdk@0.3.322";
 const providerWaits = new WeakMap();
+const { setTimeout: delay } = require("node:timers/promises");
 
 function readProviderWait(outcome) {
   const evidence = providerWaits.get(outcome);
@@ -347,7 +348,8 @@ function createRuntime({
       invocation,
       iterator,
       configurationDirectory,
-      cancelDeadline;
+      cancelDeadline,
+      budgetOutcome;
     const stop = (reason, interruptWaits = false) => {
       stopReason ??= reason;
       execution.abort();
@@ -355,14 +357,17 @@ function createRuntime({
     };
     const externalStop = () => stop("STOPPED", true);
     signal?.addEventListener("abort", externalStop, { once: true });
-    const outcome = (reason) => ({
-      status: ["RUN_RESOURCES_EXHAUSTED", "RUNNER_RESOURCES_EXHAUSTED", "CLAUDE_RUN_BUDGET_EXHAUSTED"].includes(reason)
-        ? "held-resources"
-        : "held-evidence",
-      reason,
-      usageComplete: false,
-      reservedRetained: true,
-    });
+    const outcome = (reason) => {
+      const result = {
+        status: ["RUN_RESOURCES_EXHAUSTED", "RUNNER_RESOURCES_EXHAUSTED", "CLAUDE_RUN_BUDGET_EXHAUSTED"].includes(reason)
+          ? "held-resources" : "held-evidence",
+        reason,
+        usageComplete: false,
+        reservedRetained: true,
+      };
+      if (request.confirmBudgetCleanup && reason === "CLAUDE_RUN_BUDGET_EXHAUSTED") budgetOutcome = result;
+      return result;
+    };
     const workWindowMs = grant.reserved.runnerMs - cap.cleanupReserveMs;
     const timeRemaining = () =>
       Math.min(
@@ -688,9 +693,24 @@ function createRuntime({
       execution.abort();
       watchdog.abort();
       try {
-        invocation?.close?.();
+        const closed = invocation?.close?.();
         const returning = iterator?.return?.();
+        closed?.catch?.(() => {});
         returning?.catch?.(() => {});
+        const joinMs = budgetOutcome && Math.min(1000, cap.cleanupReserveMs, timeRemaining());
+        if (returning && joinMs > 0 && !signal?.aborted) {
+          const timer = new AbortController();
+          try {
+            const joinSignal = signal ? AbortSignal.any([signal, timer.signal]) : timer.signal;
+            const ended = await Promise.race([
+              Promise.all([closed, returning]).then(([, returned]) => returned?.done === true, () => false),
+              delay(Math.ceil(joinMs), false, { signal: joinSignal }).catch(() => false),
+            ]);
+            if (ended && !signal?.aborted && timeRemaining() > 0) budgetOutcome.continuationReady = true;
+          } finally {
+            timer.abort();
+          }
+        }
         if (configurationDirectory) {
           const target = path.resolve(configurationDirectory),
             temporaryRoot = path.resolve(os.tmpdir()) + path.sep;

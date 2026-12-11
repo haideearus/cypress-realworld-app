@@ -10,7 +10,7 @@ const { secretLike, validateChanges } = require("./artifacts.cjs");
 const { scanFiles } = require("./secret-scan.cjs");
 const { acceptedTicketIssue } = require("./feature-origin.cjs");
 const { allowsRelative } = require("./role-policy.cjs");
-const { collectCode, runtimeRoleFor } = require("./worker.cjs");
+const { collectCode, collectCodeChanges, runtimeRoleFor } = require("./worker.cjs");
 const { runIncludedStage, readProviderWait } = require("./model-runtime.cjs");
 const { installedRoleCapability, controllerVersion } = require("./runtime-authority.cjs");
 const { createStageTransport } = require("./stage-transport.cjs");
@@ -70,7 +70,23 @@ function codeIdentity(lifecycle, grant, jobId) {
   };
 }
 
-function validatePacket(packet, identity, run, start, end, policyDigest, maxBytes = maxPacketBytes) {
+function verifyCodeUsage(receipts, identity, run, start, end, options, capped) {
+  const firstSession = receipts[0]?.sessionId;
+  const secondIndex = receipts.findIndex(receipt => receipt?.sessionId !== firstSession);
+  if (secondIndex < 0) return verifyReviewUsage(receipts, identity, run, start, end, options);
+  if (!capped) return false;
+  const first = receipts.slice(0, secondIndex);
+  const last = first.at(-1);
+  const next = receipts.slice(secondIndex);
+  const boundary = Date.parse(last?.observedAt);
+  const eventIds = new Set(receipts.map(receipt => receipt?.eventId));
+  return eventIds.size === receipts.length && last?.reportedComplete === true &&
+    Number.isSafeInteger(last.estimatedUsageMicroUsd) &&
+    verifyReviewUsage(first, identity, run, start, boundary, { policyDigest: options.policyDigest }) &&
+    verifyReviewUsage(next, identity, run, boundary, end, { ...options, policyDigest: last.policyDigest });
+}
+
+function validatePacket(packet, identity, run, start, end, policyDigest, maxBytes = maxPacketBytes, allowance) {
   const kind = Object.hasOwn(packet ?? {}, "providerWait")
     ? "providerWait"
     : Object.hasOwn(packet ?? {}, "runnerTimeout")
@@ -79,8 +95,10 @@ function validatePacket(packet, identity, run, start, end, policyDigest, maxByte
         ? "publicationHold"
         : "bundle";
   const truncated = kind === "runnerTimeout" && Object.hasOwn(packet, "receiptsTruncated");
+  const unreported = kind === "providerWait" && Object.hasOwn(packet, "continuationUnreported");
   const fields = [...Object.keys(identity), kind, "receipts"];
   if (truncated) fields.push("receiptsTruncated");
+  if (unreported) fields.push("continuationUnreported");
   if (
     !c.exact(packet, fields) ||
     !Object.entries(identity).every(([key, value]) => packet[key] === value) ||
@@ -90,9 +108,14 @@ function validatePacket(packet, identity, run, start, end, policyDigest, maxByte
   )
     return false;
   if (kind === "providerWait") {
+    const last = packet.receipts.at(-1);
     return (
       verifyReviewProviderWait(packet.providerWait, start, end) &&
-      verifyReviewUsage(
+      (!unreported || (allowance && packet.continuationUnreported === true &&
+        last?.kind === "final" && last.reportedComplete === false &&
+        last.estimatedUsageMicroUsd < allowance &&
+        packet.receipts.every(row => row?.sessionId === last.sessionId))) &&
+      verifyCodeUsage(
         packet.receipts,
         identity,
         run,
@@ -100,8 +123,8 @@ function validatePacket(packet, identity, run, start, end, policyDigest, maxByte
         Date.parse(packet.providerWait.observedAt),
         {
           policyDigest,
-          partial: true,
-        }
+          partial: !unreported,
+        }, Boolean(allowance)
       )
     );
   }
@@ -109,18 +132,22 @@ function validatePacket(packet, identity, run, start, end, policyDigest, maxByte
     return (
       packet.runnerTimeout === true &&
       (!truncated || packet.receiptsTruncated === true) &&
-      verifyReviewUsage(packet.receipts, identity, run, start, end, {
+      verifyCodeUsage(packet.receipts, identity, run, start, end, {
         policyDigest,
         partial: truncated || packet.receipts.at(-1)?.kind !== "final",
-      })
+      }, Boolean(allowance))
     );
   }
   if (kind === "publicationHold") {
     return maxBytes === maxDecodedCodeBytes && isCodePublicationHold(packet.publicationHold) &&
-      verifyReviewUsage(packet.receipts, identity, run, start, end, { policyDigest });
+      verifyCodeUsage(packet.receipts, identity, run, start, end, {
+        policyDigest,
+        partial: packet.publicationHold === claudeBudgetExhausted && packet.receipts.at(-1)?.kind !== "final",
+      }, Boolean(allowance));
   }
   const { bundle } = packet;
   const { toolPolicy } = runtimeRoleFor({ phase: "code", head: identity.head });
+  const finals = packet.receipts.filter(row => row?.kind === "final");
   return (
     c.exact(bundle, ["kind", "grantId", "base", "files", "evidence"]) &&
     bundle.kind === "code" &&
@@ -135,7 +162,10 @@ function validatePacket(packet, identity, run, start, end, policyDigest, maxByte
         allowsRelative(toolPolicy, file.path) &&
         c.exact(file, file.deleted === true ? ["path", "deleted"] : ["path", "mode", "content"])
     ) &&
-    verifyReviewUsage(packet.receipts, identity, run, start, end, { policyDigest })
+    (!allowance || (finals.every(row => row.reportedComplete === true &&
+      Number.isSafeInteger(row.estimatedUsageMicroUsd)) &&
+      finals.reduce((total, row) => total + row.estimatedUsageMicroUsd, 0) <= allowance)) &&
+    verifyCodeUsage(packet.receipts, identity, run, start, end, { policyDigest }, Boolean(allowance))
   );
 }
 
@@ -269,7 +299,8 @@ function readCodeReceipt({ log, lifecycle, grant, evidence, witness, dispatchNon
     if (observerJobId !== observer.jobId) return null;
     const packet = decodeCodePacket(wire, dispatchNonce);
     const maxBytes = wire.version === 2 ? maxDecodedCodeBytes : maxPacketBytes;
-    return packet && validatePacket(packet, identity, grant.run, Date.parse(model.startedAt), end, undefined, maxBytes) &&
+    return packet && validatePacket(packet, identity, grant.run, Date.parse(model.startedAt), end,
+      undefined, maxBytes, grant.claudeUsageMicroUsd) &&
       (packet.publicationHold !== claudeBudgetExhausted || Boolean(grant.claudeUsageMicroUsd)) &&
       (packet.publicationHold !== seed.seedHold || seed.matchesSeedContext(lifecycle, grant)) &&
       ((packet.publicationHold !== seed.seedHold && !seed.usesSeedEvidence(packet.bundle)) ||
@@ -282,16 +313,18 @@ function readCodeReceipt({ log, lifecycle, grant, evidence, witness, dispatchNon
   }
 }
 
+function checkoutGit(cwd, ...args) {
+  return execFileSync("git", ["-c", "core.fsmonitor=false", ...args], {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: 2000,
+  }).trim();
+}
+
 function writeIssueInput(cwd, head, issue) {
-  const git = (...args) =>
-    execFileSync("git", ["-c", "core.fsmonitor=false", ...args], {
-      cwd,
-      encoding: "utf8",
-      maxBuffer: 2000,
-    });
   if (
-    git("rev-parse", "HEAD").trim() !== head ||
-    git("status", "--porcelain", "--untracked-files=normal").trim()
+    checkoutGit(cwd, "rev-parse", "HEAD") !== head ||
+    checkoutGit(cwd, "status", "--porcelain", "--untracked-files=normal")
   )
     throw Error("Coding workspace does not match the clean protected head");
   fs.mkdirSync(path.join(cwd, ".factory-input"), { mode: 0o700 });
@@ -440,7 +473,8 @@ async function runTicketCode({
           job.modelStartedAt,
           job.modelEndedAt,
           cost.policyDigest,
-          wire.version === 2 ? maxDecodedCodeBytes : maxPacketBytes
+          wire.version === 2 ? maxDecodedCodeBytes : maxPacketBytes,
+          grant.claudeUsageMicroUsd
         ) ||
         (packet.publicationHold === claudeBudgetExhausted && !grant.claudeUsageMicroUsd) ||
         (packet.publicationHold === seed.seedHold && !seeded) ||
@@ -493,11 +527,15 @@ async function runTicketCode({
     let receiptBytes = 0;
     let droppedReceipts = false;
     let seedVerdict;
-    const result = await runIncludedStage(
+    const allowance = grant.claudeUsageMicroUsd;
+    const recoveryReserve = !seeded && capability.version === 2 && allowance >= 600000
+      ? Math.floor(allowance / 4) : 0;
+    const runCode = (codePrompt, estimate, confirmBudgetCleanup = false) => runIncludedStage(
       {
         role: "code",
-        prompt,
+        prompt: codePrompt,
         toolPolicy,
+        confirmBudgetCleanup,
         runnerDeadlineAt,
         signal,
         grant: {
@@ -511,9 +549,7 @@ async function runTicketCode({
           controllerVersion: controllerVersion(),
           acceptanceDigest: lifecycle.criteriaHash,
           toolPolicyDigest: c.hash(toolPolicy),
-          ...(grant.claudeUsageMicroUsd === undefined ? {} : {
-            claudeUsageMicroUsd: grant.claudeUsageMicroUsd,
-          }),
+          ...(estimate === undefined ? {} : { claudeUsageMicroUsd: estimate }),
         },
         onReceipt(receipt) {
           if (droppedReceipts) return;
@@ -538,6 +574,47 @@ async function runTicketCode({
         },
       }
     );
+    let result = await runCode(prompt, recoveryReserve ? allowance - recoveryReserve : allowance,
+      recoveryReserve > 0);
+    const firstFinal = receipts.at(-1);
+    let continuationUnreported = false;
+    if (recoveryReserve && result.continuationReady && !droppedReceipts &&
+        firstFinal?.reportedComplete && firstFinal.estimatedUsageMicroUsd > 0) {
+      const remainder = allowance - firstFinal.estimatedUsageMicroUsd;
+      let verifiedProgress = false;
+      if (remainder >= recoveryReserve / 2 && !signal?.aborted) {
+        try {
+          if (checkoutGit(cwd, "rev-parse", "HEAD") !== head) return hold("HOLD_ORDINARY_CODE_SOURCE");
+          const files = collectCodeChanges({ cwd, head });
+          verifiedProgress = files.every(file => allowsRelative(toolPolicy, file.path)) &&
+            (await scan(files.filter(file => !file.deleted)))?.clean === true;
+          if (verifiedProgress) {
+            const output = path.join(cwd, ".factory-output");
+            if (!fs.lstatSync(output).isDirectory()) throw Error("Coding evidence directory changed");
+            fs.rmSync(path.join(output, "evidence.md"), { force: true });
+          }
+        } catch {
+          verifiedProgress = false;
+          // A stopped attempt without screened progress has nothing suitable to continue.
+        }
+      }
+      if (verifiedProgress && (await refresh()).ok) {
+        result = await runCode(prompt + "\nInspect the existing uncommitted changes first. " +
+          "Keep valid progress and finish the smallest remaining part of the same ticket.", remainder);
+        if (signal?.aborted || ["STOPPED", "FACTORY_STOPPED"].includes(result.reason))
+          return hold(result.reason || "STOPPED");
+        // If the second session never reports, the first receipt cannot settle the whole grant.
+        if (receipts.at(-1) === firstFinal) {
+          firstFinal.complete = false;
+          firstFinal.reportedComplete = false;
+          continuationUnreported = Boolean(readProviderWait(result));
+          if (!continuationUnreported) result = { reason: claudeBudgetExhausted };
+        } else if (result.status !== "completed" && !readProviderWait(result) &&
+          result.reason !== "RUNNER_RESOURCES_EXHAUSTED") {
+          result = { reason: claudeBudgetExhausted };
+        }
+      }
+    }
     const observed = readProviderWait(result);
     const runnerTimeout =
       result.status === "held-resources" &&
@@ -568,7 +645,8 @@ async function runTicketCode({
       packet = watchdogPacket(identity, receipts, droppedReceipts);
     } else if (observed) {
       const { scope, source, observedAt, resetAt } = observed;
-      packet = { ...identity, providerWait: { scope, source, observedAt, resetAt }, receipts };
+      packet = { ...identity, providerWait: { scope, source, observedAt, resetAt }, receipts,
+        ...(continuationUnreported ? { continuationUnreported: true } : {}) };
     } else if (claudeBudgetHold) {
       packet = { ...identity, publicationHold: claudeBudgetExhausted, receipts };
     } else if (seedResult && !seedBundle) {
@@ -582,7 +660,8 @@ async function runTicketCode({
     const maxBytes = pack ? maxDecodedCodeBytes : maxPacketBytes;
     if (packetBytes(packet) > maxBytes) return hold(packetLimit);
     if (
-      !validatePacket(packet, identity, run, job.modelStartedAt, now(), cost.policyDigest, maxBytes) ||
+      !validatePacket(packet, identity, run, job.modelStartedAt, now(), cost.policyDigest, maxBytes,
+        grant.claudeUsageMicroUsd) ||
       (packet.bundle && !seeded && !(await screenedBundle(packet.bundle, scan)))
     )
       return hold(runnerTimeout ? "HOLD_ORDINARY_CODE_TIMEOUT_EVIDENCE" : "HOLD_ORDINARY_CODE_RESULT");

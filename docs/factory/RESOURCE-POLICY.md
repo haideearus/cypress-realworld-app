@@ -49,6 +49,14 @@ retains at least the reserved amount. Retries and provider resets retain the
 same run balance. The production SDK holds a pre-upgrade grant without a
 Claude allowance before launching a model. [Claude SDK budget behavior](https://code.claude.com/docs/en/agent-sdk/agent-loop#budget-headroom)
 
+The normal coding worker can make one continuation under the original job grant
+and runner deadline. It holds a quarter of the coding grant for this path when
+the grant is at least 0.60 estimated USD. It waits for the first SDK invocation
+to end and screens the existing edits before extending the work. The observer
+checks the combined usage before publication. Unknown continuation usage keeps
+the original grant charged, and a provider pause still applies to the queue.
+Exact one-use pilot authorizations cover a single SDK invocation.
+
 The separate zero-cost policy still authorizes the included subscription route
 and blocks paid usage. A new copy of that policy leaves the run balance intact.
 

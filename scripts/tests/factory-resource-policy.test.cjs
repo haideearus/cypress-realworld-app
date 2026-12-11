@@ -84,6 +84,22 @@ test("one Claude estimate funds coding, review and retries on a ticket", () => {
   assert.equal(reserve(recordEstimate(650000), "review", "review-budget").grant.claudeUsageMicroUsd, 300000);
   assert.equal(reserve(recordEstimate(1500001), "review", "review-budget").decision.reason,
     "CLAUDE_RUN_BUDGET_EXHAUSTED");
+
+  const secondSession = { ...receipt,
+    eventId: c.hash("continuation final"), sessionId: c.hash("continuation session"),
+    estimatedUsageMicroUsd: 200000 };
+  const afterContinuation = get().recordTokenReceipts({ lifecycle: accounted, grantId: id,
+    receipts: [secondSession] });
+  assert.equal(afterContinuation.consumed.inputTokens, 2);
+  assert.equal(reserve(afterContinuation, "review", "review-budget").grant.claudeUsageMicroUsd, 650000);
+
+  const unsettledContinuation = { ...secondSession, kind: "snapshot", complete: false,
+    reportedComplete: false };
+  delete unsettledContinuation.estimatedUsageMicroUsd;
+  const uncertain = get().recordTokenReceipts({ lifecycle: accounted, grantId: id,
+    receipts: [unsettledContinuation] });
+  assert.equal(get().hasReportedModelUsage(uncertain.runnerBudget.grants[id]), false);
+  assert.equal(reserve(uncertain, "review", "review-budget").grant.claudeUsageMicroUsd, 300000);
 });
 
 test("a model-free stage uses no Claude allowance", () => {
