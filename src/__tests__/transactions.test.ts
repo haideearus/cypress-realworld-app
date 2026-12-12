@@ -194,6 +194,36 @@ describe("Transactions", () => {
     expect(updatedTransaction.requestStatus).toEqual("accepted");
   });
 
+  it("should decline a request without changing balances", () => {
+    const sender: User = getAllUsers()[0];
+    const receiver: User = getAllUsers()[1];
+    const senderBankAccount = getBankAccountsByUserId(sender.id)[0];
+
+    const requestDetails: TransactionPayload = {
+      source: senderBankAccount.id!,
+      senderId: sender.id,
+      receiverId: receiver.id,
+      description: `Request: ${sender.id} to ${receiver.id}`,
+      amount: getFakeAmount(),
+      privacyLevel: DefaultPrivacyLevel.public,
+      status: TransactionStatus.pending,
+    };
+
+    const transaction = createTransaction(sender.id, "request", requestDetails);
+    const senderBalanceBeforeDecline = getUserById(sender.id).balance;
+    const receiverBalanceBeforeDecline = getUserById(receiver.id).balance;
+
+    const edits: Partial<Transaction> = {
+      requestStatus: TransactionRequestStatus.rejected,
+    };
+    updateTransactionById(transaction.id, edits);
+
+    const updatedTransaction = getTransactionById(transaction.id);
+    expect(updatedTransaction.requestStatus).toEqual("rejected");
+    expect(getUserById(sender.id).balance).toBe(senderBalanceBeforeDecline);
+    expect(getUserById(receiver.id).balance).toBe(receiverBalanceBeforeDecline);
+  });
+
   it("should add additional fields (e.g. retreiverName, senderName, etc) to a list of transactions for a user for API response", () => {
     const userToLookup: User = getAllUsers()[0];
 
