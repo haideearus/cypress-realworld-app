@@ -90,7 +90,10 @@ jobs:
         run: node scripts/factory/stage-child.cjs discover-evidence
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_ZERO_COST_POLICY: &zero-cost-policy >-
+            ${{ vars.FACTORY_SHARED_ZERO_COST_POLICY_ENABLED == 'true' && (vars.FACTORY_SHARED_ZERO_COST_POLICY || '{}') ||
+                (vars.FACTORY_SHARED_ZERO_COST_POLICY_ENABLED == '' || vars.FACTORY_SHARED_ZERO_COST_POLICY_ENABLED == 'false') &&
+                (secrets.FACTORY_ZERO_COST_POLICY || '{}') || '{}' }}
       - name: Check out the full protected browser fixture
         if: steps.functional_admission.outputs.functionalAdmitted == 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -109,7 +112,7 @@ jobs:
         id: functional
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_ZERO_COST_POLICY: *zero-cost-policy
           TEST_DATABASE_URL: postgresql://factory_test:disposable-ci-password@127.0.0.1:5432/rwa_test
         run: |
           set -euo pipefail
@@ -126,7 +129,7 @@ jobs:
         run: node scripts/factory/stage-child.cjs normal-review-evidence
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_ZERO_COST_POLICY: *zero-cost-policy
       - name: Install protected review tools without model credentials
         if: vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' && steps.review_admission.outputs.reviewAdmitted == 'true'
         run: |
@@ -138,7 +141,7 @@ jobs:
         run: node scripts/factory/stage-child.cjs normal-review
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_ZERO_COST_POLICY: *zero-cost-policy
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
       - name: Authenticate the ordinary coding grant without model credentials
         if: vars.FACTORY_FUNCTIONAL_DISCOVERY_QUALIFICATION == '' && vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' && steps.review_admission.outputs.reviewAdmitted != 'true'
@@ -147,7 +150,7 @@ jobs:
         run: node scripts/factory/stage-child.cjs code-evidence
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_ZERO_COST_POLICY: *zero-cost-policy
       - name: Install protected coding tools without model credentials
         if: steps.code_admission.outputs.codeAdmitted == 'true'
         run: |
@@ -159,7 +162,7 @@ jobs:
         run: node scripts/factory/stage-child.cjs code
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_ZERO_COST_POLICY: *zero-cost-policy
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
       - name: Authenticate the ordinary merge without write credentials
         if: vars.FACTORY_FUNCTIONAL_DISCOVERY_QUALIFICATION == '' && vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' && steps.review_admission.outputs.reviewAdmitted != 'true' && steps.code_admission.outputs.codeAdmitted != 'true'
@@ -168,7 +171,7 @@ jobs:
         run: node scripts/factory/stage-child.cjs merge-evidence
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_ZERO_COST_POLICY: *zero-cost-policy
       - id: merge_token
         if: steps.merge_admission.outputs.mergeAdmitted == 'true'
         uses: ./.github/actions/factory-app-token
@@ -181,7 +184,7 @@ jobs:
         run: node scripts/factory/stage-child.cjs merge
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_ZERO_COST_POLICY: *zero-cost-policy
           FACTORY_TICKET_EFFECT_TOKEN: ${{ steps.merge_token.outputs.token }}
       - name: Check the admitted issue
         if: vars.FACTORY_FUNCTIONAL_DISCOVERY_QUALIFICATION == '' && steps.review_admission.outputs.reviewAdmitted != 'true' && steps.code_admission.outputs.codeAdmitted != 'true' && steps.merge_admission.outputs.mergeAdmitted != 'true'
@@ -189,7 +192,7 @@ jobs:
         run: node scripts/factory/stage-child.cjs stage
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_ZERO_COST_POLICY: *zero-cost-policy
           FACTORY_OBSERVATION_TRIAL_POLICY: ${{ vars.FACTORY_OBSERVATION_TRIAL_POLICY }}
           FACTORY_OBSERVATION_TRIAL_COST_RECEIPT: ${{ vars.FACTORY_OBSERVATION_TRIAL_POLICY != '' && secrets.FACTORY_OBSERVATION_TRIAL_COST_RECEIPT || '' }}
 
@@ -234,7 +237,7 @@ jobs:
         run: node scripts/factory/stage-child.cjs observe
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_ZERO_COST_POLICY: *zero-cost-policy
           FACTORY_PRIOR_TRIAGE_OUTCOME: ${{ needs.stage.outputs.outcome }}
           FACTORY_OBSERVATION_TRIAL_POLICY: ${{ vars.FACTORY_OBSERVATION_TRIAL_POLICY }}
           FACTORY_OBSERVATION_TRIAL_COST_RECEIPT: ${{ vars.FACTORY_OBSERVATION_TRIAL_POLICY != '' && secrets.FACTORY_OBSERVATION_TRIAL_COST_RECEIPT || '' }}
@@ -244,7 +247,7 @@ jobs:
         run: node scripts/factory/stage-child.cjs observe-discover
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_ZERO_COST_POLICY: *zero-cost-policy
           FACTORY_PRIOR_FUNCTIONAL_RESULT: ${{ needs.stage.outputs.functional_packet }}
       - name: Observe the exact ordinary review without model credentials
         if: vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' && needs.stage.outputs.review_admitted == 'true'
@@ -252,7 +255,7 @@ jobs:
         run: node scripts/factory/stage-child.cjs observe-normal-review
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_ZERO_COST_POLICY: *zero-cost-policy
           FACTORY_PRIOR_NORMAL_REVIEW: ${{ needs.stage.outputs.review_packet }}
       - name: Install the protected scanner for the coding observer
         if: needs.stage.outputs.code_admitted == 'true'
@@ -263,7 +266,7 @@ jobs:
         run: node scripts/factory/stage-child.cjs observe-code
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_ZERO_COST_POLICY: *zero-cost-policy
           FACTORY_PRIOR_ORDINARY_CODE: ${{ needs.stage.outputs.code_packet }}
       - name: Observe the protected squash and first-main reservation
         if: needs.stage.outputs.merge_admitted == 'true'
@@ -271,7 +274,7 @@ jobs:
         run: node scripts/factory/stage-child.cjs observe-merge
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_ZERO_COST_POLICY: *zero-cost-policy
       - name: Factory result passed
         if: steps.triage_witness.outputs.outcome == 'passed' || steps.review_witness.outputs.outcome == 'passed' || steps.code_witness.outputs.outcome == 'passed' || steps.merge_witness.outputs.outcome == 'passed' || steps.functional_witness.outputs.outcome == 'passed'
         run: "true"

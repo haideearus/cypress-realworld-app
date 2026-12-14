@@ -95,6 +95,28 @@ async function settings(configApi) {
   })));
 }
 
+async function readHostedCostPolicy(configApi, legacyPolicy) {
+  const read = async name => {
+    const row = await configApi.request("GET", ROOT + "/actions/variables/" + name);
+    if (row?.name !== name || typeof row.value !== "string") throw Error("Invalid repository variable");
+    return row.value;
+  };
+  try {
+    const mode = await read("FACTORY_SHARED_ZERO_COST_POLICY_ENABLED").catch(error => {
+      if (error?.status === 404) return "";
+      throw error;
+    });
+    if (!mode || mode.toLowerCase() === "false") return legacyPolicy;
+    if (mode.toLowerCase() !== "true") return null;
+    const raw = await read("FACTORY_SHARED_ZERO_COST_POLICY");
+    if (Buffer.byteLength(raw) > 24_000) return null;
+    const policy = JSON.parse(raw);
+    return policy?.controls?.cloudflare?.status === "not-used" ? policy : null;
+  } catch {
+    return null;
+  }
+}
+
 function eligiblePhase(lifecycle, phase, now) {
   if (!["code", "review"].includes(phase)) return true;
   if (lifecycle.reason !== heldCodeQueuedReason && installedRoleCapability(phase)) return true;
@@ -195,8 +217,8 @@ async function bindPendingStage({ store, api, reader, view, transport, signal })
 }
 
 function createHostedSupervisor(host) {
-  const { policy: services, binding, sponsorPrivateKey, quotaPrivateKey } = host;
-  if (services?.controls?.cloudflare?.status !== "not-used" ||
+  const { policy: legacyPolicy, binding, sponsorPrivateKey, quotaPrivateKey } = host;
+  if ((legacyPolicy !== undefined && legacyPolicy?.controls?.cloudflare?.status !== "not-used") ||
     !sponsorPrivateKey || !quotaPrivateKey || !parseFundedSupervisionBinding(JSON.stringify(binding)))
     throw Error("Hosted supervisor settings or verified scheduler policy are unavailable");
   return async ({ tick, signal: incoming }) => {
@@ -208,7 +230,10 @@ function createHostedSupervisor(host) {
     const { makeHostedClients } = require("./hosted-supervision-github.cjs");
     const { api: provider, reader, configApi, openApproval, cancelExpiredReview, ensureStageTag } =
       await makeHostedClients({ sponsorPrivateKey, quotaPrivateKey }, { signal, now });
-    const live = await settings(configApi);
+    const [live, policy] = await Promise.all([settings(configApi), readHostedCostPolicy(configApi, legacyPolicy)]);
+    // Accounting can still reconcile an already-bound run during a policy outage.
+    const services = policy ?? {};
+    const costDeadline = Date.parse(services.validUntil);
     const staged = readHandoff(live);
     const qualification = functional.readQualification(live);
     if (qualification === null) return { code: "HOLD_FUNCTIONAL_SOURCE" };
@@ -294,12 +319,12 @@ function createHostedSupervisor(host) {
     const transport = createStageTransport();
     const recoverable = view => qualification
       ? functional.recoverableQualification({ store, view, qualification, head: main.commit.sha,
-        now: now(), costDeadline: Date.parse(services.validUntil) })
+        now: now(), costDeadline })
       : recoverableScopedTriage({ store, view, staged, head: main.commit.sha,
-        now: now(), costDeadline: Date.parse(services.validUntil) });
+        now: now(), costDeadline });
     const eligible = view => qualification
       ? eligibleQualification({ reader, store, view, qualification, head: main.commit.sha, now,
-        costDeadline: Date.parse(services.validUntil), recoverable })
+        costDeadline, recoverable })
       : eligibleOrdinary({ reader, store, view, env, head: main.commit.sha, now, signal, staged });
     return superviseHostedWindow({
       current, snapshot: () => store.read(), fundedRun, recoverable,
@@ -336,7 +361,7 @@ function createHostedSupervisor(host) {
               async current() {
                 if (!current() || !(await confirmStaged())) return false;
                 const { lifecycle } = await store.load(frozen.lifecycleId, view);
-                return handoffTriageRunway(staged, lifecycle, now() + PICKUP_WINDOW_MS, Date.parse(services.validUntil)) && current();
+                return handoffTriageRunway(staged, lifecycle, now() + PICKUP_WINDOW_MS, costDeadline) && current();
               } });
             if (!retry.ok) return { code: retry.reason };
             view = await store.read();
@@ -364,7 +389,7 @@ function createHostedSupervisor(host) {
             api: reader, async current() {
               if (!current() || !(await confirmStaged())) return false;
               const { lifecycle } = await store.load(reconciled.state.stageIntent.lifecycleId, reconciled);
-              return handoffTriageRunway(staged, lifecycle, now() + PICKUP_WINDOW_MS, Date.parse(services.validUntil)) && current();
+              return handoffTriageRunway(staged, lifecycle, now() + PICKUP_WINDOW_MS, costDeadline) && current();
             } });
           if (!transfer.ok) return { code: transfer.reason };
           reconciled = await store.read();
@@ -410,5 +435,5 @@ function createHostedSupervisor(host) {
   };
 }
 
-module.exports = { createHostedSupervisor, superviseHostedWindow, waitingForStamp, eligiblePhase, scopedLifecycles,
+module.exports = { createHostedSupervisor, readHostedCostPolicy, superviseHostedWindow, waitingForStamp, eligiblePhase, scopedLifecycles,
   recoverableScopedTriage, eligibleQualification };

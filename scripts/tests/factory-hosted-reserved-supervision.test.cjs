@@ -1,9 +1,36 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { createHostedSupervisor, superviseHostedWindow, waitingForStamp,
+const { createHostedSupervisor, readHostedCostPolicy, superviseHostedWindow, waitingForStamp,
   recoverableScopedTriage } = require("../factory/hosted-reserved-supervision.cjs");
 const { STAGE_WORKFLOW } = require("../factory/stage-dispatch-contract.cjs");
 const { receiverIdentity, TIMEOUT_MINUTES, CLEANUP_MS } = require("../factory/metered-completion-contract.cjs");
+
+test("the hosted controller observes shared policy rotation on the next wake and holds if it is unavailable", async () => {
+  const { services: legacyPolicy } = require("./helpers/runtime-fixture.cjs").cost();
+  const rows = new Map();
+  const api = { async request(method, path) {
+    assert.equal(method, "GET");
+    const name = path.split("/").at(-1);
+    if (!rows.has(name)) throw Object.assign(Error("missing variable"), { status: 404 });
+    return { name, value: rows.get(name) };
+  } };
+  const policy = { ...legacyPolicy, controls: { ...legacyPolicy.controls, cloudflare: { status: "not-used" } } };
+  assert.deepEqual(await readHostedCostPolicy(api, legacyPolicy), legacyPolicy);
+  rows.set("FACTORY_SHARED_ZERO_COST_POLICY_ENABLED", "true");
+  assert.equal(await readHostedCostPolicy(api, legacyPolicy), null);
+  rows.set("FACTORY_SHARED_ZERO_COST_POLICY", JSON.stringify(policy));
+  assert.deepEqual(await readHostedCostPolicy(api, legacyPolicy), policy);
+  const renewed = { ...policy, validUntil: new Date(Date.parse(policy.validUntil) + 60_000).toISOString() };
+  rows.set("FACTORY_SHARED_ZERO_COST_POLICY", JSON.stringify(renewed));
+  assert.deepEqual(await readHostedCostPolicy(api, legacyPolicy), renewed);
+  rows.set("FACTORY_SHARED_ZERO_COST_POLICY", "malformed");
+  assert.equal(await readHostedCostPolicy(api, legacyPolicy), null);
+  rows.set("FACTORY_SHARED_ZERO_COST_POLICY_ENABLED", "invalid");
+  assert.equal(await readHostedCostPolicy(api, legacyPolicy), null);
+  rows.set("FACTORY_SHARED_ZERO_COST_POLICY_ENABLED", "false");
+  assert.deepEqual(await readHostedCostPolicy(api, legacyPolicy), legacyPolicy);
+  assert.equal(await readHostedCostPolicy({ request: async () => { throw Error("unavailable"); } }, legacyPolicy), null);
+});
 
 function fixture({ stopped = false, busy = false, eligible = false, funded = null } = {}) {
   const calls = [];
