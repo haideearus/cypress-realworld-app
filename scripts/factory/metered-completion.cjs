@@ -636,6 +636,7 @@ async function runReceiver({
   inputs,
   authorizeOrdinary,
   codePublisher,
+  onTicketSettled,
   effectAdmission = false,
   transport = createStageTransport(),
 }) {
@@ -741,7 +742,7 @@ async function runReceiver({
       current.runnerBudget?.grants?.[entry.grantId]?.run?.runId !== env.GITHUB_RUN_ID
     )
       return hold("HOLD_COMPLETION_CHANGED");
-    return await settleStageOwner({
+    const result = await settleStageOwner({
       store,
       api,
       transport,
@@ -750,6 +751,15 @@ async function runReceiver({
       stopped: fresh.state.stopped,
       codePublisher: ordinaryCode ? codePublisher : undefined,
     });
+    if (result.ok && !fresh.state.stopped && current.kind === "ticket" &&
+        current.sourceKey === "issue:" + current.issue && onTicketSettled) {
+      try {
+        await onTicketSettled({ id: current.id, issue: current.issue, runId: env.GITHUB_RUN_ID });
+      } catch {
+        console.warn("Ticket usage comment could not be updated.");
+      }
+    }
+    return result;
   } catch {
     return hold("HOLD_COMPLETION_EVIDENCE");
   }

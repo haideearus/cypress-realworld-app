@@ -9,7 +9,8 @@ const { BASE, roles, settings, runnerMs, reservationPath, claimPath,
   DURABLE_BASE, durablePath, durableQualificationAllowed, PICKUP_BASE, pickupPath, pickupFailedPath, pickupRetryPath,
   PICKUP_TOTAL_CAP_MS, validPickupRetry, SUCCESSOR_BASE, successorPath, TRIAGE_RECOVERY_BASE,
   triageRecoveryPath, DURABLE_APPROVAL_BASE, DURABLE_APPROVAL_FAILED_PLAN_DIGEST, durableApprovalPath,
-  durableApprovalFailedPath, durableApprovalRetryPath, validDurableApprovalRetry, qualificationQuiescent } =
+  durableApprovalFailedPath, durableApprovalRetryPath, validDurableApprovalRetry, qualificationQuiescent,
+  BUDGET_RELEASE_BASE, budgetReleasePath, budgetReleaseFailedPath } =
   require("./recovery-pr-qualification.cjs");
 
 const specs = {
@@ -75,7 +76,8 @@ async function reserveQualification({ store, api, plan, review, checkCost, signa
     const now = store.now;
     if (!validPlan(plan, now()) || !reviewMatches(review, plan, now()) || c.hash(review) !== plan.reviewDigest)
       return hold("HOLD_QUALIFICATION_REVIEW");
-    const path = plan.version === 10 ? durableApprovalRetryPath : plan.version === 9 ? durableApprovalPath : plan.version === 8 ? triageRecoveryPath :
+    const path = plan.version === 11 ? budgetReleasePath :
+      plan.version === 10 ? durableApprovalRetryPath : plan.version === 9 ? durableApprovalPath : plan.version === 8 ? triageRecoveryPath :
       plan.version === 7 ? successorPath :
       plan.version === 6 ? pickupRetryPath : plan.version === 5 ? pickupPath :
       plan.version === 4 ? durablePath : plan.version === 3 ? followUpPath :
@@ -83,6 +85,8 @@ async function reserveQualification({ store, api, plan, review, checkCost, signa
     const before = await store.read();
     const available = async snapshot => {
       if (await optionalRecord(store, path, snapshot.ref)) return false;
+      if (plan.version === 11 && (await optionalRecord(store, budgetReleaseFailedPath, snapshot.ref) ||
+          await optionalRecord(store, qualificationTerminalPath(BUDGET_RELEASE_BASE), snapshot.ref))) return false;
       let failedQualification;
       if (plan.version === 6 || plan.version === 10) {
         const approvalRetry = plan.version === 10;
@@ -179,14 +183,16 @@ async function settleQualification({ store, api, expectedPlanDigest, signal }) {
   const get = path => provider(api, signal)(ROOT + path);
   try {
     const snapshot = await store.read();
-    const [pickup, pickupRetry, durable, followUp, successor, triageRecovery, durableApproval, durableApprovalRetry] = await Promise.all([
+    const [pickup, pickupRetry, durable, followUp, successor, triageRecovery, durableApproval, durableApprovalRetry, budgetRelease] = await Promise.all([
       optionalRecord(store, pickupPath, snapshot.ref), optionalRecord(store, pickupRetryPath, snapshot.ref),
       optionalRecord(store, durablePath, snapshot.ref),
       optionalRecord(store, followUpPath, snapshot.ref),
       optionalRecord(store, successorPath, snapshot.ref), optionalRecord(store, triageRecoveryPath, snapshot.ref),
       optionalRecord(store, durableApprovalPath, snapshot.ref), optionalRecord(store, durableApprovalRetryPath, snapshot.ref),
+      optionalRecord(store, budgetReleasePath, snapshot.ref),
     ]);
-    const recoveryBase = [durableApproval, durableApprovalRetry].some(row => row && c.hash(row) === expectedPlanDigest) ? DURABLE_APPROVAL_BASE :
+    const recoveryBase = budgetRelease && c.hash(budgetRelease) === expectedPlanDigest ? BUDGET_RELEASE_BASE :
+      [durableApproval, durableApprovalRetry].some(row => row && c.hash(row) === expectedPlanDigest) ? DURABLE_APPROVAL_BASE :
       triageRecovery && c.hash(triageRecovery) === expectedPlanDigest ? TRIAGE_RECOVERY_BASE :
       successor && c.hash(successor) === expectedPlanDigest ? SUCCESSOR_BASE : null;
     if (!qualificationQuiescent(snapshot, recoveryBase ?? BASE)) return hold("HOLD_QUALIFICATION_STOP");
@@ -233,8 +239,8 @@ async function settleQualification({ store, api, expectedPlanDigest, signal }) {
       receipt.wholeRunnerCapMs = prior.wholeRunnerCapMs;
       receipt.wholeActualRunnerMs = prior.wholeActualRunnerMs + receipt.actualRunnerMs;
     }
-    if ([4, 5, 7, 8, 9].includes(plan.version)) {
-      receipt.wholeRunnerCapMs = [7, 8, 9].includes(plan.version) ? PICKUP_TOTAL_CAP_MS : plan.approvedRunnerMs;
+    if ([4, 5, 7, 8, 9, 11].includes(plan.version)) {
+      receipt.wholeRunnerCapMs = [7, 8, 9, 11].includes(plan.version) ? PICKUP_TOTAL_CAP_MS : plan.approvedRunnerMs;
       receipt.wholeActualRunnerMs = receipt.actualRunnerMs;
     }
     if (plan.version === 6 || plan.version === 10) {
@@ -266,14 +272,19 @@ async function settleFailedQualification({ store, api, expectedPlanDigest, signa
     const pickup = await optionalRecord(store, pickupPath, snapshot.ref);
     const pickupFailure = Boolean(pickup && c.hash(pickup) === expectedPlanDigest);
     const approvalFailure = expectedPlanDigest === DURABLE_APPROVAL_FAILED_PLAN_DIGEST;
-    const failureQuiescent = view => approvalFailure ? qualificationQuiescent(view, DURABLE_APPROVAL_BASE) :
+    const budget = await optionalRecord(store, budgetReleasePath, snapshot.ref);
+    const budgetFailure = Boolean(budget && c.hash(budget) === expectedPlanDigest);
+    const failureQuiescent = view => budgetFailure ? qualificationQuiescent(view, BUDGET_RELEASE_BASE) :
+      approvalFailure ? qualificationQuiescent(view, DURABLE_APPROVAL_BASE) :
       !pickupFailure || stopped(view);
-    const plan = approvalFailure ? await store.readJson(durableApprovalPath, snapshot.ref, expectedPlanDigest) :
+    const plan = budgetFailure ? budget : approvalFailure ? await store.readJson(durableApprovalPath, snapshot.ref, expectedPlanDigest) :
       pickupFailure ? pickup : await store.readJson(reservationPath, snapshot.ref, expectedPlanDigest);
-    if (!validPlan(plan) || plan.version !== (approvalFailure ? 9 : pickupFailure ? 5 : 1) || !failureQuiescent(snapshot))
+    if (!validPlan(plan) || plan.version !== (budgetFailure ? 11 : approvalFailure ? 9 : pickupFailure ? 5 : 1) || !failureQuiescent(snapshot))
       return hold("HOLD_QUALIFICATION_CONTEXT");
-    const failurePath = approvalFailure ? durableApprovalFailedPath : pickupFailure ? pickupFailedPath : failedPath;
-    const successPath = approvalFailure ? qualificationTerminalPath(DURABLE_APPROVAL_BASE) :
+    const failurePath = budgetFailure ? budgetReleaseFailedPath :
+      approvalFailure ? durableApprovalFailedPath : pickupFailure ? pickupFailedPath : failedPath;
+    const successPath = budgetFailure ? qualificationTerminalPath(BUDGET_RELEASE_BASE) :
+      approvalFailure ? qualificationTerminalPath(DURABLE_APPROVAL_BASE) :
       pickupFailure ? qualificationTerminalPath(PICKUP_BASE) : terminalPath;
     const prior = await optionalRecord(store, failurePath, snapshot.ref);
     if (prior) return prior.planDigest === expectedPlanDigest ? { ok: true, replayed: true, receipt: prior } :

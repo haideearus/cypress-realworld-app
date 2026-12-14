@@ -1,69 +1,15 @@
 const { execFileSync } = require("node:child_process");
-const { readFileSync } = require("node:fs");
 const { ROOT } = require("./github.cjs");
 const { REPOSITORY } = require("./policy.cjs");
 const { LifecycleStore } = require("./lifecycle-store.cjs");
 const { KEYS } = require("./lifecycle-contract.cjs");
 
 const tokenKeys = KEYS.filter(key => key !== "runnerMs");
-const jobKey = ({ grantId, runId, runAttempt, jobId }) => JSON.stringify([grantId, runId, runAttempt, jobId]);
-const accountMeters = {
-  fiveHour: { kind: "session", group: "session" },
-  weekly: { kind: "weekly_all", group: "weekly" },
-};
-
-function sdkReading(reading, window) {
-  const { message, at } = reading ?? {};
-  const limits = message?.type === "assistant" ? message.usage_report?.rate_limits?.limits : null;
-  if (!Array.isArray(limits) || limits.length > 100) return null;
-  const meter = accountMeters[window];
-  const rows = limits.filter(row => row?.kind === meter.kind && row.group === meter.group &&
-    row.scope?.model == null && row.scope?.surface == null);
-  if (rows.length !== 1) return null;
-  return { at, resetsAt: rows[0].resets_at, percent: rows[0].percent };
-}
-
-function observedMeter(sample, window) {
-  if (!Object.hasOwn(sample, "sdkUsage")) return sample[window];
-  return {
-    before: sdkReading(sample.sdkUsage?.before, window),
-    after: sdkReading(sample.sdkUsage?.after, window),
-  };
-}
-
-function measuredInterval(sample) {
-  const { before, after } = sample ?? {};
-  const valid = reading => reading && typeof reading.percent === "number" &&
-    reading.percent >= 0 && reading.percent <= 100 && Number.isFinite(Date.parse(reading.at));
-  if (!valid(before) || !valid(after) || after.percent < before.percent) return null;
-  const start = Date.parse(before.at);
-  const end = Date.parse(after.at);
-  const reset = Date.parse(before.resetsAt);
-  if (start >= end || !(end < reset) || reset !== Date.parse(after.resetsAt)) return null;
-  return { start, end, reset, before: before.percent, after: after.percent };
-}
-
-function allowanceDelta(jobs, byJob, window) {
-  if (!jobs.length) return null;
-  const intervals = [];
-  for (const job of jobs) {
-    const observations = byJob.get(jobKey(job));
-    if (observations?.length !== 1) return null;
-    const interval = measuredInterval(observedMeter(observations[0], window));
-    if (!interval) return null;
-    intervals.push(interval);
-  }
-  intervals.sort((left, right) => left.start - right.start);
-  if (intervals.some((interval, index) => interval.reset !== intervals[0].reset ||
-      (index > 0 && (interval.start < intervals[index - 1].end || interval.before < intervals[index - 1].after)))) return null;
-  const points = intervals.reduce((total, interval) => total + interval.after - interval.before, 0);
-  return Math.round(points * 100) / 100;
-}
-
-function ticketUsage(lifecycle, observations = []) {
+function ticketUsage(lifecycle) {
   const tokens = Object.fromEntries(tokenKeys.map(key => [key, lifecycle.consumed?.[key] ?? null]));
-  const totalRecordedTokens = Object.values(tokens).every(Number.isSafeInteger) ?
-    Object.values(tokens).reduce((total, value) => total + value, 0) : null;
+  const values = Object.values(tokens);
+  const sum = values.every(Number.isSafeInteger) ? values.reduce((total, value) => total + value, 0) : null;
+  const totalRecordedTokens = Number.isSafeInteger(sum) ? sum : null;
   const budget = lifecycle.runnerBudget;
   const grants = Object.entries(budget?.grants ?? {});
   const modelGrants = grants.filter(([, grant]) => grant.terminalModelJobIds?.length ||
@@ -79,29 +25,16 @@ function ticketUsage(lifecycle, observations = []) {
     else if (modelGrants.length && !incomplete) tokenCoverage = "reported";
     else if (totalRecordedTokens > 0) tokenCoverage = "partial";
   }
-  const jobs = inFlight || unmetered ? [] : modelGrants.flatMap(([grantId, grant]) =>
-    grant.terminalModelJobIds.map(jobId => ({ grantId, jobId, runId: grant.run.runId, runAttempt: grant.run.runAttempt })));
-  const byJob = new Map();
-  for (const sample of observations) {
-    if (sample?.lifecycleId !== lifecycle.id) continue;
-    const key = jobKey(sample);
-    if (!byJob.has(key)) byJob.set(key, []);
-    byJob.get(key).push(sample);
-  }
   return {
     issue: lifecycle.issue,
     phase: lifecycle.phase,
     tokens,
     totalRecordedTokens,
     tokenCoverage,
-    proAllowance: {
-      fiveHourPercentagePoints: allowanceDelta(jobs, byJob, "fiveHour"),
-      weeklyPercentagePoints: allowanceDelta(jobs, byJob, "weekly"),
-    },
   };
 }
 
-async function readTicketUsage(store, issues, observations) {
+async function readTicketUsage(store, issues) {
   const snapshot = await store.read();
   if (snapshot.legacy) throw Error("The current factory ledger has no V3 ticket usage records.");
   const { sources } = snapshot.state;
@@ -114,7 +47,7 @@ async function readTicketUsage(store, issues, observations) {
     const id = sources["issue:" + issue];
     if (!id) return { issue, status: "No factory lifecycle recorded" };
     const { lifecycle } = await store.load(id, snapshot);
-    return ticketUsage(lifecycle, observations);
+    return ticketUsage(lifecycle);
   }
   const results = [];
   const batchSize = 8;
@@ -156,17 +89,7 @@ async function main(args) {
       issues.some(issue => !Number.isSafeInteger(issue)))) {
     throw Error("Usage: node scripts/factory/ticket-claude-usage.cjs --all | ISSUE [ISSUE ...]");
   }
-  const file = process.env.FACTORY_PRIVATE_CLAUDE_OBSERVATIONS;
-  let observations = [];
-  if (file) {
-    try {
-      observations = JSON.parse(readFileSync(file, "utf8"));
-      if (!Array.isArray(observations)) throw Error();
-    } catch {
-      throw Error("Unable to read valid private Claude observations.");
-    }
-  }
-  console.log(JSON.stringify(await readTicketUsage(publicLedgerStore(), issues, observations), null, 2));
+  console.log(JSON.stringify(await readTicketUsage(publicLedgerStore(), issues), null, 2));
 }
 
 module.exports = { ticketUsage, readTicketUsage };

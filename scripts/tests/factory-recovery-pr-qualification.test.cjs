@@ -106,6 +106,34 @@ function fixture(changedHead = false) {
   };
 }
 
+test("the budget release uses only its pinned CI and review workflows and boots from a stopped, quiet ledger", async () => {
+  const { BUDGET_RELEASE_BASE, BUDGET_RELEASE_BRANCH, FOLLOW_UP_CAP_MS, budgetReleasePath,
+    loadQualification, validPlan, qualificationQuiescent, durableApprovalScope } =
+    require("../factory/recovery-pr-qualification.cjs");
+  const { BUDGET_RELEASE_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
+  const { BUDGET_RELEASE_REVIEW_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
+  const f = fixture();
+  const plan = { ...f.plan, version: 11, base: BUDGET_RELEASE_BASE,
+    approvedRunnerMs: FOLLOW_UP_CAP_MS,
+    workflows: { verify: BUDGET_RELEASE_CI_WORKFLOW_BLOB, review: BUDGET_RELEASE_REVIEW_WORKFLOW_BLOB } };
+  assert.equal(BUDGET_RELEASE_BRANCH, "codex/factory-claude-run-budget");
+  assert.equal(validPlan(plan, f.store.now()), true);
+  assert.equal(validPlan({ ...plan, version: 10 }, f.store.now()), false);
+  assert.equal(validPlan({ ...plan, workflows: f.plan.workflows }, f.store.now()), false);
+  assert.equal(qualificationQuiescent(f.snapshot, BUDGET_RELEASE_BASE), true);
+  assert.equal(qualificationQuiescent({ ...f.snapshot, state: { ...f.snapshot.state, stopped: false } }, BUDGET_RELEASE_BASE), false);
+  assert.equal(qualificationQuiescent({ ...f.snapshot, state: { ...f.snapshot.state, meteredCompletion: {} } }, BUDGET_RELEASE_BASE), false);
+  f.rows.set(budgetReleasePath, plan);
+  assert.equal(await loadQualification(f.store, f.snapshot.ref, f.store.now(), { planDigest: c.hash(plan) }), plan);
+  const pull = { changed_files: 1 };
+  assert.equal(await durableApprovalScope(async () => [
+    { filename: "scripts/factory/ticket-usage-comment.cjs", status: "added" },
+  ], plan, pull), true);
+  assert.equal(await durableApprovalScope(async () => [
+    { filename: "src/App.tsx", status: "modified" },
+  ], plan, pull), false);
+});
+
 test("the durable approval gets one same-PR retry under the original whole cap", () => {
   const { validDurableApprovalRetry, FOLLOW_UP_CAP_MS, PICKUP_TOTAL_CAP_MS, runnerMs,
     DURABLE_APPROVAL_RETRY_MAIN_MINUTES, DURABLE_APPROVAL_FAILED_PLAN_DIGEST } =
@@ -304,9 +332,11 @@ test("the approved Codex review App can attest the exact tree without becoming a
   assert.equal((await f.run("verify")).reason, "HOLD_QUALIFICATION_EVIDENCE");
 });
 
-for (const version of [1, 2, 8, 9]) test(`the quota App reserves once and waits for verified CI (version ${version})`, async () => {
+for (const [version, failVerify] of [[1], [2], [8], [9], [11], [11, true]])
+  test(`the quota App records protected CI (version ${version}${failVerify ? ", failed verify" : ""})`, async () => {
   const retry = version === 2;
   const durableApproval = version === 9;
+  const budgetRelease = version === 11;
   const triageRecovery = version >= 8;
   const f = fixture(retry);
   const { failedPath, retryPath, RETRY_CAP_MS } = require("../factory/recovery-pr-qualification.cjs");
@@ -341,25 +371,29 @@ for (const version of [1, 2, 8, 9]) test(`the quota App reserves once and waits 
   }
   if (triageRecovery) {
     const { TRIAGE_RECOVERY_BASE, TRIAGE_RECOVERY_BRANCH, DURABLE_APPROVAL_BASE, DURABLE_APPROVAL_BRANCH,
+      BUDGET_RELEASE_BASE, BUDGET_RELEASE_BRANCH,
       FOLLOW_UP_CAP_MS } = require("../factory/recovery-pr-qualification.cjs");
-    const { TRIAGE_RECOVERY_CI_WORKFLOW_BLOB, DURABLE_APPROVAL_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
-    const { TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB, DURABLE_APPROVAL_REVIEW_WORKFLOW_BLOB } =
+    const { TRIAGE_RECOVERY_CI_WORKFLOW_BLOB, DURABLE_APPROVAL_CI_WORKFLOW_BLOB, BUDGET_RELEASE_CI_WORKFLOW_BLOB } =
+      require("../factory/native-ci-index.cjs");
+    const { TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB, DURABLE_APPROVAL_REVIEW_WORKFLOW_BLOB, BUDGET_RELEASE_REVIEW_WORKFLOW_BLOB } =
       require("../factory/initial-review-check.cjs");
     const { triageRecoveryState, durableApprovalState } = require("./helpers/frozen-triage-recovery-fixture.cjs");
-    const releaseBase = durableApproval ? DURABLE_APPROVAL_BASE : TRIAGE_RECOVERY_BASE;
-    const branch = durableApproval ? DURABLE_APPROVAL_BRANCH : TRIAGE_RECOVERY_BRANCH;
-    const workflows = durableApproval
+    const releaseBase = budgetRelease ? BUDGET_RELEASE_BASE : durableApproval ? DURABLE_APPROVAL_BASE : TRIAGE_RECOVERY_BASE;
+    const branch = budgetRelease ? BUDGET_RELEASE_BRANCH : durableApproval ? DURABLE_APPROVAL_BRANCH : TRIAGE_RECOVERY_BRANCH;
+    const workflows = budgetRelease
+      ? { verify: BUDGET_RELEASE_CI_WORKFLOW_BLOB, review: BUDGET_RELEASE_REVIEW_WORKFLOW_BLOB } : durableApproval
       ? { verify: DURABLE_APPROVAL_CI_WORKFLOW_BLOB, review: DURABLE_APPROVAL_REVIEW_WORKFLOW_BLOB }
       : { verify: TRIAGE_RECOVERY_CI_WORKFLOW_BLOB, review: TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB };
-    f.snapshot.state = durableApproval ? durableApprovalState() : triageRecoveryState();
+    if (!budgetRelease) f.snapshot.state = durableApproval ? durableApprovalState() : triageRecoveryState();
     const pull = f.reads.get("/pulls/395");
     pull.head.ref = branch;
     pull.base.sha = releaseBase;
     f.reads.get("/branches/main").commit.sha = releaseBase;
     f.reads.get("/git/commits/" + f.plan.merge).parents[0].sha = releaseBase;
     Object.assign(f.plan, { version, base: releaseBase, approvedRunnerMs: FOLLOW_UP_CAP_MS, workflows });
-    if (durableApproval) {
-      const fileNames = ["scripts/factory/protected-job-claim.cjs", "scripts/factory/functional-finding.cjs"];
+    if (durableApproval || budgetRelease) {
+      const fileNames = budgetRelease ? ["scripts/factory/ticket-usage-comment.cjs", "scripts/factory/resource-policy.cjs"] :
+        ["scripts/factory/protected-job-claim.cjs", "scripts/factory/functional-finding.cjs"];
       pull.changed_files = fileNames.length;
       f.reads.set("/pulls/395/files?per_page=100", fileNames.map(filename => ({ filename, status: "modified" })));
     }
@@ -393,7 +427,7 @@ for (const version of [1, 2, 8, 9]) test(`the quota App reserves once and waits 
     assert.equal((await reserve()).ok, false);
     f.reads.get("/check-runs/850").conclusion = "success";
   }
-  if (durableApproval) {
+  if (durableApproval || budgetRelease) {
     const files = f.reads.get("/pulls/395/files?per_page=100");
     const original = files[0].filename;
     files[0].filename = "src/App.tsx";
@@ -439,6 +473,24 @@ for (const version of [1, 2, 8, 9]) test(`the quota App reserves once and waits 
   assert.deepEqual(await f.run("verify", triageRecovery ? { GITHUB_HEAD_REF: f.verify.run.head_branch } : {}),
     { ok: true, runId: f.plan.runs.verify });
   f.passVerify();
+  if (failVerify) {
+    const { settleFailedQualification } = require("../factory/recovery-pr-qualification-host.cjs");
+    const { budgetReleaseFailedPath, loadQualification } = require("../factory/recovery-pr-qualification.cjs");
+    f.verify.run.conclusion = f.verify.job.conclusion = "failure";
+    assert.equal((await approve("review")).status, 503);
+    Object.assign(f.review.run, { status: "completed", conclusion: "cancelled" });
+    Object.assign(f.review.job, { status: "completed", conclusion: "cancelled" });
+    const planDigest = c.hash(f.plan);
+    const settle = () => settleFailedQualification({ store: f.store, api: f.api, expectedPlanDigest: planDigest });
+    const failed = await settle();
+    assert.equal(failed.receipt.actualRunnerMs, 900_999);
+    assert.equal(failed.receipt.review.runnerMs, 0);
+    assert.deepEqual(f.rows.get(budgetReleaseFailedPath), failed.receipt);
+    assert.equal((await settle()).replayed, true);
+    assert.equal(await loadQualification(f.store, (await f.store.read()).ref, f.store.now(), { planDigest }), null);
+    assert.equal((await reserve()).ok, false);
+    return;
+  }
   assert.equal((await approve("review")).status, 204);
   assert.equal(sent.length, 2);
   assert.equal(f.rows.get(claimPath("review", f.plan.runs.review)).runnerMs, 600_999);
