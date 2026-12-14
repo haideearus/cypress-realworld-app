@@ -1,0 +1,11 @@
+name: Actions event probe 401 20261214
+on:
+  push:
+    branches: [ops/actions-event-probe-401-20261214]
+permissions: {}
+jobs:
+  no-runner:
+    if: ${{ false }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: exit 1
