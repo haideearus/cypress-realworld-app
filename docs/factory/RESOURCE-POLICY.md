@@ -27,6 +27,24 @@ provider resets and midnight do not renew an existing lifecycle's balance.
    complete with incomplete token coverage. Terminal timing and late token
    observation replays have separate identities.
 
+Run `node scripts/factory/ticket-claude-usage.cjs --all` for current V3 ticket
+totals from the public GitHub ledger, or pass specific issue numbers such as
+`372 373`. The report distinguishes full, partial and unobserved model usage.
+It makes no Claude calls.
+
+A private JSON array at `FACTORY_PRIVATE_CLAUDE_OBSERVATIONS` can supplement
+the ledger. Each row identifies the `lifecycleId`, `grantId`, `runId`,
+`runAttempt` and `jobId`. Each `fiveHour` or `weekly` entry contains a
+`before` and an `after` sample with `at`, `resetsAt` and `percent`.
+Alternatively, an `sdkUsage` entry contains `before` and `after` samples
+with `at` and the official SDK assistant `message` for `/usage`. Keep the
+file private. The reader uses only the unscoped session and all-model weekly
+meters. Missing, ambiguous, overlapping or cross-reset readings leave the
+estimate unavailable. Other activity on the account can contribute to the
+difference. Future automatic collection must bind both readings to the same
+authorized credential and exact GitHub job. No collector is installed yet.
+[Claude SDK usage report](https://code.claude.com/docs/en/agent-sdk/typescript#sdkusagereport)
+
 The early SDK watchdog leaves its configured cleanup window. GitHub job-level
 timeouts and the measured platform cancellation tail also need to fit the
 protected bounds. A local SDK abort cannot measure when an already submitted

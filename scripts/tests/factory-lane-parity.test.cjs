@@ -54,6 +54,18 @@ test("the installed discovery qualification binds every model-free job and its e
   assert.equal(profile.profile.evidenceDigest, c.hash(require("../../docs/factory/evidence/functional-qualification.json")));
 });
 
+test("the completion receiver registers the new workflow and keeps old authority tied to an exact dispatch", () => {
+  const { selectedAuthority } = require("../factory/metered-completion.cjs");
+  const { digest: policyId } = require("../factory/resource-policy.cjs").selectProfile("ticket");
+  const { records } = require("../factory/metered-completion-authority.json");
+  const historical = records.find(record => record.policyId === policyId && record.historical);
+  assert.ok(historical);
+  assert.notEqual(selectedAuthority({ policyId }).workflowBlob, historical.workflowBlob);
+  const { historical: _, ...original } = historical;
+  assert.deepEqual(selectedAuthority({ policyId }, original), original);
+  assert.equal(selectedAuthority({ policyId }, { ...original, actorId: "5" }), null);
+});
+
 test("the hosted scheduler will not sponsor a completed qualification and archived results cannot fund repairs", async () => {
   const { eligibleQualification } = require("../factory/hosted-reserved-supervision.cjs");
   const { qualificationSource } = require("../factory/functional-stage.cjs");
