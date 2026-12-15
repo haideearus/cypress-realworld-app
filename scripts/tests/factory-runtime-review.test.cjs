@@ -116,7 +116,9 @@ test("review: financial execution digest binds a controller version, not only SD
 });
 test("review: inline capability assertions cannot authorize the real-provider entry", async () => {
   const s = fixture({ production: true });
-  const result = await s.run();
+  const toolPolicy = f.toolPolicy("code");
+  const grant = { ...f.grant("code", toolPolicy), claudeUsageMicroUsd: 300000 };
+  const result = await s.run({ grant, toolPolicy });
   assert.equal(s.calls(), 0);
   assert.equal(result.reason, "HOLD_RUNTIME_CAPABILITY");
 });
