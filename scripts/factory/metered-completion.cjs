@@ -104,11 +104,18 @@ function readTransition(proof, store, snapshot) {
     : null;
 }
 
-function selectedAuthority(lifecycle) {
+function selectedAuthority(lifecycle, dispatch) {
   const registry = require("./metered-completion-authority.json");
   if (registry.version !== 1 || !Array.isArray(registry.records)) return null;
-  const records = registry.records.filter(({ policyId }) => policyId === lifecycle.policyId);
-  return records.length === 1 ? records[0] : null;
+  const records = registry.records.filter(record =>
+    record.policyId === lifecycle.policyId &&
+    (dispatch
+      ? ["workflowId", "repositoryId", "actorId", "workflowBlob"].every(key => record[key] === dispatch[key])
+      : record.historical !== true));
+  if (records.length !== 1) return null;
+  const { historical, ...record } = records[0];
+  if (historical !== undefined && historical !== true) return null;
+  return record;
 }
 
 const validAuthority = (record, lifecycle) =>
@@ -288,7 +295,7 @@ async function stoppedTrialCompletion({ api, store, snapshot, recover = false })
     const run = grant.run;
     if (grant.status !== "reserved" || !run || run.runAttempt !== 1)
       return hold("HOLD_COMPLETION_STOP_RECONCILIATION");
-    const authority = selectedAuthority(lifecycle);
+    const authority = selectedAuthority(lifecycle, entry.dispatch);
     if (
       !validAuthority(authority, lifecycle) ||
       !validDispatch(entry.dispatch) ||
@@ -393,7 +400,7 @@ async function reconcileTrialCompletion({ store, api, trial, transport = createS
       return hold("HOLD_COMPLETION_TRIAL_UNARMED");
     }
 
-    const authority = selectedAuthority(lifecycle);
+    const authority = selectedAuthority(lifecycle, entry.dispatch);
     if (
       !validDispatch(entry.dispatch) || !validAuthority(authority, lifecycle) ||
       authority.repositoryId !== trial.repositoryId || (owner && owner.dispatch.actorId !== authority.actorId) ||
@@ -629,6 +636,7 @@ async function runReceiver({
   inputs,
   authorizeOrdinary,
   codePublisher,
+  onTicketSettled,
   effectAdmission = false,
   transport = createStageTransport(),
 }) {
@@ -678,7 +686,7 @@ async function runReceiver({
     if (lifecycle.observationTrial) {
       if (!Object.hasOwn(env, "FACTORY_OBSERVATION_TRIAL_COST_RECEIPT"))
         return hold("HOLD_COST_CONFIGURATION");
-      const authority = selectedAuthority(lifecycle);
+      const authority = selectedAuthority(lifecycle, entry.dispatch);
       if (!validAuthority(authority, lifecycle) ||
           !["workflowId", "repositoryId", "actorId", "workflowBlob"].every(
             (key) => authority[key] === entry.dispatch[key]
@@ -707,7 +715,7 @@ async function runReceiver({
         env.CLAUDE_CODE_OAUTH_TOKEN
       )
         return hold("HOLD_ORDINARY_CODE_PUBLISHER");
-      const authority = selectedAuthority(lifecycle);
+      const authority = selectedAuthority(lifecycle, entry.dispatch);
       if (
         !validAuthority(authority, lifecycle) ||
         !["workflowId", "repositoryId", "actorId", "workflowBlob"].every(
@@ -734,7 +742,7 @@ async function runReceiver({
       current.runnerBudget?.grants?.[entry.grantId]?.run?.runId !== env.GITHUB_RUN_ID
     )
       return hold("HOLD_COMPLETION_CHANGED");
-    return await settleStageOwner({
+    const result = await settleStageOwner({
       store,
       api,
       transport,
@@ -743,6 +751,15 @@ async function runReceiver({
       stopped: fresh.state.stopped,
       codePublisher: ordinaryCode ? codePublisher : undefined,
     });
+    if (result.ok && !fresh.state.stopped && current.kind === "ticket" &&
+        current.sourceKey === "issue:" + current.issue && onTicketSettled) {
+      try {
+        await onTicketSettled({ id: current.id, issue: current.issue, runId: env.GITHUB_RUN_ID });
+      } catch {
+        console.warn("Ticket usage comment could not be updated.");
+      }
+    }
+    return result;
   } catch {
     return hold("HOLD_COMPLETION_EVIDENCE");
   }

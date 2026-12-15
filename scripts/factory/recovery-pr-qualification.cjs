@@ -6,10 +6,11 @@ const { LifecycleStore } = require("./lifecycle-store.cjs");
 const { CI_WORKFLOW, COMBINED_CI_WORKFLOW_BLOB, CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB,
   CI_CLEANUP_MS, numericId, positive, PICKUP_CI_WORKFLOW_BLOB, SUCCESSOR_CI_WORKFLOW_BLOB,
   TRIAGE_RECOVERY_CI_WORKFLOW_BLOB, DURABLE_APPROVAL_CI_WORKFLOW_BLOB,
-  DURABLE_APPROVAL_RETRY_CI_WORKFLOW_BLOB } = require("./native-ci-index.cjs");
+  DURABLE_APPROVAL_RETRY_CI_WORKFLOW_BLOB, BUDGET_RELEASE_CI_WORKFLOW_BLOB } = require("./native-ci-index.cjs");
 const { RECOVERY_WORKFLOW_BLOB, PREVIOUS_RECOVERY_WORKFLOW_BLOB,
   DURABLE_RECOVERY_WORKFLOW_BLOB, PICKUP_RECOVERY_WORKFLOW_BLOB, SUCCESSOR_RECOVERY_WORKFLOW_BLOB,
-  TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB, DURABLE_APPROVAL_REVIEW_WORKFLOW_BLOB } = require("./initial-review-check.cjs");
+  TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB, DURABLE_APPROVAL_REVIEW_WORKFLOW_BLOB,
+  BUDGET_RELEASE_REVIEW_WORKFLOW_BLOB } = require("./initial-review-check.cjs");
 
 const BASE = "098d90f93a3d4accde8230f0b507fa162a94177b";
 const BRANCH = "codex/factory-main-verify-recovery";
@@ -25,6 +26,8 @@ const TRIAGE_RECOVERY_BASE = "89ec8f58145f301054a05d050dbe39ed3ac83b6e";
 const TRIAGE_RECOVERY_BRANCH = "codex/factory-triage-recovery";
 const DURABLE_APPROVAL_BASE = "cad9a78e4a2f8fd3c47f6b073f7acd8759696f96";
 const DURABLE_APPROVAL_BRANCH = "codex/factory-durable-approval";
+const BUDGET_RELEASE_BASE = "31456111e31030e7d982c8e8da6fbe9656aa16f5";
+const BUDGET_RELEASE_BRANCH = "codex/factory-claude-run-budget";
 const DURABLE_APPROVAL_FAILED_PLAN_DIGEST = "f00c1eec3d454f1e016c1506afa58ba840cbda4488a2f59b9d602907960c8b9e";
 const DURABLE_APPROVAL_RETRY_MAIN_MINUTES = 45;
 const frozenClaim = {
@@ -96,13 +99,15 @@ const triageRecoveryPath = "first-main-qualification/" + TRIAGE_RECOVERY_BASE + 
 const durableApprovalPath = "first-main-qualification/" + DURABLE_APPROVAL_BASE + ".json";
 const durableApprovalFailedPath = "first-main-qualification/failed-" + DURABLE_APPROVAL_BASE + ".json";
 const durableApprovalRetryPath = "first-main-qualification/retry-" + DURABLE_APPROVAL_BASE + ".json";
+const budgetReleasePath = "first-main-qualification/" + BUDGET_RELEASE_BASE + ".json";
+const budgetReleaseFailedPath = "first-main-qualification/failed-" + BUDGET_RELEASE_BASE + ".json";
 const qualificationTerminalPath = base => "first-main-qualification/terminal-" + base + ".json";
 const claimPath = (role, id) => "first-main-qualification/" + role + "-" + id + ".json";
-const planRole = (plan, kind) => kind === "verify" && [2, 3, 4, 5, 6, 7, 8, 9, 10].includes(plan.version) ?
+const planRole = (plan, kind) => kind === "verify" && [2, 3, 4, 5, 6, 7, 8, 9, 10, 11].includes(plan.version) ?
   { ...roles.verify, timeoutMinutes: plan.version === 2 ? RETRY_VERIFY_MINUTES : FOLLOW_UP_VERIFY_MINUTES } : roles[kind];
 const branchFor = base => ({ [BASE]: BRANCH, [FOLLOW_UP_BASE]: FOLLOW_UP_BRANCH, [DURABLE_BASE]: DURABLE_BRANCH,
   [PICKUP_BASE]: PICKUP_BRANCH, [SUCCESSOR_BASE]: SUCCESSOR_BRANCH, [TRIAGE_RECOVERY_BASE]: TRIAGE_RECOVERY_BRANCH,
-  [DURABLE_APPROVAL_BASE]: DURABLE_APPROVAL_BRANCH })[base];
+  [DURABLE_APPROVAL_BASE]: DURABLE_APPROVAL_BRANCH, [BUDGET_RELEASE_BASE]: BUDGET_RELEASE_BRANCH })[base];
 const settings = {
   FACTORY_LIFECYCLE_MODE: "runner-time", FACTORY_ENABLED: "false",
   FACTORY_AUTOMATION_ENABLED: "false", FACTORY_AUTOMERGE_ENABLED: "false", FACTORY_DEPLOYMENT_HOLD: "true",
@@ -202,21 +207,22 @@ function validPlan(plan, now = -Infinity) {
   const durableApproval = plan?.version === 9 || durableApprovalRetry;
   const triageRecovery = plan?.version === 8;
   const successor = plan?.version === 7;
+  const budgetRelease = plan?.version === 11;
   const hasFailed = retry || pickupRetry || durableApprovalRetry;
   return c.exact(plan, ["version", "pull", "base", "head", "merge", "tree", "workflows", "runs",
     "approvedRunnerMs", "reviewDigest", "expiresAt", ...(hasFailed ? ["failedDigest"] : [])]) &&
-    (hasFailed ? digest(plan.failedDigest) : plan.version === 1 || followUp || durable || pickup || successor || triageRecovery || durableApproval) && positive(plan.pull) &&
+    (hasFailed ? digest(plan.failedDigest) : plan.version === 1 || followUp || durable || pickup || successor || triageRecovery || durableApproval || budgetRelease) && positive(plan.pull) &&
     (!durableApprovalRetry || plan.pull === 400) &&
-    plan.base === (durableApproval ? DURABLE_APPROVAL_BASE : triageRecovery ? TRIAGE_RECOVERY_BASE : successor ? SUCCESSOR_BASE : pickup ? PICKUP_BASE : durable ? DURABLE_BASE : followUp ? FOLLOW_UP_BASE : BASE) &&
+    plan.base === (budgetRelease ? BUDGET_RELEASE_BASE : durableApproval ? DURABLE_APPROVAL_BASE : triageRecovery ? TRIAGE_RECOVERY_BASE : successor ? SUCCESSOR_BASE : pickup ? PICKUP_BASE : durable ? DURABLE_BASE : followUp ? FOLLOW_UP_BASE : BASE) &&
     sha(plan.head) && sha(plan.merge) && sha(plan.tree) && plan.head !== plan.merge &&
     c.exact(plan.workflows, ["verify", "review"]) &&
-    plan.workflows.verify === (durableApprovalRetry ? DURABLE_APPROVAL_RETRY_CI_WORKFLOW_BLOB : durableApproval ? DURABLE_APPROVAL_CI_WORKFLOW_BLOB : triageRecovery ? TRIAGE_RECOVERY_CI_WORKFLOW_BLOB : successor ? SUCCESSOR_CI_WORKFLOW_BLOB : pickup ? PICKUP_CI_WORKFLOW_BLOB : durable ? COMBINED_CI_WORKFLOW_BLOB : followUp ? CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB :
+    plan.workflows.verify === (budgetRelease ? BUDGET_RELEASE_CI_WORKFLOW_BLOB : durableApprovalRetry ? DURABLE_APPROVAL_RETRY_CI_WORKFLOW_BLOB : durableApproval ? DURABLE_APPROVAL_CI_WORKFLOW_BLOB : triageRecovery ? TRIAGE_RECOVERY_CI_WORKFLOW_BLOB : successor ? SUCCESSOR_CI_WORKFLOW_BLOB : pickup ? PICKUP_CI_WORKFLOW_BLOB : durable ? COMBINED_CI_WORKFLOW_BLOB : followUp ? CANCELLED_ACCOUNTING_CI_WORKFLOW_BLOB :
       retry ? PREVIOUS_COMBINED_CI_WORKFLOW_BLOB : FIRST_CI_WORKFLOW_BLOB) &&
-    plan.workflows.review === (durableApproval ? DURABLE_APPROVAL_REVIEW_WORKFLOW_BLOB : triageRecovery ? TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB : successor ? SUCCESSOR_RECOVERY_WORKFLOW_BLOB : pickup ? PICKUP_RECOVERY_WORKFLOW_BLOB : durable ? DURABLE_RECOVERY_WORKFLOW_BLOB :
+    plan.workflows.review === (budgetRelease ? BUDGET_RELEASE_REVIEW_WORKFLOW_BLOB : durableApproval ? DURABLE_APPROVAL_REVIEW_WORKFLOW_BLOB : triageRecovery ? TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB : successor ? SUCCESSOR_RECOVERY_WORKFLOW_BLOB : pickup ? PICKUP_RECOVERY_WORKFLOW_BLOB : durable ? DURABLE_RECOVERY_WORKFLOW_BLOB :
       followUp ? RECOVERY_WORKFLOW_BLOB : PREVIOUS_RECOVERY_WORKFLOW_BLOB) &&
     c.exact(plan.runs, ["verify", "review"]) && Object.values(plan.runs).every(numericId) &&
     plan.runs.verify !== plan.runs.review &&
-    plan.approvedRunnerMs === (followUp || durable || pickup || successor || triageRecovery || durableApproval ? FOLLOW_UP_CAP_MS : retry ? RETRY_CAP_MS : CAP_MS) && digest(plan.reviewDigest) &&
+    plan.approvedRunnerMs === (followUp || durable || pickup || successor || triageRecovery || durableApproval || budgetRelease ? FOLLOW_UP_CAP_MS : retry ? RETRY_CAP_MS : CAP_MS) && digest(plan.reviewDigest) &&
     c.isCanonicalDate(plan.expiresAt) && Date.parse(plan.expiresAt) > now;
 }
 
@@ -290,14 +296,17 @@ async function loadQualification(store, ref, now, { base, planDigest } = {}) {
     }
   }
   for (const [qualifiedBase, path, version] of [
+    [BUDGET_RELEASE_BASE, budgetReleasePath, 11],
     [TRIAGE_RECOVERY_BASE, triageRecoveryPath, 8],
     [SUCCESSOR_BASE, successorPath, 7],
   ]) {
     if (base !== qualifiedBase && (base !== undefined || !planDigest)) continue;
     const plan = await optionalRecord(store, path, ref);
-    if (base === qualifiedBase || (plan && planDigest === c.hash(plan)))
+    if (base === qualifiedBase || (plan && planDigest === c.hash(plan))) {
+      if (version === 11 && await optionalRecord(store, budgetReleaseFailedPath, ref)) return null;
       return validPlan(plan, now) && plan.version === version &&
         (planDigest === undefined || planDigest === c.hash(plan)) ? plan : null;
+    }
   }
   const pickup = await optionalRecord(store, pickupPath, ref);
   const pickupRetry = pickup && await optionalRecord(store, pickupRetryPath, ref);
@@ -329,7 +338,7 @@ function reviewMatches(review, plan, now) {
     review.version === 1 && review.outcome === "passed" && review.pull === plan.pull &&
     review.base === plan.base && review.head === plan.head && review.tree === plan.tree &&
     positive(review.reviewId) && positive(review.reviewerId) && review.reviewerId !== OWNER_ID &&
-    (review.provider === "codex-check" || (![5, 6, 7, 8, 9].includes(plan.version) && review.provider === "github-review")) &&
+    (review.provider === "codex-check" || (![5, 6, 7, 8, 9, 11].includes(plan.version) && review.provider === "github-review")) &&
     typeof review.reviewer === "string" && review.reviewer.trim() === review.reviewer &&
     review.reviewer.length > 0 && review.reviewer.length <= 160 && review.reviewer !== OWNER &&
     c.isCanonicalDate(review.reviewedAt) && Date.parse(review.reviewedAt) <= now &&
@@ -412,9 +421,61 @@ const durableApprovalRetryFiles = new Set([
   "scripts/tests/factory-ticket-trial-workflow.test.cjs",
 ]);
 
+const budgetReleaseFiles = new Set([
+  ".github/workflows/factory-ci.yml",
+  ".github/workflows/factory-funded-supervision.yml",
+  ".github/workflows/factory-lifecycle-completion.yml",
+  ".github/workflows/factory-lifecycle-stage.yml",
+  ".github/workflows/factory-metered-completion.yml",
+  ".github/workflows/factory-review-status.yml",
+  ".github/workflows/factory-wake.yml",
+  "backend/factory-supervision-route.ts",
+  "docs/factory/GITHUB-RENDER-SCHEDULER.md",
+  "docs/factory/RESOURCE-POLICY.md",
+  "scripts/factory/hosted-reserved-supervision.cjs",
+  "scripts/factory/hosted-supervision-github.cjs",
+  "scripts/factory/initial-review-check.cjs",
+  "scripts/factory/lifecycle-store.cjs",
+  "scripts/factory/metered-completion-authority.json",
+  "scripts/factory/metered-completion-cli.cjs",
+  "scripts/factory/metered-completion.cjs",
+  "scripts/factory/model-runtime.cjs",
+  "scripts/factory/native-ci-index.cjs",
+  "scripts/factory/recovery-pr-qualification-host.cjs",
+  "scripts/factory/recovery-pr-qualification-main.cjs",
+  "scripts/factory/recovery-pr-qualification.cjs",
+  "scripts/factory/resource-policy.cjs",
+  "scripts/factory/stage-dependency-review.cjs",
+  "scripts/factory/stage-planner.cjs",
+  "scripts/factory/stage-ticket-code.cjs",
+  "scripts/factory/stage-worker-authority.json",
+  "scripts/factory/supervision-authority.json",
+  "scripts/factory/ticket-claude-usage.cjs",
+  "scripts/factory/ticket-usage-comment.cjs",
+  "scripts/factory/trial-protection.cjs",
+  "scripts/factory/weekly-plan-evidence.cjs",
+  "scripts/factory/worker.cjs",
+  "scripts/tests/factory-code-timeout-receipt.test.cjs",
+  "scripts/tests/factory-cost-workflows.test.cjs",
+  "scripts/tests/factory-gate-status.test.cjs",
+  "scripts/tests/factory-hosted-reserved-supervision.test.cjs",
+  "scripts/tests/factory-hosted-supervision-github.test.cjs",
+  "scripts/tests/factory-lane-parity.test.cjs",
+  "scripts/tests/factory-metered-completion.test.cjs",
+  "scripts/tests/factory-model-runtime.test.cjs",
+  "scripts/tests/factory-native-ci-gate.test.cjs",
+  "scripts/tests/factory-recovery-pr-qualification-main.test.cjs",
+  "scripts/tests/factory-recovery-pr-qualification.test.cjs",
+  "scripts/tests/factory-resource-policy.test.cjs",
+  "scripts/tests/factory-ticket-claude-usage.test.cjs",
+  "scripts/tests/factory-ticket-usage-comment.test.cjs",
+  "scripts/tests/factory-trial-protection.test.cjs",
+]);
+
 async function durableApprovalScope(get, plan, pull) {
-  if (![9, 10].includes(plan.version)) return true;
-  const allowed = plan.version === 10 ? durableApprovalRetryFiles : durableApprovalFiles;
+  if (![9, 10, 11].includes(plan.version)) return true;
+  const allowed = plan.version === 11 ? budgetReleaseFiles :
+    plan.version === 10 ? durableApprovalRetryFiles : durableApprovalFiles;
   const count = pull?.changed_files;
   if (!positive(count) || count > allowed.size) return false;
   const files = await get("/pulls/" + plan.pull + "/files?per_page=100");
@@ -458,7 +519,7 @@ async function validateClaim({ store, snapshot, get, plan, kind, complete = fals
       roster?.total_count !== 1 || roster.jobs?.length !== 1 || job?.id !== claim.jobId || job.name !== role.job ||
       job.run_id !== Number(id) || job.run_attempt !== 1 || job.head_sha !== plan.head ||
       !positive(job.runner_id) || job.labels?.length !== 1 || job.labels[0] !== "ubuntu-latest" ||
-      ([5, 6, 7, 8, 9].includes(plan.version) && !standardRunner(job))) return false;
+      ([5, 6, 7, 8, 9, 11].includes(plan.version) && !standardRunner(job))) return false;
   if (!complete) return job.status === "in_progress" && job.conclusion === null;
   const latest = await get("/actions/runs/" + id);
   if (!matchesRun(latest, id, plan, role, complete) || latest.check_suite_id !== run.check_suite_id) return false;
@@ -531,6 +592,7 @@ module.exports = {
   DURABLE_APPROVAL_BASE, DURABLE_APPROVAL_BRANCH, durableApprovalPath, frozenCompletedTriage, durableApprovalScope,
   DURABLE_APPROVAL_FAILED_PLAN_DIGEST, DURABLE_APPROVAL_RETRY_MAIN_MINUTES,
   durableApprovalFailedPath, durableApprovalRetryPath, validDurableApprovalRetry,
+  BUDGET_RELEASE_BASE, BUDGET_RELEASE_BRANCH, budgetReleasePath, budgetReleaseFailedPath,
 };
 
 if (require.main === module) {

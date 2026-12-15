@@ -3,6 +3,7 @@ const { LifecycleStore } = require("./lifecycle-store.cjs");
 const { Controller, readJson, output } = require("./controller.cjs");
 const { assertSubscriptionEnv, assertZeroCostConfig } = require("./cost-guard.cjs");
 const { runReceiver } = require("./metered-completion.cjs");
+const { publishTicketUsage } = require("./ticket-usage-comment.cjs");
 
 async function main(env = process.env) {
   if (!env.GITHUB_TOKEN || env.CLAUDE_CODE_OAUTH_TOKEN)
@@ -40,6 +41,15 @@ async function main(env = process.env) {
     authorizeOrdinary,
     effectAdmission,
     codePublisher,
+    async onTicketSettled(ticket) {
+      const deadline = AbortSignal.timeout(4000);
+      const reportApi = new GitHub({
+        token: env.GITHUB_TOKEN,
+        fetch: (url, options) => fetch(url, { ...options, signal: AbortSignal.any([deadline, options.signal]) }),
+      });
+      const saved = await publishTicketUsage({ api: reportApi, store: new LifecycleStore(reportApi), ...ticket });
+      if (!saved) console.warn("Ticket usage comment could not be updated.");
+    },
   });
   if (effectAdmission && result.ok) output({ codePublicationAdmitted: true }, env);
   return result;

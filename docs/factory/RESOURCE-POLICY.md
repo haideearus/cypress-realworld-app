@@ -27,10 +27,47 @@ provider resets and midnight do not renew an existing lifecycle's balance.
    complete with incomplete token coverage. Terminal timing and late token
    observation replays have separate identities.
 
+Run `node scripts/factory/ticket-claude-usage.cjs --all` for current V3 ticket
+totals from the public GitHub ledger, or pass specific issue numbers such as
+`372 373`. The report distinguishes full, partial and unobserved model usage.
+It makes no Claude calls.
+
+The funded completion job also maintains one Claude usage comment on the
+GitHub issue. It uses only ledger totals and coverage, including partial
+usage or no model jobs. Notification failure does not alter settlement.
+
 The early SDK watchdog leaves its configured cleanup window. GitHub job-level
 timeouts and the measured platform cancellation tail also need to fit the
 protected bounds. A local SDK abort cannot measure when an already submitted
 provider request actually stops.
+
+## Claude usage for the complete run
+
+New model-using lifecycles on an installed profile reserve $1.50 of estimated
+Claude usage across all jobs. The estimate uses the SDK's API-equivalent
+measurement and the existing included Claude Pro route. Model-free jobs use
+runner time only. Store the model grant on the same ledger as the runner
+reservation. Budget-aware tickets protect $0.30 of the same allowance for
+independent review before allocating coding.
+
+The pilot sets the SDK stop threshold 10% below each job's reservation. The
+SDK checks the threshold after receiving a response, so actual measured usage
+can exceed the reservation. Account for the reported usage and withhold further
+model work when the run's balance is exhausted. An uncertain terminal estimate
+retains at least the reserved amount. Retries and provider resets retain the
+same run balance. The production SDK holds a pre-upgrade grant without a
+Claude allowance before launching a model. [Claude SDK budget behavior](https://code.claude.com/docs/en/agent-sdk/agent-loop#budget-headroom)
+
+The normal coding worker can make one continuation under the original job grant
+and runner deadline. It holds a quarter of the coding grant for this path when
+the grant is at least 0.60 estimated USD. It waits for the first SDK invocation
+to end and screens the existing edits before extending the work. The observer
+checks the combined usage before publication. Unknown continuation usage keeps
+the original grant charged, and a provider pause still applies to the queue.
+Exact one-use pilot authorizations cover a single SDK invocation.
+
+The separate zero-cost policy still authorizes the included subscription route
+and blocks paid usage. A new copy of that policy leaves the run balance intact.
 
 ## Native CI admission and evidence
 

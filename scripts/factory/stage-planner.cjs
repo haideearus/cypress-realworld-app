@@ -19,6 +19,7 @@ const modelFailures = new Set([
   "USAGE_INCOMPLETE",
   "HOLD_OUTPUT_EVIDENCE",
   "RUNNER_RESOURCES_EXHAUSTED",
+  "CLAUDE_RUN_BUDGET_EXHAUSTED",
   "PROVIDER_QUOTA_EXHAUSTED",
   "QUOTA_RESET_UNKNOWN",
 ]);
@@ -127,7 +128,8 @@ async function runPlanStage({
     const { lifecycle } = await store.load(allowed.lifecycleId, snapshot);
     const { id: lifecycleId, sourceKey, head } = lifecycle;
     const grantId = allowed.grantId;
-    const { run } = lifecycle.runnerBudget.grants[grantId];
+    const grant = lifecycle.runnerBudget.grants[grantId];
+    const { run } = grant;
     const job = await identifyStageJobs(api, run, allowed, jobKey, now());
     if (!job) return hold("HOLD_STAGE_JOB_PROVENANCE");
     const { jobId } = job;
@@ -217,6 +219,9 @@ async function runPlanStage({
       controllerVersion: controllerVersion(),
       acceptanceDigest: lifecycle.criteriaHash,
       toolPolicyDigest: c.hash(runtimeRoleFor(requestEvidence).toolPolicy),
+      ...(grant.claudeUsageMicroUsd === undefined ? {} : {
+        claudeUsageMicroUsd: grant.claudeUsageMicroUsd,
+      }),
     };
     const receipts = [];
     let bytes = 0,

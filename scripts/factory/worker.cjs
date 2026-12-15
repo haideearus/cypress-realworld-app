@@ -617,7 +617,7 @@ function readText(file, max, name) {
     );
   return fs.readFileSync(file, "utf8");
 }
-function collectCode({ cwd, grantId, head, compatibility = false }) {
+function collectCodeChanges({ cwd, head, compatibility = false }) {
   if (!policy.SHA.test(head)) throw new Error("Invalid coding base");
   const tracked = git(cwd, [
     "diff",
@@ -651,8 +651,10 @@ function collectCode({ cwd, grantId, head, compatibility = false }) {
       content: readText(target, artifactFileLimit(name, compatibility), name),
     };
   });
-  if (compatibility) validateCompatibilityChanges(files);
-  else validateChanges(files);
+  return compatibility ? validateCompatibilityChanges(files) : validateChanges(files);
+}
+function collectCode({ cwd, grantId, head, compatibility = false }) {
+  const files = collectCodeChanges({ cwd, head, compatibility });
   const evidence = readText(
     path.join(cwd, ".factory-output/evidence.md"),
     20000,
@@ -877,6 +879,7 @@ module.exports = {
   prepare,
   findingEvidenceForModel,
   collectCode,
+  collectCodeChanges,
   scanCompatibilityBundle,
   collectDrillCode,
   collectReview,

@@ -187,6 +187,7 @@ function selectProfile(kind, scope) {
 function initializeRunnerBudget(lifecycle, input, trial) {
   c.validateLifecycle(lifecycle);
   const profile = structuredClone(validateProfile(input));
+  const policyId = c.hash(profile);
   if (
     profile.kind !== lifecycle.kind ||
     lifecycle.runnerBudget ||
@@ -199,10 +200,16 @@ function initializeRunnerBudget(lifecycle, input, trial) {
   return c.validateLifecycle({
     ...lifecycle,
     ...(trial ? { observationTrial: trial.policy, observationOrigin: trial.origin } : {}),
-    policyId: c.hash(profile),
+    policyId,
     approved: emptyVector(profile.totalRunnerMs),
     reviewReserve: emptyVector(profile.reviewReserveMs),
-    runnerBudget: { profile, grants: {} },
+    runnerBudget: {
+      profile,
+      grants: {},
+      ...(require("./resource-profiles.json").profiles.some(entry => entry.digest === policyId) &&
+        Object.values(profile.jobs).some(jobs => jobs.some(job => job.recordsTokens))
+        ? { claudeUsageCapMicroUsd: 1500000 } : {}),
+    },
   });
 }
 const expectedKeys = ["workflowPath", "workflowSha", "head", "requestKey"];
@@ -231,9 +238,16 @@ const validUnsentReason = (reason) =>
 
 function validateBudget(root) {
   const budget = root.runnerBudget;
-  if (!c.exact(budget, ["profile", "grants"]) || !c.record(budget.grants))
+  const claudeUsage = Object.hasOwn(budget ?? {}, "claudeUsageCapMicroUsd");
+  if (!c.exact(budget, ["profile", "grants", ...(claudeUsage ? ["claudeUsageCapMicroUsd"] : [])]) ||
+      !c.record(budget.grants))
     c.fail("Invalid runner quota record");
   const profile = validateProfile(budget.profile);
+  if (claudeUsage &&
+      (budget.claudeUsageCapMicroUsd !== 1500000 ||
+        !Object.values(profile.jobs).some(jobs => jobs.some(job => job.recordsTokens)) ||
+        Object.values(profile.jobs).some(jobs => jobs.filter(job => job.recordsTokens).length > 1)))
+    c.fail("Invalid Claude run usage policy");
   if (
     profile.kind !== root.kind ||
     (profile.scope === OBSERVATION_TRIAL_SCOPE && !root.observationTrial) ||
@@ -246,6 +260,8 @@ function validateBudget(root) {
   const seenRuns = new Set();
   for (const [key, grant] of grants) {
     const unsent = grant?.status === "unsent";
+    const usesClaude = claudeUsage &&
+      profile.jobs[grant?.phase]?.some(job => job.recordsTokens);
     if (
       !id(key) ||
       !c.exact(grant, [
@@ -260,9 +276,13 @@ function validateBudget(root) {
         "tokenCoverage",
         "terminalModelJobIds",
         "tokenEvents",
+        ...(usesClaude ? ["claudeUsageMicroUsd"] : []),
         ...(unsent ? ["unsentReason"] : []),
       ]) ||
       !Object.hasOwn(profile.jobs, grant.phase) ||
+      (usesClaude &&
+        (!Number.isSafeInteger(grant.claudeUsageMicroUsd) || grant.claudeUsageMicroUsd < 1 ||
+          grant.claudeUsageMicroUsd > budget.claudeUsageCapMicroUsd)) ||
       !validExpected(grant.identity) ||
       grant.identity.requestKey !== key ||
       grant.runnerMs !== sum(profile.jobs[grant.phase].map(bounds)) ||
@@ -350,6 +370,29 @@ function available(lifecycle, phase, { includeFirstMain = false } = {}) {
     (phase === "review" ? 0 : lifecycle.reviewReserve.runnerMs)
   );
 }
+function claudeUsageCharge(grant) {
+  if (!grant.claudeUsageMicroUsd || grant.status === "unsent") return 0;
+  if (grant.status === "settled" && grant.terminalModelJobIds.length === 0) return 0;
+  if (grant.status !== "settled") return grant.claudeUsageMicroUsd;
+  const [job] = grant.terminalModelJobIds;
+  const events = Object.values(grant.tokenEvents).filter(event => event.jobId === job);
+  const finals = events.filter(event => event.kind === "final" && event.estimatedUsageMicroUsd !== undefined);
+  const measured = sum(finals.map(event => event.estimatedUsageMicroUsd));
+  const sessionCount = new Set(events.map(event => event.sessionId)).size;
+  return sessionCount && finals.length === sessionCount && finals.every(event => event.complete || event.reportedComplete)
+    ? measured : Math.max(measured, grant.claudeUsageMicroUsd);
+}
+
+function availableClaudeUsage(budget, phase) {
+  if (!budget.claudeUsageCapMicroUsd || !budget.profile.jobs[phase]?.some(job => job.recordsTokens))
+    return undefined;
+  const grants = Object.values(budget.grants);
+  const reviewReserve = phase !== "review" && budget.profile.jobs.review?.some(job => job.recordsTokens)
+    ? 300000 : 0;
+  return Math.max(0, budget.claudeUsageCapMicroUsd - reviewReserve -
+    sum(grants.map(claudeUsageCharge)));
+}
+
 function reserveStage({ lifecycle, phase, grantId, identity }) {
   c.validateLifecycle(lifecycle);
   const budget = lifecycle.runnerBudget;
@@ -384,6 +427,9 @@ function reserveStage({ lifecycle, phase, grantId, identity }) {
   const runnerMs = stageRunnerMs(lifecycle, phase);
   if (runnerMs > available(lifecycle, phase))
     return { decision: decision("RUN_RESOURCES_EXHAUSTED"), lifecycle };
+  const claudeUsageMicroUsd = availableClaudeUsage(budget, phase);
+  if (claudeUsageMicroUsd === 0)
+    return { decision: decision("CLAUDE_RUN_BUDGET_EXHAUSTED"), lifecycle };
   const next = structuredClone(lifecycle);
   const drawnReviewMs = phase === "review" ? Math.min(runnerMs, next.reviewReserve.runnerMs) : 0;
   const grant = {
@@ -398,6 +444,7 @@ function reserveStage({ lifecycle, phase, grantId, identity }) {
     tokenCoverage: null,
     terminalModelJobIds: null,
     tokenEvents: {},
+    ...(claudeUsageMicroUsd === undefined ? {} : { claudeUsageMicroUsd }),
   };
   Object.defineProperty(next.runnerBudget.grants, grantId, {
     value: grant,
@@ -484,12 +531,15 @@ function summarizeTokenEvents(grant, totals) {
     if (
       !digest(key) ||
       !c.exact(event, ["digest", "jobId", "sessionId", "kind", "complete", "values",
-        ...(Object.hasOwn(event ?? {}, "reportedComplete") ? ["reportedComplete"] : [])]) ||
+        ...(Object.hasOwn(event ?? {}, "reportedComplete") ? ["reportedComplete"] : []),
+        ...(Object.hasOwn(event ?? {}, "estimatedUsageMicroUsd") ? ["estimatedUsageMicroUsd"] : [])]) ||
       !digest(event.digest) ||
       !digest(event.sessionId) ||
       !grant.terminalModelJobIds.includes(event.jobId) ||
       !["snapshot", "final", "interrupted"].includes(event.kind) ||
       typeof event.complete !== "boolean" ||
+      (Object.hasOwn(event, "estimatedUsageMicroUsd") &&
+        (!grant.claudeUsageMicroUsd || !validClaudeUsageEstimate(event))) ||
       !c.record(event.values) ||
       Object.entries(event.values).some(
         ([name, value]) => !TOKEN_KEYS.includes(name) || !ms(value)
@@ -499,19 +549,23 @@ function summarizeTokenEvents(grant, totals) {
         (event.kind !== "final" || !TOKEN_KEYS.every((name) => Object.hasOwn(event.values, name))))
     )
       c.fail("Invalid token observation journal");
-    if (sessions.has(event.jobId) && sessions.get(event.jobId) !== event.sessionId)
+    const jobSessions = sessions.get(event.jobId) ?? new Set();
+    jobSessions.add(event.sessionId);
+    if (jobSessions.size > (grant.phase === "code" && grant.claudeUsageMicroUsd ? 2 : 1))
       c.fail("Token receipt session conflict");
-    sessions.set(event.jobId, event.sessionId);
+    sessions.set(event.jobId, jobSessions);
     if (event.kind === "final") {
-      if (finals.has(event.jobId)) c.fail("Conflicting final token receipts");
-      finals.set(event.jobId, event.complete);
+      const sessionKey = event.jobId + ":" + event.sessionId;
+      if (finals.has(sessionKey)) c.fail("Conflicting final token receipts");
+      finals.set(sessionKey, event.complete);
     }
     for (const [name, value] of Object.entries(event.values))
       totals[name] = sum([totals[name], value]);
   }
   if (
     grant.terminalModelJobIds.length &&
-    grant.terminalModelJobIds.every((job) => finals.get(job) === true)
+    grant.terminalModelJobIds.every(job => sessions.has(job) &&
+      [...sessions.get(job)].every(session => finals.get(job + ":" + session) === true))
   )
     return "reported";
   return events.length ? "incomplete" : "none";
@@ -521,10 +575,12 @@ function summarizeTokenEvents(grant, totals) {
 // Keep that gap visible in tokenCoverage. Runner time still caps all processes.
 function hasReportedModelUsage(grant) {
   if (grant?.status !== "settled" || !grant.terminalModelJobIds?.length) return false;
-  const reported = new Set(Object.values(grant.tokenEvents).filter((event) =>
+  const events = Object.values(grant.tokenEvents);
+  const reported = new Set(events.filter((event) =>
     event.kind === "final" && (event.complete === true || event.reportedComplete === true)
-  ).map((event) => event.jobId));
-  return grant.terminalModelJobIds.every((jobId) => reported.has(jobId));
+  ).map(event => event.jobId + ":" + event.sessionId));
+  return grant.terminalModelJobIds.every(jobId => events.some(event => event.jobId === jobId)) &&
+    events.every(event => reported.has(event.jobId + ":" + event.sessionId));
 }
 const tokenReceiptFields = [
   "eventId",
@@ -544,9 +600,15 @@ const tokenReceiptFields = [
   "observedAt",
   "policyDigest",
 ];
+function validClaudeUsageEstimate(event) {
+  return event.kind === "final" &&
+    Number.isSafeInteger(event.estimatedUsageMicroUsd) && event.estimatedUsageMicroUsd > 0;
+}
 function assertTokenReceipt(receipt, { lifecycleId, grantId, run, modelJobIds }) {
   if (
-    !c.exact(receipt, tokenReceiptFields) ||
+    !c.exact(receipt, [...tokenReceiptFields, ...(Object.hasOwn(receipt ?? {}, "estimatedUsageMicroUsd")
+      ? ["estimatedUsageMicroUsd"] : [])]) ||
+    (Object.hasOwn(receipt, "estimatedUsageMicroUsd") && !validClaudeUsageEstimate(receipt)) ||
     !digest(receipt.eventId) ||
     !digest(receipt.sourceDigest) ||
     !digest(receipt.sessionId) ||
@@ -614,6 +676,8 @@ function recordTokenReceipts({ lifecycle, grantId, receipts }) {
       kind: receipt.kind,
       complete: receipt.complete,
       ...(receipt.reportedComplete && !receipt.complete ? { reportedComplete: true } : {}),
+      ...(Object.hasOwn(receipt, "estimatedUsageMicroUsd") ?
+        { estimatedUsageMicroUsd: receipt.estimatedUsageMicroUsd } : {}),
       values: structuredClone(receipt.values),
     };
     for (const [key, value] of Object.entries(receipt.values))
@@ -717,6 +781,8 @@ function assertBudgetTransition(before, after) {
   const current = after.runnerBudget;
   if (!previous && !current) return;
   if (!previous || !current) c.fail("Runner budget mode is immutable");
+  if (previous.claudeUsageCapMicroUsd !== current.claudeUsageCapMicroUsd)
+    c.fail("Claude run allowance is immutable");
   if (before.kind === "ticket" && !before.dependencyOrigin) {
     const newReviews = Object.keys(current.grants).filter(
       (key) => !Object.hasOwn(previous.grants, key) && current.grants[key].phase === "review"
@@ -734,7 +800,7 @@ function assertBudgetTransition(before, after) {
     if (old.status === "unsent" || next.status === "unsent")
       c.fail("Unsent runner disposition requires the protected stage transition");
     if (
-      ["phase", "identity", "runnerMs", "drawnReviewMs"].some(
+      ["phase", "identity", "runnerMs", "drawnReviewMs", "claudeUsageMicroUsd"].some(
         (k) => c.hash(old[k]) !== c.hash(next[k])
       ) ||
       (old.run !== null && c.hash(old.run) !== c.hash(next.run)) ||
@@ -760,6 +826,11 @@ function assertBudgetTransition(before, after) {
     if (!Object.hasOwn(previous.grants, key) && (added.status !== "reserved" || added.run !== null))
       c.fail("New runner grant must be reserved before binding or settlement");
   }
+  const addedClaudeGrants = Object.entries(current.grants).filter(([key, grant]) =>
+    !Object.hasOwn(previous.grants, key) && grant.claudeUsageMicroUsd !== undefined);
+  if (addedClaudeGrants.length > 1 || addedClaudeGrants.some(([, grant]) =>
+    grant.claudeUsageMicroUsd !== availableClaudeUsage(previous, grant.phase)))
+    c.fail("Claude grant must fit the current run allowance");
 }
 module.exports = {
   OBSERVATION_TRIAL_SCOPE,
@@ -769,6 +840,7 @@ module.exports = {
   validateBudget,
   assertBudgetTransition,
   available,
+  availableClaudeUsage,
   stageRunnerMs,
   reserveStage,
   validUnsentReason,

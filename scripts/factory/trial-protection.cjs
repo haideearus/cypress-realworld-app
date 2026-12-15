@@ -386,11 +386,12 @@ async function approveTrialJob({
           return null;
         approvalDeadlineMs = deadline;
       }
+      const authorityFor = current => completionFor(current, marker);
       const preflight = await preflightCompletion({
         api,
         lifecycle,
         identity: grant.identity,
-        authorityFor: completionFor,
+        authorityFor,
         worker: { actorId: marker.actorId, repositoryId: marker.repositoryId },
         allowTrialRuleset: true,
         requireReviewedOwner: scopedTrial,
@@ -400,7 +401,7 @@ async function approveTrialJob({
         },
       });
       if (!preflight.ok) return null;
-      const registered = completionFor(lifecycle);
+      const registered = authorityFor(lifecycle);
       if (
         !registered ||
         !["workflowId", "workflowBlob", "repositoryId", "actorId"].every(

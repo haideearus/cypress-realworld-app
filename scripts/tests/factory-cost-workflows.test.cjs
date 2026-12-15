@@ -13,6 +13,31 @@ const flows = () =>
     .filter((f) => /\.ya?ml$/.test(f))
     .map((name) => ({ name, flow: yaml.load(fs.readFileSync(path.join(dir, name), "utf8")) }));
 
+test("the V3 wake, workers and completion use the same shared cost policy selection", () => {
+  const workflows = new Set([
+    "factory-wake.yml",
+    "factory-funded-supervision.yml",
+    "factory-lifecycle-stage.yml",
+    "factory-lifecycle-completion.yml",
+    "factory-metered-completion.yml",
+  ]);
+  const selection = new Set();
+  for (const { name, flow } of flows()) {
+    if (!workflows.has(name)) continue;
+    const steps = Object.values(flow.jobs).flatMap(job => job.steps ?? []).filter(step =>
+      Object.hasOwn(step.env ?? {}, "FACTORY_ZERO_COST_POLICY"));
+    assert.ok(steps.length, name);
+    for (const step of steps) selection.add(step.env.FACTORY_ZERO_COST_POLICY);
+    workflows.delete(name);
+  }
+  assert.equal(workflows.size, 0);
+  assert.equal(selection.size, 1);
+  const [expression] = selection;
+  const compact = expression.replace(/\s+/g, " ");
+  assert.match(compact, /vars\.FACTORY_SHARED_ZERO_COST_POLICY_ENABLED == 'true' && \(vars\.FACTORY_SHARED_ZERO_COST_POLICY \|\| '\{\}'\)/);
+  assert.match(compact, /vars\.FACTORY_SHARED_ZERO_COST_POLICY_ENABLED == 'false'\) && \(secrets\.FACTORY_ZERO_COST_POLICY \|\| '\{\}'\)/);
+});
+
 test("existing subscription checks reject newly supported paid provider routes and false-looking API keys", () => {
   for (const [key, value] of [
     ["CLAUDE_CODE_USE_ANTHROPIC_AWS", "1"],

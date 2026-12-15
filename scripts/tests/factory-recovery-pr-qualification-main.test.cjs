@@ -5,25 +5,29 @@ const { ROOT } = require("../factory/github.cjs");
 const qualification = require("../factory/recovery-pr-qualification.cjs");
 const main = require("../factory/recovery-pr-qualification-main.cjs");
 const { triageRecoveryState, durableApprovalState, failedDurableApprovalPlan } = require("./helpers/frozen-triage-recovery-fixture.cjs");
-const { PICKUP_RECOVERY_WORKFLOW_BLOB, SUCCESSOR_RECOVERY_WORKFLOW_BLOB, TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB, DURABLE_APPROVAL_REVIEW_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
+const { PICKUP_RECOVERY_WORKFLOW_BLOB, SUCCESSOR_RECOVERY_WORKFLOW_BLOB, TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB,
+  DURABLE_APPROVAL_REVIEW_WORKFLOW_BLOB, BUDGET_RELEASE_REVIEW_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
 const { CI_WORKFLOW, PICKUP_CI_WORKFLOW_BLOB, SUCCESSOR_CI_WORKFLOW_BLOB, TRIAGE_RECOVERY_CI_WORKFLOW_BLOB,
-  DURABLE_APPROVAL_CI_WORKFLOW_BLOB, DURABLE_APPROVAL_RETRY_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
+  DURABLE_APPROVAL_CI_WORKFLOW_BLOB, DURABLE_APPROVAL_RETRY_CI_WORKFLOW_BLOB,
+  BUDGET_RELEASE_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
 
-function fixture({ failedMs = 0, prUsageMs = 200_000, successor = false, triageRecovery = false, durableApproval = false } = {}) {
+function fixture({ failedMs = 0, prUsageMs = 200_000, successor = false, triageRecovery = false,
+  durableApproval = false, budgetRelease = false } = {}) {
   const { FOLLOW_UP_CAP_MS, PICKUP_TOTAL_CAP_MS, qualificationTerminalPath } = qualification;
   const approvalRetry = durableApproval && failedMs > 0;
-  const base = durableApproval ? qualification.DURABLE_APPROVAL_BASE :
+  const base = budgetRelease ? qualification.BUDGET_RELEASE_BASE : durableApproval ? qualification.DURABLE_APPROVAL_BASE :
     triageRecovery ? qualification.TRIAGE_RECOVERY_BASE :
     successor ? qualification.SUCCESSOR_BASE : qualification.PICKUP_BASE;
-  const branch = durableApproval ? qualification.DURABLE_APPROVAL_BRANCH :
+  const branch = budgetRelease ? qualification.BUDGET_RELEASE_BRANCH : durableApproval ? qualification.DURABLE_APPROVAL_BRANCH :
     triageRecovery ? qualification.TRIAGE_RECOVERY_BRANCH :
     successor ? qualification.SUCCESSOR_BRANCH : qualification.PICKUP_BRANCH;
-  const workflows = durableApproval ? { verify: approvalRetry ? DURABLE_APPROVAL_RETRY_CI_WORKFLOW_BLOB : DURABLE_APPROVAL_CI_WORKFLOW_BLOB,
+  const workflows = budgetRelease ? { verify: BUDGET_RELEASE_CI_WORKFLOW_BLOB, review: BUDGET_RELEASE_REVIEW_WORKFLOW_BLOB } :
+    durableApproval ? { verify: approvalRetry ? DURABLE_APPROVAL_RETRY_CI_WORKFLOW_BLOB : DURABLE_APPROVAL_CI_WORKFLOW_BLOB,
     review: DURABLE_APPROVAL_REVIEW_WORKFLOW_BLOB } :
     triageRecovery ? { verify: TRIAGE_RECOVERY_CI_WORKFLOW_BLOB, review: TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB } :
     successor ? { verify: SUCCESSOR_CI_WORKFLOW_BLOB, review: SUCCESSOR_RECOVERY_WORKFLOW_BLOB } :
       { verify: PICKUP_CI_WORKFLOW_BLOB, review: PICKUP_RECOVERY_WORKFLOW_BLOB };
-  const prPath = durableApproval ? qualification.durableApprovalPath :
+  const prPath = budgetRelease ? qualification.budgetReleasePath : durableApproval ? qualification.durableApprovalPath :
     triageRecovery ? qualification.triageRecoveryPath :
     successor ? qualification.successorPath : qualification.pickupPath;
   const { planPath, terminalPath } = main.mainPaths(base);
@@ -40,7 +44,7 @@ function fixture({ failedMs = 0, prUsageMs = 200_000, successor = false, triageR
     reviewId: 150, reviewerId: 6022589, reviewer: "independent-reviewer", reviewedAt: "2026-12-10T08:18:00.000Z",
     evidenceDigest: c.hash({ id: 150, app: 6022589, head: prHead, subject, name: providerReview.name,
       completedAt: providerReview.completed_at }) };
-  const pr = { version: durableApproval ? 9 : triageRecovery ? 8 : successor ? 7 : 5, pull, base, head: prHead, merge, tree, approvedRunnerMs: FOLLOW_UP_CAP_MS,
+  const pr = { version: budgetRelease ? 11 : durableApproval ? 9 : triageRecovery ? 8 : successor ? 7 : 5, pull, base, head: prHead, merge, tree, approvedRunnerMs: FOLLOW_UP_CAP_MS,
     workflows,
     runs: { verify: "201", review: "202" }, reviewDigest: c.hash(review), expiresAt: "2026-12-10T09:00:00.000Z" };
   const usage = (runId, runnerMs) => ({ runId, runAttempt: 1, jobId: Number(runId) + 10,
@@ -51,7 +55,7 @@ function fixture({ failedMs = 0, prUsageMs = 200_000, successor = false, triageR
     verify: usage(first.runs.verify, failedMs), review: { runId: first.runs.review, jobId: 209, runnerMs: 0, evidenceDigest: "b".repeat(64) } } : null;
   if (failed) Object.assign(pr, { version: approvalRetry ? 10 : 6, failedDigest: c.hash(failed) });
   const prReceipt = { version: 1, planDigest: c.hash(pr), pull, head: prHead, approvedRunnerMs: FOLLOW_UP_CAP_MS,
-    actualRunnerMs: prUsageMs, wholeRunnerCapMs: failed || successor || triageRecovery || durableApproval ? PICKUP_TOTAL_CAP_MS : FOLLOW_UP_CAP_MS,
+    actualRunnerMs: prUsageMs, wholeRunnerCapMs: failed || successor || triageRecovery || durableApproval || budgetRelease ? PICKUP_TOTAL_CAP_MS : FOLLOW_UP_CAP_MS,
     wholeActualRunnerMs: prUsageMs + failedMs,
     checks: { verify: usage("201", prUsageMs - 50_000), review: usage("202", 50_000) } };
   const plan = { version: 1, head, pull, runId: "203", qualificationDigest: c.hash(pr),
@@ -89,11 +93,11 @@ function fixture({ failedMs = 0, prUsageMs = 200_000, successor = false, triageR
     ["/actions/runs/203/artifacts?per_page=100", { total_count: 0, artifacts: [] }],
     ["/actions/cache/usage", { full_name: ROOT.slice(7), active_caches_count: 0, active_caches_size_in_bytes: 0 }],
   ]);
-  if (durableApproval) {
+  if (durableApproval || budgetRelease) {
     providerPull.changed_files = 2;
     reads.set("/pulls/" + pull + "/files?per_page=100", [
-      { filename: "scripts/factory/protected-job-claim.cjs", status: "modified" },
-      { filename: "scripts/factory/functional-finding.cjs", status: "modified" },
+      { filename: budgetRelease ? "scripts/factory/ticket-usage-comment.cjs" : "scripts/factory/protected-job-claim.cjs", status: "modified" },
+      { filename: budgetRelease ? "scripts/factory/resource-policy.cjs" : "scripts/factory/functional-finding.cjs", status: "modified" },
     ]);
   }
   const state = durableApproval ? durableApprovalState() :
@@ -150,6 +154,21 @@ function fixture({ failedMs = 0, prUsageMs = 200_000, successor = false, triageR
     },
   };
 }
+
+test("the budget release settles an exact first-main check under the same whole maintenance allowance", async () => {
+  const f = fixture({ budgetRelease: true });
+  assert.equal((await f.authorize()).ok, true);
+  assert.equal((await f.authorize({ before: qualification.DURABLE_APPROVAL_BASE })).ok, false);
+  f.snapshot.state.stopped = false;
+  assert.equal((await f.authorize()).reason, "HOLD_QUALIFICATION_STOP");
+  f.snapshot.state.stopped = true;
+  f.pass();
+  const landed = await f.settle();
+  assert.equal(landed.ok, true);
+  assert.equal(landed.receipt.wholeRunnerCapMs, qualification.PICKUP_TOTAL_CAP_MS);
+  assert.equal(landed.receipt.wholeActualRunnerMs, 1_340_999);
+  assert.equal((await f.read(c.hash(landed.receipt))).head, f.head);
+});
 
 test("the successor release uses only the frozen pair and its own settled qualification receipt", async () => {
   const f = fixture({ successor: true });

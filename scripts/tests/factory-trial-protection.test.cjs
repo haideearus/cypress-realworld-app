@@ -610,6 +610,11 @@ test("completion waits for the exact terminal triage owner and a bound completio
 
 test("a bound completion can account for terminal work after main advances", async () => {
   const f = fixture("trial-complete");
+  const lookup = f.input.completionFor;
+  f.input.completionFor = (lifecycle, dispatch) => {
+    assert.deepEqual(dispatch, f.snapshot.state.meteredCompletion.dispatch);
+    return lookup(lifecycle);
+  };
   f.endpoints[ROOT + "/branches/main"].commit.sha = "3".repeat(40);
   assert.equal((await approveTrialJob(f.input)).code, "APPROVED");
 });

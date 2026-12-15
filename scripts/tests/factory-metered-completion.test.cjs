@@ -314,11 +314,12 @@ async function dispatched(totalRunnerMs) {
       expectedActorId: authority.actorId,
       authorityFor: () => authority,
     });
-  const execute = () =>
+  const execute = (onTicketSettled) =>
     effects.runReceiver({
       store: s.store,
       api,
       transport,
+      onTicketSettled,
       inputs: view.inputs,
       env: {
         FACTORY_METERED_COMPLETION: "reserved",
@@ -343,11 +344,17 @@ test("dispatch ambiguity is recovered once and exact terminal receiver time sett
   assert.equal(s.view.posts, 1);
   assert.equal((await s.supervise()).ok, true);
   assert.equal(s.view.posts, 1);
+  const notices = [];
+  const onTicketSettled = async ticket => notices.push({
+    ...ticket, active: Object.keys((await s.store.read()).state.activeTickets).length,
+  });
   s.view.badActor = true;
-  assert.equal((await s.execute()).ok, false);
+  assert.equal((await s.execute(onTicketSettled)).ok, false);
+  assert.deepEqual(notices, []);
   s.view.badActor = false;
-  const released = await s.execute();
+  const released = await s.execute(onTicketSettled);
   assert.equal(released.ok, true, released.reason);
+  assert.deepEqual(notices, [{ id: s.ticket.id, issue: s.ticket.issue, runId: String(s.view.receiverId), active: 0 }]);
   assert.equal(Object.keys((await s.store.read()).state.activeTickets).length, 0);
   assert.equal((await s.supervise()).reason, "HOLD_COMPLETION_RUNNING");
   s.view.receiverComplete = true;

@@ -104,6 +104,31 @@ test("the two exact Apps hide credentials and preserve deployment pagination", a
   await assert.rejects(openApproval({ runId: "400", environment: "production" }), /scope/i);
 });
 
+test("the hosted App can read both shared policy variables without variable write permission", async () => {
+  const f = fixture();
+  const originalFetch = f.options.fetch;
+  const policy = { controls: { cloudflare: { status: "not-used" } } };
+  const values = {
+    FACTORY_SHARED_ZERO_COST_POLICY_ENABLED: "true",
+    FACTORY_SHARED_ZERO_COST_POLICY: JSON.stringify(policy),
+  };
+  const read = [];
+  f.options.fetch = async (url, init) => {
+    const name = url.pathname.split("/").at(-1);
+    if (!Object.hasOwn(values, name)) return originalFetch(url, init);
+    assert.equal(url.pathname, `${ROOT}/actions/variables/${name}`);
+    assert.equal(init.method, "GET");
+    assert.equal(init.headers.Authorization, "Bearer minted-5746792");
+    read.push(name);
+    return Response.json({ name, value: values[name] });
+  };
+  const { configApi } = await makeHostedClients(config, f.options);
+  const { readHostedCostPolicy } = require("../factory/hosted-reserved-supervision.cjs");
+  assert.deepEqual(await readHostedCostPolicy(configApi), policy);
+  assert.deepEqual(read, Object.keys(values));
+  await assert.rejects(configApi.request("PATCH", ROOT + "/actions/variables/FACTORY_SHARED_ZERO_COST_POLICY"), /scope/i);
+});
+
 test("the sponsor can only dispatch the two funded routes and advance the ledger ref without force", async () => {
   const f = fixture();
   const { api, reader, configApi } = await makeHostedClients(config, f.options);

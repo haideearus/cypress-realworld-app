@@ -8,7 +8,8 @@ const { PICKUP_BASE, PICKUP_BRANCH, SUCCESSOR_BASE, SUCCESSOR_BRANCH, TRIAGE_REC
   DURABLE_APPROVAL_BASE, DURABLE_APPROVAL_BRANCH, durableApprovalScope, qualificationQuiescent, pickupFailedPath,
   durableApprovalFailedPath, DURABLE_APPROVAL_RETRY_MAIN_MINUTES,
   qualificationTerminalPath, FOLLOW_UP_CAP_MS, PICKUP_TOTAL_CAP_MS, claimPath,
-  loadQualification, roles, planRole, runnerMs, settings, independentReviewMatches, optionalRecord, standardRunner } =
+  loadQualification, roles, planRole, runnerMs, settings, independentReviewMatches, optionalRecord, standardRunner,
+  BUDGET_RELEASE_BASE, BUDGET_RELEASE_BRANCH } =
   require("./recovery-pr-qualification.cjs");
 
 const mainPaths = base => ({ planPath: "first-main-qualification/pickup-main-" + base + ".json",
@@ -19,6 +20,7 @@ const mainQualifications = {
   [SUCCESSOR_BASE]: { branch: SUCCESSOR_BRANCH, versions: [7] },
   [TRIAGE_RECOVERY_BASE]: { branch: TRIAGE_RECOVERY_BRANCH, versions: [8] },
   [DURABLE_APPROVAL_BASE]: { branch: DURABLE_APPROVAL_BRANCH, versions: [9, 10] },
+  [BUDGET_RELEASE_BASE]: { branch: BUDGET_RELEASE_BRANCH, versions: [11] },
 };
 const spec = { ...roles.verify, id: 29289083488, ruleId: 74884439 };
 const mainCapFor = pr => runnerMs(pr.version === 10 ? { timeoutMinutes: DURABLE_APPROVAL_RETRY_MAIN_MINUTES } : spec);
@@ -44,7 +46,7 @@ function boundedPRUsage(pr, receipt, priorRunnerMs, mainCapMs) {
   return c.exact(receipt, ["version", "planDigest", "pull", "head", "approvedRunnerMs", "actualRunnerMs", "checks",
     "wholeRunnerCapMs", "wholeActualRunnerMs"]) && receipt.version === 1 && receipt.planDigest === c.hash(pr) &&
     receipt.pull === pr.pull && receipt.head === pr.head && receipt.approvedRunnerMs === FOLLOW_UP_CAP_MS &&
-    receipt.wholeRunnerCapMs === ([6, 7, 8, 9, 10].includes(pr.version) ? wholeRunnerCapMs : FOLLOW_UP_CAP_MS) &&
+    receipt.wholeRunnerCapMs === ([6, 7, 8, 9, 10, 11].includes(pr.version) ? wholeRunnerCapMs : FOLLOW_UP_CAP_MS) &&
     receipt.wholeActualRunnerMs === receipt.actualRunnerMs + priorRunnerMs &&
     receipt.wholeActualRunnerMs + mainCapMs <= wholeRunnerCapMs &&
     c.exact(receipt.checks, ["verify", "review"]) && Object.entries(receipt.checks).every(([kind, check]) =>

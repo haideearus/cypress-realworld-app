@@ -47,7 +47,9 @@ env:
          (github.head_ref == 'codex/factory-triage-recovery' &&
           github.event.pull_request.base.sha == '89ec8f58145f301054a05d050dbe39ed3ac83b6e') ||
          (github.head_ref == 'codex/factory-durable-approval' &&
-          github.event.pull_request.base.sha == 'cad9a78e4a2f8fd3c47f6b073f7acd8759696f96')) &&
+          github.event.pull_request.base.sha == 'cad9a78e4a2f8fd3c47f6b073f7acd8759696f96') ||
+         (github.head_ref == 'codex/factory-claude-run-budget' &&
+          github.event.pull_request.base.sha == '31456111e31030e7d982c8e8da6fbe9656aa16f5')) &&
         github.event.pull_request.head.repo.id == 1453935262 && github.event.pull_request.base.repo.id == 1453935262 &&
         github.actor_id == '101267861' && github.actor == 'haideearus' &&
         github.triggering_actor == github.actor && github.run_attempt == 1 }}
@@ -60,7 +62,8 @@ env:
         (github.event.before == 'bdd7c09ff3bda8a58f58d56c1cecd97218555fee' ||
          github.event.before == '6f3717add166a7ffad5335a2c0fd6d2b3e7e0dfd' ||
          github.event.before == '89ec8f58145f301054a05d050dbe39ed3ac83b6e' ||
-         github.event.before == 'cad9a78e4a2f8fd3c47f6b073f7acd8759696f96') &&
+         github.event.before == 'cad9a78e4a2f8fd3c47f6b073f7acd8759696f96' ||
+         github.event.before == '31456111e31030e7d982c8e8da6fbe9656aa16f5') &&
         github.event.after == github.sha && toJSON(github.event.forced) == 'false' &&
         github.actor_id == '356310548' && github.actor == 'haideearus-software-factory[bot]' &&
         github.triggering_actor == github.actor && github.run_attempt == 1 }}
@@ -105,7 +108,9 @@ jobs:
            (github.head_ref == 'codex/factory-triage-recovery' &&
             github.event.pull_request.base.sha == '89ec8f58145f301054a05d050dbe39ed3ac83b6e') ||
            (github.head_ref == 'codex/factory-durable-approval' &&
-            github.event.pull_request.base.sha == 'cad9a78e4a2f8fd3c47f6b073f7acd8759696f96')) &&
+            github.event.pull_request.base.sha == 'cad9a78e4a2f8fd3c47f6b073f7acd8759696f96') ||
+           (github.head_ref == 'codex/factory-claude-run-budget' &&
+            github.event.pull_request.base.sha == '31456111e31030e7d982c8e8da6fbe9656aa16f5')) &&
           github.event.pull_request.head.repo.id == 1453935262 && 30 ||
           github.event_name == 'pull_request' && github.repository_id == '1453935262' &&
           github.base_ref == 'main' && github.head_ref == 'codex/factory-main-verify-recovery' &&

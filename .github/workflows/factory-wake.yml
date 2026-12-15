@@ -128,7 +128,10 @@ jobs:
           FACTORY_RUNNER_CLASS: github-standard-public
           FACTORY_CLAUDE_RUNTIME: factory-supervisor-sdk@0.3.322
           FACTORY_EXTERNAL_PICKUP_ENABLED: ${{ vars.FACTORY_EXTERNAL_PICKUP_ENABLED }}
-          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_ZERO_COST_POLICY: &zero-cost-policy >-
+            ${{ vars.FACTORY_SHARED_ZERO_COST_POLICY_ENABLED == 'true' && (vars.FACTORY_SHARED_ZERO_COST_POLICY || '{}') ||
+                (vars.FACTORY_SHARED_ZERO_COST_POLICY_ENABLED == '' || vars.FACTORY_SHARED_ZERO_COST_POLICY_ENABLED == 'false') &&
+                (secrets.FACTORY_ZERO_COST_POLICY || '{}') || '{}' }}
           FACTORY_OBSERVATION_INTAKE_ENABLED: ${{ vars.FACTORY_OBSERVATION_INTAKE_ENABLED }}
           FACTORY_OBSERVATION_GITHUB_APP_ID: ${{ vars.FACTORY_OBSERVATION_GITHUB_APP_ID }}
           FACTORY_OBSERVATION_GITHUB_REPOSITORY_ID: ${{ vars.FACTORY_OBSERVATION_GITHUB_REPOSITORY_ID }}
@@ -178,7 +181,7 @@ jobs:
       - name: Confirm zero-cost event pickup settings
         run: node scripts/factory/cost-guard.cjs
         env:
-          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_ZERO_COST_POLICY: *zero-cost-policy
       - id: app
         uses: ./.github/actions/factory-app-token
         with:
@@ -204,5 +207,5 @@ jobs:
           FACTORY_OBSERVATION_GITHUB_APP_ID: ${{ vars.FACTORY_OBSERVATION_GITHUB_APP_ID }}
           FACTORY_OBSERVATION_GITHUB_BOT_ID: ${{ vars.FACTORY_OBSERVATION_GITHUB_BOT_ID }}
           FACTORY_OBSERVATION_GITHUB_BOT_LOGIN: ${{ vars.FACTORY_OBSERVATION_GITHUB_BOT_LOGIN }}
-          FACTORY_ZERO_COST_POLICY: ${{ secrets.FACTORY_ZERO_COST_POLICY }}
+          FACTORY_ZERO_COST_POLICY: *zero-cost-policy
           FACTORY_OBSERVATION_READ_SECRET: ${{ vars.FACTORY_OBSERVATION_INTAKE_ENABLED == 'true' && secrets.FACTORY_OBSERVATION_READ_SECRET || '' }}

@@ -45,6 +45,25 @@ and record token usage. The production deployment hold stays on.
    use JSON and TLS verification, and subscribe to **Workflow run** with the same
    webhook secret. Keep credentials inside the provider secret settings.
 
+## Shared policy for V3 workers
+
+After the changed workflows are qualified and the new protection bindings
+installed, keep one authorization in the repository Actions variable
+`FACTORY_SHARED_ZERO_COST_POLICY`. Include only the control statuses, dates and
+fingerprints required by the cost guard. Keep tokens, provider credentials and
+supporting account evidence private. Set `FACTORY_SHARED_ZERO_COST_POLICY_ENABLED`
+to `true` after both hosts support this mode and a current policy for the exact
+controller is available. The supervisor reads it again on each signed wake.
+New V3 workflow runs use the same repository variable. An unusable shared value
+holds new work. The original host-specific settings cover the transition before
+shared mode is enabled.
+
+Replace the shared value only after verifying the provider controls for that
+revision. The readers enforce its existing expiry and continue to block paid
+Claude paths. This removes duplicate policy updates and policy-only Render
+deploys once installed. Automated verification of personal Claude Pro usage
+credits and auto-reload is still needed for unattended renewal.
+
 ## Verify the hosted handoff
 
 With pickup held, confirm a signed real clock delivery, its exact GitHub run,

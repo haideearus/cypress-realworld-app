@@ -35,9 +35,16 @@ export function createHostedSupervisionRoute(env: NodeJS.ProcessEnv): RequestHan
     const wakeWindow = { start: pickupWindowStart, size: PICKUP_WINDOW_MS };
     const sponsorPrivateKey = env.FACTORY_HOSTED_SPONSOR_PRIVATE_KEY;
     const quotaPrivateKey = env.FACTORY_HOSTED_QUOTA_PRIVATE_KEY;
+    let legacyPolicy;
+    try {
+      const policy = JSON.parse(env.FACTORY_HOSTED_ZERO_COST_POLICY ?? "null");
+      if (policy?.controls?.cloudflare?.status === "not-used") legacyPolicy = policy;
+    } catch {
+      // The wake can still use the shared source or reconcile an existing run.
+    }
     const runTick = createHostedClockRunner(
       createHostedSupervisor({
-        policy: JSON.parse(env.FACTORY_HOSTED_ZERO_COST_POLICY ?? ""),
+        policy: legacyPolicy,
         binding: JSON.parse(env.FACTORY_HOSTED_PROTECTION_BINDING ?? ""),
         sponsorPrivateKey,
         quotaPrivateKey,

@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
-const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { test } = require("node:test");
@@ -17,7 +17,7 @@ const runtime = require("./helpers/runtime-fixture.cjs");
 
 const dispatchNonce = "b".repeat(64);
 
-function fixture(t, { observerJobId = 61, reason } = {}) {
+function fixture(t, { observerJobId = 61, reason, claudeUsageMicroUsd } = {}) {
   const cwd = mkdtempSync(join(tmpdir(), "factory-code-timeout-fixture-"));
   t.after(() => rmSync(cwd, { force: true, recursive: true }));
   const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -55,7 +55,10 @@ function fixture(t, { observerJobId = 61, reason } = {}) {
     runAttempt: 1,
     requestKey: "code-f44",
   };
-  const grant = { phase: "code", status: "reserved", run, identity: { head } };
+  const grant = {
+    phase: "code", status: "reserved", run, identity: { head },
+    ...(claudeUsageMicroUsd === undefined ? {} : { claudeUsageMicroUsd }),
+  };
   const lifecycle = {
     id: "lc-" + "c".repeat(64),
     kind: "ticket",
@@ -140,6 +143,11 @@ function fixture(t, { observerJobId = 61, reason } = {}) {
       expiredJob = false,
       finish = false,
       finishBeforeWatchdog = false,
+      claudeBudgetStop = false,
+      continueAfterBudgetStop = false,
+      continuationWithoutUsage = false,
+      providerWaitDuringContinuation = false,
+      failFirstCleanup = false,
       providerWait = false,
       sourceContent,
       stopped = false,
@@ -152,13 +160,42 @@ function fixture(t, { observerJobId = 61, reason } = {}) {
         signal: ownerStop.signal,
         runtimeOptions: {
           capability: runtime.capability({ helperCoverage: "unknown" }),
-          sessionIdFactory: () => runtime.sessionId,
+          sessionIdFactory: () => queryCount === 0 ? runtime.sessionId : "22222222-2222-4222-8222-222222222222",
           deadlineTimer(callback) {
             abortRuntime = callback;
             return () => {};
           },
           async *query({ options }) {
             queryCount++;
+            if (continueAfterBudgetStop) {
+              const candidate = join(options.cwd, "src", "selected.ts");
+              if (queryCount === 1) {
+                assert.equal(options.maxBudgetUsd, 0.81);
+                mkdirSync(join(options.cwd, "src"), { recursive: true });
+                writeFileSync(candidate, "// First pass progress\n");
+                try {
+                  yield runtime.result(24, {
+                    subtype: "error_max_budget_usd", is_error: true, total_cost_usd: 0.84,
+                  });
+                } finally {
+                  if (failFirstCleanup) throw Error("Synthetic process did not close cleanly");
+                }
+                return;
+              }
+              assert.equal(options.maxBudgetUsd, 0.324);
+              assert.equal(readFileSync(candidate, "utf8"), "// First pass progress\n");
+              if (continuationWithoutUsage) return;
+              if (providerWaitDuringContinuation) {
+                yield { type: "rate_limit_event", uuid: "quota", session_id: options.sessionId,
+                  rate_limit_info: { status: "rejected", rateLimitType: "seven_day", resetsAt: (at + 60000) / 1000 } };
+                return;
+              }
+              writeFileSync(candidate, "// Completed continuation\n");
+              writeFileSync(join(options.cwd, ".factory-output", "evidence.md"),
+                "Completed the remaining synthetic acceptance criterion.");
+              yield runtime.result(8, { session_id: options.sessionId, total_cost_usd: 0.12 });
+              return;
+            }
             if (sourceContent === undefined) {
               writeFileSync(join(options.cwd, "unfinished.txt"), "PRIVATE unfinished patch");
             } else {
@@ -178,6 +215,13 @@ function fixture(t, { observerJobId = 61, reason } = {}) {
             if (providerWait) {
               yield { type: "rate_limit_event", uuid: "quota", session_id: runtime.sessionId,
                 rate_limit_info: { status: "rejected", rateLimitType: "seven_day", resetsAt: (at + 60000) / 1000 } };
+              return;
+            }
+            if (claudeBudgetStop) {
+              assert.equal(options.maxBudgetUsd, 0.81);
+              yield runtime.result(24, {
+                subtype: "error_max_budget_usd", is_error: true, total_cost_usd: 1.12,
+              });
               return;
             }
             if (finishBeforeWatchdog) {
@@ -406,6 +450,73 @@ test("a valid provider wait and every snapshot survive a packet above the legacy
   assert.ok(result.receipts.every(row => row.kind === "snapshot"));
   assert.equal(result.receipts.reduce((total, row) => total + row.values.inputTokens, 0),
     snapshotTokenCounts.reduce((sum, value) => sum + value, 0));
+});
+
+test("a Claude cap stop transports usage without a publishable patch", async (t) => {
+  const s = fixture(t, { claudeUsageMicroUsd: 1200000 });
+  const produced = await s.launch({ claudeBudgetStop: true });
+  assert.equal(produced.ok, true, produced.reason);
+  const observed = await s.observe(produced.packet);
+  assert.equal(observed.ok, true, observed.reason);
+  const result = s.read(observed.receipt);
+  assert.equal(result.publicationHold, "CLAUDE_RUN_BUDGET_EXHAUSTED");
+  assert.equal(result.bundle, undefined);
+  assert.equal(result.receipts.at(-1).estimatedUsageMicroUsd, 1120000);
+});
+
+test("ordinary coding continues once using the same checkout and remaining grant", async (t) => {
+  const s = fixture(t, { claudeUsageMicroUsd: 1200000 });
+  const produced = await s.launch({ continueAfterBudgetStop: true });
+  assert.equal(produced.ok, true, produced.reason);
+  assert.equal(s.queryCount(), 2);
+  const observed = await s.observe(produced.packet);
+  assert.equal(observed.ok, true, observed.reason);
+  const result = s.read(observed.receipt);
+  assert.equal(result.bundle.files[0].content, "// Completed continuation\n");
+  assert.deepEqual(result.receipts.map(row => row.estimatedUsageMicroUsd), [840000, 120000]);
+  assert.equal(new Set(result.receipts.map(row => row.sessionId)).size, 2);
+  const overrun = structuredClone(observed.receipt);
+  overrun.receipts.at(-1).estimatedUsageMicroUsd = 361000;
+  assert.equal(s.read(overrun), null);
+  delete overrun.receipts.at(-1).estimatedUsageMicroUsd;
+  assert.equal(s.read(overrun), null);
+});
+
+test("an unreported continuation withholds publication and keeps the original estimate incomplete", async (t) => {
+  const s = fixture(t, { claudeUsageMicroUsd: 1200000 });
+  const produced = await s.launch({ continueAfterBudgetStop: true, continuationWithoutUsage: true });
+  assert.equal(produced.ok, true, produced.reason);
+  assert.equal(s.queryCount(), 2);
+  const observed = await s.observe(produced.packet);
+  assert.equal(observed.ok, true, observed.reason);
+  const result = s.read(observed.receipt);
+  assert.equal(result.bundle, undefined);
+  assert.equal(result.publicationHold, "CLAUDE_RUN_BUDGET_EXHAUSTED");
+  assert.equal(result.receipts.at(-1).estimatedUsageMicroUsd, 840000);
+  assert.equal(result.receipts.at(-1).reportedComplete, false);
+});
+
+test("provider quota during continuation preserves the provider reset and holds unknown usage", async (t) => {
+  const s = fixture(t, { claudeUsageMicroUsd: 1200000 });
+  const produced = await s.launch({ continueAfterBudgetStop: true, providerWaitDuringContinuation: true });
+  assert.equal(produced.ok, true, produced.reason);
+  const observed = await s.observe(produced.packet);
+  assert.equal(observed.ok, true, observed.reason);
+  const result = s.read(observed.receipt);
+  assert.equal(result.bundle, undefined);
+  assert.ok(result.providerWait.resetAt);
+  assert.equal(result.continuationUnreported, true);
+  assert.equal(result.receipts.at(-1).reportedComplete, false);
+});
+
+test("coding does not continue while the first session lacks clean shutdown", async (t) => {
+  const s = fixture(t, { claudeUsageMicroUsd: 1200000 });
+  const produced = await s.launch({ continueAfterBudgetStop: true, failFirstCleanup: true });
+  assert.equal(produced.ok, true, produced.reason);
+  assert.equal(s.queryCount(), 1);
+  const observed = await s.observe(produced.packet);
+  assert.equal(observed.ok, true, observed.reason);
+  assert.equal(s.read(observed.receipt).publicationHold, "CLAUDE_RUN_BUDGET_EXHAUSTED");
 });
 
 test("small completed coding packets preserve the legacy format and data", async (t) => {
