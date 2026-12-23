@@ -123,7 +123,7 @@ advances. [PR #403](https://github.com/haideearus/cypress-realworld-app/pull/403
 6. After both original runs are terminal, settle their usage. Immediately before
    clicking **Merge pull request**, run the read-only merge check. Continue only
    with `OWNER_PR_BOOTSTRAP_MERGE_READY` and both GitHub required checks green on
-   that head.
+   that head. The squash must land before the reservation expires.
 
    ```sh
    node scripts/factory/owner-pr-bootstrap-cli.cjs settle
@@ -163,8 +163,9 @@ starts from `980c1148e43011f3a0890380db36f658e3374add`. It keeps
    ```
 
    After `verify` passes, inspect and approve `review` with the same commands.
-   Run `settle-trial`, then `check-merge-trial HEAD` with the same CLI. Merge
-   through GitHub when the merge check and both required checks pass.
+   Run `settle-trial`, then `check-merge-trial HEAD` with the same CLI immediately
+   before merging. Merge through GitHub before the reservation expires, while
+   the merge check and both required checks pass.
 
 2. Record the squash commit and its waiting `Factory CI / main` run ID. Use a
    clean checkout with LF line endings and a current private zero-cost policy
@@ -179,8 +180,11 @@ starts from `980c1148e43011f3a0890380db36f658e3374add`. It keeps
    The job runs model-free tests and measures SDK startup, close and abort
    inside the protected runner. Its success is needed on the exact `main`
    revision. The original owner push for #403 stays in its existing denied
-   environment. A claim stays retryable when verification fails before sending.
-   An uncertain callback stays held for reconciliation against the original run.
+   environment. The controller checks current branch protection and the waiting
+   job again immediately before sending approval. If it confirms the approval
+   was never sent, it can restore the claim to pending while preserving any
+   newer ledger state, including Stop. An uncertain callback stays held for
+   reconciliation against the original run.
 
 3. Generate the single-issue capability record from the successful protected
    setup job using the same unexpired zero-cost policy that authorized that job.

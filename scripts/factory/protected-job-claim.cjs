@@ -43,6 +43,24 @@ async function claimAndApproveWaitingJob({
     catch (error) { if (!notFound(error)) throw error; return undefined; }
   }
   const pendingDelivery = (claimDigest) => ({ version: 1, claimDigest, status: "pending" });
+  async function restorePendingDelivery(sendingContent, pending) {
+    const sendingDigest = c.hash(sendingContent);
+    let current = await approvalRecoveryStore.read();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await approvalRecoveryStore.readJson(deliveryPath, current.ref, sendingDigest);
+      await approvalRecoveryStore.readJson(claimPath, current.ref, committed.claimDigest);
+      try {
+        await approvalRecoveryStore.save(current.state, { [deliveryPath]: c.json(pending) }, current.ref);
+        return;
+      } catch (error) {
+        if (attempt === 1 || error?.method !== "PATCH" || ![409, 422].includes(error.status))
+          throw error;
+        const latest = await approvalRecoveryStore.read();
+        if (latest.ref === current.ref) throw error;
+        current = latest;
+      }
+    }
+  }
   async function availableSnapshot(proof) {
     const latest = await observeBound();
     if (!latest || !same(latest.identity, identity) || !verified || !same(proof, verified))
@@ -162,33 +180,27 @@ async function claimAndApproveWaitingJob({
         }
         // A callback may be retried after a saved claim only while delivery has
         // not started. A unique send ID makes simultaneous CAS writes compete.
-        const sending = { ...pending, status: "sending", sendId: claimId };
+        const sendingContent = c.json({ ...pending, status: "sending", sendId: claimId });
         try {
-          const sendingRef = await store.save(snapshot.state, { [deliveryPath]: c.json(sending) }, snapshot.ref, {
+          const sendingRef = await store.save(snapshot.state, { [deliveryPath]: sendingContent }, snapshot.ref, {
             async beforeRef() {
               signal?.throwIfAborted();
-              if (checkApprovalSend) {
-                await verifyFinalProof();
-                await checkApprovalSend(endpoint, body);
-              }
               if ((await store.read()).ref !== snapshot.ref || !approvalWindowOpen())
                 throw Error("Native protection approval window changed");
               signal?.throwIfAborted();
             },
           });
-          if (!checkApprovalSend) await verifyFinalProof();
-          if ((await store.read()).ref !== sendingRef || (checkApprovalSend && !approvalWindowOpen()))
+          await verifyFinalProof();
+          if ((await store.read()).ref !== sendingRef)
             throw Error("Native protection authorization changed while recording delivery");
+          if (checkApprovalSend) {
+            await checkApprovalSend(endpoint, body);
+            if (!approvalWindowOpen()) throw Error("Native protection approval window changed");
+          }
           signal?.throwIfAborted();
         } catch (error) {
-          if (checkApprovalSend) {
-            // The callback has yet to start. Recover only this invocation's visible send.
-            const current = await approvalRecoveryStore.read();
-            if (same(await approvalRecoveryStore.readJson(deliveryPath, current.ref), sending)) {
-              await approvalRecoveryStore.readJson(claimPath, current.ref, committed.claimDigest);
-              await approvalRecoveryStore.save(current.state, { [deliveryPath]: c.json(pending) }, current.ref);
-            }
-          }
+          // The callback has yet to start. Recheck the exact records before each restore.
+          if (checkApprovalSend) await restorePendingDelivery(sendingContent, pending);
           throw error;
         }
       }

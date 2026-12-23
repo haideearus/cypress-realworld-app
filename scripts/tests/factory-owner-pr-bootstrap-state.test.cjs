@@ -379,3 +379,65 @@ test("merge readiness rechecks exact native success and a live, independent appr
   f.rerun();
   assert.equal((await f.mergeReady()).reason, "HOLD_OWNER_PR_BOOTSTRAP_CURRENT_CHECKS");
 });
+
+test("bootstrap merge readiness holds at expiry and when expiry passes during the final ledger read", async (t) => {
+  const cost = {
+    costPolicyDigest: "6".repeat(64),
+    costPolicyExpiresAt: new Date(now + 48 * 60 * 60 * 1000).toISOString(),
+  };
+  const workflowBlobs = {
+    verify: require("../factory/native-ci-index.cjs").MANUAL_TRIAL_CI_WORKFLOW_BLOB,
+    review: require("../factory/initial-review-check.cjs").MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB,
+  };
+  for (const [key, branch, base] of [
+    ["initial", target.branch, target.base],
+    [ownerEvidence.TRIAL_BOOTSTRAP_KEY, ownerEvidence.TRIAL_BOOTSTRAP_BRANCH, ownerEvidence.TRIAL_BOOTSTRAP_BASE],
+    [ownerEvidence.REGISTRY_BOOTSTRAP_KEY, ownerEvidence.REGISTRY_BOOTSTRAP_BRANCH, "d".repeat(40)],
+  ]) {
+    await t.test(key, async (t) => {
+      const f = fixture(t);
+      const scoped = key !== "initial";
+      const options = scoped ? { key, pull: 406, reviewSource: "codex-check" } : { key };
+      if (scoped) {
+        f.changeReview({
+          ...target, pull: options.pull, reviewSource: options.reviewSource, branch, base,
+          reviewerId: 6022589, workflowBlobs,
+        });
+      }
+      const { api, store } = f;
+      let clock = now;
+      store.now = () => clock;
+      const reserve = () => f.reserve({ ...options, authorizeRegistryCost: () => cost });
+      const reservation = await reserve();
+      assert.equal(reservation.ok, true);
+      f.complete();
+      const settled = await settleBootstrap({ api, store, key });
+      assert.equal(settled.ok, true);
+
+      const expiresAt = Date.parse(reservation.plan.expiresAt);
+      const mergeReady = () => checkBootstrapMergeReady({ api, store, key });
+      clock = expiresAt - 1;
+      assert.equal((await mergeReady()).ok, true);
+      clock = expiresAt;
+      assert.equal((await mergeReady()).reason, "HOLD_OWNER_PR_BOOTSTRAP_EXPIRED");
+
+      let finalRead = false;
+      bootstrapEvidence.bootstrapChecksCurrent.mock.mockImplementation(async () => {
+        finalRead = true;
+        return true;
+      });
+      const read = store.read;
+      store.read = async () => {
+        if (finalRead) clock = expiresAt;
+        return read();
+      };
+      clock = expiresAt - 1;
+      assert.equal((await mergeReady()).reason, "HOLD_OWNER_PR_BOOTSTRAP_EXPIRED");
+      assert.equal(clock, expiresAt);
+      const replay = await settleBootstrap({ api, store, key });
+      assert.equal(replay.replayed, true);
+      assert.deepEqual(replay.receipt, settled.receipt);
+      assert.equal((await reserve()).reason, "HOLD_OWNER_PR_BOOTSTRAP_USED");
+    });
+  }
+});

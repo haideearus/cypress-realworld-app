@@ -198,6 +198,7 @@ const trialBootstrapPaths = new Set([
   "scripts/tests/factory-owner-pr-bootstrap-evidence.test.cjs",
   "scripts/tests/factory-owner-pr-bootstrap-state.test.cjs",
   "scripts/tests/factory-owner-pr-bootstrap-workflows.test.cjs",
+  "scripts/tests/factory-owner-pr-maintenance.test.cjs",
   "scripts/tests/factory-runtime-first-pass-stage.test.cjs",
   "scripts/tests/factory-supervision-funding.test.cjs",
 ]);

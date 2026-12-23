@@ -6,6 +6,7 @@ const { approveOwnerProtection } = require("../factory/owner-pr-protection.cjs")
 const { reserveOwnerPR, settleOwnerPR } = require("../factory/owner-pr-maintenance.cjs");
 const { specs } = require("../factory/owner-pr-evidence.cjs");
 const { approveWaitingProtection } = require("../factory/pr-protection-poll.cjs");
+const { controlV3 } = require("../factory/stop-v3.cjs");
 const { provider, controls, reviewId, reviewRunId, verifyRunId, pull } =
   require("./helpers/owner-pr-gates-fixture.cjs");
 const { base, head, owner, repository, setJobStatus } =
@@ -228,7 +229,15 @@ test("a failed final provider read leaves the same protected attempt retryable",
 test("failed local preflight is retryable but an unacknowledged callback cannot be repeated", async () => {
   const f = await fixture();
   const deliveryPath = "owner-main-ci/" + mainHead + "-delivery.json";
-  let checkoutCurrent = false;
+  const save = f.store.save.bind(f.store);
+  let changeCheckoutOnCommit = true;
+  let checkoutCurrent = true;
+  f.store.save = async (state, updates, ref, options) => {
+    const saved = await save(state, updates, ref, options);
+    if (changeCheckoutOnCommit && JSON.parse(updates[deliveryPath] ?? "null")?.status === "sending")
+      checkoutCurrent = false;
+    return saved;
+  };
   const approve = () => f.approve({
     checkApprovalSend() {
       if (!checkoutCurrent) throw Error("Operator checkout changed");
@@ -243,11 +252,67 @@ test("failed local preflight is retryable but an unacknowledged callback cannot 
   assert.equal(JSON.parse(f.files.get(deliveryPath)).status, "pending");
   assert.equal(f.approvals.length, 0);
 
+  changeCheckoutOnCommit = false;
   checkoutCurrent = true;
   assert.equal((await approve()).status, 503);
   assert.equal(JSON.parse(f.files.get(deliveryPath)).status, "sending");
   assert.equal((await approve()).status, 503);
   assert.deepEqual(f.approvals, [ROOT + "/actions/runs/" + runId + "/deployment_protection_rule"]);
+});
+
+test("owner main CI rechecks branch protection after committing the delivery", async () => {
+  const f = await fixture();
+  const deliveryPath = "owner-main-ci/" + mainHead + "-delivery.json";
+  const protection = f.f.reads.get("/branches/main/protection/required_status_checks");
+  const save = f.store.save.bind(f.store);
+  let changeProtectionOnCommit = true;
+  f.store.save = async (state, updates, ref, options) => {
+    const saved = await save(state, updates, ref, options);
+    if (changeProtectionOnCommit && JSON.parse(updates[deliveryPath] ?? "null")?.status === "sending")
+      protection.strict = false;
+    return saved;
+  };
+
+  assert.equal((await f.approve()).status, 503);
+  assert.equal(protection.strict, false);
+  assert.equal(f.approvals.length, 0);
+  assert.equal(JSON.parse(f.files.get(deliveryPath)).status, "pending");
+
+  changeProtectionOnCommit = false;
+  protection.strict = true;
+  assert.equal((await f.approve()).status, 204);
+  assert.equal(f.approvals.length, 1);
+});
+
+test("owner main CI rejects checkout drift during the last ledger read", async () => {
+  const f = await fixture();
+  const deliveryPath = "owner-main-ci/" + mainHead + "-delivery.json";
+  const rulesPath = `${ROOT}/environments/${spec.environment}/deployment_protection_rules`;
+  const read = f.store.read.bind(f.store);
+  const request = f.api.request.bind(f.api);
+  let finalProtectionRead = false;
+  let checkoutCurrent = true;
+  f.api.request = async (method, path, body) => {
+    const result = await request(method, path, body);
+    if (path === rulesPath && JSON.parse(f.files.get(deliveryPath) ?? "null")?.status === "sending")
+      finalProtectionRead = true;
+    return result;
+  };
+  f.store.read = async () => {
+    const snapshot = await read();
+    if (finalProtectionRead) checkoutCurrent = false;
+    return snapshot;
+  };
+
+  const result = await f.approve({
+    checkApprovalSend() {
+      if (!checkoutCurrent) throw Error("Operator checkout changed");
+    },
+  });
+  assert.equal(finalProtectionRead, true);
+  assert.equal(result.status, 503);
+  assert.equal(JSON.parse(f.files.get(deliveryPath)).status, "pending");
+  assert.equal(f.approvals.length, 0);
 });
 
 test("a failed post-commit ledger read restores the known-unsent approval", async () => {
@@ -296,6 +361,59 @@ test("a Stop committed with delivery remains in force when the unsent approval i
   assert.equal(JSON.parse(f.files.get(deliveryPath)).status, "pending");
   assert.equal((await f.approve()).status, 503);
   assert.equal(f.approvals.length, 0);
+});
+
+test("a Stop that wins the restoration write leaves the known-unsent approval retryable after Resume", async () => {
+  const f = await fixture();
+  const deliveryPath = "owner-main-ci/" + mainHead + "-delivery.json";
+  const delivery = () => JSON.parse(f.files.get(deliveryPath) ?? "null");
+  const read = f.store.read.bind(f.store);
+  const save = f.store.save.bind(f.store);
+  let failRead = true;
+  f.store.read = () => {
+    if (failRead && delivery()?.status === "sending") {
+      failRead = false;
+      throw Error("Temporary ledger read failure");
+    }
+    return read();
+  };
+  const controlStore = {
+    async read() { return structuredClone(await read()); },
+    async save(state, updates, ref) {
+      const current = await read();
+      if (current.ref !== ref)
+        throw Object.assign(Error("Non-fast-forward ledger reference"), { method: "PATCH", status: 422 });
+      const saved = await save(current.state, updates, ref);
+      current.state.stopped = state.stopped;
+      return saved;
+    },
+  };
+  const control = async (resume) => controlV3({
+    api: f.api, store: controlStore, snapshot: await controlStore.read(), execute: true, resume,
+    clock: () => now, started: now, sleep: () => assert.fail("Unexpected delay"),
+    activeWorkflows: [], stageTransport: {},
+  });
+  let restoreAttempts = 0;
+  const approvalRecoveryStore = {
+    read: controlStore.read,
+    readJson: f.store.readJson.bind(f.store),
+    async save(state, updates, ref) {
+      if (++restoreAttempts === 1) assert.equal((await control(false)).stopped, true);
+      return controlStore.save(state, updates, ref);
+    },
+  };
+
+  assert.equal((await f.approve({ approvalRecoveryStore })).status, 503);
+  assert.equal(restoreAttempts, 2);
+  assert.equal((await read()).state.stopped, true);
+  assert.equal(delivery().status, "pending");
+  assert.equal((await f.approve()).status, 503);
+  assert.equal(f.approvals.length, 0);
+  assert.equal((await control(true)).resumed, true);
+  assert.equal(f.job.status, "waiting");
+  assert.equal((await f.approve({ inspectOnly: true })).status, 200);
+  assert.equal((await f.approve()).status, 204);
+  assert.equal(f.approvals.length, 1);
 });
 
 test("an unacknowledged sending write can retry once its exact record is observed", async () => {

@@ -243,6 +243,8 @@ async function checkBootstrapMergeReady({ api, store, key = "initial" }) {
     if (receipt.overrun) return hold("OVERRUN");
     if (kinds.some((kind) => receipt.checks[kind].conclusion !== "success"))
       return hold("CURRENT_CHECKS");
+    const expiresAt = Date.parse(plan.expiresAt);
+    if (!(store.now() < expiresAt)) return hold("EXPIRED");
     const { readBootstrapPR, readBootstrapJob, bootstrapChecksCurrent } = bootstrapEvidence();
     const { pull, head, base, reviewId, reviewSource } = plan.target;
     const currentTarget = () => readBootstrapPR(api, reviewId, reviewSource, key, pull, { store, snapshot });
@@ -258,6 +260,7 @@ async function checkBootstrapMergeReady({ api, store, key = "initial" }) {
     if (!same(await currentTarget(), plan.target)) return hold("CURRENT_REVIEW");
     if (!(await bootstrapChecksCurrent(api, plan, "merge"))) return hold("CURRENT_CHECKS");
     if ((await store.read()).ref !== fresh.ref) return hold("STATE_CHANGED");
+    if (!(store.now() < expiresAt)) return hold("EXPIRED");
     return { ok: true, reason: "OWNER_PR_BOOTSTRAP_MERGE_READY", pull, head, base, ref: fresh.ref };
   } catch {
     return hold("EVIDENCE");
