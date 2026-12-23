@@ -22,14 +22,14 @@ function loadWorkflow() {
   return yaml.load(fs.readFileSync(workflow, "utf8"));
 }
 test("the first native gate stays required and its reserved job binds the exact workflow bytes", () => {
-  const { BUDGET_RELEASE_REVIEW_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
+  const { OWNER_PR_BOOTSTRAP_REVIEW_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
   const gitBlob = spawnSync("git", ["-c", "core.autocrlf=input", "hash-object", workflow], {
     cwd: root,
     encoding: "utf8",
   });
   assert.equal(gitBlob.status, 0, gitBlob.stderr);
   const gate = loadWorkflow().jobs.gate;
-  assert.equal(gitBlob.stdout.trim(), BUDGET_RELEASE_REVIEW_WORKFLOW_BLOB);
+  assert.equal(gitBlob.stdout.trim(), OWNER_PR_BOOTSTRAP_REVIEW_WORKFLOW_BLOB);
   assert.equal(gate.name, "Factory review gate");
   assert.equal(gate.if, undefined);
   assert.equal(
@@ -166,12 +166,13 @@ test("required review status is a native pull-request job with trusted base code
   assert.equal(verify.name, "Verify exact-head review with current trusted main");
   assert.equal(verify.env.FACTORY_VERIFIER_SHA, "${{ steps.main.outputs.sha }}");
   const checkouts = job.steps.filter((s) => s.uses?.startsWith("actions/checkout@"));
-  assert.equal(checkouts.length, 2);
+  assert.equal(checkouts.length, 3);
   const checkout = checkouts.find((s) => s.with.ref === "${{ steps.main.outputs.sha }}");
   assert.equal(checkout.with.repository, "${{ github.repository }}");
-  assert.equal(checkout.if, "${{ env.FACTORY_RECOVERY_PR != 'true' }}");
+  assert.equal(checkout.if, "${{ env.FACTORY_RECOVERY_PR != 'true' && env.FACTORY_OWNER_PR_BOOTSTRAP != 'true' }}");
   assert.equal(checkout.with["persist-credentials"], false);
-  const recoveryCheckout = checkouts.find((s) => s.with.ref === "${{ github.sha }}");
+  const recoveryCheckout = checkouts.find((s) => s.name === "Check out the admitted recovery PR verifier");
+  assert.equal(recoveryCheckout.with.ref, "${{ github.sha }}");
   assert.equal(recoveryCheckout.if, "${{ env.FACTORY_RECOVERY_PR == 'true' }}");
   assert.equal(recoveryCheckout.with["persist-credentials"], false);
   assert.doesNotMatch(JSON.stringify(flow), /secrets\.|CLAUDE|ANTHROPIC|OPENAI|workflow_dispatch/);

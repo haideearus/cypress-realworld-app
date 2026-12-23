@@ -41,11 +41,11 @@ async function optional(read) {
   }
 }
 
-function validPlan(plan) {
+function validPlan(plan, validTarget = evidence.validOwnerTarget) {
   return (
     c.exact(plan, ["version", "target", "jobs", "issuedAt", "expiresAt"]) &&
     plan.version === 1 &&
-    evidence.validOwnerTarget(plan.target) &&
+    validTarget(plan.target) &&
     c.exact(plan.jobs, kinds) &&
     kinds.every(
       (kind) =>
@@ -184,6 +184,8 @@ async function reserveOwnerPR({
     const snapshot = await store.read();
     if (!(await checkOwnerMode(api, snapshot))) return hold("HOLD_OWNER_PR_PAUSED");
     if (await readOwnerPlan(store, snapshot)) return hold("HOLD_OWNER_PR_ACTIVE");
+    const { hasActiveBootstrap } = require("./owner-pr-bootstrap-state.cjs");
+    if (await hasActiveBootstrap(store, snapshot)) return hold("HOLD_OWNER_PR_ACTIVE");
     const account = await readAccount(store, snapshot, pull);
     if (account.overrun || account.spentRunnerMs + reservedMs > PICKUP_TOTAL_CAP_MS)
       return hold("HOLD_OWNER_PR_BUDGET");
@@ -246,19 +248,19 @@ function sameJob(original, terminal) {
   );
 }
 
-async function readTerminalJobs(api, store, snapshot, plan, options) {
+async function readTerminalJobs(
+  api,
+  store,
+  snapshot,
+  plan,
+  options,
+  readJob = evidence.readOwnerJob
+) {
   const { matchesOwnerClaim } = require("./owner-pr-protection.cjs");
   const checks = await Promise.all(
     kinds.map(async (kind) => {
       const expected = plan.jobs[kind];
-      const current = await evidence.readOwnerJob(
-        api,
-        plan.target,
-        kind,
-        expected.runId,
-        "completed",
-        options
-      );
+      const current = await readJob(api, plan.target, kind, expected.runId, "completed", options);
       if (!evidence.validOwnerJob(current, kind, "completed") || !sameJob(expected, current))
         return null;
       if (
@@ -385,4 +387,7 @@ module.exports = {
   readOwnerPlan,
   checkOwnerMode,
   claimPath,
+  optional,
+  validPlan,
+  readTerminalJobs,
 };

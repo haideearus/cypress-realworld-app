@@ -7,11 +7,15 @@ const { OWNER, REPOSITORY } = require("./policy.cjs");
 const { substantive } = require("./review-quality.cjs");
 const {
   BUDGET_RELEASE_CI_WORKFLOW_BLOB,
+  OWNER_PR_BOOTSTRAP_CI_WORKFLOW_BLOB,
   CI_WORKFLOW,
   numericId,
   positive,
 } = require("./native-ci-index.cjs");
-const { BUDGET_RELEASE_REVIEW_WORKFLOW_BLOB } = require("./initial-review-check.cjs");
+const {
+  BUDGET_RELEASE_REVIEW_WORKFLOW_BLOB,
+  OWNER_PR_BOOTSTRAP_REVIEW_WORKFLOW_BLOB,
+} = require("./initial-review-check.cjs");
 const { measureTerminalJob } = require("./resource-policy.cjs");
 const { readAttemptJobs } = require("./runner-terminal.cjs");
 
@@ -58,6 +62,55 @@ const workflowBlobs = Object.freeze({
   verify: specs.verify.workflowBlob,
   review: specs.review.workflowBlob,
 });
+const bootstrapWorkflowBlobs = Object.freeze({
+  verify: OWNER_PR_BOOTSTRAP_CI_WORKFLOW_BLOB,
+  review: OWNER_PR_BOOTSTRAP_REVIEW_WORKFLOW_BLOB,
+});
+const BOOTSTRAP_PULL = 403;
+const BOOTSTRAP_BASE = "74439e05f533eca711f5188feeabd7ebc403bda8";
+const BOOTSTRAP_BRANCH = "codex/v3-regular-runtime-qualification";
+const bootstrapScope = (target) =>
+  target?.pull === BOOTSTRAP_PULL &&
+  target.base === BOOTSTRAP_BASE &&
+  target.branch === BOOTSTRAP_BRANCH;
+const bootstrapPaths = new Set([
+  ".github/workflows/factory-ci.yml",
+  ".github/workflows/factory-review-status.yml",
+  ".github/workflows/factory-v3-runtime-qualification.yml",
+  "docs/factory/OPERATIONS.md",
+  "docs/factory/RUNTIME-METERING.md",
+  "scripts/factory/ci-admission-cli.cjs",
+  "scripts/factory/initial-review-check.cjs",
+  "scripts/factory/native-ci-index.cjs",
+  "scripts/factory/normal-review-gate.cjs",
+  "scripts/factory/owner-pr-bootstrap-cli.cjs",
+  "scripts/factory/owner-pr-bootstrap-evidence.cjs",
+  "scripts/factory/owner-pr-bootstrap-state.cjs",
+  "scripts/factory/owner-pr-cli.cjs",
+  "scripts/factory/owner-pr-evidence.cjs",
+  "scripts/factory/owner-pr-maintenance.cjs",
+  "scripts/factory/owner-pr-protection.cjs",
+  "scripts/factory/pr-protection-host.cjs",
+  "scripts/factory/pr-protection-scan.cjs",
+  "scripts/runtime-qualification/hosted.sh",
+  "scripts/runtime-qualification/report.cjs",
+  "scripts/runtime-qualification/sdk-child.cjs",
+  "scripts/tests/factory-gate-status.test.cjs",
+  "scripts/tests/factory-native-ci-gate.test.cjs",
+  "scripts/tests/factory-owner-pr-bootstrap-evidence.test.cjs",
+  "scripts/tests/factory-owner-pr-bootstrap-gates.test.cjs",
+  "scripts/tests/factory-owner-pr-bootstrap-state.test.cjs",
+  "scripts/tests/factory-owner-pr-bootstrap-workflows.test.cjs",
+  "scripts/tests/factory-owner-pr-evidence.test.cjs",
+  "scripts/tests/factory-owner-pr-gates.test.cjs",
+  "scripts/tests/factory-owner-pr-maintenance.test.cjs",
+  "scripts/tests/factory-owner-pr-protection.test.cjs",
+  "scripts/tests/factory-pr-protection-scan.test.cjs",
+  "scripts/tests/factory-runtime-qualification-report.test.cjs",
+  "scripts/tests/factory-runtime-qualification-workflow.test.cjs",
+  "scripts/tests/helpers/owner-pr-evidence-fixture.cjs",
+  "scripts/tests/helpers/owner-pr-gates-fixture.cjs",
+]);
 const ownerLaneFiles = [
   "ci-admission-cli.cjs",
   "initial-review-check.cjs",
@@ -81,6 +134,10 @@ const runnerlessConclusions = ["failure", "cancelled"];
 const reviewActions = ["opened", "synchronize", "reopened", "ready_for_review", "labeled"];
 const sha = (value) => c.stringMatch(c.SHA, value);
 const same = (left, right) => c.json(left) === c.json(right);
+const knownWorkflows = (blobs) =>
+  c.exact(blobs, ["verify", "review"]) &&
+  Object.values(blobs).every(sha) &&
+  (same(blobs, workflowBlobs) || same(blobs, bootstrapWorkflowBlobs));
 const isOwner = (user) => user?.id === OWNER_ID && user.login === OWNER && user.type === "User";
 const isRepository = (repo) =>
   repo?.id === REPOSITORY_ID && repo.full_name === REPOSITORY && repo.private === false;
@@ -128,7 +185,7 @@ function validOwnerTarget(target) {
     positive(target.reviewerId) &&
     target.reviewerId !== OWNER_ID &&
     c.stringMatch(c.DIGEST, target.reviewDigest) &&
-    same(target.workflowBlobs, workflowBlobs)
+    knownWorkflows(target.workflowBlobs)
   );
 }
 
@@ -158,7 +215,7 @@ function pullSubject(pull, main, number) {
   return { pull: number, branch, base, head, merge, files: pull.changed_files };
 }
 
-function permittedFile(file) {
+function permittedFile(file, bootstrap) {
   const path = file?.filename;
   if (
     typeof path !== "string" ||
@@ -167,6 +224,7 @@ function permittedFile(file) {
     !["added", "modified"].includes(file.status)
   )
     return false;
+  if (bootstrap) return bootstrapPaths.has(path);
   if (appFile.test(path)) return !protectedAppPath.test(path);
   if (/^docs\/factory\/[A-Za-z0-9][A-Za-z0-9._-]*\.md$/u.test(path)) return true;
   if (/^scripts\/tests\/factory-[a-z0-9][a-z0-9-]*\.test\.cjs$/u.test(path)) return true;
@@ -193,17 +251,18 @@ function installedOwnerLane(entries) {
   );
 }
 
-function diffMatches(files, comparison, directory, subject, tree) {
+function diffMatches(files, comparison, directory, subject, tree, bootstrap) {
+  const allowed = (file) => permittedFile(file, bootstrap);
   if (
     !Array.isArray(files) ||
     files.length !== subject.files ||
     new Set(files.map((file) => file?.filename)).size !== files.length ||
-    !files.every(permittedFile) ||
+    !files.every(allowed) ||
     comparison?.status !== "ahead" ||
     comparison.merge_base_commit?.sha !== subject.base ||
     !Array.isArray(comparison.files) ||
     comparison.files.length !== files.length ||
-    !comparison.files.every(permittedFile) ||
+    !comparison.files.every(allowed) ||
     directory?.sha !== tree ||
     directory.truncated !== false ||
     !Array.isArray(directory.tree)
@@ -296,12 +355,12 @@ async function reviewedSubject(api, subject, tree, reviewId) {
   };
 }
 
-async function readOwnerPR(api, number, reviewId) {
+async function readPR(api, number, reviewId, bootstrap) {
   if (!positive(number) || !positive(reviewId)) return null;
   const readPull = () => Promise.all([get(api, `/pulls/${number}`), get(api, "/branches/main")]);
   const [pull, main] = await readPull();
   const subject = pullSubject(pull, main, number);
-  if (!subject) return null;
+  if (!subject || (bootstrap && !bootstrapScope(subject))) return null;
   const { base, head, merge, branch } = subject;
   const [headCommit, mergeCommit] = await Promise.all([
     get(api, `/git/commits/${head}`),
@@ -325,21 +384,29 @@ async function readOwnerPR(api, number, reviewId) {
     get(api, `/git/trees/${tree}?recursive=1`),
     reviewedSubject(api, subject, tree, reviewId),
     Promise.all(
-      Object.values(specs).flatMap((spec) =>
-        [base, head, merge].map(async (ref) => {
-          const blob = await get(api, `/contents/${spec.workflow}?ref=${ref}`);
-          return (
-            blob?.type === "file" && blob.path === spec.workflow && blob.sha === spec.workflowBlob
-          );
-        })
-      )
+      Object.entries(specs).map(async ([kind, spec]) => {
+        const observations = await Promise.all(
+          [base, head, merge].map(async (ref) => {
+            const blob = await get(api, `/contents/${spec.workflow}?ref=${ref}`);
+            return blob?.type === "file" && blob.path === spec.workflow ? blob.sha : null;
+          })
+        );
+        return { kind, observations };
+      })
     ),
-    get(api, `/contents/scripts/factory?ref=${base}`),
+    bootstrap ? null : get(api, `/contents/scripts/factory?ref=${base}`),
   ]);
+  const observedBlobs = Object.fromEntries(
+    blobs.map(({ kind, observations }) => [kind, observations[1]])
+  );
   if (
-    !installedOwnerLane(installed) ||
-    !blobs.every(Boolean) ||
-    !diffMatches(files, comparison, directory, subject, tree) ||
+    !knownWorkflows(observedBlobs) ||
+    (bootstrap ? !same(observedBlobs, bootstrapWorkflowBlobs) : !installedOwnerLane(installed)) ||
+    blobs.some(
+      ({ kind, observations: [baseBlob, headBlob, mergeBlob] }) =>
+        headBlob !== mergeBlob || baseBlob !== (bootstrap ? workflowBlobs[kind] : headBlob)
+    ) ||
+    !diffMatches(files, comparison, directory, subject, tree, bootstrap) ||
     !review
   )
     return null;
@@ -357,9 +424,16 @@ async function readOwnerPR(api, number, reviewId) {
     tree,
     reviewId,
     ...review,
-    workflowBlobs,
+    workflowBlobs: observedBlobs,
   });
 }
+
+const readOwnerPR = (api, number, reviewId) => readPR(api, number, reviewId, false);
+const readBootstrapPR = (api, reviewId) => readPR(api, BOOTSTRAP_PULL, reviewId, true);
+const validBootstrapTarget = (target) =>
+  validOwnerTarget(target) &&
+  bootstrapScope(target) &&
+  same(target.workflowBlobs, bootstrapWorkflowBlobs);
 
 function validOwnerJob(job, kind, status) {
   return (
@@ -510,7 +584,7 @@ function jobTiming(job, spec, roster, runId, head) {
   return runnerMs === null ? null : { runnerMs: terminal.runnerless ? 0 : Math.max(1, runnerMs) };
 }
 
-async function readOwnerJob(api, target, kind, runId, status, { accounting = false } = {}) {
+async function readJob(api, target, kind, runId, status, { accounting = false } = {}, bootstrap) {
   if (
     !Object.hasOwn(specs, kind) ||
     !permittedStates.includes(status) ||
@@ -521,10 +595,17 @@ async function readOwnerJob(api, target, kind, runId, status, { accounting = fal
     !validBranch(target.branch) ||
     ![target.base, target.head].every(sha) ||
     target.base === target.head ||
-    !same(target.workflowBlobs, workflowBlobs)
+    !knownWorkflows(target.workflowBlobs) ||
+    (bootstrap && !validBootstrapTarget(target))
   )
     return null;
-  const spec = specs[kind];
+  const spec =
+    bootstrap && kind === "review"
+      ? {
+          ...specs.review,
+          requiredSteps: ["Verify the owner PR bootstrap CI and independent review"],
+        }
+      : specs[kind];
   const root = `/actions/runs/${runId}`;
   const [latest, run, roster] = await Promise.all([
     get(api, root),
@@ -589,4 +670,22 @@ async function readOwnerJob(api, target, kind, runId, status, { accounting = fal
   return validOwnerJob(evidence, kind, status) ? Object.freeze(evidence) : null;
 }
 
-module.exports = { specs, readOwnerPR, readOwnerJob, validOwnerTarget, validOwnerJob };
+const readOwnerJob = (api, target, kind, runId, status, options) =>
+  readJob(api, target, kind, runId, status, options, false);
+const readBootstrapJob = (api, target, kind, runId, status, options) =>
+  readJob(api, target, kind, runId, status, options, true);
+
+module.exports = {
+  specs,
+  readOwnerPR,
+  readOwnerJob,
+  validOwnerTarget,
+  validOwnerJob,
+  bootstrapWorkflowBlobs,
+  readBootstrapPR,
+  readBootstrapJob,
+  validBootstrapTarget,
+  BOOTSTRAP_PULL,
+  BOOTSTRAP_BASE,
+  BOOTSTRAP_BRANCH,
+};

@@ -1,9 +1,19 @@
 const c = require("./lifecycle-contract.cjs");
 const { ROOT } = require("./github.cjs");
 const { positive } = require("./native-ci-index.cjs");
-const { claimAndApproveWaitingJob } = require("./protected-job-claim.cjs");
+const { claimAndApproveWaitingJob, owner } = require("./protected-job-claim.cjs");
 const { specs, readOwnerPR, readOwnerJob } = require("./owner-pr-evidence.cjs");
 const { claimPath, checkOwnerMode, readOwnerPlan } = require("./owner-pr-maintenance.cjs");
+const { OWNER, REPOSITORY } = require("./policy.cjs");
+const {
+  readBootstrapPR,
+  readBootstrapJob,
+  bootstrapChecksCurrent,
+  validBootstrapTarget,
+  BOOTSTRAP_PULL,
+  BOOTSTRAP_BASE,
+  BOOTSTRAP_BRANCH,
+} = require("./owner-pr-bootstrap-evidence.cjs");
 
 const hold = () => ({ ok: false, reason: "HOLD_OWNER_PR_EVIDENCE" });
 const same = (left, right) => c.json(left) === c.json(right);
@@ -70,13 +80,16 @@ async function matchesOwnerClaim(store, snapshot, plan, kind, job) {
   }
 }
 
-async function currentOwnerPR(api, plan) {
+async function currentOwnerPR(api, plan, bootstrap = false) {
   const { pull, reviewId } = plan.target;
-  return same(plan.target, await readOwnerPR(api, pull, reviewId));
+  const target = bootstrap
+    ? await readBootstrapPR(api, reviewId)
+    : await readOwnerPR(api, pull, reviewId);
+  return same(plan.target, target);
 }
 
-async function ownerCIPassed(api, store, snapshot, plan) {
-  const job = await readOwnerJob(api, plan.target, "verify", plan.jobs.verify.runId, "completed");
+async function ownerCIPassed(api, store, snapshot, plan, readJob = readOwnerJob) {
+  const job = await readJob(api, plan.target, "verify", plan.jobs.verify.runId, "completed");
   return (
     job?.conclusion === "success" &&
     job.runnerMs <= specs.verify.runnerMs &&
@@ -98,8 +111,15 @@ async function approveOwnerProtection({
   ordinaryCostDeadline,
   approveWaitingProtection,
   requestApproval,
+  bootstrap = false,
 }) {
   const spec = specs[kind];
+  if (bootstrap && !validBootstrapTarget(plan.target))
+    return { status: 503, code: "HOLD_OWNER_PR_BOOTSTRAP_SCOPE" };
+  const readPlan = bootstrap
+    ? require("./owner-pr-bootstrap-state.cjs").readBootstrapPlan
+    : readOwnerPlan;
+  const readJob = bootstrap ? readBootstrapJob : readOwnerJob;
   const runId = plan.jobs[kind].runId;
   const runPath = `${ROOT}/actions/runs/${runId}`;
   const read = async (path) => {
@@ -123,19 +143,21 @@ async function approveOwnerProtection({
     if (
       !planOpen(snapshot, plan, store.now()) ||
       !enoughTime() ||
-      !same(plan, await readOwnerPlan(store, snapshot))
+      !same(plan, await readPlan(store, snapshot))
     )
       return null;
-    const [mode, current, job, ciPassed] = await Promise.all([
+    const [mode, current, job, ciPassed, currentChecks] = await Promise.all([
       checkOwnerMode(api, snapshot),
-      currentOwnerPR(api, plan),
-      readOwnerJob(api, plan.target, kind, runId, "waiting"),
-      kind !== "review" || ownerCIPassed(api, store, snapshot, plan),
+      currentOwnerPR(api, plan, bootstrap),
+      readJob(api, plan.target, kind, runId, "waiting"),
+      kind !== "review" || ownerCIPassed(api, store, snapshot, plan, readJob),
+      !bootstrap || bootstrapChecksCurrent(api, plan, kind),
     ]);
     if (
       !mode ||
       !current ||
       !ciPassed ||
+      !currentChecks ||
       !matchingJob(plan, kind, job) ||
       (await store.read()).ref !== snapshot.ref ||
       !enoughTime()
@@ -172,7 +194,7 @@ async function approveOwnerProtection({
         roles: { [kind]: spec },
       },
       async readWaitingJob() {
-        const job = await readOwnerJob(api, plan.target, kind, runId, "waiting");
+        const job = await readJob(api, plan.target, kind, runId, "waiting");
         return matchingJob(plan, kind, job) ? { jobId: job.jobId } : null;
       },
     });
@@ -239,9 +261,82 @@ async function verifyOwnerReview({ api, store, snapshot, context }) {
     : hold();
 }
 
+const bootstrapHold = () => ({ ok: false, reason: "HOLD_OWNER_PR_BOOTSTRAP_EVIDENCE" });
+const bootstrapRepo = (repo) =>
+  repo?.id === 1453935262 && repo.full_name === REPOSITORY && repo.private === false;
+
+async function authorizeBootstrapJob({ api, store, kind, env, event }) {
+  const spec = Object.hasOwn(specs, kind) && specs[kind];
+  const request = event?.pull_request;
+  if (
+    !spec ||
+    env.GITHUB_JOB !== spec.key ||
+    env.GITHUB_ACTIONS !== "true" ||
+    env.GITHUB_REPOSITORY !== REPOSITORY ||
+    env.GITHUB_REPOSITORY_ID !== "1453935262" ||
+    env.GITHUB_EVENT_NAME !== "pull_request" ||
+    env.GITHUB_RUN_ATTEMPT !== "1" ||
+    env.GITHUB_REF !== "refs/pull/403/merge" ||
+    env.GITHUB_BASE_REF !== "main" ||
+    env.GITHUB_HEAD_REF !== BOOTSTRAP_BRANCH ||
+    env.GITHUB_ACTOR !== OWNER ||
+    env.GITHUB_ACTOR_ID !== "101267861" ||
+    env.GITHUB_TRIGGERING_ACTOR !== OWNER ||
+    env.FACTORY_OWNER_PR_BOOTSTRAP !== "true" ||
+    env.FACTORY_LIFECYCLE_MODE !== "runner-time" ||
+    env.FACTORY_ENABLED !== "true" ||
+    env.FACTORY_AUTOMATION_ENABLED !== "false" ||
+    env.FACTORY_AUTOMERGE_ENABLED !== "false" ||
+    env.FACTORY_DISCOVERY_ENABLED !== "false" ||
+    env.FACTORY_EVENT_PICKUP_ENABLED !== "false" ||
+    env.FACTORY_DEPLOYMENT_HOLD !== "true" ||
+    !["", "false"].includes(env.FACTORY_ORDINARY_PICKUP_ENABLED) ||
+    !c.stringMatch(c.SHA, env.GITHUB_SHA) ||
+    env.GITHUB_WORKFLOW_SHA !== env.GITHUB_SHA ||
+    event?.number !== BOOTSTRAP_PULL ||
+    request?.number !== BOOTSTRAP_PULL ||
+    !owner(event.sender) ||
+    !bootstrapRepo(event.repository) ||
+    !bootstrapRepo(request.base?.repo) ||
+    !bootstrapRepo(request.head?.repo) ||
+    request.base.ref !== "main" ||
+    request.head.ref !== BOOTSTRAP_BRANCH ||
+    request.base.sha !== BOOTSTRAP_BASE
+  )
+    return bootstrapHold();
+  try {
+    const snapshot = await store.read();
+    const plan = await require("./owner-pr-bootstrap-state.cjs").readBootstrapPlan(store, snapshot);
+    if (
+      !plan ||
+      !planOpen(snapshot, plan, store.now()) ||
+      plan.target.head !== request.head.sha ||
+      plan.target.merge !== env.GITHUB_SHA ||
+      plan.jobs[kind].runId !== env.GITHUB_RUN_ID
+    )
+      return bootstrapHold();
+    const [job, current, ciPassed] = await Promise.all([
+      readBootstrapJob(api, plan.target, kind, env.GITHUB_RUN_ID, "in_progress"),
+      currentOwnerPR(api, plan, true),
+      kind === "verify" || ownerCIPassed(api, store, snapshot, plan, readBootstrapJob),
+    ]);
+    return current &&
+      ciPassed &&
+      (kind === "verify" || job?.action === event.action) &&
+      (await matchesOwnerClaim(store, snapshot, plan, kind, job)) &&
+      planOpen(snapshot, plan, store.now()) &&
+      (await store.read()).ref === snapshot.ref
+      ? { ok: true, reason: "OWNER_PR_BOOTSTRAP_VERIFIED", runId: env.GITHUB_RUN_ID, attempt: 1 }
+      : bootstrapHold();
+  } catch {
+    return bootstrapHold();
+  }
+}
+
 module.exports = {
   approveOwnerProtection,
   authorizeOwnerJob,
+  authorizeBootstrapJob,
   matchesOwnerClaim,
   verifyOwnerReview,
 };
