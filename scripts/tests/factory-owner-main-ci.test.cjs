@@ -196,6 +196,130 @@ test("quota credential failure leaves the waiting owner main CI approval retryab
   assert.deepEqual(f.approvals, [ROOT + "/actions/runs/" + runId + "/deployment_protection_rule"]);
 });
 
+test("a failed final provider read leaves the same protected attempt retryable", async () => {
+  const f = await fixture();
+  const deliveryPath = "owner-main-ci/" + mainHead + "-delivery.json";
+  const save = f.store.save.bind(f.store);
+  const request = f.api.request.bind(f.api);
+  let finalRead = false;
+  let failed = false;
+  f.store.save = (state, updates, ref, options) => {
+    if (JSON.parse(updates[deliveryPath] ?? "null")?.status === "sending") finalRead = true;
+    return save(state, updates, ref, options);
+  };
+  f.api.request = (method, endpoint) => {
+    if (!failed && finalRead && endpoint === ROOT + "/actions/runs/" + runId) {
+      failed = true;
+      throw Error("Temporary provider read failure");
+    }
+    return request(method, endpoint);
+  };
+
+  assert.equal((await f.approve()).status, 503);
+  assert.equal(failed, true);
+  assert.equal(f.approvals.length, 0);
+  assert.equal(JSON.parse(f.files.get(deliveryPath)).status, "pending");
+  assert.equal((await f.approve({ inspectOnly: true })).status, 200);
+  assert.equal((await f.approve()).status, 204);
+  assert.equal((await f.approve()).status, 503);
+  assert.equal(f.approvals.length, 1);
+});
+
+test("failed local preflight is retryable but an unacknowledged callback cannot be repeated", async () => {
+  const f = await fixture();
+  const deliveryPath = "owner-main-ci/" + mainHead + "-delivery.json";
+  let checkoutCurrent = false;
+  const approve = () => f.approve({
+    checkApprovalSend() {
+      if (!checkoutCurrent) throw Error("Operator checkout changed");
+    },
+    async requestApproval(endpoint) {
+      f.approvals.push(endpoint);
+      throw Error("Callback acknowledgment unavailable");
+    },
+  });
+
+  assert.equal((await approve()).status, 503);
+  assert.equal(JSON.parse(f.files.get(deliveryPath)).status, "pending");
+  assert.equal(f.approvals.length, 0);
+
+  checkoutCurrent = true;
+  assert.equal((await approve()).status, 503);
+  assert.equal(JSON.parse(f.files.get(deliveryPath)).status, "sending");
+  assert.equal((await approve()).status, 503);
+  assert.deepEqual(f.approvals, [ROOT + "/actions/runs/" + runId + "/deployment_protection_rule"]);
+});
+
+test("a failed post-commit ledger read restores the known-unsent approval", async () => {
+  const f = await fixture();
+  const deliveryPath = "owner-main-ci/" + mainHead + "-delivery.json";
+  const read = f.store.read.bind(f.store);
+  const save = f.store.save.bind(f.store);
+  let deliveryCommitted = false;
+  let failed = false;
+  f.store.save = async (state, updates, ref, options) => {
+    const saved = await save(state, updates, ref, options);
+    if (JSON.parse(updates[deliveryPath] ?? "null")?.status === "sending") deliveryCommitted = true;
+    return saved;
+  };
+  f.store.read = () => {
+    if (deliveryCommitted && !failed) {
+      failed = true;
+      throw Error("Temporary ledger read failure");
+    }
+    return read();
+  };
+
+  assert.equal((await f.approve()).status, 503);
+  assert.equal(failed, true);
+  assert.equal(f.approvals.length, 0);
+  assert.equal(JSON.parse(f.files.get(deliveryPath)).status, "pending");
+  assert.equal((await f.approve()).status, 204);
+  assert.equal(f.approvals.length, 1);
+});
+
+test("a Stop committed with delivery remains in force when the unsent approval is restored", async () => {
+  const f = await fixture();
+  const deliveryPath = "owner-main-ci/" + mainHead + "-delivery.json";
+  const save = f.store.save.bind(f.store);
+  f.store.save = async (state, updates, ref, options) => {
+    const saved = await save(state, updates, ref, options);
+    if (JSON.parse(updates[deliveryPath] ?? "null")?.status === "sending") {
+      state.stopped = true;
+      await save(state, {}, saved);
+    }
+    return saved;
+  };
+
+  assert.equal((await f.approve()).status, 503);
+  assert.equal((await f.store.read()).state.stopped, true);
+  assert.equal(JSON.parse(f.files.get(deliveryPath)).status, "pending");
+  assert.equal((await f.approve()).status, 503);
+  assert.equal(f.approvals.length, 0);
+});
+
+test("an unacknowledged sending write can retry once its exact record is observed", async () => {
+  const f = await fixture();
+  const deliveryPath = "owner-main-ci/" + mainHead + "-delivery.json";
+  const save = f.store.save.bind(f.store);
+  let lostAcknowledgment = false;
+  f.store.save = async (state, updates, ref, options) => {
+    const saved = await save(state, updates, ref, options);
+    if (!lostAcknowledgment && JSON.parse(updates[deliveryPath] ?? "null")?.status === "sending") {
+      lostAcknowledgment = true;
+      throw Error("Ledger acknowledgment unavailable");
+    }
+    return saved;
+  };
+
+  assert.equal((await f.approve()).status, 503);
+  assert.equal(f.approvals.length, 0);
+  assert.equal(JSON.parse(f.files.get(deliveryPath)).status, "pending");
+  assert.equal((await f.approve()).status, 204);
+  assert.equal((await f.approve()).status, 503);
+  assert.equal(f.approvals.length, 1);
+});
+
 test("owner main CI holds changed main, wrong squash tree, unprotected review and expired cost", async () => {
   const f = await fixture();
   const expired = { ...costAuthorization, costPolicyExpiresAt: new Date(now).toISOString() };

@@ -186,7 +186,8 @@ async function readOwnerMainCIReceipt({ api, store, snapshot, head, runId }) {
 }
 
 async function approveOwnerMainCI({
-  api, store, head, runId, authorizeCost, prepareApproval, requestApproval, signal, inspectOnly,
+  api, store, head, runId, authorizeCost, prepareApproval, checkApprovalSend = () => {},
+  approvalRecoveryStore, requestApproval, signal, inspectOnly,
 }) {
   if (!sha(head) || !numericId(runId)) return hold();
   const cost = authorizeCost(store.now());
@@ -245,6 +246,8 @@ async function approveOwnerMainCI({
       inspectOnly,
       durableSend: true,
       approvalWindowOpen: enoughTime,
+      checkApprovalSend,
+      approvalRecoveryStore,
     });
   } catch (error) {
     signal?.throwIfAborted();

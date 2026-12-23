@@ -31,7 +31,8 @@ function jobIdentity({ runId, jobId, checkSuiteId, head, kind, action }) {
 function validBootstrapPlan(plan, key) {
   const { validBootstrapTarget } = bootstrapEvidence();
   return typeof validBootstrapTarget === "function" &&
-    bootstrapKeyFor(plan?.target) === key && validPlan(plan, validBootstrapTarget);
+    bootstrapKeyFor(plan?.target) === key &&
+    validPlan(plan, validBootstrapTarget, { allowShorterWindow: key === REGISTRY_BOOTSTRAP_KEY });
 }
 
 function validReceipt(receipt, plan) {
@@ -89,8 +90,10 @@ async function reserveBootstrap({
   verifyRunId,
   reviewRunId,
   checkCost,
+  authorizeRegistryCost,
   now = store.now,
 }) {
+  const registry = key === REGISTRY_BOOTSTRAP_KEY;
   if (
     !c.stringMatch(c.SHA, expectedHead) ||
     !positive(reviewId) ||
@@ -102,7 +105,7 @@ async function reserveBootstrap({
     !numericId(reviewRunId) ||
     verifyRunId === reviewRunId ||
     typeof now !== "function" ||
-    typeof checkCost !== "function"
+    typeof (registry ? authorizeRegistryCost : checkCost) !== "function"
   )
     return hold("INPUT");
   try {
@@ -113,11 +116,21 @@ async function reserveBootstrap({
     if (await readOwnerPlan(store, snapshot)) return hold("ACTIVE");
     if ((await readBootstrap(store, snapshot, key)).plan) return hold("USED");
     if (await hasActiveBootstrap(store, snapshot)) return hold("ACTIVE");
-    const currentCost = () => checkCost(now() + reservedMs);
-    if ((await currentCost()) !== true) return hold("COST");
+    const currentCost = () => registry ? authorizeRegistryCost(now()) : checkCost(now() + reservedMs);
+    const cost = await currentCost();
+    if (
+      registry
+        ? !c.exact(cost, ["costPolicyDigest", "costPolicyExpiresAt"]) ||
+          !c.stringMatch(c.DIGEST, cost.costPolicyDigest) || !c.isCanonicalDate(cost.costPolicyExpiresAt)
+        : cost !== true
+    ) return hold("COST");
+    const costDeadline = registry ? Date.parse(cost?.costPolicyExpiresAt) : Infinity;
+    if (now() + reservedMs >= costDeadline) return hold("COST");
 
     async function readEvidence() {
-      const target = await readBootstrapPR(api, reviewId, reviewSource, key, pull, { store, snapshot });
+      const target = await readBootstrapPR(api, reviewId, reviewSource, key, pull, {
+        store, snapshot, ...(registry ? { registryCost: cost } : {}),
+      });
       if (
         !validBootstrapTarget(target) ||
         bootstrapKeyFor(target) !== key || target.pull !== pull ||
@@ -137,11 +150,12 @@ async function reserveBootstrap({
     const current = await readEvidence();
     if (!current) return hold("EVIDENCE");
     const issued = now();
+    if (issued + reservedMs >= costDeadline) return hold("COST");
     const plan = {
       version: 1,
       ...current,
       issuedAt: new Date(issued).toISOString(),
-      expiresAt: new Date(issued + approvalMs).toISOString(),
+      expiresAt: new Date(Math.min(issued + approvalMs, costDeadline)).toISOString(),
     };
     if (!validBootstrapPlan(plan, key)) return hold("EVIDENCE");
     const record = c.json(plan);
@@ -150,11 +164,11 @@ async function reserveBootstrap({
         const fresh = await store.read();
         if (
           fresh.ref !== snapshot.ref ||
-          (await currentCost()) !== true ||
+          !same(await currentCost(), cost) ||
           !(await checkOwnerMode(api, fresh)) ||
           !same(await readEvidence(), current) ||
-          now() + reservedMs >= Date.parse(plan.expiresAt) ||
-          (await store.read()).ref !== fresh.ref
+          (await store.read()).ref !== fresh.ref ||
+          now() + reservedMs >= Date.parse(plan.expiresAt)
         )
           c.fail("Owner PR bootstrap prerequisites changed");
       },

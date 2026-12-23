@@ -174,6 +174,7 @@ const trialBootstrapPaths = new Set([
   "scripts/factory/pilot-runtime-scope.cjs",
   "scripts/factory/pilot-stage.cjs",
   "scripts/factory/pr-protection-host.cjs",
+  "scripts/factory/protected-job-claim.cjs",
   "scripts/factory/resource-policy.cjs",
   "scripts/factory/review-check-refresh.cjs",
   "scripts/factory/stage-dependency-review.cjs",
@@ -556,6 +557,7 @@ async function verifyRegistryCandidate(api, subject, files, context) {
   ) return false;
   const evidence = proof.hostedEvidence;
   const receipt = await readOwnerMainCIReceipt({ api, store, snapshot, head: subject.base, runId: evidence.runId });
+  const { registryCost } = context;
   if (
     receipt?.qualification !== true || receipt.pull !== setup.plan.target.pull ||
     receipt.planDigest !== setup.receipt.planDigest || evidence.workflowId !== String(specs.verify.workflowId) ||
@@ -563,7 +565,11 @@ async function verifyRegistryCandidate(api, subject, files, context) {
     evidence.environmentId !== String(receipt.environmentId) || evidence.protectionRuleId !== String(receipt.protectionRuleId) ||
     evidence.runAttempt !== receipt.runAttempt || evidence.terminalDigest !== receipt.terminalDigest ||
     evidence.observedAt !== new Date(receipt.completedAt).toISOString() ||
-    evidence.costPolicyDigest !== receipt.costPolicyDigest || scope.expiresAt !== receipt.costPolicyExpiresAt
+    evidence.costPolicyDigest !== receipt.costPolicyDigest || scope.expiresAt !== receipt.costPolicyExpiresAt ||
+    (registryCost !== undefined && (
+      registryCost?.costPolicyDigest !== receipt.costPolicyDigest ||
+      registryCost?.costPolicyExpiresAt !== receipt.costPolicyExpiresAt
+    ))
   ) return false;
   const report = verifyManualPilotReport(await readManualPilotJobLog(api, receipt.jobId), {
     commit: subject.base, runId: receipt.runId,

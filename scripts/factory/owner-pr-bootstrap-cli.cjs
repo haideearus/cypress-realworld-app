@@ -6,7 +6,7 @@ const { LifecycleStore } = require("./lifecycle-store.cjs");
 const { SHA, stringMatch } = require("./lifecycle-contract.cjs");
 const { numericId } = require("./native-ci-index.cjs");
 const { owner } = require("./protected-job-claim.cjs");
-const { ledgerApi, ordinaryCostDeadline } = require("./pr-protection-host.cjs");
+const { ledgerApi, ordinaryCostAuthorization, ordinaryCostDeadline } = require("./pr-protection-host.cjs");
 const { approveWaitingProtection } = require("./pr-protection-poll.cjs");
 const { createQuotaApprovalGitHub } = require("./offrunner-github.cjs");
 const { BOOTSTRAP_PULL, TRIAL_BOOTSTRAP_KEY, REGISTRY_BOOTSTRAP_KEY, specs } = require("./owner-pr-evidence.cjs");
@@ -145,7 +145,11 @@ async function main(args, env = process.env) {
       reviewSource: operation === "reserve-app" ? "codex-check" : "github-review",
       verifyRunId,
       reviewRunId,
-      checkCost: (current) => checkoutMatches(expectedHead) && costDeadline(current) !== null,
+      ...(registry ? {
+        authorizeRegistryCost: (current) => checkoutMatches(expectedHead) && ordinaryCostAuthorization(env, current),
+      } : {
+        checkCost: (current) => checkoutMatches(expectedHead) && costDeadline(current) !== null,
+      }),
     });
 
   const kind = first;

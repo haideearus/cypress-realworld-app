@@ -43,8 +43,9 @@ async function main(args, env = process.env) {
       !stringMatch(SHA, head) || !numericId(runId)) return hold("INPUT");
   if (env.GITHUB_ACTIONS === "true" || !checkoutMatches(head)) return hold("OPERATOR_CHECKOUT");
   const signal = AbortSignal.timeout(120000);
+  const token = localGitHubToken(env);
   const operator = new GitHub({
-    token: localGitHubToken(env),
+    token,
     fetch: (url, opts) => fetch(url, {
       ...opts,
       signal: opts.signal ? AbortSignal.any([signal, opts.signal]) : signal,
@@ -54,21 +55,26 @@ async function main(args, env = process.env) {
   const inspectOnly = operation === "inspect";
   const api = ledgerApi(operator, !inspectOnly);
   const store = new LifecycleStore(api, { writeEnabled: !inspectOnly });
+  // An expired operator read deadline must still allow restoring a known-unsent delivery.
+  const approvalRecoveryStore = inspectOnly ? undefined : new LifecycleStore(
+    ledgerApi(new GitHub({ token }), true), { writeEnabled: true });
   let quotaApp;
   const result = await approveOwnerMainCI({
-    api, store, head, runId, signal, inspectOnly,
+    api, store, approvalRecoveryStore, head, runId, signal, inspectOnly,
     authorizeCost: (now) => ordinaryCostAuthorization(env, now),
     async prepareApproval() {
       if (inspectOnly || !checkoutMatches(head)) throw Error("Unbound owner main CI approval");
-      quotaApp = await createQuotaApprovalGitHub({ keyFile: env.FACTORY_QUOTA_APP_KEY_FILE, signal });
+      signal.throwIfAborted();
+      // The callback has its own request timeout after the ledger commit.
+      quotaApp = await createQuotaApprovalGitHub({ keyFile: env.FACTORY_QUOTA_APP_KEY_FILE });
     },
-    async requestApproval(endpoint, body) {
+    checkApprovalSend(endpoint, body) {
       if (inspectOnly || !quotaApp || !checkoutMatches(head) ||
           endpoint !== ROOT + "/actions/runs/" + runId + "/deployment_protection_rule" ||
           body?.environment_name !== specs.verify.environment || body.state !== "approved" ||
           Object.keys(body).length !== 2) throw Error("Unbound owner main CI approval");
-      if (!ordinaryCostAuthorization(env, Date.now() + specs.verify.runnerMs))
-        throw Error("Owner main CI approval changed");
+    },
+    requestApproval(endpoint, body) {
       return quotaApp.request("POST", endpoint, body);
     },
   });

@@ -41,7 +41,9 @@ async function optional(read) {
   }
 }
 
-function validPlan(plan, validTarget = evidence.validOwnerTarget) {
+function validPlan(plan, validTarget = evidence.validOwnerTarget, { allowShorterWindow = false } = {}) {
+  if (!c.isCanonicalDate(plan?.issuedAt) || !c.isCanonicalDate(plan?.expiresAt)) return false;
+  const durationMs = Date.parse(plan?.expiresAt) - Date.parse(plan?.issuedAt);
   return (
     c.exact(plan, ["version", "target", "jobs", "issuedAt", "expiresAt"]) &&
     plan.version === 1 &&
@@ -54,9 +56,9 @@ function validPlan(plan, validTarget = evidence.validOwnerTarget) {
     ) &&
     plan.jobs.verify.runId !== plan.jobs.review.runId &&
     plan.jobs.verify.jobId !== plan.jobs.review.jobId &&
-    c.isCanonicalDate(plan.issuedAt) &&
-    c.isCanonicalDate(plan.expiresAt) &&
-    Date.parse(plan.expiresAt) - Date.parse(plan.issuedAt) === approvalMs
+    (allowShorterWindow
+      ? durationMs > reservedMs && durationMs <= approvalMs
+      : durationMs === approvalMs)
   );
 }
 

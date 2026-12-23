@@ -154,21 +154,27 @@ function initialize(week, workflowSha, profile) {
   );
 }
 
-async function manualPilotWindowAvailable(store, snapshot, head) {
-  if (snapshot.legacy || snapshot.state.stopped) return false;
+async function manualPilotWindowMode(store, snapshot, head) {
+  if (snapshot.legacy) return null;
   const { state, ref } = snapshot;
   const id = state.sources["issue:" + MANUAL_PILOT_ISSUE];
-  if (!id) return false;
+  if (!id) return null;
   const { lifecycle } = await store.load(id, snapshot);
-  if (!manualPilotRebased(state, lifecycle)) return false;
+  if (!manualPilotRebased(state, lifecycle)) return null;
   const marker = state.mutations[REBASE_ID];
   const receipt = await store.readJson(marker.path, ref, marker.digest);
-  if (receipt?.lifecycle?.head !== head || receipt.lifecycle.id !== id) return false;
+  if (receipt?.lifecycle?.head !== head || receipt.lifecycle.id !== id) return null;
+  if (state.stopped) return "reconcile";
 
-  return pendingManualCompletion(state, lifecycle, head) ||
+  const pickup = pendingManualCompletion(state, lifecycle, head) ||
     pendingManualCI(state, lifecycle, head) ||
     (lifecycle.status === "queued" && manualPilotPhaseAvailable(lifecycle, lifecycle.phase)) ||
     pendingManualInitialReview(state, lifecycle, head);
+  return pickup ? "pickup" : "reconcile";
+}
+
+async function manualPilotWindowAvailable(store, snapshot, head) {
+  return (await manualPilotWindowMode(store, snapshot, head)) === "pickup";
 }
 
 function pendingManualCompletion(state, lifecycle, controllerHead) {
@@ -762,13 +768,23 @@ async function runSponsorTick({
   if (env?.FACTORY_SUPERVISION_MODE !== "reserved" || pickupWindowStart(store.now()) !== tick)
     return hold("HOLD_SUPERVISION_WINDOW");
   if (env.CLAUDE_CODE_OAUTH_TOKEN) return hold("PAID_PATH_FORBIDDEN");
+  const manual = manualPilotIssue === MANUAL_PILOT_ISSUE;
+  if (manualPilotIssue !== undefined && (!manual || !manualPilotMode(env) ||
+      !c.stringMatch(c.SHA, expectedControllerSha))) return hold("HOLD_MANUAL_V3_PILOT");
   let settled = 0;
   let pending = 0;
   try {
     const snapshot = await store.read();
     if (snapshot.legacy) return hold("HOLD_SUPERVISION_MODE");
+    if (manual && !(await manualPilotWindowMode(store, snapshot, expectedControllerSha)))
+      return hold("HOLD_MANUAL_V3_PILOT");
     for (const priorTick of await dueWindows(store, snapshot, tick)) {
       if (signal?.aborted) return { ...hold("HOLD_SUPERVISION_DEADLINE"), settled, pending };
+      if (manual) {
+        const prior = await loadWindow(store, snapshot, priorTick);
+        if (prior?.stamp.manualPilotIssue !== MANUAL_PILOT_ISSUE || prior.stamp.workflowSha !== expectedControllerSha)
+          continue;
+      }
       const result = await controller.settle({ store, api, tick: priorTick });
       if (result.ok) settled++;
       else if (result.reason !== "HOLD_RUNNER_OVERRUN") pending++;
@@ -802,4 +818,5 @@ module.exports = {
   runSponsorTick,
   readWaitingSupervisionReservation,
   manualPilotWindowAvailable,
+  manualPilotWindowMode,
 };

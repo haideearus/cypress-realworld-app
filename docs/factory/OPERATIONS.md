@@ -179,7 +179,8 @@ starts from `980c1148e43011f3a0890380db36f658e3374add`. It keeps
    The job runs model-free tests and measures SDK startup, close and abort
    inside the protected runner. Its success is needed on the exact `main`
    revision. The original owner push for #403 stays in its existing denied
-   environment.
+   environment. A claim stays retryable when verification fails before sending.
+   An uncertain callback stays held for reconciliation against the original run.
 
 3. Generate the single-issue capability record from the successful protected
    setup job using the same unexpired zero-cost policy that authorized that job.
@@ -196,7 +197,9 @@ starts from `980c1148e43011f3a0890380db36f658e3374add`. It keeps
    node scripts/factory/owner-pr-bootstrap-cli.cjs reserve-registry-app PULL HEAD CHECK_RUN_ID VERIFY_RUN_ID REVIEW_RUN_ID
    ```
 
-   For the registry PR use `inspect-registry` and `approve-registry` for each
+   The registry reservation requires enough time for both checks under the
+   exact policy recorded in the setup CI receipt. The reservation expires by
+   that policy's expiry. Use `inspect-registry` and `approve-registry` for each
    job, `settle-registry` after both finish, and `check-merge-registry HEAD`
    before merging. The approved setup CI report remains the evidence when
    only the capability registry changes. Once the registry PR merges, use
@@ -230,9 +233,14 @@ starts from `980c1148e43011f3a0890380db36f658e3374add`. It keeps
    protected jobs and release only their bound run IDs. If review passes, settle
    the original review-status job. If the verdict requires changes, cancel only
    that original review-status run if it is still waiting. Once it is terminal,
-   use the same manual sponsor to account for the original check grant. Record
-   the receipts and restore the saved selector after accounting clears. The pilot
-   permits one grant per model role and holds automatic merge and deployment.
+   use the same manual sponsor to account for the original check grant. After
+   that final pickup job is terminal, run the same sponsor command in the next
+   ten-minute window. The sponsor can record the original pickup's measured
+   time without starting another run. Confirm the original pickup has a
+   settlement receipt before restoring the saved selector. Older pending
+   windows rotate through the bounded scan, so an invocation that settles zero
+   grants can require another check. The pilot permits one grant per model role
+   and holds automatic merge and deployment.
 
 The scoped record is used only for the #373 pilot. Regular coding and review
 continue to require the separate live evidence and regular capabilities

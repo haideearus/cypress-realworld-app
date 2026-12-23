@@ -1,7 +1,7 @@
 const { LifecycleStore } = require("./lifecycle-store.cjs");
 const { assertSubscriptionEnv, assertZeroCostConfig } = require("./cost-guard.cjs");
 const { GitHub, ROOT, localGitHubToken } = require("./github.cjs");
-const { runSponsorTick, manualPilotWindowAvailable } = require("./supervision-funding.cjs");
+const { runSponsorTick, manualPilotWindowMode } = require("./supervision-funding.cjs");
 const { OWNER, OWNER_ID, pickupWindowStart } = require("./wake-contract.cjs");
 const { readObservationTrialPolicy } = require("./observation-trial-policy.cjs");
 
@@ -80,8 +80,9 @@ async function main(
       return hold("HOLD_MANUAL_V3_PILOT");
     env = { ...env, ...live };
   }
-  let services;
+  let services, costHold;
   try {
+    if (manualPilotHead !== undefined) assertSubscriptionEnv(env, false);
     const trial = readObservationTrialPolicy(env);
     if (trial === null || (!trial && env.FACTORY_OBSERVATION_TRIAL_COST_RECEIPT))
       return hold("HOLD_COST_CONFIGURATION");
@@ -95,7 +96,8 @@ async function main(
       assertZeroCostConfig({ env, services, requiresModel: false, now: now() });
     }
   } catch (error) {
-    return hold(error?.code === "PAID_PATH_FORBIDDEN" ? error.code : "HOLD_COST_CONFIGURATION");
+    costHold = error?.code === "PAID_PATH_FORBIDDEN" ? error.code : "HOLD_COST_CONFIGURATION";
+    if (manualPilotHead === undefined || costHold === "PAID_PATH_FORBIDDEN") return hold(costHold);
   }
   try {
     const api = await makeApi({
@@ -107,15 +109,20 @@ async function main(
       signal,
     });
     const store = makeStore(api, now);
+    let recoverOnly = false;
     if (manualPilotHead !== undefined) {
       const snapshot = await store.read();
-      if (!(await manualPilotWindowAvailable(store, snapshot, manualPilotHead)))
-        return hold("HOLD_MANUAL_V3_PILOT");
-      await require("./hosted-supervision-github.cjs").ensureStageTag(api, manualPilotHead);
+      const mode = await manualPilotWindowMode(store, snapshot, manualPilotHead);
+      if (!mode) return hold("HOLD_MANUAL_V3_PILOT");
+      recoverOnly = mode === "reconcile";
+      if (!recoverOnly) {
+        if (costHold) return hold(costHold);
+        await require("./hosted-supervision-github.cjs").ensureStageTag(api, manualPilotHead);
+      }
     }
-    const configApi = makeConfigApi({ env, signal });
+    const configApi = recoverOnly ? api : makeConfigApi({ env, signal });
     return await runSponsorTick({
-      store, api, configApi, env, services, tick, controller, signal,
+      store, api, configApi, env, services, tick, controller, signal, recoverOnly,
       ...(manualPilotHead === undefined ? {} : {
         expectedControllerSha: manualPilotHead, manualPilotIssue: MANUAL_PILOT_ISSUE,
       }),

@@ -241,6 +241,57 @@ test("bootstrap compares the live approval and head again at the shared ledger C
   assert.equal(await f.active(), false);
 });
 
+test("the one-shot registry bootstrap requires the setup policy to cover both checks through reservation", async (t) => {
+  const f = fixture(t);
+  const key = ownerEvidence.REGISTRY_BOOTSTRAP_KEY;
+  f.changeReview({
+    ...target,
+    pull: 405,
+    branch: ownerEvidence.REGISTRY_BOOTSTRAP_BRANCH,
+    base: "d".repeat(40),
+    reviewSource: "codex-check",
+    reviewerId: 6022589,
+    workflowBlobs: {
+      verify: require("../factory/native-ci-index.cjs").MANUAL_TRIAL_CI_WORKFLOW_BLOB,
+      review: require("../factory/initial-review-check.cjs").MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB,
+    },
+  });
+  const { verify, review } = ownerEvidence.specs;
+  const runnerMs = verify.runnerMs + review.runnerMs;
+  const cost = {
+    costPolicyDigest: "6".repeat(64),
+    costPolicyExpiresAt: new Date(now + runnerMs + 1000).toISOString(),
+  };
+  const reserve = (authorizeRegistryCost) => f.reserve({
+    key, pull: 405, reviewSource: "codex-check", authorizeRegistryCost,
+  });
+  const nearExpiry = { ...cost, costPolicyExpiresAt: new Date(now + runnerMs).toISOString() };
+  assert.equal((await reserve(() => nearExpiry)).reason, "HOLD_OWNER_PR_BOOTSTRAP_COST");
+  assert.equal(f.files.size, 0);
+
+  let costReads = 0;
+  const changedCost = () => ++costReads === 1 ? cost : { ...cost, costPolicyDigest: "7".repeat(64) };
+  assert.equal((await reserve(changedCost)).reason, "HOLD_OWNER_PR_BOOTSTRAP_EVIDENCE");
+  assert.equal(f.files.size, 0);
+
+  let clock = now;
+  f.store.now = () => clock;
+  let nativeReads = 0;
+  t.mock.method(bootstrapEvidence, "bootstrapChecksCurrent", async () => {
+    if (++nativeReads === 2) clock += 1000;
+    return true;
+  });
+  assert.equal((await reserve(() => cost)).reason, "HOLD_OWNER_PR_BOOTSTRAP_EVIDENCE");
+  assert.equal(f.files.size, 0);
+
+  clock = now;
+  assert.equal((await reserve(() => cost)).ok, true);
+  assert.deepEqual(bootstrapEvidence.readBootstrapPR.mock.calls.at(-1).arguments[5].registryCost, cost);
+  const plan = await readBootstrapPlan(f.store, await f.store.read(), key);
+  assert.equal(plan.expiresAt, cost.costPolicyExpiresAt);
+  assert.equal(f.files.size, 1);
+});
+
 test("bootstrap keeps App and human evidence distinct through reservation and merge readiness", async (t) => {
   const f = fixture(t);
   const appTarget = { ...target, reviewerId: 6022589, reviewSource: "codex-check" };

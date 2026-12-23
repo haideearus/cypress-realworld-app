@@ -202,10 +202,18 @@ test("the registry bootstrap accepts only one new #373 record bound to successfu
       content: Buffer.from(JSON.stringify({ version: 1, records })).toString("base64"),
     });
   }
-  const inspect = () => readBootstrapPR(f.api, checkId, "codex-check", REGISTRY_BOOTSTRAP_KEY, pull, context);
+  const inspect = (registryCost) => readBootstrapPR(f.api, checkId, "codex-check", REGISTRY_BOOTSTRAP_KEY, pull, {
+    ...context, registryCost,
+  });
   write(base, old);
   write(head, [...old, { digest: hash(proof), proof }]);
   assert.equal((await inspect()).pull, pull);
+  const registryCost = {
+    costPolicyDigest: receipt.costPolicyDigest, costPolicyExpiresAt: receipt.costPolicyExpiresAt,
+  };
+  assert.equal((await inspect(registryCost)).pull, pull);
+  assert.equal(await inspect({ ...registryCost, costPolicyDigest: "9".repeat(64) }), null);
+  assert.equal(await inspect({ ...registryCost, costPolicyExpiresAt: "2026-12-24T02:00:00.000Z" }), null);
   for (const [object, field, changed] of [
     [proof, "cleanupReserveMs", cleanupReserveMs + 1],
     [proof.scope, "expiresAt", "2026-12-24T02:00:00.000Z"],
