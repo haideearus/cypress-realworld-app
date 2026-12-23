@@ -69,6 +69,9 @@ const bootstrapWorkflowBlobs = Object.freeze({
 const BOOTSTRAP_PULL = 403;
 const BOOTSTRAP_BASE = "74439e05f533eca711f5188feeabd7ebc403bda8";
 const BOOTSTRAP_BRANCH = "codex/v3-regular-runtime-qualification";
+const BOOTSTRAP_REVIEW_APP_ID = 6022589;
+const BOOTSTRAP_REVIEW_APP_SLUG = "haide-factory-bootstrap-review";
+const BOOTSTRAP_REVIEW_CHECK = "Factory bootstrap independent review";
 const bootstrapScope = (target) =>
   target?.pull === BOOTSTRAP_PULL &&
   target.base === BOOTSTRAP_BASE &&
@@ -163,7 +166,7 @@ function timestamp(value) {
   return Number.isFinite(parsed) && new Date(parsed).toISOString() === canonical ? parsed : NaN;
 }
 
-function validOwnerTarget(target) {
+function validReviewTarget(target, appReview) {
   return (
     c.exact(target, [
       "pull",
@@ -176,6 +179,7 @@ function validOwnerTarget(target) {
       "reviewerId",
       "reviewDigest",
       "workflowBlobs",
+      ...(appReview ? ["reviewSource"] : []),
     ]) &&
     positive(target.pull) &&
     validBranch(target.branch) &&
@@ -184,10 +188,14 @@ function validOwnerTarget(target) {
     positive(target.reviewId) &&
     positive(target.reviewerId) &&
     target.reviewerId !== OWNER_ID &&
+    (!appReview ||
+      (target.reviewSource === "codex-check" && target.reviewerId === BOOTSTRAP_REVIEW_APP_ID)) &&
     c.stringMatch(c.DIGEST, target.reviewDigest) &&
     knownWorkflows(target.workflowBlobs)
   );
 }
+
+const validOwnerTarget = (target) => validReviewTarget(target, false);
 
 function pullSubject(pull, main, number) {
   const base = pull?.base?.sha;
@@ -355,8 +363,71 @@ async function reviewedSubject(api, subject, tree, reviewId) {
   };
 }
 
-async function readPR(api, number, reviewId, bootstrap) {
-  if (!positive(number) || !positive(reviewId)) return null;
+function bootstrapReviewPayload(check) {
+  return {
+    id: check?.id,
+    url: check?.url,
+    app: check?.app?.id,
+    slug: check?.app?.slug,
+    name: check?.name,
+    head: check?.head_sha,
+    subject: check?.external_id,
+    checkSuite: check?.check_suite?.id,
+    completedAt: check?.completed_at,
+    status: check?.status,
+    conclusion: check?.conclusion,
+  };
+}
+
+async function reviewedByBootstrapApp(api, subject, tree, reviewId) {
+  const { pull, base, head } = subject;
+  const externalId = `factory-recovery:${c.hash({ pull, base, head, tree })}`;
+  const path = `/check-runs/${reviewId}`;
+  const [check, listing] = await Promise.all([
+    get(api, path),
+    completePage(
+      api,
+      `/commits/${head}/check-runs?check_name=${encodeURIComponent(BOOTSTRAP_REVIEW_CHECK)}&app_id=${BOOTSTRAP_REVIEW_APP_ID}&filter=all&per_page=100`
+    ),
+  ]);
+  const matchesIssuer = (row) =>
+    row?.name === BOOTSTRAP_REVIEW_CHECK &&
+    row.head_sha === head &&
+    row.app?.id === BOOTSTRAP_REVIEW_APP_ID &&
+    row.app?.slug === BOOTSTRAP_REVIEW_APP_SLUG;
+  const completed = timestamp(check?.completed_at);
+  if (
+    check?.id !== reviewId ||
+    check.url !== `https://api.github.com${ROOT}${path}` ||
+    !matchesIssuer(check) ||
+    check.external_id !== externalId ||
+    !positive(check.check_suite?.id) ||
+    check.status !== "completed" ||
+    check.conclusion !== "success" ||
+    !Number.isFinite(completed) ||
+    completed > Date.now() ||
+    !Array.isArray(listing?.check_runs) ||
+    listing.check_runs.length === 0 ||
+    listing.check_runs.length > 100 ||
+    listing.total_count !== listing.check_runs.length ||
+    new Set(listing.check_runs.map((row) => row?.id)).size !== listing.total_count ||
+    !listing.check_runs.every((row) => matchesIssuer(row) && positive(row.id) && row.id <= reviewId)
+  )
+    return null;
+  const review = bootstrapReviewPayload(check);
+  const current = listing.check_runs.find((row) => row.id === reviewId);
+  if (!current || !same(bootstrapReviewPayload(current), review)) return null;
+  return {
+    reviewSource: "codex-check",
+    reviewerId: BOOTSTRAP_REVIEW_APP_ID,
+    reviewDigest: c.hash({ subject, tree, review }),
+  };
+}
+
+async function readPR(api, number, reviewId, bootstrap, reviewSource = "github-review") {
+  const appReview = bootstrap && reviewSource === "codex-check";
+  if (!positive(number) || !positive(reviewId) || (!appReview && reviewSource !== "github-review"))
+    return null;
   const readPull = () => Promise.all([get(api, `/pulls/${number}`), get(api, "/branches/main")]);
   const [pull, main] = await readPull();
   const subject = pullSubject(pull, main, number);
@@ -382,7 +453,9 @@ async function readPR(api, number, reviewId, bootstrap) {
     completePage(api, `/pulls/${number}/files?per_page=100`),
     get(api, `/compare/${base}...${head}`),
     get(api, `/git/trees/${tree}?recursive=1`),
-    reviewedSubject(api, subject, tree, reviewId),
+    appReview
+      ? reviewedByBootstrapApp(api, subject, tree, reviewId)
+      : reviewedSubject(api, subject, tree, reviewId),
     Promise.all(
       Object.entries(specs).map(async ([kind, spec]) => {
         const observations = await Promise.all(
@@ -412,9 +485,13 @@ async function readPR(api, number, reviewId, bootstrap) {
     return null;
   const [currentPull, currentMain] = await readPull();
   if (!same(pullSubject(currentPull, currentMain, number), subject)) return null;
-  const currentReview = await get(api, `/pulls/${number}/reviews/${reviewId}`);
-  if (c.hash({ subject, tree, review: reviewPayload(currentReview) }) !== review.reviewDigest)
-    return null;
+  if (appReview) {
+    if (!same(await reviewedByBootstrapApp(api, subject, tree, reviewId), review)) return null;
+  } else {
+    const currentReview = await get(api, `/pulls/${number}/reviews/${reviewId}`);
+    if (c.hash({ subject, tree, review: reviewPayload(currentReview) }) !== review.reviewDigest)
+      return null;
+  }
   return Object.freeze({
     pull: number,
     branch,
@@ -429,9 +506,10 @@ async function readPR(api, number, reviewId, bootstrap) {
 }
 
 const readOwnerPR = (api, number, reviewId) => readPR(api, number, reviewId, false);
-const readBootstrapPR = (api, reviewId) => readPR(api, BOOTSTRAP_PULL, reviewId, true);
+const readBootstrapPR = (api, reviewId, reviewSource) =>
+  readPR(api, BOOTSTRAP_PULL, reviewId, true, reviewSource);
 const validBootstrapTarget = (target) =>
-  validOwnerTarget(target) &&
+  validReviewTarget(target, target?.reviewSource === "codex-check") &&
   bootstrapScope(target) &&
   same(target.workflowBlobs, bootstrapWorkflowBlobs);
 

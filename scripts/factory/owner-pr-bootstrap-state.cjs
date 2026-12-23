@@ -73,6 +73,7 @@ async function reserveBootstrap({
   store,
   expectedHead,
   reviewId,
+  reviewSource = "github-review",
   verifyRunId,
   reviewRunId,
   checkCost,
@@ -81,6 +82,7 @@ async function reserveBootstrap({
   if (
     !c.stringMatch(c.SHA, expectedHead) ||
     !positive(reviewId) ||
+    !["github-review", "codex-check"].includes(reviewSource) ||
     !numericId(verifyRunId) ||
     !numericId(reviewRunId) ||
     verifyRunId === reviewRunId ||
@@ -99,11 +101,12 @@ async function reserveBootstrap({
     if ((await currentCost()) !== true) return hold("COST");
 
     async function readEvidence() {
-      const target = await readBootstrapPR(api, reviewId);
+      const target = await readBootstrapPR(api, reviewId, reviewSource);
       if (
         !validBootstrapTarget(target) ||
         target.head !== expectedHead ||
-        target.reviewId !== reviewId
+        target.reviewId !== reviewId ||
+        (target.reviewSource ?? "github-review") !== reviewSource
       )
         return null;
       const [verify, review] = await Promise.all([
@@ -210,8 +213,8 @@ async function checkBootstrapMergeReady({ api, store }) {
     if (kinds.some((kind) => receipt.checks[kind].conclusion !== "success"))
       return hold("CURRENT_CHECKS");
     const { readBootstrapPR, readBootstrapJob, bootstrapChecksCurrent } = bootstrapEvidence();
-    const { pull, head, base, reviewId } = plan.target;
-    const currentTarget = () => readBootstrapPR(api, reviewId);
+    const { pull, head, base, reviewId, reviewSource } = plan.target;
+    const currentTarget = () => readBootstrapPR(api, reviewId, reviewSource);
     const [target, checks] = await Promise.all([
       currentTarget(),
       readTerminalJobs(api, store, snapshot, plan, undefined, readBootstrapJob),

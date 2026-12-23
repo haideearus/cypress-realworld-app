@@ -81,9 +81,9 @@ async function matchesOwnerClaim(store, snapshot, plan, kind, job) {
 }
 
 async function currentOwnerPR(api, plan, bootstrap = false) {
-  const { pull, reviewId } = plan.target;
+  const { pull, reviewId, reviewSource } = plan.target;
   const target = bootstrap
-    ? await readBootstrapPR(api, reviewId)
+    ? await readBootstrapPR(api, reviewId, reviewSource)
     : await readOwnerPR(api, pull, reviewId);
   return same(plan.target, target);
 }

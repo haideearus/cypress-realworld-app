@@ -5,6 +5,7 @@ const ownerEvidence = require("../factory/owner-pr-evidence.cjs");
 const bootstrapEvidence = require("../factory/owner-pr-bootstrap-evidence.cjs");
 const { reserveOwnerPR } = require("../factory/owner-pr-maintenance.cjs");
 const protection = require("../factory/owner-pr-protection.cjs");
+const { main: bootstrapCLI } = require("../factory/owner-pr-bootstrap-cli.cjs");
 const {
   reserveBootstrap,
   readBootstrapPlan,
@@ -203,6 +204,47 @@ test("bootstrap compares the live approval and head again at the shared ledger C
   assert.equal(held.reason, "HOLD_OWNER_PR_BOOTSTRAP_EVIDENCE");
   assert.equal(f.files.size, 0);
   assert.equal(await f.active(), false);
+});
+
+test("bootstrap keeps App and human evidence distinct through reservation and merge readiness", async (t) => {
+  const f = fixture(t);
+  const appTarget = { ...target, reviewerId: 6022589, reviewSource: "codex-check" };
+  assert.equal(
+    (await f.reserve({ reviewSource: "other-app" })).reason,
+    "HOLD_OWNER_PR_BOOTSTRAP_INPUT"
+  );
+  assert.equal((await f.reserve({ reviewSource: "codex-check" })).ok, false);
+  f.changeReview(appTarget);
+  assert.equal((await f.reserve()).ok, false);
+  assert.equal(f.files.size, 0);
+
+  const reservation = await f.reserve({ reviewSource: "codex-check" });
+  assert.equal(reservation.reason, "OWNER_PR_BOOTSTRAP_RESERVED");
+  assert.deepEqual(reservation.plan.target, appTarget);
+  assert.equal(bootstrapEvidence.readBootstrapPR.mock.calls.at(-1).arguments[2], "codex-check");
+  f.complete();
+  assert.equal((await f.settle()).ok, true);
+  assert.equal((await f.mergeReady()).reason, "OWNER_PR_BOOTSTRAP_MERGE_READY");
+  assert.equal(bootstrapEvidence.readBootstrapPR.mock.calls.at(-1).arguments[2], "codex-check");
+
+  f.changeReview(null);
+  assert.equal((await f.mergeReady()).reason, "HOLD_OWNER_PR_BOOTSTRAP_CURRENT_REVIEW");
+  f.changeReview(target);
+  assert.equal((await f.mergeReady()).reason, "HOLD_OWNER_PR_BOOTSTRAP_CURRENT_REVIEW");
+});
+
+test("the bootstrap operator CLI accepts a scoped App check ID and requires the operator host", async () => {
+  const command = ["reserve-app", head, "23", "31", "32"];
+  const env = { GITHUB_ACTIONS: "true" };
+  assert.equal((await bootstrapCLI(command, env)).reason, "HOLD_OWNER_PR_BOOTSTRAP_OPERATOR_HOST");
+  assert.equal(
+    (await bootstrapCLI(["reserve-app", head, "23", "31"], env)).reason,
+    "HOLD_OWNER_PR_BOOTSTRAP_INPUT"
+  );
+  assert.equal(
+    (await bootstrapCLI(["reserve-app", head, "23", "31", "31"], env)).reason,
+    "HOLD_OWNER_PR_BOOTSTRAP_INPUT"
+  );
 });
 
 test("bootstrap settlement preserves exact runner accounting and can never be reissued", async (t) => {

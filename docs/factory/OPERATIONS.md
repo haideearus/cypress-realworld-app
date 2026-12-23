@@ -72,23 +72,41 @@ advances. [PR #403](https://github.com/haideearus/cypress-realworld-app/pull/403
    listed [for normal owner PRs](#reserving-native-checks-for-an-owner-maintenance-pr).
    The private cost policy must cover both runner bounds when reserving and the
    job's runner bound when approving it.
-2. Click **Ready for review** for the final commit. Have an independent repository
-   collaborator with write or admin permission submit a substantive **Approve**
-   review on that exact head. Copy its numeric review ID from the
-   `#pullrequestreview-…` link. Record the full 40-character commit SHA from the
-   local checkout using `git rev-parse HEAD`. Confirm it matches the approved
-   commit before running the bootstrap commands with the quota App key available.
+2. Record the full commit SHA with `git rev-parse HEAD`, then click **Ready for
+   review** on that commit. Use either independent evidence source below.
+
+   - **Codex review.** Review the final commit in a separate Codex session.
+     After a passing review, the authorized publisher for **Haide Factory
+     Bootstrap Review** must create the successful **Factory bootstrap independent
+     review** check for this exact PR, base, head, and tree. The verifier binds the
+     GitHub App ID `6022589` and the same subject format used by [PR #400’s check](https://github.com/haideearus/cypress-realworld-app/runs/149852247809).
+     Copy the numeric check-run ID from that check’s GitHub link. A local review
+     report can guide the publisher. The gate reads the check directly from GitHub.
+   - **GitHub approval.** Have a separate repository collaborator with write or
+     admin permission submit a substantive **Approve** review on that exact head.
+     Copy the numeric ID from the `#pullrequestreview-…` link.
+
 3. Open **Checks** on #403 and record the two waiting first-attempt **run IDs** on
    that head. Use the `Factory CI / verify` run from the final commit and the
    newest `Factory review status / Factory review gate` run for the same head,
    usually the run created by **Ready for review**. The Actions URL begins
    with `…/actions/runs/RUN_ID`. Use the number after `runs/`.
-4. Reserve the exact pair, inspect the waiting CI job and approve it through the
-   quota App. Use the full commit SHA for `HEAD` and the recorded numeric IDs for
-   the other placeholders.
+4. Reserve the exact pair. Use the full commit SHA for `HEAD` and the recorded
+   numeric IDs for the other placeholders. Use the command for your evidence source.
+
+   ```sh
+   node scripts/factory/owner-pr-bootstrap-cli.cjs reserve-app HEAD CHECK_RUN_ID VERIFY_RUN_ID REVIEW_RUN_ID
+   ```
+
+   For a GitHub approval from a collaborator, use:
 
    ```sh
    node scripts/factory/owner-pr-bootstrap-cli.cjs reserve HEAD REVIEW_ID VERIFY_RUN_ID REVIEW_RUN_ID
+   ```
+
+   Inspect the waiting CI job and approve it through the quota App.
+
+   ```sh
    node scripts/factory/owner-pr-bootstrap-cli.cjs inspect verify HEAD
    node scripts/factory/owner-pr-bootstrap-cli.cjs approve verify HEAD
    ```

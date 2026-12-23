@@ -69,7 +69,7 @@ async function main(args, env = process.env) {
     return kindValid && args.length === 2 ? runGate(first, env) : hold("INPUT");
   const approval = ["inspect", "approve"].includes(operation) && kindValid && args.length === 3;
   const reserve =
-    operation === "reserve" &&
+    ["reserve", "reserve-app"].includes(operation) &&
     args.length === 5 &&
     [second, verifyRunId, reviewRunId].every(numericId) &&
     verifyRunId !== reviewRunId;
@@ -113,6 +113,7 @@ async function main(args, env = process.env) {
       store,
       expectedHead,
       reviewId: Number(second),
+      reviewSource: operation === "reserve-app" ? "codex-check" : "github-review",
       verifyRunId,
       reviewRunId,
       checkCost: (current) => checkoutMatches(expectedHead) && costDeadline(current) !== null,

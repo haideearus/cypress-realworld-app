@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { ROOT } = require("../factory/github.cjs");
 const { LifecycleStore } = require("../factory/lifecycle-store.cjs");
+const { hash } = require("../factory/lifecycle-contract.cjs");
 const { BUDGET_RELEASE_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
 const { BUDGET_RELEASE_REVIEW_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
 const {
@@ -86,8 +87,35 @@ function prepareBootstrapProvider() {
   return provider(f, reviewAction);
 }
 
-test("bootstrap reserves only the nominated head, claims each quota job and proves verify before review", async () => {
+async function exerciseBootstrap(reviewSource) {
   const { f, review, files, api, store } = prepareBootstrapProvider();
+  const appCheckId = 149852247809;
+  const appCheckName = "Factory bootstrap independent review";
+  const appCheckPath = `/check-runs/${appCheckId}`;
+  const appCheckList = `/commits/${head}/check-runs?check_name=${encodeURIComponent(appCheckName)}&app_id=6022589&filter=all&per_page=100`;
+  const appCheck = {
+    id: appCheckId,
+    url: `https://api.github.com${ROOT}${appCheckPath}`,
+    app: { id: 6022589, slug: "haide-factory-bootstrap-review" },
+    name: appCheckName,
+    head_sha: head,
+    external_id: `factory-recovery:${hash({ pull, base: BOOTSTRAP_BASE, head, tree: f.target.tree })}`,
+    check_suite: { id: 131777308313 },
+    completed_at: "2026-01-01T10:00:00Z",
+    status: "completed",
+    conclusion: "success",
+  };
+  const evidenceId = reviewSource === "codex-check" ? appCheckId : reviewId;
+  function setApproved(approved) {
+    if (reviewSource === "github-review") {
+      f.currentReview.state = approved ? "APPROVED" : "DISMISSED";
+    } else {
+      const current = { ...appCheck, conclusion: approved ? "success" : "failure" };
+      f.reads.set(appCheckPath, current);
+      f.pages.set(appCheckList, { total_count: 1, check_runs: [structuredClone(current)] });
+    }
+  }
+  setApproved(true);
   const checkPath = (kind, sha = head) =>
     `/commits/${sha}/check-runs?check_name=${encodeURIComponent(specs[kind].job)}&filter=latest&per_page=100`;
   for (const [kind, { run, job }] of Object.entries({ verify: f, review })) {
@@ -128,7 +156,8 @@ test("bootstrap reserves only the nominated head, claims each quota job and prov
       api,
       store,
       expectedHead,
-      reviewId,
+      reviewId: evidenceId,
+      reviewSource,
       verifyRunId: String(verifyRunId),
       reviewRunId: String(reviewRunId),
       checkCost: () => true,
@@ -162,6 +191,7 @@ test("bootstrap reserves only the nominated head, claims each quota job and prov
   assert.equal((await gate("verify")).ok, false);
   const reserved = await reserve(head);
   assert.equal(reserved.reason, "OWNER_PR_BOOTSTRAP_RESERVED");
+  assert.equal(reserved.plan.target.reviewSource ?? "github-review", reviewSource);
   assert.equal((await reserve(head)).reason, "HOLD_OWNER_PR_BOOTSTRAP_USED");
 
   const callbacks = [];
@@ -192,10 +222,10 @@ test("bootstrap reserves only the nominated head, claims each quota job and prov
   assert.equal(files.has("owner-pr/claim-123.json"), false);
   setJobStatus(f, "waiting", null, false);
   assert.equal((await approve("review")).status, 503);
-  f.currentReview.state = "DISMISSED";
+  setApproved(false);
   assert.equal((await approve("verify")).status, 503);
   assert.deepEqual(callbacks, []);
-  f.currentReview.state = "APPROVED";
+  setApproved(true);
   assert.equal((await approve("verify")).status, 204);
   setJobStatus(f, "in_progress");
   assert.deepEqual(await gate("verify"), {
@@ -238,9 +268,9 @@ test("bootstrap reserves only the nominated head, claims each quota job and prov
   assert.equal((await gate("review")).ok, false);
   const reviewEvent = { ...event, action: reviewAction };
   assert.equal((await gate("review", {}, reviewEvent)).ok, true);
-  f.currentReview.state = "DISMISSED";
+  setApproved(false);
   assert.equal((await gate("review", {}, reviewEvent)).ok, false);
-  f.currentReview.state = "APPROVED";
+  setApproved(true);
   assert.deepEqual(callbacks, ["verify", "review"]);
   setJobStatus(review, "completed", "success");
   review.job.steps = [
@@ -255,10 +285,22 @@ test("bootstrap reserves only the nominated head, claims each quota job and prov
     (await checkBootstrapMergeReady({ api, store })).reason,
     "OWNER_PR_BOOTSTRAP_MERGE_READY"
   );
+  setApproved(false);
+  assert.equal(
+    (await checkBootstrapMergeReady({ api, store })).reason,
+    "HOLD_OWNER_PR_BOOTSTRAP_CURRENT_REVIEW"
+  );
+  setApproved(true);
   supersedeReview();
   assert.equal(
     (await checkBootstrapMergeReady({ api, store })).reason,
     "HOLD_OWNER_PR_BOOTSTRAP_CURRENT_CHECKS"
   );
   assert.equal((await reserve(head)).reason, "HOLD_OWNER_PR_BOOTSTRAP_USED");
-});
+}
+
+test("bootstrap reserves only the nominated head, claims each quota job and proves verify before review", () =>
+  exerciseBootstrap("github-review"));
+
+test("App-reviewed bootstrap rechecks the App verdict before quota approval, at the gate and before merging", () =>
+  exerciseBootstrap("codex-check"));
