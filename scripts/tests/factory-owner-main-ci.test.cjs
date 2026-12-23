@@ -284,7 +284,7 @@ test("owner main CI rechecks branch protection after committing the delivery", a
   assert.equal(f.approvals.length, 1);
 });
 
-test("owner main CI rejects checkout drift during the last ledger read", async () => {
+test("owner main CI rejects checkout drift during the ledger read after provider proof", async () => {
   const f = await fixture();
   const deliveryPath = "owner-main-ci/" + mainHead + "-delivery.json";
   const rulesPath = `${ROOT}/environments/${spec.environment}/deployment_protection_rules`;
@@ -363,20 +363,9 @@ test("a Stop committed with delivery remains in force when the unsent approval i
   assert.equal(f.approvals.length, 0);
 });
 
-test("a Stop that wins the restoration write leaves the known-unsent approval retryable after Resume", async () => {
-  const f = await fixture();
-  const deliveryPath = "owner-main-ci/" + mainHead + "-delivery.json";
-  const delivery = () => JSON.parse(f.files.get(deliveryPath) ?? "null");
-  const read = f.store.read.bind(f.store);
-  const save = f.store.save.bind(f.store);
-  let failRead = true;
-  f.store.read = () => {
-    if (failRead && delivery()?.status === "sending") {
-      failRead = false;
-      throw Error("Temporary ledger read failure");
-    }
-    return read();
-  };
+function stopController({ api, store }) {
+  const read = store.read.bind(store);
+  const save = store.save.bind(store);
   const controlStore = {
     async read() { return structuredClone(await read()); },
     async save(state, updates, ref) {
@@ -389,10 +378,54 @@ test("a Stop that wins the restoration write leaves the known-unsent approval re
     },
   };
   const control = async (resume) => controlV3({
-    api: f.api, store: controlStore, snapshot: await controlStore.read(), execute: true, resume,
+    api, store: controlStore, snapshot: await controlStore.read(), execute: true, resume,
     clock: () => now, started: now, sleep: () => assert.fail("Unexpected delay"),
     activeWorkflows: [], stageTransport: {},
   });
+  return { controlStore, control };
+}
+
+test("a Stop committed during checkout preflight holds delivery until Resume", async () => {
+  const f = await fixture();
+  const { control } = stopController(f);
+  const claimPath = "owner-main-ci/" + mainHead + ".json";
+  const deliveryPath = "owner-main-ci/" + mainHead + "-delivery.json";
+  let stop;
+  const result = await f.approve({
+    async checkApprovalSend() { stop = await control(false); },
+  });
+
+  assert.equal(stop?.stopped, true);
+  assert.equal((await f.store.read()).state.stopped, true);
+  assert.equal(f.approvals.length, 0);
+  assert.equal(result.status, 503);
+  assert.equal(JSON.parse(f.files.get(deliveryPath)).status, "pending");
+  assert.equal((await f.approve()).status, 503);
+
+  const claim = f.files.get(claimPath);
+  assert.equal((await control(true)).resumed, true);
+  assert.equal(f.job.status, "waiting");
+  assert.equal((await f.approve({ inspectOnly: true })).runId, Number(runId));
+  assert.equal((await f.approve()).status, 204);
+  assert.equal(f.files.get(claimPath), claim);
+  assert.equal((await f.approve()).status, 503);
+  assert.equal(f.approvals.length, 1);
+});
+
+test("a Stop that wins the restoration write leaves the known-unsent approval retryable after Resume", async () => {
+  const f = await fixture();
+  const { controlStore, control } = stopController(f);
+  const deliveryPath = "owner-main-ci/" + mainHead + "-delivery.json";
+  const delivery = () => JSON.parse(f.files.get(deliveryPath) ?? "null");
+  const read = f.store.read.bind(f.store);
+  let failRead = true;
+  f.store.read = () => {
+    if (failRead && delivery()?.status === "sending") {
+      failRead = false;
+      throw Error("Temporary ledger read failure");
+    }
+    return read();
+  };
   let restoreAttempts = 0;
   const approvalRecoveryStore = {
     read: controlStore.read,
@@ -491,4 +524,25 @@ test("the successful owner main receipt retains the exact App decision and trust
   assert.equal((await receipt()).qualification, false);
   approvals[0].user = owner;
   assert.equal(await receipt(), null);
+});
+
+test("owner main CI rejects authorization that expires during its final ledger read", async () => {
+  const f = await fixture();
+  assert.equal((await f.approve()).status, 204);
+  Object.assign(f.run, { status: "in_progress" });
+  Object.assign(f.job, { status: "in_progress", runner_id: 97, runner_group_name: "GitHub Actions" });
+  let time = validUntil - 1;
+  f.store.now = () => time;
+  assert.equal((await f.gate()).reason, "OWNER_MAIN_CI_VERIFIED");
+
+  const read = f.store.read.bind(f.store);
+  let reads = 0;
+  f.store.read = async () => {
+    const snapshot = await read();
+    if (++reads === 2) time = validUntil;
+    return snapshot;
+  };
+  assert.deepEqual(await f.gate(), { status: 503, code: "HOLD_OWNER_MAIN_CI" });
+  assert.equal(time, validUntil);
+  assert.equal(f.approvals.length, 1);
 });

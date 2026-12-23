@@ -195,6 +195,9 @@ async function claimAndApproveWaitingJob({
             throw Error("Native protection authorization changed while recording delivery");
           if (checkApprovalSend) {
             await checkApprovalSend(endpoint, body);
+            // Stop can advance the ledger while local checkout verification runs.
+            if ((await store.read()).ref !== sendingRef)
+              throw Error("Native protection authorization changed during send preflight");
             if (!approvalWindowOpen()) throw Error("Native protection approval window changed");
           }
           signal?.throwIfAborted();

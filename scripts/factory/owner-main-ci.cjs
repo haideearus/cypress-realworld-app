@@ -279,8 +279,8 @@ async function authorizeOwnerMainCI({ api, store, env, event }) {
       optional(() => store.readJson(deliveryPath(head), snapshot.ref)),
     ]);
     if (!landed || !job || landed.base !== event.before ||
-        !matchesMainClaim({ claim, delivery, landed, job, runId }) || store.now() >= claim.validUntil ||
-        (await store.read()).ref !== snapshot.ref) return hold();
+        !matchesMainClaim({ claim, delivery, landed, job, runId }) ||
+        (await store.read()).ref !== snapshot.ref || !(store.now() < claim.validUntil)) return hold();
     return { ok: true, reason: "OWNER_MAIN_CI_VERIFIED", runId, attempt: 1 };
   } catch {
     return hold();

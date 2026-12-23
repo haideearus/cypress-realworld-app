@@ -180,11 +180,13 @@ starts from `980c1148e43011f3a0890380db36f658e3374add`. It keeps
    The job runs model-free tests and measures SDK startup, close and abort
    inside the protected runner. Its success is needed on the exact `main`
    revision. The original owner push for #403 stays in its existing denied
-   environment. The controller checks current branch protection and the waiting
-   job again immediately before sending approval. If it confirms the approval
-   was never sent, it can restore the claim to pending while preserving any
-   newer ledger state, including Stop. An uncertain callback stays held for
-   reconciliation against the original run.
+   environment. The controller rechecks branch protection and the waiting job,
+   then reads the ledger again after checking the operator checkout. A Stop
+   recorded during that checkout check holds the approval. If the controller
+   confirms the approval was never sent, it can restore the claim to pending
+   while preserving newer ledger state. An uncertain callback stays held for
+   reconciliation against the original run. The runner checks its zero-cost
+   authorization deadline after its final ledger read.
 
 3. Generate the single-issue capability record from the successful protected
    setup job using the same unexpired zero-cost policy that authorized that job.
