@@ -98,6 +98,11 @@ async function verifyNormalPRReview({
   try {
     const readPull = () => api.request("GET", `${ROOT}/pulls/${number}`);
     const [pr, snapshot] = await Promise.all([readPull(), store.read()]);
+    if (require("./protected-job-claim.cjs").owner(pr?.user)) {
+      const decision = await require("./owner-pr-protection.cjs")
+        .verifyOwnerReview({ api, store, snapshot, context });
+      if (decision) return decision;
+    }
     const branch = pr?.head?.ref;
     const key = routeKey({ event: "pull_request", head, headBranch: branch });
     const route = snapshot.state.nativeCI?.[key];

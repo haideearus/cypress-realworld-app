@@ -53,9 +53,81 @@ publication or activation. Private cost preflight remains required; no new live
 model/deployment run is authorized by this documentation. The implementation plan
 is in [the staged plan](../superpowers/plans/2026-11-29-factory-implementation-plan.md).
 
-The 16 November values below are historical and must not be used as current settings.
+### Reserving native checks for an owner maintenance PR
+
+The V3 owner-PR lane pairs independent GitHub review with the native `verify` and
+`Factory review gate` jobs. It makes no model calls. The operator host and protected
+`main` must already trust the owner-PR verifiers. A PR introducing those verifiers
+cannot admit itself through this lane. PR #403 is subject to that bootstrap requirement.
+
+1. Use a reviewed operator checkout and the repository owner's GitHub sign-in with
+   access to repository settings, Actions evidence, and Contents writes for
+   `factory/state`. Load the current private `FACTORY_ZERO_COST_POLICY` on the host
+   and set `FACTORY_QUOTA_APP_KEY_FILE` to the installed quota App's signing-key path.
+   The lane requires a quiescent V3 ledger with Stop clear, `FACTORY_LIFECYCLE_MODE=runner-time`,
+   `FACTORY_ENABLED=true`, `FACTORY_DEPLOYMENT_HOLD=true`, and `false` for
+   `FACTORY_AUTOMATION_ENABLED`, `FACTORY_EVENT_PICKUP_ENABLED`, `FACTORY_DISCOVERY_ENABLED`, and
+   `FACTORY_AUTOMERGE_ENABLED`. Ordinary pickup must be false or unset. The lane
+   also verifies strict protection for both Actions checks and zero Actions cache usage.
+2. Open or update the ready owner-authored PR from a `codex/` or `owner/` branch in
+   this repository against the current protected `main`. Eligible changes include
+   application source and Cypress tests, factory documentation and tests, and
+   edits to the existing activity journal modules. Workflow and trust-root changes
+   need separate protected admission. Have an independent
+   repository collaborator or member with write or admin permission submit a
+   substantive **Approve** review on that exact head. Record the numeric GitHub
+   review ID and both Actions **run IDs** from the waiting first-attempt
+   `Factory CI` and `Factory review status` runs for the same head and base.
+3. Reserve the pair and approve the CI job from the trusted host. Replace the
+   capitalized names with their numeric values.
+
+   ```sh
+   node scripts/factory/owner-pr-cli.cjs reserve PR REVIEW_ID VERIFY_RUN_ID REVIEW_RUN_ID
+   node scripts/factory/pr-protection-host.cjs approve VERIFY_RUN_ID ci-verify
+   ```
+
+4. Wait for the native `verify` job to succeed. The host then verifies that same
+   CI run before approving the native review gate.
+
+   ```sh
+   node scripts/factory/pr-protection-host.cjs approve REVIEW_RUN_ID review-status
+   ```
+
+5. Once both original runs are terminal, settle their usage. Immediately before
+   merging, check that the reviewed head, both native checks, and independent
+   approval are still current. If the read-only check reports `OWNER_PR_MERGE_READY`,
+   merge through normal branch protection.
+
+   ```sh
+   node scripts/factory/owner-pr-cli.cjs settle PR
+   node scripts/factory/owner-pr-cli.cjs check-merge PR
+   ```
+
+   Settlement records usage even if the review was dismissed or the head moved.
+   GitHub can display a green check after an approval is dismissed. The merge
+   readiness check retrieves the current review and reviewer access directly.
+
+For continuous operation on the trusted host, `node scripts/factory/pr-protection-host.cjs
+approve watch` discovers both run IDs from the active reservation and enforces the
+same approval order. The reservation lasts up to 24 hours. The private cost
+policy must cover both runner bounds when reserving and the job's runner bound
+when approving it.
+
+Only one reservation may be pending. A stale head, changed approval, expired
+cost authorization, or failed CI stops further approvals. If the host saved the
+App claim before delivery started, another approval attempt can reuse it after
+checking the evidence again. An ambiguous send holds that job for reconciliation
+against the original GitHub run. If an admitted run fails or the candidate becomes
+stale, cancel the jobs for that reservation that are still waiting, then settle the
+original run pair after GitHub records their terminal outcomes. Settlement
+preserves measured runner use and requires the recorded App claim for every job
+that started. An overrun is recorded and blocks another reservation. After
+settlement, a retry requires a changed head, a new first-attempt pair and
+exact-head review, and enough remaining PR runner budget.
 
 ## 16 November operating snapshot
+
+The 16 November values below are historical and must not be used as current settings.
 
 At the dated evidence snapshot all three agent switches are **false**, the
 durable stop is active and the usage ledger has no active ticket/reserved grant.

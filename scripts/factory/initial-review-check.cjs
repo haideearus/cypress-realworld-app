@@ -126,6 +126,11 @@ async function exactInitialRun(api, route, key) {
 
 async function authorize({ api, store, pr, base, env }) {
   try {
+    if (require("./protected-job-claim.cjs").owner(pr.user)) {
+      const owner = await require("./owner-pr-protection.cjs")
+        .authorizeOwnerJob({ api, store, kind: "review", env, pr, base });
+      if (owner) return owner;
+    }
     const snapshot = await store.read();
     if (snapshot.legacy || snapshot.state.stopped || env.GITHUB_RUN_ATTEMPT !== "1") return hold();
     const key = index.routeKey({
