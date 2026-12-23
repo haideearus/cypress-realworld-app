@@ -77,6 +77,149 @@ function appFixture() {
   return { ...f, check, list, syncCheck: () => (list.check_runs[0] = structuredClone(check)) };
 }
 
+function trialFixture() {
+  const f = appFixture();
+  const { TRIAL_BOOTSTRAP_BASE: base, TRIAL_BOOTSTRAP_BRANCH: branch, bootstrapWorkflowBlobs } =
+    require("../factory/owner-pr-evidence.cjs");
+  const pull = 404;
+  Object.assign(f.pull, { number: pull });
+  f.pull.base.sha = base;
+  f.pull.head.ref = branch;
+  f.reads.get("/branches/main").commit.sha = base;
+  f.reads.get("/git/commits/" + merge).parents[0].sha = base;
+  f.compare.merge_base_commit.sha = base;
+  f.reads.set("/pulls/" + pull, f.pull);
+  f.reads.set("/compare/" + base + "..." + head, f.compare);
+  const files = f.pages.get("/pulls/403/files?per_page=100");
+  f.file.filename = f.compare.files[0].filename = f.directory.tree[0].path =
+    "docs/factory/OPERATIONS.md";
+  f.pages.set("/pulls/" + pull + "/files?per_page=100", files);
+  for (const [kind, path] of Object.entries(workflowPaths)) {
+    f.reads.set("/contents/" + path + "?ref=" + base, { type: "file", path, sha: bootstrapWorkflowBlobs[kind] });
+    const newBlob = (kind === "verify" ? "a" : "b").repeat(40);
+    for (const ref of [head, merge]) f.reads.get("/contents/" + path + "?ref=" + ref).sha = newBlob;
+    files.find(file => file.filename === path).sha = newBlob;
+    f.compare.files.find(file => file.filename === path).sha = newBlob;
+    f.directory.tree.find(file => file.path === path).sha = newBlob;
+  }
+  f.check.external_id = "factory-recovery:" + hash({ pull, base, head, tree: f.target.tree });
+  f.syncCheck();
+  return f;
+}
+
+test("the trial bootstrap binds its approved tree and workflow blobs to the separate scope", async () => {
+  const { readBootstrapPR, validBootstrapTarget, TRIAL_BOOTSTRAP_KEY } =
+    require("../factory/owner-pr-bootstrap-evidence.cjs");
+  const f = trialFixture();
+  const target = await readBootstrapPR(f.api, checkId, "codex-check", TRIAL_BOOTSTRAP_KEY, 404);
+  assert.equal(validBootstrapTarget(target), true);
+  assert.equal(target.pull, 404);
+  assert.equal(target.workflowBlobs.verify, "a".repeat(40));
+  assert.equal(await readBootstrapPR(f.api, checkId, "github-review", TRIAL_BOOTSTRAP_KEY, 404), null);
+  f.reads.get("/contents/" + workflowPaths.verify + "?ref=" + head).sha = "f".repeat(40);
+  f.reads.get("/contents/" + workflowPaths.verify + "?ref=" + merge).sha = "f".repeat(40);
+  assert.equal(await readBootstrapPR(f.api, checkId, "codex-check", TRIAL_BOOTSTRAP_KEY, 404), null);
+});
+
+test("the registry bootstrap accepts only one new #373 record bound to successful setup main CI", async (t) => {
+  const f = trialFixture();
+  const { readBootstrapPR } = require("../factory/owner-pr-bootstrap-evidence.cjs");
+  const { REGISTRY_BOOTSTRAP_KEY, REGISTRY_BOOTSTRAP_BRANCH } = require("../factory/owner-pr-evidence.cjs");
+  const { MANUAL_TRIAL_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
+  const { MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
+  const base = "7".repeat(40);
+  const pull = 405;
+  f.pull.number = pull;
+  f.pull.base.sha = base;
+  f.pull.head.ref = REGISTRY_BOOTSTRAP_BRANCH;
+  f.reads.get("/branches/main").commit.sha = base;
+  f.reads.get("/git/commits/" + merge).parents[0].sha = base;
+  f.compare.merge_base_commit.sha = base;
+  f.reads.set("/pulls/" + pull, f.pull);
+  f.reads.set("/compare/" + base + "..." + head, f.compare);
+  for (const [kind, path] of Object.entries(workflowPaths)) {
+    const sha = kind === "verify" ? MANUAL_TRIAL_CI_WORKFLOW_BLOB : MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB;
+    for (const ref of [base, head, merge])
+      f.reads.set("/contents/" + path + "?ref=" + ref, { type: "file", path, sha });
+  }
+  const file = { filename: "scripts/factory/runtime-capabilities.json", status: "modified", sha: "9".repeat(40) };
+  f.pull.changed_files = 1;
+  f.compare.files = [{ ...file }];
+  f.pages.set("/pulls/" + pull + "/files?per_page=100", [file]);
+  f.directory.tree = [{ path: file.filename, mode: "100644", type: "blob", sha: file.sha }];
+  f.check.external_id = "factory-recovery:" + hash({ pull, base, head, tree: f.target.tree });
+  f.syncCheck();
+
+  const now = Date.parse("2026-12-24T00:00:00Z");
+  const lifecycle = { issue: 373, criteriaHash: "1".repeat(64), policyId: "2".repeat(64) };
+  const receipt = {
+    qualification: true, pull: 404, planDigest: "3".repeat(64), workflowBlob: MANUAL_TRIAL_CI_WORKFLOW_BLOB,
+    runId: "123", jobId: 321, environmentId: 29289083488, protectionRuleId: 74884439, runAttempt: 1,
+    terminalDigest: "4".repeat(64), completedAt: "2026-12-23T23:59:00Z",
+  };
+  t.mock.method(require("../factory/owner-pr-bootstrap-state.cjs"), "readBootstrap", async () => ({
+    plan: { target: { pull: 404 } }, receipt: { planDigest: receipt.planDigest, overrun: false },
+  }));
+  t.mock.method(require("../factory/owner-main-ci.cjs"), "readOwnerMainCIReceipt", async () => receipt);
+  let available = true;
+  t.mock.method(require("../factory/manual-v3-pilot.cjs"), "rebaseAvailable", () => available);
+  const reportApi = require("../factory/manual-v3-pilot-proof.cjs");
+  t.mock.method(reportApi, "readManualPilotJobLog", async (_api, id) => {
+    assert.equal(id, 321);
+    return "owned test report";
+  });
+  t.mock.method(reportApi, "verifyManualPilotReport", (log, source) => {
+    assert.equal(log, "owned test report");
+    assert.deepEqual(source, { commit: base, runId: "123", controllerDigest: "5".repeat(64), sdkLockDigest: "6".repeat(64) });
+    return { sdk: { normalCloseMs: 12, abortProcessExitMs: 16 } };
+  });
+  const context = {
+    snapshot: { state: { sources: { "issue:373": "ticket-373" } } },
+    store: { now: () => now, load: async () => ({ lifecycle }) },
+  };
+
+  const old = [{ digest: 'unchanged', proof: {} }];
+  const proof = {
+    version: 3, kind: "ordinary-first-pass-pilot", runtime: "factory-supervisor-sdk@0.3.322",
+    verified: true, helperCoverage: "unknown", cleanupReserveMs: 100,
+    controllerVersion: "5".repeat(64), sdkLockDigest: "6".repeat(64), roles: ["code", "review"],
+    scope: { ...lifecycle, expiresAt: "2026-12-24T01:00:00.000Z" },
+    hostedEvidence: {
+      repositoryId: "1453935262", workflowId: "414781558", runId: "123", jobId: "321",
+      environmentId: "29289083488", protectionRuleId: "74884439", runAttempt: 1, checkout: base,
+      workflowBlob: receipt.workflowBlob, observedAt: new Date(receipt.completedAt).toISOString(),
+      terminalDigest: receipt.terminalDigest, costPolicyDigest: "8".repeat(64),
+      normalCloseMs: 12, abortProcessExitMs: 16,
+    },
+  };
+  function write(ref, records) {
+    f.reads.set("/contents/" + file.filename + "?ref=" + ref, {
+      type: "file", path: file.filename, encoding: "base64", sha: ref === base ? "6".repeat(40) : file.sha,
+      content: Buffer.from(JSON.stringify({ version: 1, records })).toString("base64"),
+    });
+  }
+  const inspect = () => readBootstrapPR(f.api, checkId, "codex-check", REGISTRY_BOOTSTRAP_KEY, pull, context);
+  write(base, old);
+  write(head, [...old, { digest: hash(proof), proof }]);
+  assert.equal((await inspect()).pull, pull);
+  available = false;
+  assert.equal(await inspect(), null);
+  available = true;
+  proof.hostedEvidence.abortProcessExitMs = 17;
+  write(head, [...old, { digest: hash(proof), proof }]);
+  assert.equal(await inspect(), null);
+  proof.hostedEvidence.abortProcessExitMs = 16;
+  write(head, [{ digest: hash(proof), proof }]);
+  assert.equal(await inspect(), null);
+  write(head, [...old, { digest: hash(proof), proof }]);
+  receipt.qualification = false;
+  assert.equal(await inspect(), null);
+  receipt.qualification = true;
+  proof.hostedEvidence.terminalDigest = "0".repeat(64);
+  write(head, [...old, { digest: hash(proof), proof }]);
+  assert.equal(await inspect(), null);
+});
+
 test("bootstrap independently verifies the exact pull, base, merge tree, candidate workflow bytes and approval", async () => {
   const {
     readBootstrapPR,

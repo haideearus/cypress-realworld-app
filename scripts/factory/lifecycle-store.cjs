@@ -2354,6 +2354,26 @@ class LifecycleStore {
     return { ok: true, ref: saved.ref };
   }
 
+  async recordManualPilotRebase(proof) {
+    this.assertWritable();
+    const hold = { ok: false, reason: "HOLD_MANUAL_V3_PILOT" };
+    const { REBASE_ID, readManualPilotRebase, rebaseAvailable } = require("./manual-v3-pilot.cjs");
+    const accepted = readManualPilotRebase(proof, this);
+    if (!accepted) return hold;
+    const { expectedRef, lifecycle, intentDigest, check } = accepted;
+    const snapshot = await this.read();
+    if (snapshot.legacy) return hold;
+    this.checkRef(snapshot, expectedRef);
+    const { lifecycle: before } = await this.load(lifecycle.id, snapshot);
+    if (!rebaseAvailable(snapshot, before) || before.head === lifecycle.head ||
+        c.json(lifecycle) !== c.json({ ...before, head: lifecycle.head })) return hold;
+    const saved = await this.#persist(snapshot, lifecycle, REBASE_ID, "update", {
+      intentDigest,
+      checkPilotCodeRebase: check,
+    });
+    return { ok: true, ref: saved.ref };
+  }
+
   async persistReviewCheckReservation(proof) {
     this.assertWritable();
     const hold = { ok: false, reason: "HOLD_NATIVE_REVIEW_REFRESH" };
@@ -3165,6 +3185,8 @@ class LifecycleStore {
     )
       c.fail("Invalid mutation identity");
     const reviewRetry = require("./stopped-review-retry.cjs");
+    if (mutationId === require("./manual-v3-pilot.cjs").REBASE_ID)
+      c.fail("Manual pilot rebase requires its protected source proof", "HOLD_MANUAL_V3_PILOT");
     if (mutationId.startsWith(require("./pilot-runtime-scope.cjs").codeRebaseNamespace))
       c.fail("Pilot code rebase requires its protected source proof", "HOLD_PILOT_CODE_REBASE");
     if (mutationId.startsWith(require("./failed-triage-recovery.cjs").retryNamespace))
@@ -3485,13 +3507,17 @@ class LifecycleStore {
     let checkStagedPickup;
     const functional = require("./functional-stage.cjs");
     const qualifying = functional.qualificationLifecycle(before);
-    if (stagedPickup !== undefined || (qualifying && change.stageIntent && !pending)) {
+    const manual = require("./manual-v3-pilot.cjs");
+    const manualStage = change.stageIntent && !pending && manual.manualPilotRebased(snapshot.state, before);
+    if (stagedPickup !== undefined || (qualifying && change.stageIntent && !pending) || manualStage) {
       const { stagedPickupCurrent, readPickupSource } = require("./stage-pickup.cjs");
       const { proof, api, env, services } = stagedPickup ?? {};
       const scope = readPickupSource(proof, this, api);
       const matchesScope = qualifying
         ? scope?.qualification?.sourceKey === before.sourceKey
-        : scope?.staged && scope.ordinaryScope === before.issue && (!scope.handoff || before.phase === "triage");
+        : manualStage
+          ? scope?.manualPilot && manual.manualPilotPhaseAvailable(before, change.stageIntent.phase)
+          : scope?.staged && scope.ordinaryScope === before.issue && (!scope.handoff || before.phase === "triage");
       if (!matchesScope || !change.stageIntent || pending || change.stageIntent.lifecycleId !== id)
         c.fail("Stage requires the exact funded pickup scope", "HOLD_SCOPE_WITNESS");
       checkStagedPickup = async () => {

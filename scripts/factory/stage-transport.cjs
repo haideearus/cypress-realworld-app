@@ -561,7 +561,8 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       if (
         ["code", "review"].includes(grant.phase) &&
         require("./stage-ticket-code.cjs").ordinaryWorker(lifecycle) &&
-        (scopedCode || !require("./runtime-authority.cjs").installedRoleCapability(grant.phase)) &&
+        (require("./manual-v3-pilot.cjs").manualPilotMode(env) || scopedCode ||
+          !require("./runtime-authority.cjs").installedRoleCapability(grant.phase)) &&
         !require("./pilot-stage.cjs").firstPassStage({
           checkpoint: lifecycle.runnerBudget.grants[grant.identity.requestKey]
             ? "armed"
@@ -732,6 +733,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       const { readHandoff, handoffTriageRunway } = require("./ordinary-handoff.cjs");
       const handoff = readHandoff(env);
       const qualifying = qualificationLifecycle(lifecycle);
+      const manual = require("./manual-v3-pilot.cjs").manualPilotRebased(snapshot.state, lifecycle);
       const hasRunway = () => qualifying
         ? qualificationRunway(readQualification(env), lifecycle.runnerBudget.profile, now(), Date.parse(services?.validUntil))
         : !handoff || handoff.successor !== lifecycle.issue || lifecycle.phase !== "triage" ||
@@ -978,7 +980,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
           assertObservationStageCost({ env, services, lifecycle, now: dispatchTime });
         }
       }
-      if (handoff || qualifying) {
+      if (handoff || qualifying || manual) {
         const latest = await store.read();
         if (!matchesPendingStage(latest, stageIntent, lifecycleDigest))
           return hold("HOLD_STAGE_DISPATCH_UNCONFIRMED");

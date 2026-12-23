@@ -1,7 +1,7 @@
 const c = require("./lifecycle-contract.cjs");
 const { ROOT } = require("./github.cjs");
 const { REPOSITORY } = require("./policy.cjs");
-const { routeKey, CI_WORKFLOW_BLOB, numericId, positive } = require("./native-ci-index.cjs");
+const { routeKey, numericId, positive } = require("./native-ci-index.cjs");
 const { STAGE_WORKFLOW } = require("./stage-dispatch-contract.cjs");
 const { validCompletion } = require("./stage-outcome-evidence.cjs");
 const { hasReportedModelUsage } = require("./resource-policy.cjs");
@@ -109,8 +109,7 @@ async function verifyNormalPRReview({
     if (
       snapshot.legacy ||
       snapshot.state.stopped ||
-      route?.target?.workflowBlob !== CI_WORKFLOW_BLOB ||
-      route.attempts?.[1]?.pullRequest !== number ||
+      route?.attempts?.[1]?.pullRequest !== number ||
       (route.publicationPull !== undefined && route.publicationPull !== number) ||
       !matchesPull(pr, context, route.target, branch)
     )
@@ -121,7 +120,7 @@ async function verifyNormalPRReview({
     const grantId = lifecycle.normalReviewGrantId;
     const grant = grants?.[grantId];
     if (
-      !matchesPublishedPullAuthor(pr, route, lifecycle) ||
+      !matchesPublishedPullAuthor(pr, route, lifecycle, snapshot.state) ||
       lifecycle.kind !== "ticket" ||
       lifecycle.legacy !== null ||
       lifecycle.dependencyOrigin ||
@@ -131,7 +130,7 @@ async function verifyNormalPRReview({
       lifecycle.head !== head ||
       lifecycle.phase !== "merge" ||
       !["queued", "running"].includes(lifecycle.status) ||
-      !normalReviewPublicationMatches(lifecycle, route) ||
+      !normalReviewPublicationMatches(lifecycle, route, snapshot.state) ||
       grant?.phase !== "review" ||
       grant.status !== "settled" ||
       !hasReportedModelUsage(grant) ||
@@ -194,7 +193,7 @@ async function verifyNormalPRReview({
         currentIssue &&
         matchesPull(latestPR, context, route.target, branch) &&
         latestPR.user?.id === pr.user?.id &&
-        matchesPublishedPullAuthor(latestPR, route, lifecycle) &&
+        matchesPublishedPullAuthor(latestPR, route, lifecycle, fresh.state) &&
         fresh.ref === snapshot.ref &&
         !fresh.legacy &&
         !fresh.state.stopped

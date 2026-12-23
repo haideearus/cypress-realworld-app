@@ -150,8 +150,9 @@ async function runDependencyReviewStage({
         controllerSha: run.workflowSha,
         now: now(),
       });
-    const currentCapability = () =>
-      runtimeOptions?.capability ?? installedRoleCapability("review") ?? pilot(snapshot.state);
+    const currentCapability = () => require("./manual-v3-pilot.cjs").manualPilotMode(env)
+      ? pilot(snapshot.state)
+      : runtimeOptions?.capability ?? installedRoleCapability("review") ?? pilot(snapshot.state);
     const readJob = (permission) => identifyStageJobs(api, run, permission, jobKey, now());
     const job = await readJob(allowed);
     if (!job) return hold("HOLD_STAGE_JOB_PROVENANCE");

@@ -501,15 +501,17 @@ class Controller {
     actorId,
     codeProof,
   }) {
-    const { CI_WORKFLOW_BLOB, numericId, positive } = require("./native-ci-index.cjs");
+    const { CI_WORKFLOW_BLOB, MANUAL_TRIAL_CI_WORKFLOW_BLOB, numericId, positive } = require("./native-ci-index.cjs");
     const effects = require("./native-ci-effects.cjs");
     const v3 = codeProof && require("./stage-transport.cjs").readCodeProof(codeProof, store);
     const { FACTORY_APP, FACTORY_APP_ID } = require("./discovery-contract.cjs");
     const { json } = require("./lifecycle-contract.cjs");
+    const { manualPilotMode, manualPilotRebased } = require("./manual-v3-pilot.cjs");
+    const manual = Boolean(v3) && manualPilotMode(this.config.manualPilotEnv);
     if (!v3) this.authorize();
     if (
       !this.config.enabled ||
-      !this.config.automatic ||
+      (!this.config.automatic && !manual) ||
       (codeProof && !v3) ||
       (!v3 && !policy.isAutomaticContext(this.context)) ||
       (v3 &&
@@ -535,6 +537,8 @@ class Controller {
       lifecycle.kind !== "ticket" ||
       lifecycle.phase !== "code" ||
       lifecycle.status !== "running" ||
+      (manual && (!manualPilotRebased(snapshot.state, lifecycle) ||
+        Object.values(lifecycle.runnerBudget.grants).filter(({ phase }) => phase === "code").length !== 1)) ||
       owner?.grantId !== codeGrantId ||
       (v3
         ? json(owner) !== json(v3.owner)
@@ -628,7 +632,7 @@ class Controller {
         repositoryId,
         actorId,
         workflowSha: base,
-        workflowBlob: CI_WORKFLOW_BLOB,
+        workflowBlob: manual ? MANUAL_TRIAL_CI_WORKFLOW_BLOB : CI_WORKFLOW_BLOB,
       },
     });
     if (!reservation.ok) return reservation;

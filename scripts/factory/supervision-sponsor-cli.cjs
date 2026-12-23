@@ -1,7 +1,7 @@
 const { LifecycleStore } = require("./lifecycle-store.cjs");
 const { assertSubscriptionEnv, assertZeroCostConfig } = require("./cost-guard.cjs");
 const { GitHub, ROOT, localGitHubToken } = require("./github.cjs");
-const { runSponsorTick } = require("./supervision-funding.cjs");
+const { runSponsorTick, manualPilotWindowAvailable } = require("./supervision-funding.cjs");
 const { OWNER, OWNER_ID, pickupWindowStart } = require("./wake-contract.cjs");
 const { readObservationTrialPolicy } = require("./observation-trial-policy.cjs");
 
@@ -60,6 +60,7 @@ async function main(
     makeStore = (api, clock) => new LifecycleStore(api, { writeEnabled: true, now: clock }),
     tick = pickupWindowStart(now()),
     controller,
+    manualPilotHead,
     signal = AbortSignal.timeout(25000),
   } = {}
 ) {
@@ -68,6 +69,17 @@ async function main(
     return hold("HOLD_SUPERVISION_WINDOW");
   if (signal.aborted) return hold("HOLD_SUPERVISION_DEADLINE");
   if (env.CLAUDE_CODE_OAUTH_TOKEN) return hold("PAID_PATH_FORBIDDEN");
+  const { MANUAL_PILOT_ISSUE, readManualPilotMode } = require("./manual-v3-pilot.cjs");
+  if (manualPilotHead !== undefined) {
+    if (!require("./lifecycle-contract.cjs").stringMatch(require("./lifecycle-contract.cjs").SHA, manualPilotHead))
+      return hold("HOLD_MANUAL_V3_PILOT");
+    const owner = makeLocalOwnerClient({ env, signal });
+    const [actor, live] = await Promise.all([owner.authenticatedUser(), readManualPilotMode(owner)]);
+    if (!live || actor?.id !== OWNER_ID || actor.login !== OWNER || actor.type !== "User" ||
+        env.FACTORY_SUPERVISION_APP_ID !== "5746792" || env.FACTORY_SUPERVISION_INSTALLATION_ID !== "181647118")
+      return hold("HOLD_MANUAL_V3_PILOT");
+    env = { ...env, ...live };
+  }
   let services;
   try {
     const trial = readObservationTrialPolicy(env);
@@ -95,15 +107,32 @@ async function main(
       signal,
     });
     const store = makeStore(api, now);
+    if (manualPilotHead !== undefined) {
+      const snapshot = await store.read();
+      if (!(await manualPilotWindowAvailable(store, snapshot, manualPilotHead)))
+        return hold("HOLD_MANUAL_V3_PILOT");
+      await require("./hosted-supervision-github.cjs").ensureStageTag(api, manualPilotHead);
+    }
     const configApi = makeConfigApi({ env, signal });
-    return await runSponsorTick({ store, api, configApi, env, services, tick, controller, signal });
+    return await runSponsorTick({
+      store, api, configApi, env, services, tick, controller, signal,
+      ...(manualPilotHead === undefined ? {} : {
+        expectedControllerSha: manualPilotHead, manualPilotIssue: MANUAL_PILOT_ISSUE,
+      }),
+    });
   } catch {
     return hold(signal.aborted ? "HOLD_SUPERVISION_DEADLINE" : "HOLD_SUPERVISION_AUTHORITY");
   }
 }
 
+function invoke(args) {
+  if (!args.length) return main();
+  if (args.length === 2 && args[0] === "--manual-373") return main(process.env, { manualPilotHead: args[1] });
+  return Promise.resolve(hold("HOLD_SUPERVISION_INPUT"));
+}
+
 if (require.main === module)
-  main()
+  invoke(process.argv.slice(2))
     .then((result) => {
       console.log(JSON.stringify(result));
       if (!result.ok && result.reason !== "HOLD_SUPERVISION_DUPLICATE") process.exitCode = 1;

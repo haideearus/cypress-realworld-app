@@ -135,6 +135,14 @@ function ordinarySupervisionGate({ api, env, store }) {
       ];
       const values = await Promise.all(variables.map(readVariable));
       const [pin, broad, enabled, automatic, scoped, qualification] = values;
+      const { MANUAL_PILOT_ISSUE, readManualPilotMode } = require("./manual-v3-pilot.cjs");
+      if (funded.manualPilotIssue === MANUAL_PILOT_ISSUE) {
+        const [config, snapshot] = await Promise.all([readManualPilotMode(api), store.read()]);
+        if (!config || !(await require("./supervision-funding.cjs").manualPilotWindowAvailable(
+          store, snapshot, funded.head
+        ))) return false;
+        return require("./stage-pickup.cjs").manualPilotWitness(config, funded.tick, now);
+      }
       if (qualification) {
         const controls = ["FACTORY_DEPLOYMENT_HOLD", "FACTORY_EXTERNAL_PICKUP_ENABLED",
           "FACTORY_FUNCTIONAL_DISCOVERY_ENABLED"];
@@ -177,6 +185,7 @@ function ledgerApi(client, writeEnabled) {
   const gitObjects = ["/git/blobs", "/git/trees", "/git/commits"].map((suffix) => ROOT + suffix);
   return {
     readPage: (path) => client.readPage(path),
+    readManualPilotJobLog: (jobId) => require("./ci-job-log.cjs").readCIJobLog(client, jobId, 2 * 1024 * 1024),
     request(method, path, body) {
       if (method === "GET" && body === undefined) return client.request(method, path);
       if (

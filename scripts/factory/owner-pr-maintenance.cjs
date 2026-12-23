@@ -385,6 +385,8 @@ module.exports = {
   settleOwnerPR,
   checkOwnerMergeReady,
   readOwnerPlan,
+  readAccount,
+  historyPath,
   checkOwnerMode,
   claimPath,
   optional,

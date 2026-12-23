@@ -234,6 +234,141 @@ test("the installed trial allowance funds the smoke and five distinct full picku
   assert.deepEqual(authority, { ...old, policyId: selected.digest, workflowBlob });
 });
 
+test("the paused #373 path cannot reuse a general supervision reservation or start before rebind", async () => {
+  const s = await setup();
+  const input = s.params();
+  const env = {
+    ...input.env,
+    FACTORY_LIFECYCLE_MODE: "runner-time",
+    FACTORY_ENABLED: "true",
+    FACTORY_AUTOMATION_ENABLED: "false",
+    FACTORY_ORDINARY_PICKUP_ENABLED: "false",
+    FACTORY_ORDINARY_PILOT_ISSUE: "373",
+    FACTORY_AUTOMERGE_ENABLED: "false",
+    FACTORY_EVENT_PICKUP_ENABLED: "false",
+    FACTORY_DISCOVERY_ENABLED: "false",
+    FACTORY_DEPLOYMENT_HOLD: "true",
+    FACTORY_MAX_CONCURRENT_TICKETS: "1",
+  };
+  const unbound = await s.controller.request({
+    ...input, env, manualPilotIssue: 373, expectedControllerSha: head,
+  });
+  assert.equal(unbound.reason, "HOLD_MANUAL_V3_PILOT");
+  assert.equal(s.view.posts, 0);
+
+  assert.equal((await s.launch()).ok, true);
+  const run = s.view.attempts.at(-1);
+  run.status = "in_progress";
+  const reused = await s.controller.admit({ ...input, env, raw: run, nonce: run.inputs.supervision_nonce });
+  assert.equal(reused.reason, "HOLD_SUPERVISION_FUNDING");
+  const window = await loadWindow(s.store, await s.store.read(), input.tick);
+  assert.equal(window.grant.run, null);
+  assert.equal(s.view.posts, 1);
+});
+
+test("the protected #373 window only funds an unused model phase or incomplete accounting", async () => {
+  const { REBASE_ID } = require("../factory/manual-v3-pilot.cjs");
+  const { manualPilotWindowAvailable } = require("../factory/supervision-funding.cjs");
+  const id = "lc-" + c.hash("issue:373");
+  const lifecycle = {
+    id, kind: "ticket", issue: 373, sourceKey: "issue:373",
+    phase: "code", status: "queued",
+    runnerBudget: { profile: { firstMainReserveMs: 1 }, grants: {} },
+  };
+  const mutation = {
+    lifecycleId: id, operation: "update", digest: c.hash("fixture"),
+    path: "mutations/" + c.hash(REBASE_ID) + ".json",
+  };
+  const snapshot = { state: { stopped: false, sources: { "issue:373": id }, mutations: { [REBASE_ID]: mutation } } };
+  const store = {
+    load: async () => ({ lifecycle }),
+    readJson: async () => ({ lifecycle: { id, head } }),
+  };
+  assert.equal(await manualPilotWindowAvailable(store, snapshot, head), true);
+  assert.equal(await manualPilotWindowAvailable(store, snapshot, "c".repeat(40)), false);
+  lifecycle.runnerBudget.grants.code = { phase: "code", status: "settled", identity: { workflowSha: head } };
+  assert.equal(await manualPilotWindowAvailable(store, snapshot, head), false);
+
+  lifecycle.phase = "review";
+  assert.equal(await manualPilotWindowAvailable(store, snapshot, head), true);
+  lifecycle.runnerBudget.grants.review = { phase: "review", status: "settled", identity: { workflowSha: head } };
+  assert.equal(await manualPilotWindowAvailable(store, snapshot, head), false);
+
+  lifecycle.phase = "merge";
+  assert.equal(await manualPilotWindowAvailable(store, snapshot, head), false);
+  const { companionId, receiverIdentity } = require("../factory/metered-completion-contract.cjs");
+  const pairId = companionId("review");
+  const pair = {
+    phase: "completion", status: "reserved",
+    identity: receiverIdentity(lifecycle.runnerBudget.grants.review.identity),
+  };
+  snapshot.state.meteredCompletion = { lifecycleId: id, stageGrantId: "review", grantId: pairId };
+  lifecycle.runnerBudget.grants[pairId] = pair;
+  assert.equal(await manualPilotWindowAvailable(store, snapshot, head), true);
+  pair.status = "settled";
+  assert.equal(await manualPilotWindowAvailable(store, snapshot, head), false);
+  pair.run = { runAttempt: 1 };
+  pair.terminalDigest = c.hash("terminal completion");
+  assert.equal(await manualPilotWindowAvailable(store, snapshot, head), true);
+  delete snapshot.state.meteredCompletion;
+  assert.equal(await manualPilotWindowAvailable(store, snapshot, head), false);
+
+  const { routeKey, runnerGrantId, CI_WORKFLOW, MANUAL_TRIAL_CI_WORKFLOW_BLOB } =
+    require("../factory/native-ci-index.cjs");
+  const { FACTORY_APP_ID } = require("../factory/discovery-contract.cjs");
+  const initial = require("../factory/initial-review-check.cjs");
+  lifecycle.head = "b".repeat(40);
+  Object.assign(lifecycle.runnerBudget.grants.review, {
+    identity: { workflowSha: head, head: lifecycle.head }, run: { runAttempt: 1 },
+  });
+  const target = {
+    event: "pull_request", head: lifecycle.head, headBranch: "agent/factory-373",
+    workflowSha: head, workflowBlob: MANUAL_TRIAL_CI_WORKFLOW_BLOB, actorId: String(FACTORY_APP_ID),
+  };
+  const key = routeKey(target);
+  const grantId = initial.grantIdFor(key);
+  const route = {
+    target, lifecycleId: id, publication: { grantId: "code", base: head }, attempts: {},
+    initialReview: { grantId, workflowBlob: initial.MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB },
+  };
+  snapshot.state.nativeCI = { [key]: route };
+  lifecycle.runnerBudget.grants.code.identity.head = head;
+  lifecycle.phase = "ci";
+  lifecycle.status = "waiting-ci";
+  const ciGrantId = runnerGrantId(key, 1);
+  const ci = {
+    phase: "ci", status: "reserved", run: null,
+    identity: { workflowPath: CI_WORKFLOW, workflowSha: head, head: lifecycle.head, requestKey: ciGrantId },
+  };
+  lifecycle.runnerBudget.grants[ciGrantId] = ci;
+  assert.equal(await manualPilotWindowAvailable(store, snapshot, head), true);
+  Object.assign(ci, {
+    status: "settled", run: { runId: "123", runAttempt: 1 }, terminalDigest: c.hash("terminal CI"),
+  });
+  assert.equal(await manualPilotWindowAvailable(store, snapshot, head), false);
+  route.attempts[1] = { runId: "123", triggeringActorId: target.actorId };
+  assert.equal(await manualPilotWindowAvailable(store, snapshot, head), true);
+  route.attempts[1].runId = "124";
+  assert.equal(await manualPilotWindowAvailable(store, snapshot, head), false);
+  route.attempts[1].runId = "123";
+  lifecycle.phase = "merge";
+  lifecycle.status = "queued";
+  const check = { phase: "review-check", status: "reserved", identity: initial.identityFor(target, key) };
+  lifecycle.runnerBudget.grants[grantId] = check;
+  assert.equal(await manualPilotWindowAvailable(store, snapshot, head), true);
+  route.reviewRetry = {};
+  assert.equal(await manualPilotWindowAvailable(store, snapshot, head), false);
+  delete route.reviewRetry;
+  check.identity.head = head;
+  assert.equal(await manualPilotWindowAvailable(store, snapshot, head), false);
+  check.identity.head = lifecycle.head;
+  snapshot.state.mutations["settle:" + c.hash(grantId)] = {};
+  assert.equal(await manualPilotWindowAvailable(store, snapshot, head), false);
+  delete snapshot.state.mutations["settle:" + c.hash(grantId)];
+  check.status = "settled";
+  assert.equal(await manualPilotWindowAvailable(store, snapshot, head), false);
+});
+
 test("one funded shared pickup per window uses its weekly allowance before dispatch", async () => {
   const s = await setup({ maximum: 700000 });
   const starting = (await s.store.read()).state;

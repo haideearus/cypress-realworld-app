@@ -494,7 +494,8 @@ async function runTicketCode({
       return { ok: true, receipt };
     }
 
-    const capability = lifecycle.reason === heldCodeQueuedReason
+    const manualPilot = require("./manual-v3-pilot.cjs").manualPilotMode(env);
+    const capability = manualPilot || lifecycle.reason === heldCodeQueuedReason
       ? pilot(snapshot.state)
       : runtimeOptions?.capability ?? installedRoleCapability("code") ?? pilot(snapshot.state);
     if (!capability) return hold("HOLD_RUNTIME_CAPABILITY");

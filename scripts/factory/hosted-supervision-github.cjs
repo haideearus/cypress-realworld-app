@@ -127,6 +127,52 @@ function validGitObject(suffix, body) {
   return false;
 }
 
+async function ensureStageTag(sponsor, head) {
+  if (!sha(head)) throw holdStageTag();
+  const tag = stageTag(head);
+  const ref = "refs/tags/" + tag;
+  const exact = (pointer) =>
+    pointer?.ref === ref && pointer.object?.type === "commit" && pointer.object.sha === head;
+  const readPointer = async () => {
+    try {
+      return await sponsor.request("GET", ROOT + "/git/ref/tags/" + tag);
+    } catch (error) {
+      if (error?.status === 404) return missingTag;
+      throw error;
+    }
+  };
+  const readSource = async () => {
+    const [repository, ruleset] = await Promise.all([
+      sponsor.request("GET", ROOT),
+      sponsor.request("GET", ROOT + "/rulesets/" + trialRulesetId),
+    ]);
+    if (!expectedPublicRepository(repository) || repository.default_branch !== "main" ||
+      !matchesTrialTagRuleset(ruleset)) throw holdStageTag();
+    const main = await sponsor.request("GET", ROOT + "/branches/main");
+    if (main?.name !== "main" || main.protected !== true || main.commit?.sha !== head)
+      throw holdStageTag();
+  };
+  try {
+    const existing = await readPointer();
+    await readSource();
+    if (!exact(existing)) {
+      if (existing !== missingTag || unconfirmedTagCreates.has(head) || unconfirmedTagCreates.size >= 64)
+        throw holdStageTag();
+      unconfirmedTagCreates.add(head);
+      // The provider decides concurrent creates. In all cases move directly
+      // to an exact readback, including conflict or transport failure.
+      await sponsor.request("POST", ROOT + "/git/refs", { ref, sha: head }, { retryQuota: false })
+        .catch(() => undefined);
+      if (!exact(await readPointer())) throw holdStageTag();
+      await readSource();
+    }
+    unconfirmedTagCreates.delete(head);
+    return true;
+  } catch {
+    throw holdStageTag();
+  }
+}
+
 async function makeHostedClients({ sponsorPrivateKey, quotaPrivateKey }, { signal, now = Date.now, fetch } = {}) {
   const [sponsor, quota] = await Promise.all([
     createHostedSponsorGitHub({ privateKey: sponsorPrivateKey, signal, now, fetch }),
@@ -211,52 +257,11 @@ async function makeHostedClients({ sponsorPrivateKey, quotaPrivateKey }, { signa
     cancelledReviews.add(runId);
     return sponsor.request("POST", ROOT + "/actions/runs/" + runId + "/cancel", undefined, { retryQuota: false });
   }
-  async function ensureStageTag(head) {
-    if (!sha(head)) throw holdStageTag();
-    const tag = stageTag(head);
-    const ref = "refs/tags/" + tag;
-    const exact = (pointer) =>
-      pointer?.ref === ref && pointer.object?.type === "commit" && pointer.object.sha === head;
-    const readPointer = async () => {
-      try {
-        return await sponsor.request("GET", ROOT + "/git/ref/tags/" + tag);
-      } catch (error) {
-        if (error?.status === 404) return missingTag;
-        throw error;
-      }
-    };
-    const readSource = async () => {
-      const [repository, ruleset] = await Promise.all([
-        sponsor.request("GET", ROOT),
-        sponsor.request("GET", ROOT + "/rulesets/" + trialRulesetId),
-      ]);
-      if (!expectedPublicRepository(repository) || repository.default_branch !== "main" ||
-        !matchesTrialTagRuleset(ruleset)) throw holdStageTag();
-      const main = await sponsor.request("GET", ROOT + "/branches/main");
-      if (main?.name !== "main" || main.protected !== true || main.commit?.sha !== head)
-        throw holdStageTag();
-    };
-    try {
-      const existing = await readPointer();
-      await readSource();
-      if (!exact(existing)) {
-        if (existing !== missingTag || unconfirmedTagCreates.has(head) || unconfirmedTagCreates.size >= 64)
-          throw holdStageTag();
-        unconfirmedTagCreates.add(head);
-        // The provider decides concurrent creates. In all cases move directly
-        // to an exact readback, including conflict or transport failure.
-        await sponsor.request("POST", ROOT + "/git/refs", { ref, sha: head }, { retryQuota: false })
-          .catch(() => undefined);
-        if (!exact(await readPointer())) throw holdStageTag();
-        await readSource();
-      }
-      unconfirmedTagCreates.delete(head);
-      return true;
-    } catch {
-      throw holdStageTag();
-    }
-  }
-  return Object.freeze({ api, reader, configApi, openApproval, cancelExpiredReview, ensureStageTag });
+
+  return Object.freeze({
+    api, reader, configApi, openApproval, cancelExpiredReview,
+    ensureStageTag: (head) => ensureStageTag(sponsor, head),
+  });
 }
 
-module.exports = { makeHostedClients };
+module.exports = { makeHostedClients, ensureStageTag };

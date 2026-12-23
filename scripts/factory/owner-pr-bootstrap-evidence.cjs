@@ -5,6 +5,10 @@ const {
   BOOTSTRAP_PULL,
   BOOTSTRAP_BASE,
   BOOTSTRAP_BRANCH,
+  TRIAL_BOOTSTRAP_KEY,
+  TRIAL_BOOTSTRAP_BASE,
+  TRIAL_BOOTSTRAP_BRANCH,
+  bootstrapKeyFor,
   specs,
 } = require("./owner-pr-evidence.cjs");
 const { ROOT } = require("./github.cjs");
@@ -65,4 +69,8 @@ module.exports = {
   BOOTSTRAP_PULL,
   BOOTSTRAP_BASE,
   BOOTSTRAP_BRANCH,
+  TRIAL_BOOTSTRAP_KEY,
+  TRIAL_BOOTSTRAP_BASE,
+  TRIAL_BOOTSTRAP_BRANCH,
+  bootstrapKeyFor,
 };

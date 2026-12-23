@@ -9,6 +9,9 @@ const { PICKUP_WINDOW_MS, pickupWindowStart } = require("./wake-contract.cjs");
 const { readAttemptJobs } = require("./runner-terminal.cjs");
 const { readObservationTrialPolicy, parseObservationTrialPolicy } = require("./observation-trial-policy.cjs");
 const { assertObservationTrialCost, readObservationTrialCostReceipt } = require("./observation-trial-cost.cjs");
+const {
+  MANUAL_PILOT_ISSUE, REBASE_ID, manualPilotMode, manualPilotPhaseAvailable, manualPilotRebased,
+} = require("./manual-v3-pilot.cjs");
 
 const hold = (reason) => ({ ok: false, reason });
 const path = ".github/workflows/factory-funded-supervision.yml";
@@ -151,6 +154,92 @@ function initialize(week, workflowSha, profile) {
   );
 }
 
+async function manualPilotWindowAvailable(store, snapshot, head) {
+  if (snapshot.legacy || snapshot.state.stopped) return false;
+  const { state, ref } = snapshot;
+  const id = state.sources["issue:" + MANUAL_PILOT_ISSUE];
+  if (!id) return false;
+  const { lifecycle } = await store.load(id, snapshot);
+  if (!manualPilotRebased(state, lifecycle)) return false;
+  const marker = state.mutations[REBASE_ID];
+  const receipt = await store.readJson(marker.path, ref, marker.digest);
+  if (receipt?.lifecycle?.head !== head || receipt.lifecycle.id !== id) return false;
+
+  return pendingManualCompletion(state, lifecycle, head) ||
+    pendingManualCI(state, lifecycle, head) ||
+    (lifecycle.status === "queued" && manualPilotPhaseAvailable(lifecycle, lifecycle.phase)) ||
+    pendingManualInitialReview(state, lifecycle, head);
+}
+
+function pendingManualCompletion(state, lifecycle, controllerHead) {
+  const { companionId, receiverIdentity } = require("./metered-completion-contract.cjs");
+  const pending = state.meteredCompletion;
+  if (pending?.lifecycleId !== lifecycle.id || pending.grantId !== companionId(pending.stageGrantId))
+    return false;
+  const grants = lifecycle.runnerBudget.grants;
+  const pair = grants[pending.grantId];
+  const stage = grants[pending.stageGrantId];
+  if (pair?.phase !== "completion" || !["code", "review"].includes(stage?.phase) ||
+      stage.identity?.workflowSha !== controllerHead || !same(pair.identity, receiverIdentity(stage.identity)) ||
+      Object.values(grants).filter(({ phase }) => phase === stage.phase).length !== 1)
+    return false;
+  const owner = state.activeTickets?.[lifecycle.id];
+  if (owner && (owner.grantId !== pending.stageGrantId || owner.runId !== stage.run?.runId ||
+      owner.runAttempt !== stage.run?.runAttempt || owner.runAttempt !== 1))
+    return false;
+  if (pair.status === "reserved") return true;
+  return pair.status === "settled" && pair.run?.runAttempt === 1 &&
+    c.stringMatch(c.DIGEST, pair.terminalDigest);
+}
+
+function pendingManualCI(state, lifecycle, controllerHead) {
+  if (lifecycle.phase !== "ci" || lifecycle.status !== "waiting-ci") return false;
+  const { routeKey, runnerGrantId, CI_WORKFLOW, MANUAL_TRIAL_CI_WORKFLOW_BLOB } = require("./native-ci-index.cjs");
+  const key = routeKey({ event: "pull_request", head: lifecycle.head, headBranch: "agent/factory-" + MANUAL_PILOT_ISSUE });
+  const route = state.nativeCI?.[key];
+  if (route?.target?.workflowBlob !== MANUAL_TRIAL_CI_WORKFLOW_BLOB || route.target.workflowSha !== controllerHead ||
+      !require("./factory-pr-identity.cjs").normalReviewPublicationMatches(lifecycle, route, state))
+    return false;
+  const grantId = runnerGrantId(key, 1);
+  const grant = lifecycle.runnerBudget.grants[grantId];
+  const identity = { workflowPath: CI_WORKFLOW, workflowSha: controllerHead, head: lifecycle.head, requestKey: grantId };
+  if (grant?.phase !== "ci" || !same(grant.identity, identity)) return false;
+  const binding = route.attempts?.[1];
+  if (!binding) return grant.status === "reserved" && grant.run === null;
+  if (binding.triggeringActorId !== route.target.actorId ||
+      grant.run?.runId !== binding.runId || grant.run.runAttempt !== 1)
+    return false;
+  return grant.status === "reserved" ||
+    (grant.status === "settled" && c.stringMatch(c.DIGEST, grant.terminalDigest));
+}
+
+function pendingManualInitialReview(state, lifecycle, controllerHead) {
+  if (lifecycle.phase !== "merge" || lifecycle.status !== "queued") return false;
+  const { routeKey, MANUAL_TRIAL_CI_WORKFLOW_BLOB } = require("./native-ci-index.cjs");
+  const initial = require("./initial-review-check.cjs");
+  const key = routeKey({ event: "pull_request", head: lifecycle.head, headBranch: "agent/factory-" + MANUAL_PILOT_ISSUE });
+  const route = state.nativeCI?.[key];
+  const target = route?.target;
+  const grantId = initial.grantIdFor(key);
+  const grants = lifecycle.runnerBudget.grants;
+  const check = grants[grantId];
+  const code = grants[route?.publication?.grantId];
+  const reviews = Object.values(grants).filter(({ phase }) => phase === "review");
+  const [review] = reviews;
+  return route?.lifecycleId === lifecycle.id && !route.reviewRetry &&
+    target?.event === "pull_request" && target.headBranch === "agent/factory-" + MANUAL_PILOT_ISSUE &&
+    target.head === lifecycle.head && target.workflowSha === controllerHead &&
+    target.workflowBlob === MANUAL_TRIAL_CI_WORKFLOW_BLOB &&
+    route.initialReview?.grantId === grantId &&
+    route.initialReview.workflowBlob === initial.MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB &&
+    check?.phase === "review-check" && check.status === "reserved" &&
+    same(check.identity, initial.identityFor(target, key)) &&
+    !state.mutations["settle:" + c.hash(grantId)] &&
+    code?.phase === "code" && code.status === "settled" && code.identity?.workflowSha === controllerHead &&
+    reviews.length === 1 && review?.status === "settled" && review.run?.runAttempt === 1 &&
+    review.identity?.head === lifecycle.head && review.identity.workflowSha === controllerHead;
+}
+
 function ledgerPaths(tick) {
   if (!Number.isSafeInteger(tick) || pickupWindowStart(tick) !== tick)
     c.fail("Invalid supervision window");
@@ -268,7 +357,9 @@ async function loadWindow(store, snapshot, tick) {
   c.validateLifecycle(lifecycle);
   const grant = lifecycle.runnerBudget?.grants?.[grantId];
   if (
-    !c.exact(stamp, ["tick", "nonce", "requestedAt", "workflowSha", "authority"]) ||
+    !c.exact(stamp, ["tick", "nonce", "requestedAt", "workflowSha", "authority",
+      ...(Object.hasOwn(stamp ?? {}, "manualPilotIssue") ? ["manualPilotIssue"] : [])]) ||
+    (Object.hasOwn(stamp ?? {}, "manualPilotIssue") && stamp.manualPilotIssue !== MANUAL_PILOT_ISSUE) ||
     !c.exact(record, [
       "stamp",
       "lifecycle",
@@ -371,7 +462,8 @@ async function readWaitingSupervisionReservation({ store, api, runId }) {
       exact[0].status !== run.status || exact[0].conclusion !== null || exact[0].created_at !== run.created_at)
     return null;
   return { ref: snapshot.ref, tick, head, authority, grantId: grantFor(tick), runnerMs,
-    runCreatedAt: run.created_at, stampDigest: c.hash({ stamp, dispatchArmedAt }) };
+    runCreatedAt: run.created_at, stampDigest: c.hash({ stamp, dispatchArmedAt }),
+    ...(stamp.manualPilotIssue === MANUAL_PILOT_ISSUE ? { manualPilotIssue: MANUAL_PILOT_ISSUE } : {}) };
 }
 
 function createSupervisionFunding({
@@ -379,7 +471,7 @@ function createSupervisionFunding({
   checkCost = require("./cost-guard.cjs").assertZeroCostConfig,
   verifyEnvironment = (input) => require("./supervision-protection.cjs").verifyFundedSupervisionEnvironment(input),
 } = {}) {
-  async function request({ api, configApi = api, store, env, services, tick, signal, expectedControllerSha }) {
+  async function request({ api, configApi = api, store, env, services, tick, signal, expectedControllerSha, manualPilotIssue }) {
     let unsent;
     try {
       if (
@@ -390,6 +482,9 @@ function createSupervisionFunding({
         return hold("HOLD_SUPERVISION_WINDOW");
       if (signal?.aborted) return hold("HOLD_SUPERVISION_DEADLINE");
       if (env.CLAUDE_CODE_OAUTH_TOKEN) return hold("PAID_PATH_FORBIDDEN");
+      const manual = manualPilotIssue === MANUAL_PILOT_ISSUE;
+      if (manualPilotIssue !== undefined && (!manual || !manualPilotMode(env) ||
+          !c.stringMatch(c.SHA, expectedControllerSha))) return hold("HOLD_MANUAL_V3_PILOT");
       const trial = readObservationTrialPolicy(env);
       const policySetting = env.FACTORY_OBSERVATION_TRIAL_POLICY;
       const receiptSetting = env.FACTORY_OBSERVATION_TRIAL_COST_RECEIPT;
@@ -416,8 +511,10 @@ function createSupervisionFunding({
           Promise.resolve().then(() => verifyEnvironment({ api, configApi, binding, signal })),
           trial ? get(configApi, "/actions/variables/FACTORY_OBSERVATION_TRIAL_POLICY") : null,
         ]);
+        const snapshot = await store.read();
         return {
-          snapshot: await store.read(),
+          snapshot,
+          scoped: manual && await manualPilotWindowAvailable(store, snapshot, expectedControllerSha),
           head: revision.status === "fulfilled" ? revision.value : null,
           environmentReady: environment.status === "fulfilled" && environment.value === true,
           trialSetting: trialVariable.status === "fulfilled" ? trialVariable.value : null,
@@ -430,6 +527,7 @@ function createSupervisionFunding({
         if (pickupWindowStart(now) !== tick) return "HOLD_SUPERVISION_WINDOW";
         if (source.snapshot.legacy) return "HOLD_SUPERVISION_MODE";
         if (source.snapshot.state.stopped !== false) return "FACTORY_STOPPED";
+        if (manual && !source.scoped) return "HOLD_MANUAL_V3_PILOT";
         if (!source.head || source.head !== expectedHead ||
           (expectedControllerSha !== undefined && source.head !== expectedControllerSha))
           return "HOLD_SUPERVISION_AUTHORITY";
@@ -469,6 +567,7 @@ function createSupervisionFunding({
         requestedAt: new Date(store.now()).toISOString(),
         workflowSha,
         authority,
+        ...(manual ? { manualPilotIssue } : {}),
       };
       const funded = await transition(store, initial.snapshot, tick, "reserve", {
         grantId,
@@ -553,6 +652,7 @@ function createSupervisionFunding({
         !reserved ||
         reserved.dispatchArmedAt === null ||
         reserved.stamp.nonce !== nonce ||
+        (reserved.stamp.manualPilotIssue === MANUAL_PILOT_ISSUE) !== manualPilotMode(env) ||
         reserved.grant.status !== "reserved" ||
         !matchesStamp(current, reserved) ||
         current.id !== raw.id ||
@@ -658,6 +758,7 @@ async function runSponsorTick({
   signal,
   recoverOnly = false,
   expectedControllerSha,
+  manualPilotIssue,
 }) {
   if (env?.FACTORY_SUPERVISION_MODE !== "reserved" || pickupWindowStart(store.now()) !== tick)
     return hold("HOLD_SUPERVISION_WINDOW");
@@ -676,7 +777,8 @@ async function runSponsorTick({
     if (signal?.aborted) return { ...hold("HOLD_SUPERVISION_DEADLINE"), settled, pending };
     if (recoverOnly) return { ok: true, reason: "SUPERVISION_RECONCILED", settled, pending };
     const requested = await controller.request({ store, api, configApi, env, services, tick, signal,
-      ...(expectedControllerSha === undefined ? {} : { expectedControllerSha }) });
+      ...(expectedControllerSha === undefined ? {} : { expectedControllerSha }),
+      ...(manualPilotIssue === undefined ? {} : { manualPilotIssue }) });
     return { ...requested, settled, pending };
   } catch {
     return {
@@ -700,4 +802,5 @@ module.exports = {
   changePending,
   runSponsorTick,
   readWaitingSupervisionReservation,
+  manualPilotWindowAvailable,
 };

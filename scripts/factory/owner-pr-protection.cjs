@@ -10,9 +10,7 @@ const {
   readBootstrapJob,
   bootstrapChecksCurrent,
   validBootstrapTarget,
-  BOOTSTRAP_PULL,
-  BOOTSTRAP_BASE,
-  BOOTSTRAP_BRANCH,
+  bootstrapKeyFor,
 } = require("./owner-pr-bootstrap-evidence.cjs");
 
 const hold = () => ({ ok: false, reason: "HOLD_OWNER_PR_EVIDENCE" });
@@ -80,10 +78,10 @@ async function matchesOwnerClaim(store, snapshot, plan, kind, job) {
   }
 }
 
-async function currentOwnerPR(api, plan, bootstrap = false) {
+async function currentOwnerPR(api, plan, bootstrap = false, store, snapshot) {
   const { pull, reviewId, reviewSource } = plan.target;
   const target = bootstrap
-    ? await readBootstrapPR(api, reviewId, reviewSource)
+    ? await readBootstrapPR(api, reviewId, reviewSource, bootstrapKeyFor(plan.target), pull, { store, snapshot })
     : await readOwnerPR(api, pull, reviewId);
   return same(plan.target, target);
 }
@@ -117,7 +115,9 @@ async function approveOwnerProtection({
   if (bootstrap && !validBootstrapTarget(plan.target))
     return { status: 503, code: "HOLD_OWNER_PR_BOOTSTRAP_SCOPE" };
   const readPlan = bootstrap
-    ? require("./owner-pr-bootstrap-state.cjs").readBootstrapPlan
+    ? (authority, view) =>
+        require("./owner-pr-bootstrap-state.cjs").readBootstrapPlan(
+          authority, view, bootstrapKeyFor(plan.target))
     : readOwnerPlan;
   const readJob = bootstrap ? readBootstrapJob : readOwnerJob;
   const runId = plan.jobs[kind].runId;
@@ -148,7 +148,7 @@ async function approveOwnerProtection({
       return null;
     const [mode, current, job, ciPassed, currentChecks] = await Promise.all([
       checkOwnerMode(api, snapshot),
-      currentOwnerPR(api, plan, bootstrap),
+      currentOwnerPR(api, plan, bootstrap, store, snapshot),
       readJob(api, plan.target, kind, runId, "waiting"),
       kind !== "review" || ownerCIPassed(api, store, snapshot, plan, readJob),
       !bootstrap || bootstrapChecksCurrent(api, plan, kind),
@@ -268,17 +268,18 @@ const bootstrapRepo = (repo) =>
 async function authorizeBootstrapJob({ api, store, kind, env, event }) {
   const spec = Object.hasOwn(specs, kind) && specs[kind];
   const request = event?.pull_request;
+  const key = bootstrapKeyFor({ pull: request?.number, base: request?.base?.sha, branch: request?.head?.ref });
   if (
-    !spec ||
+    !spec || !key ||
     env.GITHUB_JOB !== spec.key ||
     env.GITHUB_ACTIONS !== "true" ||
     env.GITHUB_REPOSITORY !== REPOSITORY ||
     env.GITHUB_REPOSITORY_ID !== "1453935262" ||
     env.GITHUB_EVENT_NAME !== "pull_request" ||
     env.GITHUB_RUN_ATTEMPT !== "1" ||
-    env.GITHUB_REF !== "refs/pull/403/merge" ||
+    env.GITHUB_REF !== "refs/pull/" + request.number + "/merge" ||
     env.GITHUB_BASE_REF !== "main" ||
-    env.GITHUB_HEAD_REF !== BOOTSTRAP_BRANCH ||
+    env.GITHUB_HEAD_REF !== request.head.ref ||
     env.GITHUB_ACTOR !== OWNER ||
     env.GITHUB_ACTOR_ID !== "101267861" ||
     env.GITHUB_TRIGGERING_ACTOR !== OWNER ||
@@ -293,22 +294,19 @@ async function authorizeBootstrapJob({ api, store, kind, env, event }) {
     !["", "false"].includes(env.FACTORY_ORDINARY_PICKUP_ENABLED) ||
     !c.stringMatch(c.SHA, env.GITHUB_SHA) ||
     env.GITHUB_WORKFLOW_SHA !== env.GITHUB_SHA ||
-    event?.number !== BOOTSTRAP_PULL ||
-    request?.number !== BOOTSTRAP_PULL ||
+    event?.number !== request.number ||
     !owner(event.sender) ||
     !bootstrapRepo(event.repository) ||
     !bootstrapRepo(request.base?.repo) ||
     !bootstrapRepo(request.head?.repo) ||
-    request.base.ref !== "main" ||
-    request.head.ref !== BOOTSTRAP_BRANCH ||
-    request.base.sha !== BOOTSTRAP_BASE
+    request.base.ref !== "main"
   )
     return bootstrapHold();
   try {
     const snapshot = await store.read();
-    const plan = await require("./owner-pr-bootstrap-state.cjs").readBootstrapPlan(store, snapshot);
+    const plan = await require("./owner-pr-bootstrap-state.cjs").readBootstrapPlan(store, snapshot, key);
     if (
-      !plan ||
+      !plan || plan.target.pull !== request.number ||
       !planOpen(snapshot, plan, store.now()) ||
       plan.target.head !== request.head.sha ||
       plan.target.merge !== env.GITHUB_SHA ||
@@ -317,7 +315,7 @@ async function authorizeBootstrapJob({ api, store, kind, env, event }) {
       return bootstrapHold();
     const [job, current, ciPassed] = await Promise.all([
       readBootstrapJob(api, plan.target, kind, env.GITHUB_RUN_ID, "in_progress"),
-      currentOwnerPR(api, plan, true),
+      currentOwnerPR(api, plan, true, store, snapshot),
       kind === "verify" || ownerCIPassed(api, store, snapshot, plan, readBootstrapJob),
     ]);
     return current &&

@@ -8,6 +8,7 @@ const { substantive } = require("./review-quality.cjs");
 const {
   BUDGET_RELEASE_CI_WORKFLOW_BLOB,
   OWNER_PR_BOOTSTRAP_CI_WORKFLOW_BLOB,
+  MANUAL_TRIAL_CI_WORKFLOW_BLOB,
   CI_WORKFLOW,
   numericId,
   positive,
@@ -15,6 +16,7 @@ const {
 const {
   BUDGET_RELEASE_REVIEW_WORKFLOW_BLOB,
   OWNER_PR_BOOTSTRAP_REVIEW_WORKFLOW_BLOB,
+  MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB,
 } = require("./initial-review-check.cjs");
 const { measureTerminalJob } = require("./resource-policy.cjs");
 const { readAttemptJobs } = require("./runner-terminal.cjs");
@@ -66,9 +68,19 @@ const bootstrapWorkflowBlobs = Object.freeze({
   verify: OWNER_PR_BOOTSTRAP_CI_WORKFLOW_BLOB,
   review: OWNER_PR_BOOTSTRAP_REVIEW_WORKFLOW_BLOB,
 });
+const manualTrialWorkflowBlobs = Object.freeze({
+  verify: MANUAL_TRIAL_CI_WORKFLOW_BLOB,
+  review: MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB,
+});
 const BOOTSTRAP_PULL = 403;
 const BOOTSTRAP_BASE = "74439e05f533eca711f5188feeabd7ebc403bda8";
 const BOOTSTRAP_BRANCH = "codex/v3-regular-runtime-qualification";
+const TRIAL_BOOTSTRAP_KEY = "manual-trial-373";
+const TRIAL_BOOTSTRAP_BASE = "980c1148e43011f3a0890380db36f658e3374add";
+const TRIAL_BOOTSTRAP_BRANCH = "codex/v3-373-manual-trial";
+const REGISTRY_BOOTSTRAP_KEY = "runtime-proof-373";
+const REGISTRY_BOOTSTRAP_BRANCH = "codex/v3-373-runtime-proof";
+const registryPath = "scripts/factory/runtime-capabilities.json";
 const BOOTSTRAP_REVIEW_APP_ID = 6022589;
 const BOOTSTRAP_REVIEW_APP_SLUG = "haide-factory-bootstrap-review";
 const BOOTSTRAP_REVIEW_CHECK = "Factory bootstrap independent review";
@@ -76,6 +88,16 @@ const bootstrapScope = (target) =>
   target?.pull === BOOTSTRAP_PULL &&
   target.base === BOOTSTRAP_BASE &&
   target.branch === BOOTSTRAP_BRANCH;
+const trialBootstrapScope = (target) =>
+  positive(target?.pull) && target.pull > BOOTSTRAP_PULL &&
+  target.base === TRIAL_BOOTSTRAP_BASE && target.branch === TRIAL_BOOTSTRAP_BRANCH;
+function bootstrapKeyFor(target) {
+  if (bootstrapScope(target)) return "initial";
+  if (trialBootstrapScope(target)) return TRIAL_BOOTSTRAP_KEY;
+  // The registry lane derives the exact successor base from the settled setup and GitHub.
+  return positive(target?.pull) && target.pull > BOOTSTRAP_PULL && sha(target.base) &&
+    target.branch === REGISTRY_BOOTSTRAP_BRANCH ? REGISTRY_BOOTSTRAP_KEY : null;
+}
 const bootstrapPaths = new Set([
   ".github/workflows/factory-ci.yml",
   ".github/workflows/factory-review-status.yml",
@@ -114,6 +136,68 @@ const bootstrapPaths = new Set([
   "scripts/tests/helpers/owner-pr-evidence-fixture.cjs",
   "scripts/tests/helpers/owner-pr-gates-fixture.cjs",
 ]);
+const trialBootstrapPaths = new Set([
+  ".github/workflows/factory-ci.yml",
+  ".github/workflows/factory-funded-supervision.yml",
+  ".github/workflows/factory-lifecycle-stage.yml",
+  ".github/workflows/factory-metered-completion.yml",
+  ".github/workflows/factory-review-status.yml",
+  "docs/factory/OPERATIONS.md",
+  "scripts/factory/ci-admission.cjs",
+  "scripts/factory/ci-job-log.cjs",
+  "scripts/factory/controller.cjs",
+  "scripts/factory/factory-pr-identity.cjs",
+  "scripts/factory/hosted-supervision-github.cjs",
+  "scripts/factory/initial-review-check.cjs",
+  "scripts/factory/lifecycle-engine.cjs",
+  "scripts/factory/lifecycle-store.cjs",
+  "scripts/factory/main-ci-protection.cjs",
+  "scripts/factory/manual-v3-pilot-cli.cjs",
+  "scripts/factory/manual-v3-pilot-proof.cjs",
+  "scripts/factory/manual-v3-pilot.cjs",
+  "scripts/factory/metered-completion-authority.json",
+  "scripts/factory/metered-completion-cli.cjs",
+  "scripts/factory/metered-completion.cjs",
+  "scripts/factory/native-ci-index.cjs",
+  "scripts/factory/native-ci-protection.cjs",
+  "scripts/factory/normal-review-context.cjs",
+  "scripts/factory/normal-review-gate.cjs",
+  "scripts/factory/ordinary-handoff.cjs",
+  "scripts/factory/owner-main-ci-cli.cjs",
+  "scripts/factory/owner-main-ci.cjs",
+  "scripts/factory/owner-pr-bootstrap-cli.cjs",
+  "scripts/factory/owner-pr-bootstrap-evidence.cjs",
+  "scripts/factory/owner-pr-bootstrap-state.cjs",
+  "scripts/factory/owner-pr-evidence.cjs",
+  "scripts/factory/owner-pr-maintenance.cjs",
+  "scripts/factory/owner-pr-protection.cjs",
+  "scripts/factory/pilot-runtime-scope.cjs",
+  "scripts/factory/pilot-stage.cjs",
+  "scripts/factory/pr-protection-host.cjs",
+  "scripts/factory/resource-policy.cjs",
+  "scripts/factory/stage-dependency-review.cjs",
+  "scripts/factory/stage-pickup.cjs",
+  "scripts/factory/stage-ticket-code.cjs",
+  "scripts/factory/stage-transport.cjs",
+  "scripts/factory/stage-worker-authority.json",
+  "scripts/factory/supervision-authority.json",
+  "scripts/factory/supervision-funding.cjs",
+  "scripts/factory/supervision-sponsor-cli.cjs",
+  "scripts/factory/trial-protection.cjs",
+  "scripts/factory/v3-runtime-qualification-report.cjs",
+  "scripts/runtime-qualification/report.cjs",
+  "scripts/runtime-qualification/sdk-child.cjs",
+  "scripts/tests/factory-gate-status.test.cjs",
+  "scripts/tests/factory-manual-v3-pilot.test.cjs",
+  "scripts/tests/factory-native-ci-gate.test.cjs",
+  "scripts/tests/factory-native-ci-protection.test.cjs",
+  "scripts/tests/factory-owner-main-ci.test.cjs",
+  "scripts/tests/factory-owner-pr-bootstrap-evidence.test.cjs",
+  "scripts/tests/factory-owner-pr-bootstrap-state.test.cjs",
+  "scripts/tests/factory-owner-pr-bootstrap-workflows.test.cjs",
+  "scripts/tests/factory-runtime-first-pass-stage.test.cjs",
+  "scripts/tests/factory-supervision-funding.test.cjs",
+]);
 const ownerLaneFiles = [
   "ci-admission-cli.cjs",
   "initial-review-check.cjs",
@@ -137,10 +221,11 @@ const runnerlessConclusions = ["failure", "cancelled"];
 const reviewActions = ["opened", "synchronize", "reopened", "ready_for_review", "labeled"];
 const sha = (value) => c.stringMatch(c.SHA, value);
 const same = (left, right) => c.json(left) === c.json(right);
+const validWorkflowBlobs = (blobs) =>
+  c.exact(blobs, ["verify", "review"]) && Object.values(blobs).every(sha);
 const knownWorkflows = (blobs) =>
-  c.exact(blobs, ["verify", "review"]) &&
-  Object.values(blobs).every(sha) &&
-  (same(blobs, workflowBlobs) || same(blobs, bootstrapWorkflowBlobs));
+  validWorkflowBlobs(blobs) &&
+  [workflowBlobs, bootstrapWorkflowBlobs, manualTrialWorkflowBlobs].some(expected => same(blobs, expected));
 const isOwner = (user) => user?.id === OWNER_ID && user.login === OWNER && user.type === "User";
 const isRepository = (repo) =>
   repo?.id === REPOSITORY_ID && repo.full_name === REPOSITORY && repo.private === false;
@@ -166,7 +251,7 @@ function timestamp(value) {
   return Number.isFinite(parsed) && new Date(parsed).toISOString() === canonical ? parsed : NaN;
 }
 
-function validReviewTarget(target, appReview) {
+function validReviewTarget(target, appReview, workflows = knownWorkflows) {
   return (
     c.exact(target, [
       "pull",
@@ -191,7 +276,7 @@ function validReviewTarget(target, appReview) {
     (!appReview ||
       (target.reviewSource === "codex-check" && target.reviewerId === BOOTSTRAP_REVIEW_APP_ID)) &&
     c.stringMatch(c.DIGEST, target.reviewDigest) &&
-    knownWorkflows(target.workflowBlobs)
+    workflows(target.workflowBlobs)
   );
 }
 
@@ -223,7 +308,7 @@ function pullSubject(pull, main, number) {
   return { pull: number, branch, base, head, merge, files: pull.changed_files };
 }
 
-function permittedFile(file, bootstrap) {
+function permittedFile(file, bootstrapKey) {
   const path = file?.filename;
   if (
     typeof path !== "string" ||
@@ -232,7 +317,9 @@ function permittedFile(file, bootstrap) {
     !["added", "modified"].includes(file.status)
   )
     return false;
-  if (bootstrap) return bootstrapPaths.has(path);
+  if (bootstrapKey === "initial") return bootstrapPaths.has(path);
+  if (bootstrapKey === TRIAL_BOOTSTRAP_KEY) return trialBootstrapPaths.has(path);
+  if (bootstrapKey === REGISTRY_BOOTSTRAP_KEY) return path === registryPath && file.status === "modified";
   if (appFile.test(path)) return !protectedAppPath.test(path);
   if (/^docs\/factory\/[A-Za-z0-9][A-Za-z0-9._-]*\.md$/u.test(path)) return true;
   if (/^scripts\/tests\/factory-[a-z0-9][a-z0-9-]*\.test\.cjs$/u.test(path)) return true;
@@ -259,8 +346,8 @@ function installedOwnerLane(entries) {
   );
 }
 
-function diffMatches(files, comparison, directory, subject, tree, bootstrap) {
-  const allowed = (file) => permittedFile(file, bootstrap);
+function diffMatches(files, comparison, directory, subject, tree, bootstrapKey) {
+  const allowed = (file) => permittedFile(file, bootstrapKey);
   if (
     !Array.isArray(files) ||
     files.length !== subject.files ||
@@ -424,14 +511,75 @@ async function reviewedByBootstrapApp(api, subject, tree, reviewId) {
   };
 }
 
-async function readPR(api, number, reviewId, bootstrap, reviewSource = "github-review") {
-  const appReview = bootstrap && reviewSource === "codex-check";
-  if (!positive(number) || !positive(reviewId) || (!appReview && reviewSource !== "github-review"))
+async function verifyRegistryCandidate(api, subject, files, context) {
+  if (!context?.store || !context.snapshot || files.length !== 1) return false;
+  const { readBootstrap } = require("./owner-pr-bootstrap-state.cjs");
+  const { readOwnerMainCIReceipt } = require("./owner-main-ci.cjs");
+  const { store, snapshot } = context;
+  const setup = await readBootstrap(store, snapshot, TRIAL_BOOTSTRAP_KEY);
+  if (!setup.plan || !setup.receipt || setup.receipt.overrun) return false;
+  const readFile = async (ref) => {
+    const row = await get(api, "/contents/" + registryPath + "?ref=" + ref);
+    if (row?.type !== "file" || row.path !== registryPath || row.encoding !== "base64" ||
+        typeof row.content !== "string" || row.content.length > 1_360_000 || !sha(row.sha))
+      return null;
+    const registry = JSON.parse(Buffer.from(row.content, "base64").toString("utf8"));
+    return c.exact(registry, ["version", "records"]) && registry.version === 1 && Array.isArray(registry.records)
+      ? { sha: row.sha, records: registry.records } : null;
+  };
+  const [base, candidate] = await Promise.all([
+    readFile(subject.base),
+    readFile(subject.head),
+  ]);
+  if (!base || !candidate || candidate.sha !== files[0].sha ||
+      candidate.records.length !== base.records.length + 1 ||
+      !same(candidate.records.slice(0, -1), base.records)) return false;
+  const record = candidate.records.at(-1);
+  const proof = record?.proof;
+  const scope = proof?.scope;
+  const id = snapshot.state.sources?.["issue:373"];
+  if (!id) return false;
+  const { lifecycle } = await store.load(id, snapshot);
+  const { exactPilot } = require("./pilot-runtime-scope.cjs");
+  const { rebaseAvailable } = require("./manual-v3-pilot.cjs");
+  if (
+    !c.exact(record, ["digest", "proof"]) ||
+    !exactPilot(proof, "code", { issue: 373, criteriaHash: lifecycle.criteriaHash, policyId: lifecycle.policyId, now: store.now() }) ||
+    lifecycle.issue !== 373 || !rebaseAvailable(snapshot, lifecycle) ||
+    Object.hasOwn(scope, "codeContinuation") ||
+    proof.hostedEvidence.checkout !== subject.base ||
+    record.digest !== c.hash(proof)
+  ) return false;
+  const evidence = proof.hostedEvidence;
+  const receipt = await readOwnerMainCIReceipt({ api, store, snapshot, head: subject.base, runId: evidence.runId });
+  if (
+    receipt?.qualification !== true || receipt.pull !== setup.plan.target.pull ||
+    receipt.planDigest !== setup.receipt.planDigest || evidence.workflowId !== String(specs.verify.workflowId) ||
+    evidence.workflowBlob !== receipt.workflowBlob || evidence.jobId !== String(receipt.jobId) ||
+    evidence.environmentId !== String(receipt.environmentId) || evidence.protectionRuleId !== String(receipt.protectionRuleId) ||
+    evidence.runAttempt !== receipt.runAttempt || evidence.terminalDigest !== receipt.terminalDigest ||
+    evidence.observedAt !== new Date(receipt.completedAt).toISOString()
+  ) return false;
+  const { readManualPilotJobLog, verifyManualPilotReport } = require("./manual-v3-pilot-proof.cjs");
+  const report = verifyManualPilotReport(await readManualPilotJobLog(api, receipt.jobId), {
+    commit: subject.base, runId: receipt.runId,
+    controllerDigest: proof.controllerVersion, sdkLockDigest: proof.sdkLockDigest,
+  });
+  return Boolean(report) && evidence.normalCloseMs === report.sdk.normalCloseMs &&
+    evidence.abortProcessExitMs === report.sdk.abortProcessExitMs;
+}
+
+async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "github-review", context) {
+  const appReview = Boolean(bootstrapKey) && reviewSource === "codex-check";
+  if (
+    !positive(number) || !positive(reviewId) ||
+    (!appReview && (reviewSource !== "github-review" || (bootstrapKey && bootstrapKey !== "initial")))
+  )
     return null;
   const readPull = () => Promise.all([get(api, `/pulls/${number}`), get(api, "/branches/main")]);
   const [pull, main] = await readPull();
   const subject = pullSubject(pull, main, number);
-  if (!subject || (bootstrap && !bootstrapScope(subject))) return null;
+  if (!subject || (bootstrapKey && bootstrapKeyFor(subject) !== bootstrapKey)) return null;
   const { base, head, merge, branch } = subject;
   const [headCommit, mergeCommit] = await Promise.all([
     get(api, `/git/commits/${head}`),
@@ -467,20 +615,28 @@ async function readPR(api, number, reviewId, bootstrap, reviewSource = "github-r
         return { kind, observations };
       })
     ),
-    bootstrap ? null : get(api, `/contents/scripts/factory?ref=${base}`),
+    bootstrapKey ? null : get(api, `/contents/scripts/factory?ref=${base}`),
   ]);
   const observedBlobs = Object.fromEntries(
     blobs.map(({ kind, observations }) => [kind, observations[1]])
   );
+  // The App's attestation binds the exact tree, including both candidate workflows.
+  // Require the checked-out workflow bytes to agree with the blobs in that tree.
   if (
-    !knownWorkflows(observedBlobs) ||
-    (bootstrap ? !same(observedBlobs, bootstrapWorkflowBlobs) : !installedOwnerLane(installed)) ||
-    blobs.some(
-      ({ kind, observations: [baseBlob, headBlob, mergeBlob] }) =>
-        headBlob !== mergeBlob || baseBlob !== (bootstrap ? workflowBlobs[kind] : headBlob)
-    ) ||
-    !diffMatches(files, comparison, directory, subject, tree, bootstrap) ||
-    !review
+    !validWorkflowBlobs(observedBlobs) ||
+    (bootstrapKey === "initial" && !same(observedBlobs, bootstrapWorkflowBlobs)) ||
+    (bootstrapKey === REGISTRY_BOOTSTRAP_KEY && !same(observedBlobs, manualTrialWorkflowBlobs)) ||
+    (!bootstrapKey && (!knownWorkflows(observedBlobs) || !installedOwnerLane(installed))) ||
+    blobs.some(({ kind, observations: [baseBlob, headBlob, mergeBlob] }) => {
+      const expectedBase = bootstrapKey === "initial" ? workflowBlobs[kind]
+        : bootstrapKey === TRIAL_BOOTSTRAP_KEY ? bootstrapWorkflowBlobs[kind] : headBlob;
+      return headBlob !== mergeBlob || baseBlob !== expectedBase ||
+        (bootstrapKey === TRIAL_BOOTSTRAP_KEY && !directory?.tree?.some(entry =>
+          entry.path === specs[kind].workflow && entry.type === "blob" &&
+          entry.mode === "100644" && entry.sha === headBlob));
+    }) ||
+    !diffMatches(files, comparison, directory, subject, tree, bootstrapKey) ||
+    !review || (bootstrapKey === REGISTRY_BOOTSTRAP_KEY && !(await verifyRegistryCandidate(api, subject, files, context)))
   )
     return null;
   const [currentPull, currentMain] = await readPull();
@@ -506,12 +662,17 @@ async function readPR(api, number, reviewId, bootstrap, reviewSource = "github-r
 }
 
 const readOwnerPR = (api, number, reviewId) => readPR(api, number, reviewId, false);
-const readBootstrapPR = (api, reviewId, reviewSource) =>
-  readPR(api, BOOTSTRAP_PULL, reviewId, true, reviewSource);
-const validBootstrapTarget = (target) =>
-  validReviewTarget(target, target?.reviewSource === "codex-check") &&
-  bootstrapScope(target) &&
-  same(target.workflowBlobs, bootstrapWorkflowBlobs);
+const readBootstrapPR = (api, reviewId, reviewSource, key = "initial", pull = BOOTSTRAP_PULL, context) =>
+  readPR(api, pull, reviewId, key, reviewSource, context);
+function validBootstrapTarget(target) {
+  const key = bootstrapKeyFor(target);
+  if (key === "initial")
+    return validReviewTarget(target, target.reviewSource === "codex-check") &&
+      same(target.workflowBlobs, bootstrapWorkflowBlobs);
+  return [TRIAL_BOOTSTRAP_KEY, REGISTRY_BOOTSTRAP_KEY].includes(key) &&
+    target.reviewSource === "codex-check" && validReviewTarget(target, true, validWorkflowBlobs) &&
+    (key !== REGISTRY_BOOTSTRAP_KEY || same(target.workflowBlobs, manualTrialWorkflowBlobs));
+}
 
 function validOwnerJob(job, kind, status) {
   return (
@@ -673,8 +834,7 @@ async function readJob(api, target, kind, runId, status, { accounting = false } 
     !validBranch(target.branch) ||
     ![target.base, target.head].every(sha) ||
     target.base === target.head ||
-    !knownWorkflows(target.workflowBlobs) ||
-    (bootstrap && !validBootstrapTarget(target))
+    !(bootstrap ? validBootstrapTarget(target) : knownWorkflows(target.workflowBlobs))
   )
     return null;
   const spec =
@@ -766,4 +926,10 @@ module.exports = {
   BOOTSTRAP_PULL,
   BOOTSTRAP_BASE,
   BOOTSTRAP_BRANCH,
+  TRIAL_BOOTSTRAP_KEY,
+  TRIAL_BOOTSTRAP_BASE,
+  TRIAL_BOOTSTRAP_BRANCH,
+  REGISTRY_BOOTSTRAP_KEY,
+  REGISTRY_BOOTSTRAP_BRANCH,
+  bootstrapKeyFor,
 };

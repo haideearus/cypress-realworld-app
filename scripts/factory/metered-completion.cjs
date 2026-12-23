@@ -489,9 +489,9 @@ async function superviseCompletion({
       if (grant.status !== "reserved") {
         if (!owner) return await authorizeTransition(store, snapshot, "close");
         if (grant.status === "settled" && owner.grantId === entry.stageGrantId) {
-          // A trial uses its already funded supervisor to recover a failed
-          // receiver rather than reserving another companion runner.
-          if (lifecycle.observationTrial)
+          // A scoped trial settles its original receiver from the funded supervisor.
+          const { manualPilotMode, manualPilotRebased } = require("./manual-v3-pilot.cjs");
+          if (lifecycle.observationTrial || (manualPilotMode(env) && manualPilotRebased(snapshot.state, lifecycle)))
             return await settleStageOwner({
               store,
               api: readApi,
@@ -707,11 +707,14 @@ async function runReceiver({
     const ordinaryCode =
       lifecycle.phase === "code" && require("./stage-ticket-code.cjs").ordinaryWorker(lifecycle);
     if (effectAdmission) {
+      const { manualPilotMode, manualPilotRebased } = require("./manual-v3-pilot.cjs");
+      const manualCode = manualPilotMode(env) && manualPilotRebased(snapshot.state, lifecycle) &&
+        Object.values(lifecycle.runnerBudget.grants).filter(({ phase }) => phase === "code").length === 1;
       if (
         snapshot.state.stopped ||
         !ordinaryCode ||
         env.FACTORY_ENABLED !== "true" ||
-        env.FACTORY_AUTOMATION_ENABLED !== "true" ||
+        (env.FACTORY_AUTOMATION_ENABLED !== "true" && !manualCode) ||
         env.CLAUDE_CODE_OAUTH_TOKEN
       )
         return hold("HOLD_ORDINARY_CODE_PUBLISHER");

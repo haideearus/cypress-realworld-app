@@ -29,6 +29,7 @@ async function main(env = process.env) {
       {
         enabled: env.FACTORY_ENABLED === "true",
         automatic: env.FACTORY_AUTOMATION_ENABLED === "true",
+        manualPilotEnv: require("./manual-v3-pilot.cjs").manualPilotMode(env) ? env : null,
         appSlug: env.FACTORY_GITHUB_APP_SLUG,
       },
       {}

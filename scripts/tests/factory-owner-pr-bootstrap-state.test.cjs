@@ -139,6 +139,9 @@ function fixture(t) {
         review: { runnerMs: reviewMs, conclusion: review },
       };
     },
+    waitForChecks() {
+      terminal = null;
+    },
     rerun() {
       rerun = true;
     },
@@ -169,6 +172,38 @@ test("bootstrap reserves the one exact pair and excludes concurrent and ordinary
     ).reason,
     "HOLD_OWNER_PR_ACTIVE"
   );
+});
+
+test("the trial bootstrap cannot reopen or overwrite the settled #403 reservation", async (t) => {
+  const f = fixture(t);
+  const initialReservationPath = "owner-pr-bootstrap/reservation.json";
+  const initialSettlementPath = "owner-pr-bootstrap/settled.json";
+  const trialPath = "owner-pr-bootstrap/manual-trial-373/reservation.json";
+  const trialTarget = {
+    ...target,
+    pull: 404,
+    branch: ownerEvidence.TRIAL_BOOTSTRAP_BRANCH,
+    base: ownerEvidence.TRIAL_BOOTSTRAP_BASE,
+    reviewSource: "codex-check",
+    reviewerId: 6022589,
+  };
+  assert.equal((await f.reserve()).ok, true);
+  f.changeReview(trialTarget);
+  const options = { key: ownerEvidence.TRIAL_BOOTSTRAP_KEY, pull: 404, reviewSource: "codex-check" };
+  assert.equal((await f.reserve(options)).reason, "HOLD_OWNER_PR_BOOTSTRAP_ACTIVE");
+  f.complete();
+  assert.equal((await f.settle()).ok, true);
+  const reservation = f.files.get(initialReservationPath);
+  const settlement = f.files.get(initialSettlementPath);
+
+  f.waitForChecks();
+  const trial = await f.reserve({ ...options, verifyRunId: "41", reviewRunId: "42" });
+  assert.equal(trial.ok, true);
+  assert.equal(f.files.get(initialReservationPath), reservation);
+  assert.equal(f.files.get(initialSettlementPath), settlement);
+  assert.equal(JSON.parse(f.files.get(trialPath)).target.pull, 404);
+  assert.equal(await f.active(), true);
+  assert.equal((await f.reserve(options)).reason, "HOLD_OWNER_PR_BOOTSTRAP_USED");
 });
 
 test("bootstrap controls, exact scope and sufficient zero-cost window are checked before reservation", async (t) => {

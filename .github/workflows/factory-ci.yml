@@ -36,15 +36,31 @@ env:
         (vars.FACTORY_ORDINARY_PICKUP_ENABLED == 'false' || vars.FACTORY_ORDINARY_PICKUP_ENABLED == '') &&
         vars.FACTORY_DEPLOYMENT_HOLD == 'true' && github.event_name == 'pull_request' &&
         github.repository == 'haideearus/cypress-realworld-app' && github.repository_id == '1453935262' &&
-        toJSON(github.event.repository.private) == 'false' && github.ref == 'refs/pull/403/merge' &&
-        github.event.pull_request.number == 403 && github.base_ref == 'main' &&
-        github.head_ref == 'codex/v3-regular-runtime-qualification' &&
-        github.event.pull_request.base.sha == '74439e05f533eca711f5188feeabd7ebc403bda8' &&
+        toJSON(github.event.repository.private) == 'false' && github.base_ref == 'main' &&
+        ((github.ref == 'refs/pull/403/merge' && github.event.pull_request.number == 403 &&
+          github.head_ref == 'codex/v3-regular-runtime-qualification' &&
+          github.event.pull_request.base.sha == '74439e05f533eca711f5188feeabd7ebc403bda8') ||
+         (github.head_ref == 'codex/v3-373-manual-trial' &&
+          github.event.pull_request.base.sha == '980c1148e43011f3a0890380db36f658e3374add' &&
+          github.event.pull_request.number > 403 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
+         (github.head_ref == 'codex/v3-373-runtime-proof' &&
+          github.event.pull_request.number > 403 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number))) &&
         github.event.pull_request.head.repo.id == 1453935262 && github.event.pull_request.base.repo.id == 1453935262 &&
         github.event.pull_request.user.id == 101267861 && github.event.pull_request.user.login == 'haideearus' &&
         github.event.sender.id == 101267861 && github.event.sender.login == 'haideearus' &&
         github.actor_id == '101267861' && github.actor == 'haideearus' &&
         github.triggering_actor == github.actor && github.run_attempt == 1 && github.workflow_sha == github.sha }}
+  FACTORY_OWNER_MAIN_CI: >-
+    ${{ vars.FACTORY_LIFECYCLE_MODE == 'runner-time' && vars.FACTORY_ENABLED == 'true' &&
+        vars.FACTORY_AUTOMATION_ENABLED == 'false' && vars.FACTORY_AUTOMERGE_ENABLED == 'false' &&
+        vars.FACTORY_DISCOVERY_ENABLED == 'false' && vars.FACTORY_EVENT_PICKUP_ENABLED == 'false' &&
+        (vars.FACTORY_ORDINARY_PICKUP_ENABLED == 'false' || vars.FACTORY_ORDINARY_PICKUP_ENABLED == '') &&
+        vars.FACTORY_DEPLOYMENT_HOLD == 'true' &&
+        github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected &&
+        github.repository == 'haideearus/cypress-realworld-app' && github.repository_id == '1453935262' &&
+        toJSON(github.event.repository.private) == 'false' && github.actor == 'haideearus' && github.actor_id == '101267861' &&
+        github.triggering_actor == github.actor && github.run_attempt == 1 && github.workflow_sha == github.sha &&
+        github.event.after == github.sha && toJSON(github.event.forced) == 'false' }}
   FACTORY_RECOVERY_PR: >-
     ${{ vars.FACTORY_LIFECYCLE_MODE == 'runner-time' && vars.FACTORY_ENABLED == 'false' &&
         vars.FACTORY_AUTOMATION_ENABLED == 'false' && vars.FACTORY_AUTOMERGE_ENABLED == 'false' &&
@@ -161,7 +177,17 @@ jobs:
                 (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
                  github.actor == 'haideearus-software-factory[bot]' && github.actor_id == '356310548' &&
                  github.triggering_actor == github.actor && github.event.after == github.sha &&
-                 toJSON(github.event.forced) == 'false')) &&
+                 toJSON(github.event.forced) == 'false') ||
+                (vars.FACTORY_LIFECYCLE_MODE == 'runner-time' && vars.FACTORY_ENABLED == 'true' &&
+                 vars.FACTORY_AUTOMATION_ENABLED == 'false' && vars.FACTORY_AUTOMERGE_ENABLED == 'false' &&
+                 vars.FACTORY_DISCOVERY_ENABLED == 'false' && vars.FACTORY_EVENT_PICKUP_ENABLED == 'false' &&
+                 (vars.FACTORY_ORDINARY_PICKUP_ENABLED == 'false' || vars.FACTORY_ORDINARY_PICKUP_ENABLED == '') &&
+                 vars.FACTORY_DEPLOYMENT_HOLD == 'true' &&
+                 github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected &&
+                 github.repository == 'haideearus/cypress-realworld-app' && github.repository_id == '1453935262' &&
+                 toJSON(github.event.repository.private) == 'false' && github.actor == 'haideearus' && github.actor_id == '101267861' &&
+                 github.triggering_actor == github.actor && github.run_attempt == 1 && github.workflow_sha == github.sha &&
+                 github.event.after == github.sha && toJSON(github.event.forced) == 'false')) &&
                'factory-pr-quota-ci-verify' || 'factory-pr-quota-rerun-denied') ||
             github.repository_id == '1453935262' &&
             (((github.event_name == 'pull_request' &&
@@ -206,7 +232,7 @@ jobs:
         if: ${{ vars.FACTORY_LIFECYCLE_MODE == 'runner-time' }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ (env.FACTORY_OWNER_PR_BOOTSTRAP == 'true' || env.FACTORY_RECOVERY_PR == 'true' || env.FACTORY_PICKUP_MAIN == 'true') && github.sha || format('refs/heads/{0}', github.event.repository.default_branch) }}
+          ref: ${{ (env.FACTORY_OWNER_PR_BOOTSTRAP == 'true' || env.FACTORY_OWNER_MAIN_CI == 'true' || env.FACTORY_RECOVERY_PR == 'true' || env.FACTORY_PICKUP_MAIN == 'true') && github.sha || format('refs/heads/{0}', github.event.repository.default_branch) }}
           persist-credentials: false
           sparse-checkout: scripts/factory
           path: .factory-admission
@@ -221,6 +247,8 @@ jobs:
         run: |
           if [[ "$FACTORY_OWNER_PR_BOOTSTRAP" == true ]]; then
             node scripts/factory/owner-pr-bootstrap-cli.cjs gate verify
+          elif [[ "$FACTORY_OWNER_MAIN_CI" == true ]]; then
+            node scripts/factory/owner-main-ci-cli.cjs gate
           elif [[ "$FACTORY_RECOVERY_PR" == true ]]; then
             node scripts/factory/recovery-pr-qualification.cjs verify
           elif [[ "$FACTORY_PICKUP_MAIN" == true ]]; then
@@ -264,6 +292,14 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .node-version
+      - name: Run protected model-free SDK qualification
+        if: >-
+          ${{ env.FACTORY_OWNER_MAIN_CI == 'true' && steps.gate.outputs.allowed == 'true' &&
+              steps.gate.outputs.run_id == github.run_id && steps.gate.outputs.attempt == '1' &&
+              github.event.before == '980c1148e43011f3a0890380db36f658e3374add' }}
+        timeout-minutes: 6
+        shell: bash
+        run: bash scripts/runtime-qualification/hosted.sh
       - name: Install the checksum-pinned secret scanner
         run: node scripts/factory/scanner-install.cjs
       - name: Reject secrets in the complete tracked source snapshot

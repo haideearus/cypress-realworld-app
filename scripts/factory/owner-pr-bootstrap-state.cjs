@@ -1,6 +1,8 @@
 const c = require("./lifecycle-contract.cjs");
 const { numericId, positive } = require("./native-ci-index.cjs");
-const { specs, validOwnerJob } = require("./owner-pr-evidence.cjs");
+const {
+  BOOTSTRAP_PULL, TRIAL_BOOTSTRAP_KEY, REGISTRY_BOOTSTRAP_KEY, bootstrapKeyFor, specs, validOwnerJob,
+} = require("./owner-pr-evidence.cjs");
 const {
   checkOwnerMode,
   optional,
@@ -9,8 +11,11 @@ const {
   validPlan,
 } = require("./owner-pr-maintenance.cjs");
 
-const reservationPath = "owner-pr-bootstrap/reservation.json";
-const settlementPath = "owner-pr-bootstrap/settled.json";
+const bootstrapPaths = Object.freeze({
+  initial: "owner-pr-bootstrap",
+  [TRIAL_BOOTSTRAP_KEY]: "owner-pr-bootstrap/manual-trial-373",
+  [REGISTRY_BOOTSTRAP_KEY]: "owner-pr-bootstrap/runtime-proof-373",
+});
 const kinds = ["verify", "review"];
 const reservedMs = kinds.reduce((total, kind) => total + specs[kind].runnerMs, 0);
 const approvalMs = 24 * 60 * 60 * 1000;
@@ -23,9 +28,10 @@ function jobIdentity({ runId, jobId, checkSuiteId, head, kind, action }) {
   return { runId, jobId, checkSuiteId, head, kind, ...(action === undefined ? {} : { action }) };
 }
 
-function validBootstrapPlan(plan) {
+function validBootstrapPlan(plan, key) {
   const { validBootstrapTarget } = bootstrapEvidence();
-  return typeof validBootstrapTarget === "function" && validPlan(plan, validBootstrapTarget);
+  return typeof validBootstrapTarget === "function" &&
+    bootstrapKeyFor(plan?.target) === key && validPlan(plan, validBootstrapTarget);
 }
 
 function validReceipt(receipt, plan) {
@@ -47,25 +53,29 @@ function validReceipt(receipt, plan) {
   );
 }
 
-async function readBootstrap(store, snapshot) {
+async function readBootstrap(store, snapshot, key = "initial") {
+  if (!Object.hasOwn(bootstrapPaths, key)) c.fail("Unknown owner PR bootstrap");
   if (snapshot.legacy) return {};
+  const path = bootstrapPaths[key];
   const [plan, receipt] = await Promise.all([
-    optional(() => store.readJson(reservationPath, snapshot.ref)),
-    optional(() => store.readJson(settlementPath, snapshot.ref)),
+    optional(() => store.readJson(path + "/reservation.json", snapshot.ref)),
+    optional(() => store.readJson(path + "/settled.json", snapshot.ref)),
   ]);
   if (plan === undefined && receipt === undefined) return {};
-  if (!validBootstrapPlan(plan) || (receipt !== undefined && !validReceipt(receipt, plan)))
+  if (!validBootstrapPlan(plan, key) || (receipt !== undefined && !validReceipt(receipt, plan)))
     c.fail("Invalid owner PR bootstrap ledger record");
   return { plan, receipt };
 }
 
-async function readBootstrapPlan(store, snapshot) {
-  const { plan, receipt } = await readBootstrap(store, snapshot);
+async function readBootstrapPlan(store, snapshot, key) {
+  const { plan, receipt } = await readBootstrap(store, snapshot, key);
   return plan && !receipt ? plan : null;
 }
 
 async function hasActiveBootstrap(store, snapshot) {
-  return (await readBootstrapPlan(store, snapshot)) !== null;
+  const plans = await Promise.all(Object.keys(bootstrapPaths).map(key =>
+    readBootstrapPlan(store, snapshot, key)));
+  return plans.some(Boolean);
 }
 
 async function reserveBootstrap({
@@ -74,6 +84,8 @@ async function reserveBootstrap({
   expectedHead,
   reviewId,
   reviewSource = "github-review",
+  key = "initial",
+  pull = BOOTSTRAP_PULL,
   verifyRunId,
   reviewRunId,
   checkCost,
@@ -82,6 +94,9 @@ async function reserveBootstrap({
   if (
     !c.stringMatch(c.SHA, expectedHead) ||
     !positive(reviewId) ||
+    !Object.hasOwn(bootstrapPaths, key) ||
+    !positive(pull) ||
+    (key === "initial" ? pull !== BOOTSTRAP_PULL : pull <= BOOTSTRAP_PULL || reviewSource !== "codex-check") ||
     !["github-review", "codex-check"].includes(reviewSource) ||
     !numericId(verifyRunId) ||
     !numericId(reviewRunId) ||
@@ -96,14 +111,16 @@ async function reserveBootstrap({
     const snapshot = await store.read();
     if (!(await checkOwnerMode(api, snapshot))) return hold("PAUSED");
     if (await readOwnerPlan(store, snapshot)) return hold("ACTIVE");
-    if ((await readBootstrap(store, snapshot)).plan) return hold("USED");
+    if ((await readBootstrap(store, snapshot, key)).plan) return hold("USED");
+    if (await hasActiveBootstrap(store, snapshot)) return hold("ACTIVE");
     const currentCost = () => checkCost(now() + reservedMs);
     if ((await currentCost()) !== true) return hold("COST");
 
     async function readEvidence() {
-      const target = await readBootstrapPR(api, reviewId, reviewSource);
+      const target = await readBootstrapPR(api, reviewId, reviewSource, key, pull, { store, snapshot });
       if (
         !validBootstrapTarget(target) ||
+        bootstrapKeyFor(target) !== key || target.pull !== pull ||
         target.head !== expectedHead ||
         target.reviewId !== reviewId ||
         (target.reviewSource ?? "github-review") !== reviewSource
@@ -126,9 +143,9 @@ async function reserveBootstrap({
       issuedAt: new Date(issued).toISOString(),
       expiresAt: new Date(issued + approvalMs).toISOString(),
     };
-    if (!validBootstrapPlan(plan)) return hold("EVIDENCE");
+    if (!validBootstrapPlan(plan, key)) return hold("EVIDENCE");
     const record = c.json(plan);
-    const ref = await store.save(snapshot.state, { [reservationPath]: record }, snapshot.ref, {
+    const ref = await store.save(snapshot.state, { [bootstrapPaths[key] + "/reservation.json"]: record }, snapshot.ref, {
       async beforeRef() {
         const fresh = await store.read();
         if (
@@ -161,10 +178,10 @@ function settlementResult(receipt, ref, replayed) {
   return { ...result, ref, receipt, replayed };
 }
 
-async function settleBootstrap({ api, store }) {
+async function settleBootstrap({ api, store, key = "initial" }) {
   try {
     const snapshot = await store.read();
-    const { plan, receipt } = await readBootstrap(store, snapshot);
+    const { plan, receipt } = await readBootstrap(store, snapshot, key);
     if (!plan) return hold("RESERVATION");
     if (receipt) return settlementResult(receipt, snapshot.ref, true);
 
@@ -183,7 +200,7 @@ async function settleBootstrap({ api, store }) {
     if (!validReceipt(settled, plan)) return hold("TERMINAL");
     const ref = await store.save(
       snapshot.state,
-      { [settlementPath]: c.json(settled) },
+      { [bootstrapPaths[key] + "/settled.json"]: c.json(settled) },
       snapshot.ref,
       {
         async beforeRef() {
@@ -203,18 +220,18 @@ async function settleBootstrap({ api, store }) {
   }
 }
 
-async function checkBootstrapMergeReady({ api, store }) {
+async function checkBootstrapMergeReady({ api, store, key = "initial" }) {
   try {
     const snapshot = await store.read();
     if (!(await checkOwnerMode(api, snapshot))) return hold("PAUSED");
-    const { plan, receipt } = await readBootstrap(store, snapshot);
+    const { plan, receipt } = await readBootstrap(store, snapshot, key);
     if (!receipt) return hold("RESERVATION");
     if (receipt.overrun) return hold("OVERRUN");
     if (kinds.some((kind) => receipt.checks[kind].conclusion !== "success"))
       return hold("CURRENT_CHECKS");
     const { readBootstrapPR, readBootstrapJob, bootstrapChecksCurrent } = bootstrapEvidence();
     const { pull, head, base, reviewId, reviewSource } = plan.target;
-    const currentTarget = () => readBootstrapPR(api, reviewId, reviewSource);
+    const currentTarget = () => readBootstrapPR(api, reviewId, reviewSource, key, pull, { store, snapshot });
     const [target, checks] = await Promise.all([
       currentTarget(),
       readTerminalJobs(api, store, snapshot, plan, undefined, readBootstrapJob),
@@ -235,6 +252,7 @@ async function checkBootstrapMergeReady({ api, store }) {
 
 module.exports = {
   reserveBootstrap,
+  readBootstrap,
   readBootstrapPlan,
   hasActiveBootstrap,
   settleBootstrap,
