@@ -6,7 +6,7 @@ const { LifecycleStore } = require("./lifecycle-store.cjs");
 const { SHA, stringMatch } = require("./lifecycle-contract.cjs");
 const { numericId } = require("./native-ci-index.cjs");
 const { owner } = require("./protected-job-claim.cjs");
-const { ledgerApi, ordinaryCostDeadline } = require("./pr-protection-host.cjs");
+const { ledgerApi, ordinaryCostAuthorization } = require("./pr-protection-host.cjs");
 const { createQuotaApprovalGitHub } = require("./offrunner-github.cjs");
 const { specs } = require("./owner-pr-evidence.cjs");
 const { approveOwnerMainCI, authorizeOwnerMainCI } = require("./owner-main-ci.cjs");
@@ -54,17 +54,20 @@ async function main(args, env = process.env) {
   const inspectOnly = operation === "inspect";
   const api = ledgerApi(operator, !inspectOnly);
   const store = new LifecycleStore(api, { writeEnabled: !inspectOnly });
+  let quotaApp;
   const result = await approveOwnerMainCI({
     api, store, head, runId, signal, inspectOnly,
-    costDeadline: (now) => ordinaryCostDeadline(env, now),
+    authorizeCost: (now) => ordinaryCostAuthorization(env, now),
+    async prepareApproval() {
+      if (inspectOnly || !checkoutMatches(head)) throw Error("Unbound owner main CI approval");
+      quotaApp = await createQuotaApprovalGitHub({ keyFile: env.FACTORY_QUOTA_APP_KEY_FILE, signal });
+    },
     async requestApproval(endpoint, body) {
-      if (inspectOnly || !checkoutMatches(head) ||
+      if (inspectOnly || !quotaApp || !checkoutMatches(head) ||
           endpoint !== ROOT + "/actions/runs/" + runId + "/deployment_protection_rule" ||
           body?.environment_name !== specs.verify.environment || body.state !== "approved" ||
           Object.keys(body).length !== 2) throw Error("Unbound owner main CI approval");
-      const quotaApp = await createQuotaApprovalGitHub({ keyFile: env.FACTORY_QUOTA_APP_KEY_FILE, signal });
-      if (!checkoutMatches(head) ||
-          !(ordinaryCostDeadline(env, Date.now() + specs.verify.runnerMs) > Date.now()))
+      if (!ordinaryCostAuthorization(env, Date.now() + specs.verify.runnerMs))
         throw Error("Owner main CI approval changed");
       return quotaApp.request("POST", endpoint, body);
     },

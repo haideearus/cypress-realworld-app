@@ -16,6 +16,10 @@ const runId = "456";
 const eventTime = "2026-12-23T12:06:00.000Z";
 const now = Date.parse("2026-12-23T12:05:00.000Z");
 const validUntil = now + 86_400_000;
+const costAuthorization = {
+  costPolicyDigest: "5".repeat(64),
+  costPolicyExpiresAt: new Date(validUntil).toISOString(),
+};
 const spec = specs.verify;
 
 async function fixture() {
@@ -129,7 +133,8 @@ async function fixture() {
     api, store, f, job, run, approvals, files, env, event,
     approve: (options = {}) => approveOwnerMainCI({
       api, store, head: mainHead, runId,
-      costDeadline: () => validUntil,
+      authorizeCost: () => costAuthorization,
+      async prepareApproval() {},
       async requestApproval(endpoint, body) {
         assert.equal(endpoint, ROOT + runPath + "/deployment_protection_rule");
         assert.deepEqual(body, { environment_name: spec.environment, state: "approved" });
@@ -163,9 +168,38 @@ test("owner main CI admits only the protected squash and first attempt against t
   assert.equal((await f.gate()).status, 503);
 });
 
+test("quota credential failure leaves the waiting owner main CI approval retryable", async () => {
+  const f = await fixture();
+  let canOpenApproval = false;
+  let prepared = false;
+  const approve = (options = {}) => f.approve({
+    async prepareApproval() {
+      if (!canOpenApproval) throw Error("Quota credentials unavailable");
+      prepared = true;
+    },
+    async requestApproval(endpoint) {
+      if (!prepared) throw Error("Quota credentials unavailable");
+      f.approvals.push(endpoint);
+    },
+    ...options,
+  });
+
+  assert.equal((await approve({ inspectOnly: true })).status, 200);
+  assert.equal((await approve()).status, 503);
+  assert.equal(f.files.has("owner-main-ci/" + mainHead + ".json"), false);
+  assert.equal(f.files.has("owner-main-ci/" + mainHead + "-delivery.json"), false);
+  assert.deepEqual(f.approvals, []);
+
+  canOpenApproval = true;
+  assert.equal((await approve()).status, 204);
+  assert.equal((await approve()).status, 503);
+  assert.deepEqual(f.approvals, [ROOT + "/actions/runs/" + runId + "/deployment_protection_rule"]);
+});
+
 test("owner main CI holds changed main, wrong squash tree, unprotected review and expired cost", async () => {
   const f = await fixture();
-  assert.equal((await f.approve({ costDeadline: () => now })).status, 503);
+  const expired = { ...costAuthorization, costPolicyExpiresAt: new Date(now).toISOString() };
+  assert.equal((await f.approve({ authorizeCost: () => expired })).status, 503);
   const commit = f.f.reads.get("/git/commits/" + mainHead);
   const reviewedTree = commit.tree.sha;
   commit.tree.sha = head;
@@ -208,6 +242,8 @@ test("the successful owner main receipt retains the exact App decision and trust
   assert.equal(terminal.runnerMs, 120000);
   assert.equal(terminal.qualification, true);
   assert.equal(terminal.jobId, f.job.id);
+  assert.equal(terminal.costPolicyDigest, costAuthorization.costPolicyDigest);
+  assert.equal(terminal.costPolicyExpiresAt, costAuthorization.costPolicyExpiresAt);
   assert.match(terminal.terminalDigest, /^[a-f0-9]{64}$/);
   f.job.steps.pop();
   assert.equal((await receipt()).qualification, false);

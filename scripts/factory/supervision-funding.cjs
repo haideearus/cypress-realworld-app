@@ -214,8 +214,12 @@ function pendingManualCI(state, lifecycle, controllerHead) {
 }
 
 function pendingManualInitialReview(state, lifecycle, controllerHead) {
-  if (lifecycle.phase !== "merge" || lifecycle.status !== "queued") return false;
+  const completedReview =
+    (["merge", "code"].includes(lifecycle.phase) && lifecycle.status === "queued") ||
+    (lifecycle.phase === "review" && ["held-evidence", "waiting-provider", "queued"].includes(lifecycle.status));
+  if (!completedReview) return false;
   const { routeKey, MANUAL_TRIAL_CI_WORKFLOW_BLOB } = require("./native-ci-index.cjs");
+  const { normalReviewPublicationMatches } = require("./factory-pr-identity.cjs");
   const initial = require("./initial-review-check.cjs");
   const key = routeKey({ event: "pull_request", head: lifecycle.head, headBranch: "agent/factory-" + MANUAL_PILOT_ISSUE });
   const route = state.nativeCI?.[key];
@@ -223,19 +227,14 @@ function pendingManualInitialReview(state, lifecycle, controllerHead) {
   const grantId = initial.grantIdFor(key);
   const grants = lifecycle.runnerBudget.grants;
   const check = grants[grantId];
-  const code = grants[route?.publication?.grantId];
   const reviews = Object.values(grants).filter(({ phase }) => phase === "review");
   const [review] = reviews;
-  return route?.lifecycleId === lifecycle.id && !route.reviewRetry &&
-    target?.event === "pull_request" && target.headBranch === "agent/factory-" + MANUAL_PILOT_ISSUE &&
-    target.head === lifecycle.head && target.workflowSha === controllerHead &&
-    target.workflowBlob === MANUAL_TRIAL_CI_WORKFLOW_BLOB &&
-    route.initialReview?.grantId === grantId &&
+  return target?.workflowBlob === MANUAL_TRIAL_CI_WORKFLOW_BLOB && target.workflowSha === controllerHead &&
+    normalReviewPublicationMatches(lifecycle, route, state) && route.initialReview?.grantId === grantId &&
     route.initialReview.workflowBlob === initial.MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB &&
-    check?.phase === "review-check" && check.status === "reserved" &&
+    check?.phase === "review-check" && check.status === "reserved" && check.run === null &&
     same(check.identity, initial.identityFor(target, key)) &&
     !state.mutations["settle:" + c.hash(grantId)] &&
-    code?.phase === "code" && code.status === "settled" && code.identity?.workflowSha === controllerHead &&
     reviews.length === 1 && review?.status === "settled" && review.run?.runAttempt === 1 &&
     review.identity?.head === lifecycle.head && review.identity.workflowSha === controllerHead;
 }

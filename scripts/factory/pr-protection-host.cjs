@@ -90,13 +90,13 @@ function observationTrialGate({ api, env, verifyRelease, verifyTag = false }) {
   };
 }
 
-function ordinaryCostDeadline(env, now) {
+function ordinaryCostAuthorization(env, now) {
   try {
     const policy = env.FACTORY_ZERO_COST_POLICY;
     if (typeof policy !== "string" || policy.length > 24000 || env.CLAUDE_CODE_OAUTH_TOKEN)
       return null;
     const services = JSON.parse(policy);
-    assertZeroCostConfig({
+    const { policyDigest } = assertZeroCostConfig({
       env: {
         ...env,
         GITHUB_REPOSITORY: REPOSITORY,
@@ -108,10 +108,15 @@ function ordinaryCostDeadline(env, now) {
       requiresModel: false,
       now,
     });
-    return Date.parse(services.validUntil);
+    return { costPolicyDigest: policyDigest, costPolicyExpiresAt: services.validUntil };
   } catch {
     return null;
   }
+}
+
+function ordinaryCostDeadline(env, now) {
+  const cost = ordinaryCostAuthorization(env, now);
+  return cost ? Date.parse(cost.costPolicyExpiresAt) : null;
 }
 
 function ordinarySupervisionGate({ api, env, store }) {
@@ -185,6 +190,7 @@ function ledgerApi(client, writeEnabled) {
   const gitObjects = ["/git/blobs", "/git/trees", "/git/commits"].map((suffix) => ROOT + suffix);
   return {
     readPage: (path) => client.readPage(path),
+    pages: (path, key) => client.pages(path, key),
     readManualPilotJobLog: (jobId) => require("./ci-job-log.cjs").readCIJobLog(client, jobId, 2 * 1024 * 1024),
     request(method, path, body) {
       if (method === "GET" && body === undefined) return client.request(method, path);
@@ -376,4 +382,4 @@ if (require.main === module)
       process.exitCode = 2;
     }
   );
-module.exports = { decideProtection, ledgerApi, ordinaryCostDeadline };
+module.exports = { decideProtection, ledgerApi, ordinaryCostAuthorization, ordinaryCostDeadline };

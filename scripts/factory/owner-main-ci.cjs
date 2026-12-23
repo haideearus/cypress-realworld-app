@@ -130,7 +130,11 @@ async function readMainJob(api, head, runId, status) {
   };
 }
 
-function mainIdentity(landed, job, runId, validUntil) {
+function validCostAuthorization(cost) {
+  return c.stringMatch(c.DIGEST, cost?.costPolicyDigest) && c.isCanonicalDate(cost?.costPolicyExpiresAt);
+}
+
+function mainIdentity(landed, job, runId, { costPolicyDigest, costPolicyExpiresAt }) {
   return {
     role,
     ...landed,
@@ -139,16 +143,18 @@ function mainIdentity(landed, job, runId, validUntil) {
     checkSuiteId: job.checkSuiteId,
     runnerMs: spec.runnerMs,
     environment: spec.environment,
-    validUntil,
+    costPolicyDigest,
+    costPolicyExpiresAt,
+    validUntil: Date.parse(costPolicyExpiresAt),
   };
 }
 
 function matchesMainClaim({ claim, delivery, landed, job, runId }) {
-  return Number.isSafeInteger(claim?.validUntil) && c.stringMatch(/^[a-f0-9-]{36}$/, claim.claimId) &&
+  return validCostAuthorization(claim) && c.stringMatch(/^[a-f0-9-]{36}$/, claim.claimId) &&
     positive(claim.deploymentId) && positive(claim.deploymentStatusId) &&
     same(claim, {
       version: 1, claimId: claim.claimId,
-      ...mainIdentity(landed, job, runId, claim.validUntil), jobId: job.jobId,
+      ...mainIdentity(landed, job, runId, claim), jobId: job.jobId,
       deploymentId: claim.deploymentId, deploymentStatusId: claim.deploymentStatusId,
       authorizationSource: "github-rest",
     }) && c.stringMatch(/^[a-f0-9-]{36}$/, delivery?.sendId) &&
@@ -174,17 +180,22 @@ async function readOwnerMainCIReceipt({ api, store, snapshot, head, runId }) {
       approval.environments[0].name !== spec.environment || (await store.read()).ref !== snapshot.ref) return null;
   return {
     ...landed, ...job, runId, runAttempt: 1, environmentId: spec.id, protectionRuleId: spec.ruleId,
+    costPolicyDigest: claim.costPolicyDigest, costPolicyExpiresAt: claim.costPolicyExpiresAt,
     terminalDigest: c.hash({ landed, job, claim, delivery, approval }),
   };
 }
 
 async function approveOwnerMainCI({
-  api, store, head, runId, costDeadline, requestApproval, signal, inspectOnly,
+  api, store, head, runId, authorizeCost, prepareApproval, requestApproval, signal, inspectOnly,
 }) {
   if (!sha(head) || !numericId(runId)) return hold();
-  const validUntil = costDeadline(store.now());
-  const enoughTime = () => Number.isSafeInteger(validUntil) &&
-    costDeadline(store.now()) === validUntil && store.now() + spec.runnerMs < validUntil;
+  const cost = authorizeCost(store.now());
+  if (!validCostAuthorization(cost)) return hold();
+  const validUntil = Date.parse(cost.costPolicyExpiresAt);
+  const enoughTime = () => {
+    const now = store.now();
+    return now + spec.runnerMs < validUntil && same(authorizeCost(now), cost);
+  };
   const read = async (path) => {
     signal?.throwIfAborted();
     if (!path.includes("per_page=")) return api.request("GET", path);
@@ -202,7 +213,7 @@ async function approveOwnerMainCI({
     ]);
     if (!landed || !job || !(Date.parse(job.createdAt) >= Date.parse(landed.mergedAt)) ||
         (await store.read()).ref !== snapshot.ref || !enoughTime()) return null;
-    return { snapshot, identity: mainIdentity(landed, job, runId, validUntil), jobId: job.jobId };
+    return { snapshot, identity: mainIdentity(landed, job, runId, cost), jobId: job.jobId };
   }
   try {
     const first = await observeBound();
@@ -222,7 +233,14 @@ async function approveOwnerMainCI({
       read,
       signal,
       readWaitingJob: () => readMainJob(api, head, runId, "waiting"),
-      approveWaitingProtection,
+      approveWaitingProtection: (args) => approveWaitingProtection({
+        ...args,
+        async claim(proof) {
+          if (inspectOnly || !(await args.claimAvailable(proof))) return false;
+          await prepareApproval();
+          return args.claim(proof);
+        },
+      }),
       requestApproval,
       inspectOnly,
       durableSend: true,

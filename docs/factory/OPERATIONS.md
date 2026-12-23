@@ -182,9 +182,11 @@ starts from `980c1148e43011f3a0890380db36f658e3374add`. It keeps
    environment.
 
 3. Generate the single-issue capability record from the successful protected
-   setup job with a current hosted zero-cost policy. Its source checkout,
-   controller and SDK digests, quota App approval and terminal evidence must
-   verify. Add only the returned `record` to `scripts/factory/runtime-capabilities.json`
+   setup job using the same unexpired zero-cost policy that authorized that job.
+   The receipt binds the policy digest and expiry. The reviewed ticket runner
+   profile supplies the cleanup allowance. The source checkout, controller and
+   SDK digests, quota App approval and terminal evidence must also verify.
+   Add only the returned `record` to `scripts/factory/runtime-capabilities.json`
    on branch `codex/v3-373-runtime-proof`. Have the App independently review the
    exact registry PR. Use the scoped bootstrap checks and then pass protected
    owner-main CI for its squash before arming the pilot.
@@ -204,13 +206,14 @@ starts from `980c1148e43011f3a0890380db36f658e3374add`. It keeps
    `FACTORY_ORDINARY_PILOT_ISSUE` value and set it to `373`. Keep the paused
    settings from step 1 and use a hosted private cost policy matching the
    installed capability. In a clean checkout of the current protected head,
-   inspect and then rebind the queued lifecycle. The rebind is permitted once
-   while its history has only terminal triage and companion grants.
+   inspect and then rebind the queued lifecycle. Replace `MAIN_SHA` with the full
+   commit SHA of that checkout. The rebind is permitted once while its history
+   has only terminal triage and companion grants.
 
    ```sh
-   node scripts/factory/manual-v3-pilot-cli.cjs inspect HEAD
-   node scripts/factory/manual-v3-pilot-cli.cjs rebase HEAD
-   node scripts/factory/supervision-sponsor-cli.cjs --manual-373 HEAD
+   node scripts/factory/manual-v3-pilot-cli.cjs inspect MAIN_SHA
+   node scripts/factory/manual-v3-pilot-cli.cjs rebase MAIN_SHA
+   node scripts/factory/supervision-sponsor-cli.cjs --manual-373 MAIN_SHA
    ```
 
    The last command requires the installed sponsor App and starts the bound
@@ -224,10 +227,12 @@ starts from `980c1148e43011f3a0890380db36f658e3374add`. It keeps
    command to bind or settle that candidate's original CI if needed. When
    exact-head CI passes, the next manual window can fund independent review
    on the same lifecycle. Use `inspect scan-once` to identify the original
-   protected jobs and release only their bound run IDs. Settle the original
-   review-status job after the independent verdict. Record the job receipts
-   and restore the saved selector after accounting clears. The pilot permits
-   one grant per model role and holds automatic merge and deployment.
+   protected jobs and release only their bound run IDs. If review passes, settle
+   the original review-status job. If the verdict requires changes, cancel only
+   that original review-status run if it is still waiting. Once it is terminal,
+   use the same manual sponsor to account for the original check grant. Record
+   the receipts and restore the saved selector after accounting clears. The pilot
+   permits one grant per model role and holds automatic merge and deployment.
 
 The scoped record is used only for the #373 pilot. Regular coding and review
 continue to require the separate live evidence and regular capabilities

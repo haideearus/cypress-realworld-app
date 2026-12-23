@@ -6,6 +6,7 @@ const { criteriaHash } = require("../factory/controller.cjs");
 const pilot = require("../factory/manual-v3-pilot.cjs");
 const feature = require("../factory/feature-run.cjs");
 const authority = require("../factory/runtime-authority.cjs");
+const { ledgerApi } = require("../factory/pr-protection-host.cjs");
 
 const head = "b".repeat(40);
 const prior = "cad9a78e4a2f8fd3c47f6b073f7acd8759696f96";
@@ -93,13 +94,37 @@ test("manual pilot requires the exact issue pin and paused switches", () => {
 
 test("rebinding checks the protected exact head and changes only the head of the original lifecycle", async (t) => {
   const { api, store, lifecycle, changeConfig } = fixture();
-  t.mock.method(feature, "verifyWeeklyTestedMain", async (_api, expected) => {
-    assert.equal(expected, head);
-    return { ok: true, ciRunId: "51442356450" };
-  });
+  const runId = 51442356450;
+  let ciConclusion = "failure";
+  api.pages = async (path, key) => {
+    if (key === "workflow_runs") {
+      assert.equal(
+        path,
+        `${ROOT}/actions/workflows/factory-ci.yml/runs?branch=main&event=push&status=success&head_sha=${head}&per_page=100`
+      );
+      return [{
+        id: runId,
+        run_attempt: 1,
+        head_sha: head,
+        head_branch: "main",
+        event: "push",
+        path: ".github/workflows/factory-ci.yml",
+        status: "completed",
+        conclusion: "success",
+        repository: { full_name: ROOT.slice(7) },
+      }];
+    }
+    assert.equal(key, "jobs");
+    assert.equal(path, `${ROOT}/actions/runs/${runId}/attempts/1/jobs?per_page=100`);
+    return [{ name: "verify", head_sha: head, conclusion: ciConclusion }];
+  };
   t.mock.method(authority, "installedPilotCapability", (_role, scope) => ({ scope }));
-  const result = await pilot.prepareManualPilotRebase({ api, store, head });
+  const prepare = () => pilot.prepareManualPilotRebase({ api: ledgerApi(api, false), store, head });
+  assert.equal((await prepare()).reason, "CURRENT_MAIN_CI_REQUIRED");
+  ciConclusion = "success";
+  const result = await prepare();
   assert.equal(result.ok, true);
+  assert.equal(result.ciRunId, String(runId));
   const verified = pilot.readManualPilotRebase(result.proof, store);
   assert.deepEqual(verified.lifecycle, { ...lifecycle, head });
   assert.equal(pilot.readManualPilotRebase(result.proof, { ...store }), null);
@@ -148,6 +173,12 @@ test("the scoped proof requires the genuine protected main job, App approval and
   const { services } = cost();
   services.verifiedAt = new Date(clock - 120000).toISOString();
   services.validUntil = new Date(clock + 86400000).toISOString();
+  const { assertZeroCostConfig } = require("../factory/cost-guard.cjs");
+  const { policyDigest } = assertZeroCostConfig({
+    env: { GITHUB_REPOSITORY: ROOT.slice(7), FACTORY_REPOSITORY_PRIVATE: "false",
+      FACTORY_RUNNER_CLASS: "github-standard-public", FACTORY_CLAUDE_RUNTIME: "factory-supervisor-sdk@0.3.322" },
+    services, requiresModel: false, now: clock,
+  });
   const report = qualificationReport({
     commit: head, runId, runAttempt: "1",
     controllerDigest: authority.controllerVersion(), sdkLockDigest: authority.sdkLockDigest(),
@@ -160,6 +191,7 @@ test("the scoped proof requires the genuine protected main job, App approval and
     qualification: true, head, runId, jobId, environmentId: spec.id, protectionRuleId: spec.ruleId,
     completedAt: new Date(clock - 10000).toISOString(), workflowBlob: "d".repeat(40),
     terminalDigest: "e".repeat(64),
+    costPolicyDigest: policyDigest, costPolicyExpiresAt: services.validUntil,
   };
   t.mock.method(require("../factory/owner-main-ci.cjs"), "readOwnerMainCIReceipt",
     async () => protectedReceipt);
@@ -173,6 +205,11 @@ test("the scoped proof requires the genuine protected main job, App approval and
   assert.equal(result.record.proof.scope.issue, 373);
   assert.equal(result.record.proof.version, 3);
   assert.equal(result.record.proof.hostedEvidence.runId, runId);
+  protectedReceipt.costPolicyDigest = "9".repeat(64);
+  assert.equal((await compile()).reason, "HOLD_MANUAL_PILOT_PROOF");
+  protectedReceipt.costPolicyDigest = policyDigest;
+  protectedReceipt.costPolicyExpiresAt = new Date(clock + 90000000).toISOString();
+  assert.equal((await compile()).reason, "HOLD_MANUAL_PILOT_PROOF");
   protectedReceipt = null;
   assert.equal((await compile()).reason, "HOLD_MANUAL_PILOT_PROOF");
 });

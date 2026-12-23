@@ -4,7 +4,6 @@ const { specs } = require("./owner-pr-evidence.cjs");
 const { readOwnerMainCIReceipt } = require("./owner-main-ci.cjs");
 const { readCIJobLog } = require("./ci-job-log.cjs");
 const { selectProfile } = require("./resource-policy.cjs");
-const { assertZeroCostConfig } = require("./cost-guard.cjs");
 const { controllerVersion, sdkLockDigest } = require("./runtime-authority.cjs");
 const { exactPilot, kind, runtime } = require("./pilot-runtime-scope.cjs");
 const { MANUAL_PILOT_ISSUE, rebaseAvailable } = require("./manual-v3-pilot.cjs");
@@ -38,18 +37,25 @@ function readManualPilotJobLog(api, jobId) {
     : readCIJobLog(api, jobId, 2 * 1024 * 1024);
 }
 
+function manualPilotCleanupReserve(policyId) {
+  const selected = selectProfile("ticket");
+  if (!selected.ok || selected.digest !== policyId) return null;
+  const { code, review } = selected.profile.jobs;
+  const cleanupReserveMs = Math.min(code?.[0]?.cleanupMs, review?.[0]?.cleanupMs);
+  return Number.isSafeInteger(cleanupReserveMs) && cleanupReserveMs > 0 ? cleanupReserveMs : null;
+}
+
 async function prepareManualPilotProof({ api, store, head, runId, env }) {
   try {
     if (!c.stringMatch(c.SHA, head) || !/^[1-9]\d*$/.test(runId) ||
-        !Number.isSafeInteger(Number(runId)) || env.CLAUDE_CODE_OAUTH_TOKEN) return hold();
+        !Number.isSafeInteger(Number(runId))) return hold();
+    const cost = require("./pr-protection-host.cjs").ordinaryCostAuthorization(env, store.now());
+    if (!cost) return hold();
     const snapshot = await store.read();
     const id = snapshot.state.sources?.["issue:" + MANUAL_PILOT_ISSUE];
     if (snapshot.legacy || !id) return hold();
     const { lifecycle } = await store.load(id, snapshot);
     if (!rebaseAvailable(snapshot, lifecycle)) return hold();
-    if (typeof env.FACTORY_ZERO_COST_POLICY !== "string" || env.FACTORY_ZERO_COST_POLICY.length > 24000)
-      return hold();
-    const policy = JSON.parse(env.FACTORY_ZERO_COST_POLICY);
     const get = (path) => api.request("GET", ROOT + path);
     const spec = specs.verify;
     const [tested, receipt, ticket, activity, unusedTimer] =
@@ -65,6 +71,7 @@ async function prepareManualPilotProof({ api, store, head, runId, env }) {
       ]);
     if (!tested.ok || String(tested.ciRunId) !== runId || !receipt?.qualification ||
         receipt.head !== head || receipt.runId !== runId ||
+        cost.costPolicyDigest !== receipt.costPolicyDigest || cost.costPolicyExpiresAt !== receipt.costPolicyExpiresAt ||
         !ownerIssue(ticket, Number(activity?.value)) || criteriaHash(ticket) !== lifecycle.criteriaHash ||
         (unusedTimer && unusedTimer.value !== "false")) return hold();
     const controller = controllerVersion(), lock = sdkLockDigest();
@@ -72,19 +79,12 @@ async function prepareManualPilotProof({ api, store, head, runId, env }) {
       commit: head, runId, controllerDigest: controller, sdkLockDigest: lock,
     });
     if (!report) return hold();
-    const currentProfile = selectProfile("ticket");
-    if (!currentProfile.ok || currentProfile.digest !== lifecycle.policyId) return hold();
-    const budget = currentProfile.profile.jobs;
-    const cleanupReserveMs = Math.min(budget.code[0].cleanupMs, budget.review[0].cleanupMs);
+    const cleanupReserveMs = manualPilotCleanupReserve(lifecycle.policyId);
+    if (cleanupReserveMs === null) return hold();
     const now = store.now();
-    const costs = assertZeroCostConfig({
-      env: { ...env, GITHUB_REPOSITORY: ROOT.slice(7), FACTORY_REPOSITORY_PRIVATE: "false",
-        FACTORY_RUNNER_CLASS: "github-standard-public", FACTORY_CLAUDE_RUNTIME: runtime },
-      services: policy, requiresModel: false, now,
-    });
     const scope = {
       issue: MANUAL_PILOT_ISSUE, criteriaHash: lifecycle.criteriaHash, policyId: lifecycle.policyId,
-      expiresAt: policy.validUntil,
+      expiresAt: receipt.costPolicyExpiresAt,
     };
     const proof = {
       version: 3, kind, runtime, verified: true, helperCoverage: "unknown", cleanupReserveMs,
@@ -94,7 +94,7 @@ async function prepareManualPilotProof({ api, store, head, runId, env }) {
         environmentId: String(receipt.environmentId), protectionRuleId: String(receipt.protectionRuleId), runAttempt: 1,
         checkout: head, workflowBlob: receipt.workflowBlob, observedAt: new Date(receipt.completedAt).toISOString(),
         terminalDigest: receipt.terminalDigest,
-        costPolicyDigest: costs.policyDigest,
+        costPolicyDigest: receipt.costPolicyDigest,
         normalCloseMs: report.sdk.normalCloseMs, abortProcessExitMs: report.sdk.abortProcessExitMs,
       },
     };
@@ -105,4 +105,4 @@ async function prepareManualPilotProof({ api, store, head, runId, env }) {
   }
 }
 
-module.exports = { prepareManualPilotProof, verifyManualPilotReport, readManualPilotJobLog };
+module.exports = { prepareManualPilotProof, verifyManualPilotReport, readManualPilotJobLog, manualPilotCleanupReserve };

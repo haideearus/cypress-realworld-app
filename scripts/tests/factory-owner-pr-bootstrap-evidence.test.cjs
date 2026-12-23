@@ -151,11 +151,15 @@ test("the registry bootstrap accepts only one new #373 record bound to successfu
   f.syncCheck();
 
   const now = Date.parse("2026-12-24T00:00:00Z");
-  const lifecycle = { issue: 373, criteriaHash: "1".repeat(64), policyId: "2".repeat(64) };
+  const { selectProfile } = require("../factory/resource-policy.cjs");
+  const profile = selectProfile("ticket");
+  const lifecycle = { issue: 373, criteriaHash: "1".repeat(64), policyId: profile.digest };
+  const cleanupReserveMs = Math.min(profile.profile.jobs.code[0].cleanupMs, profile.profile.jobs.review[0].cleanupMs);
   const receipt = {
     qualification: true, pull: 404, planDigest: "3".repeat(64), workflowBlob: MANUAL_TRIAL_CI_WORKFLOW_BLOB,
     runId: "123", jobId: 321, environmentId: 29289083488, protectionRuleId: 74884439, runAttempt: 1,
     terminalDigest: "4".repeat(64), completedAt: "2026-12-23T23:59:00Z",
+    costPolicyDigest: "8".repeat(64), costPolicyExpiresAt: "2026-12-24T01:00:00.000Z",
   };
   t.mock.method(require("../factory/owner-pr-bootstrap-state.cjs"), "readBootstrap", async () => ({
     plan: { target: { pull: 404 } }, receipt: { planDigest: receipt.planDigest, overrun: false },
@@ -181,14 +185,14 @@ test("the registry bootstrap accepts only one new #373 record bound to successfu
   const old = [{ digest: 'unchanged', proof: {} }];
   const proof = {
     version: 3, kind: "ordinary-first-pass-pilot", runtime: "factory-supervisor-sdk@0.3.322",
-    verified: true, helperCoverage: "unknown", cleanupReserveMs: 100,
+    verified: true, helperCoverage: "unknown", cleanupReserveMs,
     controllerVersion: "5".repeat(64), sdkLockDigest: "6".repeat(64), roles: ["code", "review"],
-    scope: { ...lifecycle, expiresAt: "2026-12-24T01:00:00.000Z" },
+    scope: { ...lifecycle, expiresAt: receipt.costPolicyExpiresAt },
     hostedEvidence: {
       repositoryId: "1453935262", workflowId: "414781558", runId: "123", jobId: "321",
       environmentId: "29289083488", protectionRuleId: "74884439", runAttempt: 1, checkout: base,
       workflowBlob: receipt.workflowBlob, observedAt: new Date(receipt.completedAt).toISOString(),
-      terminalDigest: receipt.terminalDigest, costPolicyDigest: "8".repeat(64),
+      terminalDigest: receipt.terminalDigest, costPolicyDigest: receipt.costPolicyDigest,
       normalCloseMs: 12, abortProcessExitMs: 16,
     },
   };
@@ -202,6 +206,21 @@ test("the registry bootstrap accepts only one new #373 record bound to successfu
   write(base, old);
   write(head, [...old, { digest: hash(proof), proof }]);
   assert.equal((await inspect()).pull, pull);
+  for (const [object, field, changed] of [
+    [proof, "cleanupReserveMs", cleanupReserveMs + 1],
+    [proof.scope, "expiresAt", "2026-12-24T02:00:00.000Z"],
+    [proof.hostedEvidence, "costPolicyDigest", "9".repeat(64)],
+  ]) {
+    const original = object[field];
+    object[field] = changed;
+    write(head, [...old, { digest: hash(proof), proof }]);
+    assert.equal(await inspect(), null, field);
+    object[field] = original;
+  }
+  write(head, [...old, { digest: hash(proof), proof }]);
+  delete receipt.costPolicyDigest;
+  assert.equal(await inspect(), null);
+  receipt.costPolicyDigest = proof.hostedEvidence.costPolicyDigest;
   available = false;
   assert.equal(await inspect(), null);
   available = true;

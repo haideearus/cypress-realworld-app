@@ -68,12 +68,12 @@ function matchesRun(run, scope, { runId, runAttempt, workflowId, checkSuiteId })
   );
 }
 
-function reviewTerminalEvidence(run, roster) {
+function reviewTerminalEvidence(run, roster, allowSkipped = false) {
   if (
     !Array.isArray(roster?.jobs) ||
     roster.jobs.length !== 1 ||
     roster.jobs[0]?.name !== jobName ||
-    roster.jobs[0]?.conclusion === "skipped"
+    (!allowSkipped && roster.jobs[0]?.conclusion === "skipped")
   )
     return null;
   const jobs = readAttemptJobs({
@@ -84,7 +84,7 @@ function reviewTerminalEvidence(run, roster) {
   return jobs ? { run, jobs, evidenceDigest: c.hash({ run, jobs }) } : null;
 }
 
-async function reviewJob(api, scope, identity, outcome, requireDenial = false) {
+async function reviewJob(api, scope, identity, outcome, { requireDenial = false, allowSkipped = false } = {}) {
   const { runId, runAttempt } = identity;
   const roster = await read(api, `/actions/runs/${runId}/attempts/${runAttempt}/jobs?per_page=100`);
   const run = {
@@ -95,12 +95,16 @@ async function reviewJob(api, scope, identity, outcome, requireDenial = false) {
     runId,
     runAttempt,
   };
-  const evidence = reviewTerminalEvidence(run, roster);
-  if (!evidence || evidence.jobs[0].conclusion !== outcome) return null;
+  const evidence = reviewTerminalEvidence(run, roster, allowSkipped);
+  if (!evidence) return null;
+  const jobOutcome = evidence.jobs[0].conclusion;
+  // The workflow itself can succeed even when its only job was skipped.
+  if (jobOutcome !== outcome &&
+      !(allowSkipped && jobOutcome === "skipped" && ["success", "failure", "cancelled"].includes(outcome))) return null;
   const [job] = roster.jobs;
   const verify = job.steps?.filter((step) => step.name === gateStep);
   if (requireDenial && !(verify?.length === 1 && verify[0].conclusion === "failure")) return null;
-  if (outcome === "success" && !(verify?.length === 1 && verify[0].conclusion === "success"))
+  if (jobOutcome === "success" && !(verify?.length === 1 && verify[0].conclusion === "success"))
     return null;
   const prefix = "https://api.github.com" + ROOT + "/check-runs/";
   const checkId = job.check_run_url?.startsWith(prefix)
@@ -115,7 +119,7 @@ async function reviewJob(api, scope, identity, outcome, requireDenial = false) {
     check.check_suite?.id !== Number(identity.checkSuiteId) ||
     check.head_sha !== scope.head ||
     check.status !== "completed" ||
-    check.conclusion !== outcome ||
+    check.conclusion !== jobOutcome ||
     check.details_url !== `https://github.com/${REPOSITORY}/actions/runs/${runId}/job/${job.id}` ||
     check.pull_requests?.length !== 1 ||
     !matchesAssociation(check.pull_requests[0], scope)
@@ -206,7 +210,7 @@ async function readPriorReviewCheck({ api, scope, runId, fundedInitialRun = fals
       scope,
       position,
       latest.conclusion,
-      latest.conclusion === "failure"
+      { requireDenial: latest.conclusion === "failure" }
     );
     if (!job) return null;
     const newest = await latestGate(api, scope.head);

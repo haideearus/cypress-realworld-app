@@ -175,6 +175,7 @@ const trialBootstrapPaths = new Set([
   "scripts/factory/pilot-stage.cjs",
   "scripts/factory/pr-protection-host.cjs",
   "scripts/factory/resource-policy.cjs",
+  "scripts/factory/review-check-refresh.cjs",
   "scripts/factory/stage-dependency-review.cjs",
   "scripts/factory/stage-pickup.cjs",
   "scripts/factory/stage-ticket-code.cjs",
@@ -189,6 +190,7 @@ const trialBootstrapPaths = new Set([
   "scripts/runtime-qualification/sdk-child.cjs",
   "scripts/tests/factory-gate-status.test.cjs",
   "scripts/tests/factory-manual-v3-pilot.test.cjs",
+  "scripts/tests/factory-native-ci-effects.test.cjs",
   "scripts/tests/factory-native-ci-gate.test.cjs",
   "scripts/tests/factory-native-ci-protection.test.cjs",
   "scripts/tests/factory-owner-main-ci.test.cjs",
@@ -542,11 +544,13 @@ async function verifyRegistryCandidate(api, subject, files, context) {
   const { lifecycle } = await store.load(id, snapshot);
   const { exactPilot } = require("./pilot-runtime-scope.cjs");
   const { rebaseAvailable } = require("./manual-v3-pilot.cjs");
+  const { manualPilotCleanupReserve, readManualPilotJobLog, verifyManualPilotReport } = require("./manual-v3-pilot-proof.cjs");
   if (
     !c.exact(record, ["digest", "proof"]) ||
     !exactPilot(proof, "code", { issue: 373, criteriaHash: lifecycle.criteriaHash, policyId: lifecycle.policyId, now: store.now() }) ||
     lifecycle.issue !== 373 || !rebaseAvailable(snapshot, lifecycle) ||
     Object.hasOwn(scope, "codeContinuation") ||
+    proof.cleanupReserveMs !== manualPilotCleanupReserve(lifecycle.policyId) ||
     proof.hostedEvidence.checkout !== subject.base ||
     record.digest !== c.hash(proof)
   ) return false;
@@ -558,14 +562,15 @@ async function verifyRegistryCandidate(api, subject, files, context) {
     evidence.workflowBlob !== receipt.workflowBlob || evidence.jobId !== String(receipt.jobId) ||
     evidence.environmentId !== String(receipt.environmentId) || evidence.protectionRuleId !== String(receipt.protectionRuleId) ||
     evidence.runAttempt !== receipt.runAttempt || evidence.terminalDigest !== receipt.terminalDigest ||
-    evidence.observedAt !== new Date(receipt.completedAt).toISOString()
+    evidence.observedAt !== new Date(receipt.completedAt).toISOString() ||
+    evidence.costPolicyDigest !== receipt.costPolicyDigest || scope.expiresAt !== receipt.costPolicyExpiresAt
   ) return false;
-  const { readManualPilotJobLog, verifyManualPilotReport } = require("./manual-v3-pilot-proof.cjs");
   const report = verifyManualPilotReport(await readManualPilotJobLog(api, receipt.jobId), {
     commit: subject.base, runId: receipt.runId,
     controllerDigest: proof.controllerVersion, sdkLockDigest: proof.sdkLockDigest,
   });
-  return Boolean(report) && evidence.normalCloseMs === report.sdk.normalCloseMs &&
+  return Boolean(report) && store.now() < Date.parse(receipt.costPolicyExpiresAt) &&
+    evidence.normalCloseMs === report.sdk.normalCloseMs &&
     evidence.abortProcessExitMs === report.sdk.abortProcessExitMs;
 }
 

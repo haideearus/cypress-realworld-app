@@ -233,10 +233,11 @@ async function initialCheck({
   publisher = sender,
   repository = repo,
   workflowId = 81,
+  reviewBlob,
 } = {}) {
   const checker = require("../factory/initial-review-check.cjs");
   const s = await setup(reviewProfile);
-  s.data.reviewBlob = checker.WORKFLOW_BLOB;
+  s.data.reviewBlob = reviewBlob ?? checker.WORKFLOW_BLOB;
   await codeProof(s);
   const targetForPull = {
     ...target,
@@ -332,13 +333,14 @@ async function initialCheck({
   return { ...s, api, checker, env, run, job, check, listing, key: ix.routeKey(targetForPull) };
 }
 
-async function protectedInitial({ publisher = owner } = {}) {
+async function protectedInitial({ publisher = owner, reviewBlob } = {}) {
   const repository = { ...repo, id: 1453935262 };
   const s = await initialCheck({
     pullRequest: publisher === owner ? pull.number : null,
     publisher,
     repository,
     workflowId: 417149120,
+    reviewBlob,
   });
   const environment = "factory-pr-quota-review-status";
   const env = { id: 29289116929, name: environment, can_admins_bypass: false };
@@ -683,6 +685,46 @@ test("the supervisor settles the exact failed initial review once and releases u
   assert.equal((await run()).ok, false);
   assert.equal((await s.store.read()).ref, current.ref);
 });
+
+for (const [runOutcome, checkOutcome] of [["cancelled", "cancelled"], ["success", "skipped"]]) {
+  test(`the funded pilot settles its exact unstarted ${checkOutcome} gate without verifying approval`, async () => {
+    const { MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
+    const s = await protectedInitial({ publisher: factoryAuthor, reviewBlob: MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB });
+    const { superviseReviewCheck } = require("../factory/review-check-refresh.cjs");
+    const run = () => superviseReviewCheck({ store: s.store, api: s.api, allowRequests: false });
+    const before = await s.store.read();
+    const { lifecycle: armed } = await s.store.load(s.initial.id, before);
+    const { grantId } = before.state.nativeCI[s.key].initialReview;
+    const completeAt = checkOutcome === "skipped" ? s.job.started_at : "2026-11-29T04:00:03Z";
+    Object.assign(s.run, { status: "completed", conclusion: runOutcome });
+    Object.assign(s.job, { status: "completed", conclusion: checkOutcome, completed_at: completeAt });
+    s.check.conclusion = checkOutcome;
+    s.check.check_suite.id++;
+    assert.equal((await run()).ok, false);
+    s.check.check_suite.id--;
+    s.job.runner_id = 97;
+    assert.equal((await run()).ok, false, "allocated work needs the original protection claim");
+    s.job.runner_id = 0;
+    assert.equal((await s.store.read()).ref, before.ref);
+    assert.deepEqual(await run(), { ok: true, reason: "INITIAL_REVIEW_SETTLED" });
+    const snapshot = await s.store.read();
+    const { lifecycle } = await s.store.load(s.initial.id, snapshot);
+    const grant = lifecycle.runnerBudget.grants[grantId];
+    assert.equal(grant.status, "settled");
+    assert.equal(grant.run.runId, "80");
+    assert.equal(grant.run.runAttempt, 1);
+    assert.equal(grant.actualRunnerMs, 0);
+    assert.deepEqual(lifecycle.approved, armed.approved);
+    assert.deepEqual(lifecycle.consumed, armed.consumed);
+    assert.equal(armed.reserved.runnerMs - lifecycle.reserved.runnerMs, 600999);
+    assert.deepEqual(lifecycle.reviewReserve, armed.reviewReserve);
+    const route = snapshot.state.nativeCI[s.key];
+    assert.equal(await s.checker.readPassedCheck({ api: s.api, store: s.store, snapshot, key: s.key, route, lifecycle }), null);
+    assert.equal((await run()).ok, false);
+    assert.equal((await s.store.read()).ref, snapshot.ref);
+    assert.deepEqual(s.sent, []);
+  });
+}
 
 test("a settled attempt-one provider check is sufficient for ordinary merge without a rerun", async (t) => {
   const s = await reviewedInitial(t, { publisher: factoryAuthor });

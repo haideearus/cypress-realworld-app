@@ -353,15 +353,28 @@ test("the protected #373 window only funds an unused model phase or incomplete a
   route.attempts[1].runId = "123";
   lifecycle.phase = "merge";
   lifecycle.status = "queued";
-  const check = { phase: "review-check", status: "reserved", identity: initial.identityFor(target, key) };
+  const check = { phase: "review-check", status: "reserved", run: null, identity: initial.identityFor(target, key) };
   lifecycle.runnerBudget.grants[grantId] = check;
   assert.equal(await manualPilotWindowAvailable(store, snapshot, head), true);
+  for (const [phase, status] of [
+    ["code", "queued"],
+    ["review", "held-evidence"],
+    ["review", "waiting-provider"],
+    ["review", "queued"],
+  ]) {
+    Object.assign(lifecycle, { phase, status });
+    assert.equal(await manualPilotWindowAvailable(store, snapshot, head), true, phase + "/" + status);
+  }
+  Object.assign(lifecycle, { phase: "merge", status: "queued" });
   route.reviewRetry = {};
   assert.equal(await manualPilotWindowAvailable(store, snapshot, head), false);
   delete route.reviewRetry;
   check.identity.head = head;
   assert.equal(await manualPilotWindowAvailable(store, snapshot, head), false);
   check.identity.head = lifecycle.head;
+  check.run = { runId: "123", runAttempt: 1 };
+  assert.equal(await manualPilotWindowAvailable(store, snapshot, head), false);
+  check.run = null;
   snapshot.state.mutations["settle:" + c.hash(grantId)] = {};
   assert.equal(await manualPilotWindowAvailable(store, snapshot, head), false);
   delete snapshot.state.mutations["settle:" + c.hash(grantId)];

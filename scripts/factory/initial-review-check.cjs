@@ -194,8 +194,10 @@ async function matchesClaim({ store, snapshot, route, lifecycle, exact, job }) {
       Object.entries(exact.identity).every(([field, value]) => receipt[field] === value)
     );
   } catch (error) {
-    // A provider-cancelled waiting job can terminate before an allocation claim exists.
-    return error?.status === 404 && job.evidence.jobs[0].runnerless === true;
+    // A terminal job without a runner can finish before an allocation claim exists.
+    const [terminal] = job.evidence.jobs;
+    return error?.status === 404 && (terminal.runnerless === true ||
+      (route.initialReview.workflowBlob === MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB && terminal.conclusion === "skipped"));
   }
 }
 
@@ -242,7 +244,8 @@ async function settle({ api, store, snapshot, key, route, lifecycle }) {
     if (grant?.status !== "reserved" || grant.run !== null) return hold();
     const exact = await exactInitialRun(api, route, key);
     if (exact?.raw.status !== "completed") return hold();
-    const job = await reviewJob(api, exact.scope, exact.identity, exact.raw.conclusion);
+    const job = await reviewJob(api, exact.scope, exact.identity, exact.raw.conclusion,
+      { allowSkipped: route.initialReview.workflowBlob === MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB });
     if (!job || !(await matchesClaim({ store, snapshot, route, lifecycle, exact, job })))
       return hold();
     const proof = Object.freeze({});
