@@ -1,0 +1,40 @@
+name: Factory V3 no-inference runtime qualification
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: factory-v3-runtime-qualification
+  cancel-in-progress: false
+
+jobs:
+  qualification:
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' &&
+          github.repository == 'haideearus/cypress-realworld-app' &&
+          github.repository_id == '1453935262' && github.event.repository.private == false &&
+          github.ref == 'refs/heads/main' && github.ref_protected == true &&
+          github.workflow_sha == github.sha && github.run_attempt == 1 &&
+          github.actor == 'haideearus' && github.actor_id == '101267861' &&
+          github.actor == github.triggering_actor && github.event.sender.id == 101267861 &&
+          vars.FACTORY_AUTOMATION_ENABLED == 'false' && vars.FACTORY_AUTOMERGE_ENABLED == 'false' &&
+          vars.FACTORY_ORDINARY_PICKUP_ENABLED != 'true' && vars.FACTORY_DEPLOYMENT_HOLD == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the exact protected revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.20.0
+          cache: ""
+      - name: Run fixtures and measure isolated SDK startup without inference
+        shell: bash
+        run: bash scripts/runtime-qualification/hosted.sh

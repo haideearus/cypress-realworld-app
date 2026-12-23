@@ -1,8 +1,7 @@
 # Included-runtime metering and checkpoints (P03)
 
-Status: disabled source implementation. No live runtime capability is certified.
-No live model call or capacity probe is performed by the `capability` command.
-The checked-in readiness report stays `HOLD_RUNTIME_CAPABILITY`.
+Regular coding and independent review require a current installed capability.
+The `capability` command checks the local registry and performs zero model calls.
 
 ## Authentication and execution boundary
 
@@ -74,10 +73,10 @@ overshoot and does not span a resumed whole lifecycle. See
 [SDK field reference](https://code.claude.com/docs/en/agent-sdk/typescript) and
 [CLI limits](https://code.claude.com/docs/en/cli-reference).
 
-The installed `runtime-capabilities.json` registry is empty. Supplied booleans or
-an inline evidence hash cannot enable the real SDK entry point. A protected,
-hash-verified installed record must match the measured controller source closure
-and SDK lock; the request separately binds its acceptance and effective tool policy.
+The registry can retain former issue-scoped pilots. These do not qualify the
+regular roles. A protected, hash-verified installed record must match the measured
+controller source closure and SDK lock. The request separately binds its
+acceptance and effective tool policy.
 
 The lifecycle quota is cumulative runner time. The stage watchdog stops the
 model stream when its monotonic work window expires and leaves the measured
@@ -116,11 +115,27 @@ it never authorizes a replacement allowance.
 
 ## Remaining activation evidence
 
-Before activation, verify the actual credential and included subscription route in
-the protected workflow. Collect the outer job deadline and cleanup evidence, stop
-latency, checkpoint recovery, and provider reset behavior. The fixture tests
-exercise the controller and do not provide a live capability record. Actual
-usage gaps remain visible without turning estimated tokens into a spend limit.
+1. With automatic pickup and merging paused and the deployment hold on, run
+   **Factory V3 no-inference runtime qualification → Run workflow → main** once from the owner
+   account. The first attempt runs the code, review and checkpoint fixtures on
+   GitHub's standard runner. It measures initialization, normal close and abort
+   for the locked SDK in a private directory and isolated Linux network
+   namespace. The probe sends no prompt and receives no model credential.
+2. Record the successful run URL and the JSON observation from the job log. It
+   includes the exact commit, controller and SDK lock digests, and measured
+   cleanup times. `HOLD_RUNTIME_CAPABILITY` is the expected qualification value
+   after this model-free run.
+3. Use a separately authorized and funded issue-scoped trial on that controller
+   revision to collect live evidence for Claude Pro coding and independent
+   review. Record the exact protected jobs and terminal receipts, the job
+   deadline and cleanup, the interruption and checkpoint continuation on the
+   original allowance, and the handling of an authentic provider reset signal.
+   Keep any unresolved observation pending until evidence is available.
+4. Have an independent reviewer verify the evidence before preparing the
+   protected registry update for the two regular roles. Check the reviewed
+   checkout with `node scripts/factory/model-runtime.cjs capability`. Require
+   `reason: READY` and both `roles.code` and `roles.review` true. Pickup is a later
+   activation step.
 
 The broker receives the expected setup digest as a fourth argument and verifies
 those exact bytes and the entire trusted helper closure before importing local
