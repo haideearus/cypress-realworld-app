@@ -15,6 +15,19 @@ async function main(
   api ??= new GitHub({ token: env.GITHUB_TOKEN });
   const store = new LifecycleStore(api, { writeEnabled: operation === "controller" });
   if (operation === "gate" && ["pull_request", "push"].includes(env.GITHUB_EVENT_NAME)) {
+    const writeAdmission = (decision) => appendFileSync(
+      env.GITHUB_OUTPUT,
+      "allowed=true\nrun_id=" + decision.runId + "\nattempt=" + decision.attempt + "\n"
+    );
+    if (env.GITHUB_EVENT_NAME === "pull_request" && env.GITHUB_ACTOR === OWNER) {
+      const owner = await require("./owner-pr-protection.cjs")
+        .authorizeOwnerJob({ api, store, kind: "verify", env });
+      if (owner) {
+        if (!owner.ok) throw Error(owner.reason);
+        writeAdmission(owner);
+        return;
+      }
+    }
     const context = {
       runId: env.GITHUB_RUN_ID,
       runAttempt: Number(env.GITHUB_RUN_ATTEMPT),
@@ -32,10 +45,7 @@ async function main(
     do {
       decision = await authorizeNativeCI({ api, store, context });
       if (decision.ok) {
-        appendFileSync(
-          env.GITHUB_OUTPUT,
-          "allowed=true\nrun_id=" + decision.runId + "\nattempt=" + decision.attempt + "\n"
-        );
+        writeAdmission(decision);
         return;
       }
       if (

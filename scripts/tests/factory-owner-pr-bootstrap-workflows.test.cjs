@@ -1,0 +1,137 @@
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+const vm = require("node:vm");
+const yaml = require("js-yaml");
+
+const repository = "haideearus/cypress-realworld-app";
+const repositoryId = 1453935262;
+const owner = { id: 101267861, login: "haideearus" };
+const merge = "e".repeat(40);
+const github = {
+  repository,
+  repository_id: String(repositoryId),
+  event_name: "pull_request",
+  ref: "refs/pull/403/merge",
+  head_ref: "codex/v3-regular-runtime-qualification",
+  base_ref: "main",
+  actor: owner.login,
+  actor_id: String(owner.id),
+  triggering_actor: owner.login,
+  run_attempt: 1,
+  sha: merge,
+  workflow_sha: merge,
+  event: {
+    repository: { private: false },
+    sender: owner,
+    pull_request: {
+      number: 403,
+      user: owner,
+      base: { sha: "74439e05f533eca711f5188feeabd7ebc403bda8", repo: { id: repositoryId } },
+      head: { repo: { id: repositoryId } },
+    },
+  },
+};
+const vars = {
+  FACTORY_LIFECYCLE_MODE: "runner-time",
+  FACTORY_ENABLED: "true",
+  FACTORY_AUTOMATION_ENABLED: "false",
+  FACTORY_AUTOMERGE_ENABLED: "false",
+  FACTORY_DISCOVERY_ENABLED: "false",
+  FACTORY_EVENT_PICKUP_ENABLED: "false",
+  FACTORY_ORDINARY_PICKUP_ENABLED: "false",
+  FACTORY_DEPLOYMENT_HOLD: "true",
+};
+const boot = "FACTORY_OWNER_PR_BOOTSTRAP";
+
+function workflow(name) {
+  return yaml.load(
+    readFileSync(path.resolve(__dirname, `../../.github/workflows/${name}.yml`), "utf8")
+  );
+}
+
+test("both required workflows select the bootstrap only for the exact paused #403 event", () => {
+  for (const name of ["factory-ci", "factory-review-status"]) {
+    const expression = workflow(name).env[boot].replace(/^\$\{\{\s*|\s*\}\}$/g, "");
+    const admits = (context = github, variables = vars) =>
+      Boolean(
+        vm.runInNewContext(expression, { github: context, vars: variables, toJSON: JSON.stringify })
+      );
+    assert.equal(admits(), true);
+    for (const changed of [
+      { event_name: "push" },
+      { run_attempt: 2 },
+      { triggering_actor: "other" },
+      { actor_id: "1" },
+      { actor: "other" },
+      { head_ref: "codex/alternate" },
+      { base_ref: "staging" },
+      { ref: "refs/pull/404/merge" },
+      { workflow_sha: "f".repeat(40) },
+      { repository_id: "1" },
+      { event: { ...github.event, repository: { private: true } } },
+      { event: { ...github.event, sender: { id: 1 } } },
+      ...[
+        { number: 404 },
+        { user: { id: 1 } },
+        { base: { sha: "7".repeat(40), repo: { id: repositoryId } } },
+        { head: { repo: { id: 1 } } },
+      ].map((change) => ({
+        event: { ...github.event, pull_request: { ...github.event.pull_request, ...change } },
+      })),
+    ])
+      assert.equal(admits({ ...github, ...changed }), false, `${name}: ${JSON.stringify(changed)}`);
+    for (const [name, value] of Object.entries(vars)) {
+      const wrong = value === "false" ? "true" : "false";
+      assert.equal(admits(github, { ...vars, [name]: wrong }), false, name);
+    }
+  }
+});
+
+test("bootstrap keeps both quota environments and real verification, with a read-only exact-merge checkout", () => {
+  const { verify } = workflow("factory-ci").jobs;
+  const { gate } = workflow("factory-review-status").jobs;
+  assert.equal(verify.if, undefined);
+  assert.equal(gate.if, undefined);
+  assert.equal(gate.name, "Factory review gate");
+  assert.match(verify.environment.name, /factory-pr-quota-ci-verify/);
+  assert.match(gate.environment.name, /factory-pr-quota-review-status/);
+  for (const job of [verify, gate]) {
+    assert.ok(Object.values(job.permissions).every((access) => access === "read"));
+    assert.doesNotMatch(JSON.stringify(job), /secrets\s*[.\[]|CLAUDE_CODE_OAUTH_TOKEN/);
+  }
+  const ciCheckout = verify.steps.find(
+    (step) => step.name === "Check out the trusted admission source"
+  );
+  const ciGate = verify.steps.find((step) => step.id === "gate");
+  const ciRequired = verify.steps.find(
+    (step) => step.name === "Require current runner-time admission"
+  );
+  assert.match(ciCheckout.with.ref, new RegExp(`env\\.${boot} == 'true'.*github\\.sha`));
+  assert.equal(ciCheckout.with["persist-credentials"], false);
+  assert.match(ciGate.run, /owner-pr-bootstrap-cli\.cjs gate verify/);
+  assert.match(ciRequired.run, /ADMISSION_ALLOWED.*true/);
+  assert.ok(verify.steps.indexOf(ciGate) < verify.steps.indexOf(ciRequired));
+  assert.ok(
+    verify.steps.some(
+      (step) => step.name === "API and browser regression tests without cloud recording"
+    )
+  );
+
+  const reviewCheckout = gate.steps.find(
+    (step) => step.name === "Check out the admitted owner PR bootstrap verifier"
+  );
+  const reviewGate = gate.steps.find(
+    (step) => step.run === "node scripts/factory/owner-pr-bootstrap-cli.cjs gate review"
+  );
+  assert.equal(reviewCheckout.if, `\${{ env.${boot} == 'true' }}`);
+  assert.equal(reviewCheckout.with.ref, "${{ github.sha }}");
+  assert.equal(reviewCheckout.with["persist-credentials"], false);
+  assert.equal(reviewGate.if, reviewCheckout.if);
+  assert.ok(gate.steps.indexOf(reviewCheckout) < gate.steps.indexOf(reviewGate));
+  assert.match(
+    gate.steps.find((step) => step.id === "verify").if,
+    new RegExp(`env\\.${boot} != 'true'`)
+  );
+});

@@ -1,0 +1,769 @@
+const { createHash } = require("node:crypto");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
+const c = require("./lifecycle-contract.cjs");
+const { ROOT } = require("./github.cjs");
+const { OWNER, REPOSITORY } = require("./policy.cjs");
+const { substantive } = require("./review-quality.cjs");
+const {
+  BUDGET_RELEASE_CI_WORKFLOW_BLOB,
+  OWNER_PR_BOOTSTRAP_CI_WORKFLOW_BLOB,
+  CI_WORKFLOW,
+  numericId,
+  positive,
+} = require("./native-ci-index.cjs");
+const {
+  BUDGET_RELEASE_REVIEW_WORKFLOW_BLOB,
+  OWNER_PR_BOOTSTRAP_REVIEW_WORKFLOW_BLOB,
+} = require("./initial-review-check.cjs");
+const { measureTerminalJob } = require("./resource-policy.cjs");
+const { readAttemptJobs } = require("./runner-terminal.cjs");
+
+const REPOSITORY_ID = 1453935262;
+const OWNER_ID = 101267861;
+const GITHUB_ACTIONS_APP_ID = 15368;
+const specs = Object.freeze({
+  verify: Object.freeze({
+    workflow: CI_WORKFLOW,
+    workflowId: 414781558,
+    workflowBlob: BUDGET_RELEASE_CI_WORKFLOW_BLOB,
+    job: "verify",
+    name: "verify",
+    key: "verify",
+    environment: "factory-pr-quota-ci-verify",
+    id: 29289083488,
+    environmentId: 29289083488,
+    ruleId: 74884439,
+    runnerMs: 3_720_999,
+    requiredSteps: Object.freeze([
+      "Verify the live ledger before running candidate code",
+      "Require current runner-time admission",
+      "Smoke-test actual discovery image and browser login without AI",
+      "API and browser regression tests without cloud recording",
+    ]),
+  }),
+  review: Object.freeze({
+    workflow: ".github/workflows/factory-review-status.yml",
+    workflowId: 417149120,
+    workflowBlob: BUDGET_RELEASE_REVIEW_WORKFLOW_BLOB,
+    job: "Factory review gate",
+    name: "Factory review gate",
+    key: "gate",
+    environment: "factory-pr-quota-review-status",
+    id: 29289116929,
+    environmentId: 29289116929,
+    ruleId: 74884479,
+    runnerMs: 600_999,
+    requiredSteps: Object.freeze(["Verify exact-head review with current trusted main"]),
+  }),
+});
+
+const workflowBlobs = Object.freeze({
+  verify: specs.verify.workflowBlob,
+  review: specs.review.workflowBlob,
+});
+const bootstrapWorkflowBlobs = Object.freeze({
+  verify: OWNER_PR_BOOTSTRAP_CI_WORKFLOW_BLOB,
+  review: OWNER_PR_BOOTSTRAP_REVIEW_WORKFLOW_BLOB,
+});
+const BOOTSTRAP_PULL = 403;
+const BOOTSTRAP_BASE = "74439e05f533eca711f5188feeabd7ebc403bda8";
+const BOOTSTRAP_BRANCH = "codex/v3-regular-runtime-qualification";
+const BOOTSTRAP_REVIEW_APP_ID = 6022589;
+const BOOTSTRAP_REVIEW_APP_SLUG = "haide-factory-bootstrap-review";
+const BOOTSTRAP_REVIEW_CHECK = "Factory bootstrap independent review";
+const bootstrapScope = (target) =>
+  target?.pull === BOOTSTRAP_PULL &&
+  target.base === BOOTSTRAP_BASE &&
+  target.branch === BOOTSTRAP_BRANCH;
+const bootstrapPaths = new Set([
+  ".github/workflows/factory-ci.yml",
+  ".github/workflows/factory-review-status.yml",
+  ".github/workflows/factory-v3-runtime-qualification.yml",
+  "docs/factory/OPERATIONS.md",
+  "docs/factory/RUNTIME-METERING.md",
+  "scripts/factory/ci-admission-cli.cjs",
+  "scripts/factory/initial-review-check.cjs",
+  "scripts/factory/native-ci-index.cjs",
+  "scripts/factory/normal-review-gate.cjs",
+  "scripts/factory/owner-pr-bootstrap-cli.cjs",
+  "scripts/factory/owner-pr-bootstrap-evidence.cjs",
+  "scripts/factory/owner-pr-bootstrap-state.cjs",
+  "scripts/factory/owner-pr-cli.cjs",
+  "scripts/factory/owner-pr-evidence.cjs",
+  "scripts/factory/owner-pr-maintenance.cjs",
+  "scripts/factory/owner-pr-protection.cjs",
+  "scripts/factory/pr-protection-host.cjs",
+  "scripts/factory/pr-protection-scan.cjs",
+  "scripts/runtime-qualification/hosted.sh",
+  "scripts/runtime-qualification/report.cjs",
+  "scripts/runtime-qualification/sdk-child.cjs",
+  "scripts/tests/factory-gate-status.test.cjs",
+  "scripts/tests/factory-native-ci-gate.test.cjs",
+  "scripts/tests/factory-owner-pr-bootstrap-evidence.test.cjs",
+  "scripts/tests/factory-owner-pr-bootstrap-gates.test.cjs",
+  "scripts/tests/factory-owner-pr-bootstrap-state.test.cjs",
+  "scripts/tests/factory-owner-pr-bootstrap-workflows.test.cjs",
+  "scripts/tests/factory-owner-pr-evidence.test.cjs",
+  "scripts/tests/factory-owner-pr-gates.test.cjs",
+  "scripts/tests/factory-owner-pr-maintenance.test.cjs",
+  "scripts/tests/factory-owner-pr-protection.test.cjs",
+  "scripts/tests/factory-pr-protection-scan.test.cjs",
+  "scripts/tests/factory-runtime-qualification-report.test.cjs",
+  "scripts/tests/factory-runtime-qualification-workflow.test.cjs",
+  "scripts/tests/helpers/owner-pr-evidence-fixture.cjs",
+  "scripts/tests/helpers/owner-pr-gates-fixture.cjs",
+]);
+const ownerLaneFiles = [
+  "ci-admission-cli.cjs",
+  "initial-review-check.cjs",
+  "normal-review-gate.cjs",
+  "owner-pr-protection.cjs",
+  "owner-pr-maintenance.cjs",
+  "owner-pr-evidence.cjs",
+];
+const activitySources = new Set([
+  "scripts/factory/activity-contract.cjs",
+  "scripts/factory/activity.cjs",
+  "scripts/factory/activity-observer.cjs",
+  "scripts/factory/activity-store.cjs",
+]);
+const appFile =
+  /^(?:src|backend|cypress\/tests)\/(?:[A-Za-z0-9][A-Za-z0-9._-]*\/)*[A-Za-z0-9][A-Za-z0-9._-]*\.(?:[cm]?js|jsx|tsx?|css|scss|json|md|html|svg)$/u;
+const protectedAppPath = /(?:credential|deploy|github|protection|runner|secret|workflow)/i;
+const permittedStates = ["waiting", "in_progress", "completed"];
+const terminalConclusions = ["success", "failure", "cancelled", "timed_out"];
+const runnerlessConclusions = ["failure", "cancelled"];
+const reviewActions = ["opened", "synchronize", "reopened", "ready_for_review", "labeled"];
+const sha = (value) => c.stringMatch(c.SHA, value);
+const same = (left, right) => c.json(left) === c.json(right);
+const knownWorkflows = (blobs) =>
+  c.exact(blobs, ["verify", "review"]) &&
+  Object.values(blobs).every(sha) &&
+  (same(blobs, workflowBlobs) || same(blobs, bootstrapWorkflowBlobs));
+const isOwner = (user) => user?.id === OWNER_ID && user.login === OWNER && user.type === "User";
+const isRepository = (repo) =>
+  repo?.id === REPOSITORY_ID && repo.full_name === REPOSITORY && repo.private === false;
+const validBranch = (branch) =>
+  typeof branch === "string" &&
+  /^(?:codex|owner)\/[a-zA-Z0-9][a-zA-Z0-9/_.-]{0,193}$/.test(branch) &&
+  branch
+    .split("/")
+    .every((part) => part.length > 0 && !part.endsWith(".") && !part.endsWith(".lock")) &&
+  !branch.includes("..");
+const get = (api, path) => api.request("GET", ROOT + path);
+
+async function completePage(api, path) {
+  const page = await api.readPage(ROOT + path);
+  return page?.link === null ? page.value : null;
+}
+
+function timestamp(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(value))
+    return NaN;
+  const parsed = Date.parse(value);
+  const canonical = value.length === 20 ? value.slice(0, -1) + ".000Z" : value;
+  return Number.isFinite(parsed) && new Date(parsed).toISOString() === canonical ? parsed : NaN;
+}
+
+function validReviewTarget(target, appReview) {
+  return (
+    c.exact(target, [
+      "pull",
+      "branch",
+      "base",
+      "head",
+      "merge",
+      "tree",
+      "reviewId",
+      "reviewerId",
+      "reviewDigest",
+      "workflowBlobs",
+      ...(appReview ? ["reviewSource"] : []),
+    ]) &&
+    positive(target.pull) &&
+    validBranch(target.branch) &&
+    [target.base, target.head, target.merge, target.tree].every(sha) &&
+    new Set([target.base, target.head, target.merge]).size === 3 &&
+    positive(target.reviewId) &&
+    positive(target.reviewerId) &&
+    target.reviewerId !== OWNER_ID &&
+    (!appReview ||
+      (target.reviewSource === "codex-check" && target.reviewerId === BOOTSTRAP_REVIEW_APP_ID)) &&
+    c.stringMatch(c.DIGEST, target.reviewDigest) &&
+    knownWorkflows(target.workflowBlobs)
+  );
+}
+
+const validOwnerTarget = (target) => validReviewTarget(target, false);
+
+function pullSubject(pull, main, number) {
+  const base = pull?.base?.sha;
+  const head = pull?.head?.sha;
+  const merge = pull?.merge_commit_sha;
+  const branch = pull?.head?.ref;
+  if (
+    pull?.number !== number ||
+    pull.state !== "open" ||
+    pull.draft !== false ||
+    !isOwner(pull.user) ||
+    !isRepository(pull.base?.repo) ||
+    !isRepository(pull.head?.repo) ||
+    pull.base.ref !== "main" ||
+    !validBranch(branch) ||
+    main?.name !== "main" ||
+    main.protected !== true ||
+    main.commit?.sha !== base ||
+    ![base, head, merge].every(sha) ||
+    new Set([base, head, merge]).size !== 3 ||
+    !positive(pull.changed_files) ||
+    pull.changed_files >= 100
+  )
+    return null;
+  return { pull: number, branch, base, head, merge, files: pull.changed_files };
+}
+
+function permittedFile(file, bootstrap) {
+  const path = file?.filename;
+  if (
+    typeof path !== "string" ||
+    !sha(file.sha) ||
+    Object.hasOwn(file, "previous_filename") ||
+    !["added", "modified"].includes(file.status)
+  )
+    return false;
+  if (bootstrap) return bootstrapPaths.has(path);
+  if (appFile.test(path)) return !protectedAppPath.test(path);
+  if (/^docs\/factory\/[A-Za-z0-9][A-Za-z0-9._-]*\.md$/u.test(path)) return true;
+  if (/^scripts\/tests\/factory-[a-z0-9][a-z0-9-]*\.test\.cjs$/u.test(path)) return true;
+  return file.status === "modified" && activitySources.has(path);
+}
+
+let ownerLaneBlobs;
+function installedOwnerLane(entries) {
+  if (!Array.isArray(entries)) return false;
+  ownerLaneBlobs ??= new Map(
+    ownerLaneFiles.map((name) => {
+      const bytes = Buffer.from(readFileSync(join(__dirname, name), "utf8").replace(/\r\n/g, "\n"));
+      const sha = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+      return [`scripts/factory/${name}`, sha];
+    })
+  );
+  const paths = new Map(entries.map((entry) => [entry?.path, entry]));
+  return (
+    paths.size === entries.length &&
+    [...ownerLaneBlobs].every(([path, sha]) => {
+      const entry = paths.get(path);
+      return entry?.type === "file" && entry.sha === sha;
+    })
+  );
+}
+
+function diffMatches(files, comparison, directory, subject, tree, bootstrap) {
+  const allowed = (file) => permittedFile(file, bootstrap);
+  if (
+    !Array.isArray(files) ||
+    files.length !== subject.files ||
+    new Set(files.map((file) => file?.filename)).size !== files.length ||
+    !files.every(allowed) ||
+    comparison?.status !== "ahead" ||
+    comparison.merge_base_commit?.sha !== subject.base ||
+    !Array.isArray(comparison.files) ||
+    comparison.files.length !== files.length ||
+    !comparison.files.every(allowed) ||
+    directory?.sha !== tree ||
+    directory.truncated !== false ||
+    !Array.isArray(directory.tree)
+  )
+    return false;
+  const entries = new Map(directory.tree.map((entry) => [entry?.path, entry]));
+  const compared = new Map(comparison.files.map((file) => [file.filename, file]));
+  return (
+    entries.size === directory.tree.length &&
+    compared.size === files.length &&
+    files.every((file) => {
+      const entry = entries.get(file.filename);
+      const diff = compared.get(file.filename);
+      return (
+        entry?.type === "blob" &&
+        entry.mode === "100644" &&
+        entry.sha === file.sha &&
+        diff?.status === file.status &&
+        diff.sha === file.sha
+      );
+    })
+  );
+}
+
+function reviewPayload(row) {
+  return {
+    id: row?.id,
+    commit: row?.commit_id,
+    state: row?.state,
+    user: row?.user?.id,
+    login: row?.user?.login,
+    association: row?.author_association,
+    submittedAt: row?.submitted_at,
+    body: row?.body,
+  };
+}
+
+async function reviewedSubject(api, subject, tree, reviewId) {
+  const path = `/pulls/${subject.pull}/reviews`;
+  const [review, reviews] = await Promise.all([
+    get(api, `${path}/${reviewId}`),
+    completePage(api, `${path}?per_page=100`),
+  ]);
+  const reviewer = review?.user;
+  const reviewedAt = timestamp(review?.submitted_at);
+  if (
+    review?.id !== reviewId ||
+    review.state !== "APPROVED" ||
+    review.commit_id !== subject.head ||
+    !positive(reviewer?.id) ||
+    reviewer.id === OWNER_ID ||
+    reviewer.type !== "User" ||
+    typeof reviewer.login !== "string" ||
+    !/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$/.test(reviewer.login) ||
+    !["MEMBER", "COLLABORATOR"].includes(review.author_association) ||
+    !Number.isFinite(reviewedAt) ||
+    reviewedAt > Date.now() ||
+    typeof review.body !== "string" ||
+    review.body.length > 16_384 ||
+    !substantive(review.body, "summary") ||
+    !Array.isArray(reviews)
+  )
+    return null;
+  const selected = reviews.filter((row) => row?.id === reviewId);
+  if (selected.length !== 1 || !same(reviewPayload(review), reviewPayload(selected[0])))
+    return null;
+  const overridden = reviews.some((row) => {
+    if (row?.user?.id !== reviewer.id || row.id === reviewId || row.state === "PENDING")
+      return false;
+    const otherTime = timestamp(row.submitted_at);
+    return (
+      !positive(row.id) ||
+      !Number.isFinite(otherTime) ||
+      otherTime > reviewedAt ||
+      (otherTime === reviewedAt && row.id > reviewId)
+    );
+  });
+  if (overridden) return null;
+  const access = await get(api, `/collaborators/${reviewer.login}/permission`);
+  if (
+    !["write", "admin"].includes(access?.permission) ||
+    access.user?.id !== reviewer.id ||
+    access.user.login !== reviewer.login ||
+    access.user.type !== "User"
+  )
+    return null;
+  return {
+    reviewerId: reviewer.id,
+    reviewDigest: c.hash({ subject, tree, review: reviewPayload(review) }),
+  };
+}
+
+function bootstrapReviewPayload(check) {
+  return {
+    id: check?.id,
+    url: check?.url,
+    app: check?.app?.id,
+    slug: check?.app?.slug,
+    name: check?.name,
+    head: check?.head_sha,
+    subject: check?.external_id,
+    checkSuite: check?.check_suite?.id,
+    completedAt: check?.completed_at,
+    status: check?.status,
+    conclusion: check?.conclusion,
+  };
+}
+
+async function reviewedByBootstrapApp(api, subject, tree, reviewId) {
+  const { pull, base, head } = subject;
+  const externalId = `factory-recovery:${c.hash({ pull, base, head, tree })}`;
+  const path = `/check-runs/${reviewId}`;
+  const [check, listing] = await Promise.all([
+    get(api, path),
+    completePage(
+      api,
+      `/commits/${head}/check-runs?check_name=${encodeURIComponent(BOOTSTRAP_REVIEW_CHECK)}&app_id=${BOOTSTRAP_REVIEW_APP_ID}&filter=all&per_page=100`
+    ),
+  ]);
+  const matchesIssuer = (row) =>
+    row?.name === BOOTSTRAP_REVIEW_CHECK &&
+    row.head_sha === head &&
+    row.app?.id === BOOTSTRAP_REVIEW_APP_ID &&
+    row.app?.slug === BOOTSTRAP_REVIEW_APP_SLUG;
+  const completed = timestamp(check?.completed_at);
+  if (
+    check?.id !== reviewId ||
+    check.url !== `https://api.github.com${ROOT}${path}` ||
+    !matchesIssuer(check) ||
+    check.external_id !== externalId ||
+    !positive(check.check_suite?.id) ||
+    check.status !== "completed" ||
+    check.conclusion !== "success" ||
+    !Number.isFinite(completed) ||
+    completed > Date.now() ||
+    !Array.isArray(listing?.check_runs) ||
+    listing.check_runs.length === 0 ||
+    listing.check_runs.length > 100 ||
+    listing.total_count !== listing.check_runs.length ||
+    new Set(listing.check_runs.map((row) => row?.id)).size !== listing.total_count ||
+    !listing.check_runs.every((row) => matchesIssuer(row) && positive(row.id) && row.id <= reviewId)
+  )
+    return null;
+  const review = bootstrapReviewPayload(check);
+  const current = listing.check_runs.find((row) => row.id === reviewId);
+  if (!current || !same(bootstrapReviewPayload(current), review)) return null;
+  return {
+    reviewSource: "codex-check",
+    reviewerId: BOOTSTRAP_REVIEW_APP_ID,
+    reviewDigest: c.hash({ subject, tree, review }),
+  };
+}
+
+async function readPR(api, number, reviewId, bootstrap, reviewSource = "github-review") {
+  const appReview = bootstrap && reviewSource === "codex-check";
+  if (!positive(number) || !positive(reviewId) || (!appReview && reviewSource !== "github-review"))
+    return null;
+  const readPull = () => Promise.all([get(api, `/pulls/${number}`), get(api, "/branches/main")]);
+  const [pull, main] = await readPull();
+  const subject = pullSubject(pull, main, number);
+  if (!subject || (bootstrap && !bootstrapScope(subject))) return null;
+  const { base, head, merge, branch } = subject;
+  const [headCommit, mergeCommit] = await Promise.all([
+    get(api, `/git/commits/${head}`),
+    get(api, `/git/commits/${merge}`),
+  ]);
+  const tree = headCommit?.tree?.sha;
+  if (
+    headCommit?.sha !== head ||
+    !sha(tree) ||
+    mergeCommit?.sha !== merge ||
+    mergeCommit.tree?.sha !== tree ||
+    !same(
+      mergeCommit.parents?.map((parent) => parent?.sha),
+      [base, head]
+    )
+  )
+    return null;
+  const [files, comparison, directory, review, blobs, installed] = await Promise.all([
+    completePage(api, `/pulls/${number}/files?per_page=100`),
+    get(api, `/compare/${base}...${head}`),
+    get(api, `/git/trees/${tree}?recursive=1`),
+    appReview
+      ? reviewedByBootstrapApp(api, subject, tree, reviewId)
+      : reviewedSubject(api, subject, tree, reviewId),
+    Promise.all(
+      Object.entries(specs).map(async ([kind, spec]) => {
+        const observations = await Promise.all(
+          [base, head, merge].map(async (ref) => {
+            const blob = await get(api, `/contents/${spec.workflow}?ref=${ref}`);
+            return blob?.type === "file" && blob.path === spec.workflow ? blob.sha : null;
+          })
+        );
+        return { kind, observations };
+      })
+    ),
+    bootstrap ? null : get(api, `/contents/scripts/factory?ref=${base}`),
+  ]);
+  const observedBlobs = Object.fromEntries(
+    blobs.map(({ kind, observations }) => [kind, observations[1]])
+  );
+  if (
+    !knownWorkflows(observedBlobs) ||
+    (bootstrap ? !same(observedBlobs, bootstrapWorkflowBlobs) : !installedOwnerLane(installed)) ||
+    blobs.some(
+      ({ kind, observations: [baseBlob, headBlob, mergeBlob] }) =>
+        headBlob !== mergeBlob || baseBlob !== (bootstrap ? workflowBlobs[kind] : headBlob)
+    ) ||
+    !diffMatches(files, comparison, directory, subject, tree, bootstrap) ||
+    !review
+  )
+    return null;
+  const [currentPull, currentMain] = await readPull();
+  if (!same(pullSubject(currentPull, currentMain, number), subject)) return null;
+  if (appReview) {
+    if (!same(await reviewedByBootstrapApp(api, subject, tree, reviewId), review)) return null;
+  } else {
+    const currentReview = await get(api, `/pulls/${number}/reviews/${reviewId}`);
+    if (c.hash({ subject, tree, review: reviewPayload(currentReview) }) !== review.reviewDigest)
+      return null;
+  }
+  return Object.freeze({
+    pull: number,
+    branch,
+    base,
+    head,
+    merge,
+    tree,
+    reviewId,
+    ...review,
+    workflowBlobs: observedBlobs,
+  });
+}
+
+const readOwnerPR = (api, number, reviewId) => readPR(api, number, reviewId, false);
+const readBootstrapPR = (api, reviewId, reviewSource) =>
+  readPR(api, BOOTSTRAP_PULL, reviewId, true, reviewSource);
+const validBootstrapTarget = (target) =>
+  validReviewTarget(target, target?.reviewSource === "codex-check") &&
+  bootstrapScope(target) &&
+  same(target.workflowBlobs, bootstrapWorkflowBlobs);
+
+function validOwnerJob(job, kind, status) {
+  return (
+    Object.hasOwn(specs, kind) &&
+    permittedStates.includes(status) &&
+    c.exact(job, [
+      "runId",
+      "jobId",
+      "checkSuiteId",
+      "head",
+      "kind",
+      "status",
+      "conclusion",
+      ...(kind === "review" ? ["action"] : []),
+      ...(status === "completed" ? ["runnerMs"] : []),
+    ]) &&
+    numericId(job.runId) &&
+    positive(job.jobId) &&
+    positive(job.checkSuiteId) &&
+    sha(job.head) &&
+    job.kind === kind &&
+    (kind !== "review" || reviewActions.includes(job.action)) &&
+    job.status === status &&
+    (status === "completed"
+      ? terminalConclusions.includes(job.conclusion) &&
+        Number.isSafeInteger(job.runnerMs) &&
+        job.runnerMs >= 0 &&
+        (job.runnerMs > 0 || runnerlessConclusions.includes(job.conclusion))
+      : job.conclusion === null)
+  );
+}
+
+function matchingAssociation(associations, target, status) {
+  if (!Array.isArray(associations)) return false;
+  // GitHub updates the association when the PR moves and may omit it after closure.
+  // The exact generated run title and immutable run/job head still identify a terminal run.
+  if (status === "completed" && associations.length === 0) return true;
+  const [pull] = associations;
+  return (
+    associations.length === 1 &&
+    pull?.number === target.pull &&
+    pull.head?.ref === target.branch &&
+    pull.head.repo?.id === REPOSITORY_ID &&
+    pull.base?.ref === "main" &&
+    pull.base.repo?.id === REPOSITORY_ID &&
+    (status === "completed"
+      ? [pull.head.sha, pull.base.sha].every(sha)
+      : pull.head.sha === target.head && pull.base.sha === target.base)
+  );
+}
+
+function matchingRunIdentity(run, target, spec, id, status) {
+  return (
+    run?.id === id &&
+    positive(run.check_suite_id) &&
+    run.workflow_id === spec.workflowId &&
+    [
+      spec.workflow,
+      `${spec.workflow}@refs/pull/${target.pull}/merge`,
+      `${spec.workflow}@refs/heads/${target.branch}`,
+    ].includes(run.path) &&
+    run.event === "pull_request" &&
+    run.head_branch === target.branch &&
+    run.head_sha === target.head &&
+    isOwner(run.actor) &&
+    isRepository(run.repository) &&
+    isRepository(run.head_repository) &&
+    matchingAssociation(run.pull_requests, target, status)
+  );
+}
+
+function matchingRun(run, target, spec, id, status) {
+  return (
+    matchingRunIdentity(run, target, spec, id, status) &&
+    run.run_attempt === 1 &&
+    isOwner(run.triggering_actor) &&
+    run.status === status &&
+    (status === "completed"
+      ? terminalConclusions.includes(run.conclusion)
+      : run.conclusion === null)
+  );
+}
+
+function unallocated(job) {
+  return (
+    [0, null].includes(job.runner_id) &&
+    [0, null].includes(job.runner_group_id) &&
+    ["", null].includes(job.runner_name) &&
+    ["", null].includes(job.runner_group_name) &&
+    Array.isArray(job.steps) &&
+    job.steps.length === 0
+  );
+}
+
+function standardRunner(job) {
+  return (
+    positive(job.runner_id) &&
+    job.runner_group_id === 0 &&
+    job.runner_group_name === "GitHub Actions"
+  );
+}
+
+async function confirmsCancelledCheck(api, job, checkSuiteId) {
+  if (!unallocated(job) || !Number.isFinite(timestamp(job.completed_at))) return false;
+  const check = await get(api, `/check-runs/${job.id}`);
+  return (
+    check?.id === job.id &&
+    check.app?.id === GITHUB_ACTIONS_APP_ID &&
+    check.name === job.name &&
+    check.head_sha === job.head_sha &&
+    check.check_suite?.id === checkSuiteId &&
+    ["completed", "waiting"].includes(check.status) &&
+    check.conclusion === "cancelled" &&
+    check.completed_at === job.completed_at
+  );
+}
+
+function jobTiming(job, spec, roster, runId, head) {
+  if (job.status === "waiting") return unallocated(job) && job.completed_at == null ? {} : null;
+  if (job.status === "in_progress") {
+    return standardRunner(job) &&
+      Array.isArray(job.steps) &&
+      Number.isFinite(timestamp(job.started_at)) &&
+      job.completed_at == null
+      ? {}
+      : null;
+  }
+  if (
+    (!unallocated(job) && !standardRunner(job)) ||
+    !Array.isArray(job.steps) ||
+    (job.conclusion === "success" &&
+      !spec.requiredSteps.every((name) => {
+        const steps = job.steps.filter((step) => step?.name === name);
+        return (
+          steps.length === 1 && steps[0].status === "completed" && steps[0].conclusion === "success"
+        );
+      }))
+  )
+    return null;
+  const parsed = readAttemptJobs({
+    roster,
+    run: { runId, runAttempt: 1, head },
+    keys: new Set([spec.job]),
+  });
+  if (!parsed) return null;
+  const [terminal] = parsed;
+  const runnerMs = measureTerminalJob(terminal);
+  return runnerMs === null ? null : { runnerMs: terminal.runnerless ? 0 : Math.max(1, runnerMs) };
+}
+
+async function readJob(api, target, kind, runId, status, { accounting = false } = {}, bootstrap) {
+  if (
+    !Object.hasOwn(specs, kind) ||
+    !permittedStates.includes(status) ||
+    (accounting !== false && (accounting !== true || status !== "completed")) ||
+    !numericId(runId) ||
+    !target ||
+    !positive(target.pull) ||
+    !validBranch(target.branch) ||
+    ![target.base, target.head].every(sha) ||
+    target.base === target.head ||
+    !knownWorkflows(target.workflowBlobs) ||
+    (bootstrap && !validBootstrapTarget(target))
+  )
+    return null;
+  const spec =
+    bootstrap && kind === "review"
+      ? {
+          ...specs.review,
+          requiredSteps: ["Verify the owner PR bootstrap CI and independent review"],
+        }
+      : specs[kind];
+  const root = `/actions/runs/${runId}`;
+  const [latest, run, roster] = await Promise.all([
+    get(api, root),
+    get(api, `${root}/attempts/1`),
+    completePage(api, `${root}/attempts/1/jobs?per_page=100`),
+  ]);
+  const id = Number(runId);
+  const job = roster?.jobs?.[0];
+  const staleCancellation =
+    accounting && job?.status === "waiting" && job.conclusion === "cancelled";
+  const matchingConclusion =
+    job?.conclusion === run?.conclusion ||
+    (accounting &&
+      run?.conclusion === "failure" &&
+      ["timed_out", "cancelled"].includes(job?.conclusion));
+  // Only settlement reads the original attempt after a rerun. Admission and the
+  // review gate still require attempt one to be the latest attempt.
+  const laterAttempt = accounting && positive(latest?.run_attempt) && latest.run_attempt > 1;
+  const latestMatches = laterAttempt
+    ? matchingRunIdentity(latest, target, spec, id, status)
+    : matchingRun(latest, target, spec, id, status) && latest.conclusion === run?.conclusion;
+  if (
+    !latestMatches ||
+    !matchingRun(run, target, spec, id, status) ||
+    latest.check_suite_id !== run.check_suite_id ||
+    latest.display_title !== run.display_title ||
+    (kind === "verify" && run.display_title !== `Factory CI / ${target.pull}`) ||
+    roster?.total_count !== 1 ||
+    !Array.isArray(roster.jobs) ||
+    roster.jobs.length !== 1 ||
+    !positive(job?.id) ||
+    job.name !== spec.job ||
+    job.run_id !== id ||
+    job.run_attempt !== 1 ||
+    job.head_sha !== target.head ||
+    !same(job.labels, ["ubuntu-latest"]) ||
+    (job.status !== status && !staleCancellation) ||
+    !matchingConclusion
+  )
+    return null;
+  let observed = job;
+  if (staleCancellation) {
+    if (!(await confirmsCancelledCheck(api, job, run.check_suite_id))) return null;
+    observed = { ...job, status: "completed" };
+  }
+  const timing = jobTiming(observed, spec, { ...roster, jobs: [observed] }, runId, target.head);
+  if (!timing) return null;
+  const evidence = {
+    runId,
+    jobId: job.id,
+    checkSuiteId: run.check_suite_id,
+    head: target.head,
+    kind,
+    status,
+    conclusion: job.conclusion,
+    ...timing,
+  };
+  if (kind === "review") {
+    const prefix = `Factory review PR #${target.pull} ${target.head} `;
+    evidence.action = reviewActions.find((action) => run.display_title === prefix + action);
+  }
+  return validOwnerJob(evidence, kind, status) ? Object.freeze(evidence) : null;
+}
+
+const readOwnerJob = (api, target, kind, runId, status, options) =>
+  readJob(api, target, kind, runId, status, options, false);
+const readBootstrapJob = (api, target, kind, runId, status, options) =>
+  readJob(api, target, kind, runId, status, options, true);
+
+module.exports = {
+  specs,
+  readOwnerPR,
+  readOwnerJob,
+  validOwnerTarget,
+  validOwnerJob,
+  bootstrapWorkflowBlobs,
+  readBootstrapPR,
+  readBootstrapJob,
+  validBootstrapTarget,
+  BOOTSTRAP_PULL,
+  BOOTSTRAP_BASE,
+  BOOTSTRAP_BRANCH,
+};

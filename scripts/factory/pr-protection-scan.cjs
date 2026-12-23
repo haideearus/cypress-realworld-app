@@ -2,6 +2,7 @@ const { setTimeout: delay } = require("node:timers/promises");
 const { ROOT } = require("./github.cjs");
 const { routeKey, positive, numericId, runnerGrantId } = require("./native-ci-index.cjs");
 const { trialCandidates, trialRoles } = require("./trial-protection.cjs");
+const { readOwnerPlan } = require("./owner-pr-maintenance.cjs");
 
 const workflows = new Map([
   [
@@ -83,10 +84,11 @@ async function scanOnce({ store, api, decide, signal, lifecycleIds, trialLifecyc
     if (snapshot.legacy) return result(503, "HOLD_LEGACY_LEDGER", decisions);
     if (snapshot.state.stopped) return result(503, "FACTORY_STOPPED", decisions);
     const trials = await trialCandidates(store, snapshot, trialLifecycleIds);
+    const owner = lifecycleIds ? null : await readOwnerPlan(store, snapshot);
     const routes = Object.fromEntries(Object.entries(snapshot.state.nativeCI ?? {}).filter(([, route]) =>
       !lifecycleIds || lifecycleIds.has(route.lifecycleId)));
     const hasRoutes = Object.keys(routes).length > 0;
-    if (!hasRoutes && trials.length === 0) return result(200, "NO_PR_ROUTES", decisions);
+    if (!hasRoutes && trials.length === 0 && !owner) return result(200, "NO_PR_ROUTES", decisions);
     const mode = await api.request("GET", ROOT + "/actions/variables/FACTORY_LIFECYCLE_MODE");
     if (mode?.name !== "FACTORY_LIFECYCLE_MODE" || mode.value !== "runner-time")
       return result(503, "HOLD_RUNNER_TIME_MODE", decisions);
@@ -107,7 +109,11 @@ async function scanOnce({ store, api, decide, signal, lifecycleIds, trialLifecyc
         discovery.found.set(current.runId, workflows.get(414781558).roles);
     }
     let incomplete = discovery.incomplete;
-    const candidates = [...trials.map(({ runId, roles }) => [runId, roles]), ...discovery.found];
+    const candidates = new Map([...trials.map(({ runId, roles }) => [runId, roles]), ...discovery.found]);
+    if (owner) {
+      candidates.set(owner.jobs.verify.runId, ["ci-verify"]);
+      candidates.set(owner.jobs.review.runId, ["review-status"]);
+    }
     for (const [runId, roles] of candidates) {
       signal?.throwIfAborted();
       let pending;

@@ -33,7 +33,12 @@ function fixture() {
   const calls = [];
   const sent = [];
   const variable = { name: "FACTORY_LIFECYCLE_MODE", value: "runner-time" };
-  const store = { read: async () => snapshot };
+  const store = {
+    read: async () => snapshot,
+    async readJson() {
+      throw Object.assign(Error("absent"), { status: 404 });
+    },
+  };
   const api = {
     async request(method, path) {
       assert.equal(method, "GET");
@@ -89,6 +94,62 @@ test("legacy, stopped, empty-ledger and disabled runner-time scans never enter a
     assert.equal(s.sent.length, 0);
     assert.equal(s.calls.length, change === "wrongMode" ? 1 : 0);
   }
+});
+
+test("scan considers only the native roles named by an owner PR reservation without ordinary routes", async () => {
+  const s = fixture();
+  const { specs } = require("../factory/owner-pr-evidence.cjs");
+  const head = "a".repeat(40);
+  const plan = {
+    version: 1,
+    target: {
+      pull: 13,
+      branch: "codex/maintenance",
+      head,
+      base: "b".repeat(40),
+      merge: "c".repeat(40),
+      tree: "d".repeat(40),
+      reviewId: 71,
+      reviewerId: 72,
+      reviewDigest: "e".repeat(64),
+      workflowBlobs: { verify: specs.verify.workflowBlob, review: specs.review.workflowBlob },
+    },
+    jobs: {
+      verify: {
+        kind: "verify",
+        runId: "101",
+        jobId: 111,
+        checkSuiteId: 112,
+        head,
+        status: "waiting",
+        conclusion: null,
+      },
+      review: {
+        kind: "review",
+        runId: "102",
+        jobId: 121,
+        checkSuiteId: 122,
+        head,
+        status: "waiting",
+        conclusion: null,
+        action: "opened",
+      },
+    },
+    issuedAt: "2026-12-23T12:00:00.000Z",
+    expiresAt: "2026-12-24T12:00:00.000Z",
+  };
+  s.snapshot.state.nativeCI = {};
+  s.store.readJson = async (path) => {
+    assert.ok(["owner-pr/active.json", `owner-pr/history/13/${head}.json`].includes(path));
+    return plan;
+  };
+  const result = await scanOnce(s);
+  assert.equal(result.status, 200);
+  assert.deepEqual(s.sent, [
+    ["101", "ci-verify"],
+    ["102", "review-status"],
+  ]);
+  assert.equal(s.calls.filter((path) => path.includes("per_page=")).length, 0);
 });
 
 test("watch recovers from a read failure and stops before another decision after cancellation", async () => {

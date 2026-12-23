@@ -9,6 +9,23 @@ on:
 permissions:
   contents: read
 env:
+  # The quota App additionally binds the reviewed head, merge tree, workflow blobs and run pair.
+  FACTORY_OWNER_PR_BOOTSTRAP: >-
+    ${{ vars.FACTORY_LIFECYCLE_MODE == 'runner-time' && vars.FACTORY_ENABLED == 'true' &&
+        vars.FACTORY_AUTOMATION_ENABLED == 'false' && vars.FACTORY_AUTOMERGE_ENABLED == 'false' &&
+        vars.FACTORY_DISCOVERY_ENABLED == 'false' && vars.FACTORY_EVENT_PICKUP_ENABLED == 'false' &&
+        (vars.FACTORY_ORDINARY_PICKUP_ENABLED == 'false' || vars.FACTORY_ORDINARY_PICKUP_ENABLED == '') &&
+        vars.FACTORY_DEPLOYMENT_HOLD == 'true' && github.event_name == 'pull_request' &&
+        github.repository == 'haideearus/cypress-realworld-app' && github.repository_id == '1453935262' &&
+        toJSON(github.event.repository.private) == 'false' && github.ref == 'refs/pull/403/merge' &&
+        github.event.pull_request.number == 403 && github.base_ref == 'main' &&
+        github.head_ref == 'codex/v3-regular-runtime-qualification' &&
+        github.event.pull_request.base.sha == '74439e05f533eca711f5188feeabd7ebc403bda8' &&
+        github.event.pull_request.head.repo.id == 1453935262 && github.event.pull_request.base.repo.id == 1453935262 &&
+        github.event.pull_request.user.id == 101267861 && github.event.pull_request.user.login == 'haideearus' &&
+        github.event.sender.id == 101267861 && github.event.sender.login == 'haideearus' &&
+        github.actor_id == '101267861' && github.actor == 'haideearus' &&
+        github.triggering_actor == github.actor && github.run_attempt == 1 && github.workflow_sha == github.sha }}
   FACTORY_RECOVERY_PR: >-
     ${{ vars.FACTORY_LIFECYCLE_MODE == 'runner-time' && vars.FACTORY_ENABLED == 'false' &&
         vars.FACTORY_AUTOMATION_ENABLED == 'false' && vars.FACTORY_AUTOMERGE_ENABLED == 'false' &&
@@ -55,6 +72,26 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22.20.0
+      - name: Check out the admitted owner PR bootstrap verifier
+        if: ${{ env.FACTORY_OWNER_PR_BOOTSTRAP == 'true' }}
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/factory
+      - name: Verify the owner PR bootstrap CI and independent review
+        if: ${{ env.FACTORY_OWNER_PR_BOOTSTRAP == 'true' }}
+        run: node scripts/factory/owner-pr-bootstrap-cli.cjs gate review
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_LIFECYCLE_MODE: ${{ vars.FACTORY_LIFECYCLE_MODE }}
+          FACTORY_ENABLED: ${{ vars.FACTORY_ENABLED }}
+          FACTORY_AUTOMATION_ENABLED: ${{ vars.FACTORY_AUTOMATION_ENABLED }}
+          FACTORY_AUTOMERGE_ENABLED: ${{ vars.FACTORY_AUTOMERGE_ENABLED }}
+          FACTORY_DISCOVERY_ENABLED: ${{ vars.FACTORY_DISCOVERY_ENABLED }}
+          FACTORY_EVENT_PICKUP_ENABLED: ${{ vars.FACTORY_EVENT_PICKUP_ENABLED }}
+          FACTORY_ORDINARY_PICKUP_ENABLED: ${{ vars.FACTORY_ORDINARY_PICKUP_ENABLED }}
+          FACTORY_DEPLOYMENT_HOLD: ${{ vars.FACTORY_DEPLOYMENT_HOLD }}
       - name: Check out the admitted recovery PR verifier
         if: ${{ env.FACTORY_RECOVERY_PR == 'true' }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -73,7 +110,7 @@ jobs:
           FACTORY_AUTOMERGE_ENABLED: ${{ vars.FACTORY_AUTOMERGE_ENABLED }}
           FACTORY_DEPLOYMENT_HOLD: ${{ vars.FACTORY_DEPLOYMENT_HOLD }}
       - id: main
-        if: ${{ env.FACTORY_RECOVERY_PR != 'true' }}
+        if: ${{ env.FACTORY_RECOVERY_PR != 'true' && env.FACTORY_OWNER_PR_BOOTSTRAP != 'true' }}
         name: Resolve current protected main for the verifier
         env:
           GH_TOKEN: ${{ github.token }}
@@ -115,13 +152,13 @@ jobs:
           module.exports = { resolveMain };
           NODE
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        if: ${{ env.FACTORY_RECOVERY_PR != 'true' }}
+        if: ${{ env.FACTORY_RECOVERY_PR != 'true' && env.FACTORY_OWNER_PR_BOOTSTRAP != 'true' }}
         with:
           repository: ${{ github.repository }}
           ref: ${{ steps.main.outputs.sha }}
           persist-credentials: false
       - id: verify
-        if: ${{ env.FACTORY_RECOVERY_PR != 'true' }}
+        if: ${{ env.FACTORY_RECOVERY_PR != 'true' && env.FACTORY_OWNER_PR_BOOTSTRAP != 'true' }}
         name: Verify exact-head review with current trusted main
         env:
           GH_TOKEN: ${{ github.token }}

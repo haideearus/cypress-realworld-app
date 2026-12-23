@@ -227,8 +227,12 @@ async function decideProtection({
       return hold(error?.code ?? "HOLD_SUPERVISION_PROTECTION");
     }
   }
-  const decide =
-    role === "review-status"
+  const kind = { "ci-verify": "verify", "review-status": "review" }[role];
+  const plan = kind ? await require("./owner-pr-maintenance.cjs").readOwnerPlan(store, snapshot) : null;
+  const ownerJob = plan?.jobs[kind]?.runId === runId;
+  const decide = ownerJob
+    ? require("./owner-pr-protection.cjs").approveOwnerProtection
+    : role === "review-status"
       ? require("./initial-review-check.cjs").approveWaitingInitialReview
       : Object.hasOwn(trialRoles, role)
         ? approveTrialJob
@@ -249,6 +253,7 @@ async function decideProtection({
     store,
     runId,
     role,
+    ...(ownerJob ? { plan, kind } : {}),
     signal,
     inspectOnly,
     trialGate,
@@ -362,4 +367,4 @@ if (require.main === module)
       process.exitCode = 2;
     }
   );
-module.exports = { decideProtection, ledgerApi };
+module.exports = { decideProtection, ledgerApi, ordinaryCostDeadline };

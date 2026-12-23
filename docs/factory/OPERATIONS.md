@@ -53,9 +53,169 @@ publication or activation. Private cost preflight remains required; no new live
 model/deployment run is authorized by this documentation. The implementation plan
 is in [the staged plan](../superpowers/plans/2026-11-29-factory-implementation-plan.md).
 
-The 16 November values below are historical and must not be used as current settings.
+### Bootstrapping the owner PR lane with #403
+
+PR #403 adds the verifiers that later owner PRs use on protected `main`. For #403 itself, the quota
+App can release the same two required checks through a one-time reservation. It
+binds PR #403, branch `codex/v3-regular-runtime-qualification`, protected base
+`74439e05f533eca711f5188feeabd7ebc403bda8`, the independently approved head, its
+merge tree and workflow blobs, and both native run IDs. Each check runs in its
+existing quota environment. The quota App stops approving jobs as soon as `main`
+advances. [PR #403](https://github.com/haideearus/cypress-realworld-app/pull/403)
+
+1. Use a clean local checkout of the final #403 commit on the trusted operator
+   host. Use the repository owner's GitHub sign-in with access to Actions evidence,
+   repository settings, and Contents writes for `factory/state`. Load the current
+   private `FACTORY_ZERO_COST_POLICY` and set `FACTORY_QUOTA_APP_KEY_FILE` to the
+   installed quota App's private signing-key path. Keep the same paused pickup,
+   strict required checks, zero Actions cache usage, and quiescent V3 controls
+   listed [for normal owner PRs](#reserving-native-checks-for-an-owner-maintenance-pr).
+   The private cost policy must cover both runner bounds when reserving and the
+   job's runner bound when approving it.
+2. Record the full commit SHA with `git rev-parse HEAD`, then click **Ready for
+   review** on that commit. Use either independent evidence source below.
+
+   - **Codex review.** Review the final commit in a separate Codex session.
+     After a passing review, the authorized publisher for **Haide Factory
+     Bootstrap Review** must create the successful **Factory bootstrap independent
+     review** check for this exact PR, base, head, and tree. The verifier binds the
+     GitHub App ID `6022589` and the same subject format used by [PR #400’s check](https://github.com/haideearus/cypress-realworld-app/runs/149852247809).
+     Copy the numeric check-run ID from that check’s GitHub link. A local review
+     report can guide the publisher. The gate reads the check directly from GitHub.
+   - **GitHub approval.** Have a separate repository collaborator with write or
+     admin permission submit a substantive **Approve** review on that exact head.
+     Copy the numeric ID from the `#pullrequestreview-…` link.
+
+3. Open **Checks** on #403 and record the two waiting first-attempt **run IDs** on
+   that head. Use the `Factory CI / verify` run from the final commit and the
+   newest `Factory review status / Factory review gate` run for the same head,
+   usually the run created by **Ready for review**. The Actions URL begins
+   with `…/actions/runs/RUN_ID`. Use the number after `runs/`.
+4. Reserve the exact pair. Use the full commit SHA for `HEAD` and the recorded
+   numeric IDs for the other placeholders. Use the command for your evidence source.
+
+   ```sh
+   node scripts/factory/owner-pr-bootstrap-cli.cjs reserve-app HEAD CHECK_RUN_ID VERIFY_RUN_ID REVIEW_RUN_ID
+   ```
+
+   For a GitHub approval from a collaborator, use:
+
+   ```sh
+   node scripts/factory/owner-pr-bootstrap-cli.cjs reserve HEAD REVIEW_ID VERIFY_RUN_ID REVIEW_RUN_ID
+   ```
+
+   Inspect the waiting CI job and approve it through the quota App.
+
+   ```sh
+   node scripts/factory/owner-pr-bootstrap-cli.cjs inspect verify HEAD
+   node scripts/factory/owner-pr-bootstrap-cli.cjs approve verify HEAD
+   ```
+
+5. Wait for `verify` on that run to succeed. Inspect the waiting review job and
+   approve it. The review job verifies the same native CI run and the still-current
+   independent approval before it can pass.
+
+   ```sh
+   node scripts/factory/owner-pr-bootstrap-cli.cjs inspect review HEAD
+   node scripts/factory/owner-pr-bootstrap-cli.cjs approve review HEAD
+   ```
+
+6. After both original runs are terminal, settle their usage. Immediately before
+   clicking **Merge pull request**, run the read-only merge check. Continue only
+   with `OWNER_PR_BOOTSTRAP_MERGE_READY` and both GitHub required checks green on
+   that head.
+
+   ```sh
+   node scripts/factory/owner-pr-bootstrap-cli.cjs settle
+   node scripts/factory/owner-pr-bootstrap-cli.cjs check-merge HEAD
+   ```
+
+The bootstrap permits one reservation. Leave the PR head, labels and ready state
+as they were at reservation. If a check is superseded, the head or independent
+approval changes, the cost authorization expires, or CI fails, further approvals stop.
+Cancel any remaining waiting jobs for the reserved pair in GitHub and settle
+after the two original attempts are terminal. An ambiguous App approval stays
+on hold until the original run can be reconciled. A later GitHub rerun can leave
+the original attempts accountable, while merge readiness still requires both
+original checks to be current. This sequence uses zero Claude calls. Automatic
+pickup stays paused and the owner merges through GitHub. Post-merge `Factory CI`
+on `main` follows its own protected admission rules.
+
+### Reserving native checks for an owner maintenance PR
+
+The V3 owner-PR lane pairs independent GitHub review with the native `verify` and
+`Factory review gate` jobs. It makes no model calls. The operator host and protected
+`main` must already trust the owner-PR verifiers. A PR introducing those verifiers
+uses separately protected admission. [Bootstrap for #403](#bootstrapping-the-owner-pr-lane-with-403)
+
+1. Use a reviewed operator checkout and the repository owner's GitHub sign-in with
+   access to repository settings, Actions evidence, and Contents writes for
+   `factory/state`. Load the current private `FACTORY_ZERO_COST_POLICY` on the host
+   and set `FACTORY_QUOTA_APP_KEY_FILE` to the installed quota App's signing-key path.
+   The lane requires a quiescent V3 ledger with Stop clear, `FACTORY_LIFECYCLE_MODE=runner-time`,
+   `FACTORY_ENABLED=true`, `FACTORY_DEPLOYMENT_HOLD=true`, and `false` for
+   `FACTORY_AUTOMATION_ENABLED`, `FACTORY_EVENT_PICKUP_ENABLED`, `FACTORY_DISCOVERY_ENABLED`, and
+   `FACTORY_AUTOMERGE_ENABLED`. Ordinary pickup must be false or unset. The lane
+   also verifies strict protection for both Actions checks and zero Actions cache usage.
+2. Open or update the ready owner-authored PR from a `codex/` or `owner/` branch in
+   this repository against the current protected `main`. Eligible changes include
+   application source and Cypress tests, factory documentation and tests, and
+   edits to the existing activity journal modules. Workflow and trust-root changes
+   need separate protected admission. Have an independent
+   repository collaborator or member with write or admin permission submit a
+   substantive **Approve** review on that exact head. Record the numeric GitHub
+   review ID and both Actions **run IDs** from the waiting first-attempt
+   `Factory CI` and `Factory review status` runs for the same head and base.
+3. Reserve the pair and approve the CI job from the trusted host. Replace the
+   capitalized names with their numeric values.
+
+   ```sh
+   node scripts/factory/owner-pr-cli.cjs reserve PR REVIEW_ID VERIFY_RUN_ID REVIEW_RUN_ID
+   node scripts/factory/pr-protection-host.cjs approve VERIFY_RUN_ID ci-verify
+   ```
+
+4. Wait for the native `verify` job to succeed. The host then verifies that same
+   CI run before approving the native review gate.
+
+   ```sh
+   node scripts/factory/pr-protection-host.cjs approve REVIEW_RUN_ID review-status
+   ```
+
+5. Once both original runs are terminal, settle their usage. Immediately before
+   merging, check that the reviewed head, both native checks, and independent
+   approval are still current. If the read-only check reports `OWNER_PR_MERGE_READY`,
+   merge through normal branch protection.
+
+   ```sh
+   node scripts/factory/owner-pr-cli.cjs settle PR
+   node scripts/factory/owner-pr-cli.cjs check-merge PR
+   ```
+
+   Settlement records usage even if the review was dismissed or the head moved.
+   GitHub can display a green check after an approval is dismissed. The merge
+   readiness check retrieves the current review and reviewer access directly.
+
+For continuous operation on the trusted host, `node scripts/factory/pr-protection-host.cjs
+approve watch` discovers both run IDs from the active reservation and enforces the
+same approval order. The reservation lasts up to 24 hours. The private cost
+policy must cover both runner bounds when reserving and the job's runner bound
+when approving it.
+
+Only one reservation may be pending. A stale head, changed approval, expired
+cost authorization, or failed CI stops further approvals. If the host saved the
+App claim before delivery started, another approval attempt can reuse it after
+checking the evidence again. An ambiguous send holds that job for reconciliation
+against the original GitHub run. If an admitted run fails or the candidate becomes
+stale, cancel the jobs for that reservation that are still waiting, then settle the
+original run pair after GitHub records their terminal outcomes. Settlement
+preserves measured runner use and requires the recorded App claim for every job
+that started. An overrun is recorded and blocks another reservation. After
+settlement, a retry requires a changed head, a new first-attempt pair and
+exact-head review, and enough remaining PR runner budget.
 
 ## 16 November operating snapshot
+
+The 16 November values below are historical and must not be used as current settings.
 
 At the dated evidence snapshot all three agent switches are **false**, the
 durable stop is active and the usage ledger has no active ticket/reserved grant.
