@@ -1,6 +1,6 @@
 const { FACTORY_APP, FACTORY_APP_ID } = require("./discovery-contract.cjs");
 const { OWNER_ID } = require("./wake-contract.cjs");
-const { CI_WORKFLOW_BLOB, MANUAL_TRIAL_CI_WORKFLOW_BLOB, numericId, positive } = require("./native-ci-index.cjs");
+const { CI_WORKFLOW_BLOB, isManualTrialCI, numericId, positive } = require("./native-ci-index.cjs");
 const { publicRepository } = require("./stage-dispatch-contract.cjs");
 
 function isFactoryPullForIssue(pr, issue) {
@@ -17,7 +17,7 @@ function normalReviewPublicationMatches(lifecycle, route, state) {
   const publication = route?.publication;
   const code = lifecycle.runnerBudget?.grants?.[publication?.grantId];
   const target = route?.target;
-  const manual = target?.workflowBlob === MANUAL_TRIAL_CI_WORKFLOW_BLOB &&
+  const manual = isManualTrialCI(target?.workflowBlob) &&
     !route.reviewRetry && target.actorId === String(FACTORY_APP_ID) &&
     target.event === "pull_request" && target.headBranch === "agent/factory-" + lifecycle.issue &&
     target.head === lifecycle.head && code?.identity?.workflowSha === target.workflowSha &&

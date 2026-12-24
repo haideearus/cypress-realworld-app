@@ -1,7 +1,9 @@
 const c = require("./lifecycle-contract.cjs");
 const { numericId, positive } = require("./native-ci-index.cjs");
 const {
-  BOOTSTRAP_PULL, TRIAL_BOOTSTRAP_KEY, REGISTRY_BOOTSTRAP_KEY, bootstrapKeyFor, specs, validOwnerJob,
+  BOOTSTRAP_PULL, TRIAL_BOOTSTRAP_KEY, REGISTRY_BOOTSTRAP_KEY,
+  REGISTRY_RECOVERY_BOOTSTRAP_KEY, REGISTRY_RETRY_BOOTSTRAP_KEY,
+  bootstrapKeyFor, policyBoundBootstrapKey, specs, validOwnerJob,
 } = require("./owner-pr-evidence.cjs");
 const {
   checkOwnerMode,
@@ -15,6 +17,8 @@ const bootstrapPaths = Object.freeze({
   initial: "owner-pr-bootstrap",
   [TRIAL_BOOTSTRAP_KEY]: "owner-pr-bootstrap/manual-trial-373",
   [REGISTRY_BOOTSTRAP_KEY]: "owner-pr-bootstrap/runtime-proof-373",
+  [REGISTRY_RECOVERY_BOOTSTRAP_KEY]: "owner-pr-bootstrap/registry-recovery-408",
+  [REGISTRY_RETRY_BOOTSTRAP_KEY]: "owner-pr-bootstrap/runtime-proof-373-retry-408",
 });
 const kinds = ["verify", "review"];
 const reservedMs = kinds.reduce((total, kind) => total + specs[kind].runnerMs, 0);
@@ -32,7 +36,7 @@ function validBootstrapPlan(plan, key) {
   const { validBootstrapTarget } = bootstrapEvidence();
   return typeof validBootstrapTarget === "function" &&
     bootstrapKeyFor(plan?.target) === key &&
-    validPlan(plan, validBootstrapTarget, { allowShorterWindow: key === REGISTRY_BOOTSTRAP_KEY });
+    validPlan(plan, validBootstrapTarget, { allowShorterWindow: policyBoundBootstrapKey(key) });
 }
 
 function validReceipt(receipt, plan) {
@@ -93,7 +97,7 @@ async function reserveBootstrap({
   authorizeRegistryCost,
   now = store.now,
 }) {
-  const registry = key === REGISTRY_BOOTSTRAP_KEY;
+  const registry = policyBoundBootstrapKey(key);
   if (
     !c.stringMatch(c.SHA, expectedHead) ||
     !positive(reviewId) ||

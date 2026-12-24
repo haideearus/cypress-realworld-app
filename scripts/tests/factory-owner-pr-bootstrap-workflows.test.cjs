@@ -8,6 +8,7 @@ const yaml = require("js-yaml");
 const repository = "haideearus/cypress-realworld-app";
 const repositoryId = 1453935262;
 const owner = { id: 101267861, login: "haideearus" };
+const registryRecoveryBase = "a4c372cf66571f16a788936c47702df185ddf026";
 const merge = "e".repeat(40);
 const github = {
   repository,
@@ -77,6 +78,21 @@ test("both required workflows select only the named paused bootstrap scopes", ()
     assert.equal(admits(trial), true);
     assert.equal(admits({ ...trial, ref: "refs/pull/405/merge" }), false);
     assert.equal(admits({ ...trial, run_attempt: 2 }), false);
+    const recovery = structuredClone(trial);
+    recovery.ref = "refs/pull/409/merge";
+    recovery.head_ref = "codex/v3-408-registry-recovery";
+    recovery.event.pull_request.number = 409;
+    recovery.event.pull_request.base.sha = registryRecoveryBase;
+    assert.equal(admits(recovery), true);
+    assert.equal(admits({ ...recovery, run_attempt: 2 }), false);
+    assert.equal(admits({ ...recovery, ref: "refs/pull/408/merge" }), false);
+    assert.equal(admits(recovery, { ...vars, FACTORY_ORDINARY_PICKUP_ENABLED: "true" }), false);
+    recovery.event.pull_request.base.sha = trial.event.pull_request.base.sha;
+    assert.equal(admits(recovery), false);
+    recovery.event.pull_request.base.sha = registryRecoveryBase;
+    recovery.event.pull_request.number = 408;
+    recovery.ref = "refs/pull/408/merge";
+    assert.equal(admits(recovery), false);
     for (const changed of [
       { event_name: "push" },
       { run_attempt: 2 },
@@ -152,4 +168,23 @@ test("bootstrap keeps both quota environments and real verification, with a read
     gate.steps.find((step) => step.id === "verify").if,
     new RegExp(`env\\.${boot} != 'true'`)
   );
+});
+
+test("owner-main SDK qualification remains confined to admitted setup and recovery parents", () => {
+  const { steps } = workflow("factory-ci").jobs.verify;
+  const step = steps.find(({ name }) => name === "Run protected model-free SDK qualification");
+  const expression = step.if.replace(/^\$\{\{\s*|\s*\}\}$/g, "");
+  const qualifies = (before, allowed = "true", mode = "true", runId = "17", attempt = "1") =>
+    vm.runInNewContext(expression, {
+      github: { event: { before }, run_id: "17" },
+      steps: { gate: { outputs: { allowed, run_id: runId, attempt } } },
+      env: { FACTORY_OWNER_MAIN_CI: mode },
+    });
+  assert.equal(qualifies("980c1148e43011f3a0890380db36f658e3374add"), true);
+  assert.equal(qualifies(registryRecoveryBase), true);
+  assert.equal(qualifies("8".repeat(40)), false);
+  assert.equal(qualifies(registryRecoveryBase, "false"), false);
+  assert.equal(qualifies(registryRecoveryBase, "true", "false"), false);
+  assert.equal(qualifies(registryRecoveryBase, "true", "true", "18"), false);
+  assert.equal(qualifies(registryRecoveryBase, "true", "true", "17", "2"), false);
 });

@@ -121,14 +121,23 @@ test("the trial bootstrap binds its approved tree and workflow blobs to the sepa
   assert.equal(await readBootstrapPR(f.api, checkId, "codex-check", TRIAL_BOOTSTRAP_KEY, 404), null);
 });
 
-test("the registry bootstrap accepts only one new #373 record bound to successful setup main CI", async (t) => {
+function registryFixture(t, retry = false) {
   const f = trialFixture();
   const { readBootstrapPR } = require("../factory/owner-pr-bootstrap-evidence.cjs");
-  const { REGISTRY_BOOTSTRAP_KEY, REGISTRY_BOOTSTRAP_BRANCH } = require("../factory/owner-pr-evidence.cjs");
-  const { MANUAL_TRIAL_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
-  const { MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
+  const {
+    REGISTRY_BOOTSTRAP_KEY, REGISTRY_BOOTSTRAP_BRANCH, REGISTRY_RETRY_BOOTSTRAP_KEY,
+    REGISTRY_RECOVERY_BOOTSTRAP_KEY, TRIAL_BOOTSTRAP_KEY,
+  } = require("../factory/owner-pr-evidence.cjs");
+  const { MANUAL_TRIAL_CI_WORKFLOW_BLOB, REGISTRY_RECOVERY_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
+  const { MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB, REGISTRY_RECOVERY_REVIEW_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
   const base = "7".repeat(40);
-  const pull = 405;
+  const failedBase = "a4c372cf66571f16a788936c47702df185ddf026";
+  const failedHead = "36c52c1a2bfb7aa1eba6256cfd6a062bb7a43f5e";
+  const pull = retry ? 408 : 405;
+  const key = retry ? REGISTRY_RETRY_BOOTSTRAP_KEY : REGISTRY_BOOTSTRAP_KEY;
+  const pinnedBlobs = retry
+    ? { verify: REGISTRY_RECOVERY_CI_WORKFLOW_BLOB, review: REGISTRY_RECOVERY_REVIEW_WORKFLOW_BLOB }
+    : { verify: MANUAL_TRIAL_CI_WORKFLOW_BLOB, review: MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB };
   f.pull.number = pull;
   f.pull.base.sha = base;
   f.pull.head.ref = REGISTRY_BOOTSTRAP_BRANCH;
@@ -138,9 +147,8 @@ test("the registry bootstrap accepts only one new #373 record bound to successfu
   f.reads.set("/pulls/" + pull, f.pull);
   f.reads.set("/compare/" + base + "..." + head, f.compare);
   for (const [kind, path] of Object.entries(workflowPaths)) {
-    const sha = kind === "verify" ? MANUAL_TRIAL_CI_WORKFLOW_BLOB : MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB;
     for (const ref of [base, head, merge])
-      f.reads.set("/contents/" + path + "?ref=" + ref, { type: "file", path, sha });
+      f.reads.set("/contents/" + path + "?ref=" + ref, { type: "file", path, sha: pinnedBlobs[kind] });
   }
   const file = { filename: "scripts/factory/runtime-capabilities.json", status: "modified", sha: "9".repeat(40) };
   f.pull.changed_files = 1;
@@ -150,21 +158,54 @@ test("the registry bootstrap accepts only one new #373 record bound to successfu
   f.check.external_id = "factory-recovery:" + hash({ pull, base, head, tree: f.target.tree });
   f.syncCheck();
 
-  const now = Date.parse("2026-12-24T00:00:00Z");
+  const now = Date.parse(retry ? "2026-12-24T12:00:00Z" : "2026-12-24T00:00:00Z");
   const { selectProfile } = require("../factory/resource-policy.cjs");
   const profile = selectProfile("ticket");
   const lifecycle = { issue: 373, criteriaHash: "1".repeat(64), policyId: profile.digest };
   const cleanupReserveMs = Math.min(profile.profile.jobs.code[0].cleanupMs, profile.profile.jobs.review[0].cleanupMs);
   const receipt = {
-    qualification: true, pull: 404, planDigest: "3".repeat(64), workflowBlob: MANUAL_TRIAL_CI_WORKFLOW_BLOB,
+    qualification: true, head: base, base: failedBase, pull: retry ? 409 : 404,
+    planDigest: "3".repeat(64), workflowBlob: pinnedBlobs.verify,
     runId: "123", jobId: 321, environmentId: 29289083488, protectionRuleId: 74884439, runAttempt: 1,
-    terminalDigest: "4".repeat(64), completedAt: "2026-12-23T23:59:00Z",
-    costPolicyDigest: "8".repeat(64), costPolicyExpiresAt: "2026-12-24T01:00:00.000Z",
+    terminalDigest: "4".repeat(64), completedAt: retry ? "2026-12-24T11:59:00Z" : "2026-12-23T23:59:00Z",
+    costPolicyDigest: "8".repeat(64),
+    costPolicyExpiresAt: retry ? "2026-12-24T14:00:00.000Z" : "2026-12-24T01:00:00.000Z",
   };
-  t.mock.method(require("../factory/owner-pr-bootstrap-state.cjs"), "readBootstrap", async () => ({
-    plan: { target: { pull: 404 } }, receipt: { planDigest: receipt.planDigest, overrun: false },
-  }));
-  t.mock.method(require("../factory/owner-main-ci.cjs"), "readOwnerMainCIReceipt", async () => receipt);
+  const setup = {
+    plan: { target: { pull: receipt.pull } },
+    receipt: { planDigest: receipt.planDigest, overrun: false, checks: {
+      verify: { conclusion: "success" }, review: { conclusion: "success" },
+    } },
+  };
+  const failure = {
+    plan: { target: { pull: 408, base: failedBase, head: failedHead } },
+    receipt: {
+      version: 1,
+      planDigest: "fd82553e368f0c46991f7563f7854211e01156f92faf0a63d8033bac5a5467ae",
+      checks: {
+        verify: {
+          runId: "51568213566", jobId: 159380118230, checkSuiteId: 139346554302, head: failedHead,
+          kind: "verify", status: "completed", conclusion: "failure", runnerMs: 698999,
+        },
+        review: {
+          runId: "51569737718", jobId: 159385204796, checkSuiteId: 139350782572, head: failedHead,
+          kind: "review", status: "completed", conclusion: "cancelled", runnerMs: 0, action: "ready_for_review",
+        },
+      },
+      actualRunnerMs: 698999,
+      overrun: false,
+    },
+  };
+  const history = new Map(retry
+    ? [[REGISTRY_BOOTSTRAP_KEY, failure], [REGISTRY_RECOVERY_BOOTSTRAP_KEY, setup]]
+    : [[TRIAL_BOOTSTRAP_KEY, setup]]);
+  t.mock.method(require("../factory/owner-pr-bootstrap-state.cjs"), "readBootstrap", async (_store, _snapshot, key) =>
+    history.get(key) ?? {});
+  t.mock.method(require("../factory/owner-main-ci.cjs"), "readOwnerMainCIReceipt", async (query) => {
+    assert.equal(query.head, base);
+    assert.equal(query.runId, receipt.runId);
+    return receipt;
+  });
   let available = true;
   t.mock.method(require("../factory/manual-v3-pilot.cjs"), "rebaseAvailable", () => available);
   const reportApi = require("../factory/manual-v3-pilot-proof.cjs");
@@ -202,15 +243,26 @@ test("the registry bootstrap accepts only one new #373 record bound to successfu
       content: Buffer.from(JSON.stringify({ version: 1, records })).toString("base64"),
     });
   }
-  const inspect = (registryCost) => readBootstrapPR(f.api, checkId, "codex-check", REGISTRY_BOOTSTRAP_KEY, pull, {
+  const inspect = (registryCost) => readBootstrapPR(f.api, checkId, "codex-check", key, pull, {
     ...context, registryCost,
   });
+  const writeCandidate = (records = [...old, { digest: hash(proof), proof }]) => write(head, records);
   write(base, old);
-  write(head, [...old, { digest: hash(proof), proof }]);
-  assert.equal((await inspect()).pull, pull);
+  writeCandidate();
   const registryCost = {
     costPolicyDigest: receipt.costPolicyDigest, costPolicyExpiresAt: receipt.costPolicyExpiresAt,
   };
+  return {
+    f, base, pull, cleanupReserveMs, registryCost, inspect, receipt, proof, writeCandidate,
+    setAvailable: (next) => (available = next),
+    failure, setup,
+  };
+}
+
+test("the registry bootstrap accepts only one new #373 record bound to successful setup main CI", async (t) => {
+  const { pull, cleanupReserveMs, registryCost, inspect, receipt, proof, writeCandidate, setAvailable } =
+    registryFixture(t);
+  assert.equal((await inspect()).pull, pull);
   assert.equal((await inspect(registryCost)).pull, pull);
   assert.equal(await inspect({ ...registryCost, costPolicyDigest: "9".repeat(64) }), null);
   assert.equal(await inspect({ ...registryCost, costPolicyExpiresAt: "2026-12-24T02:00:00.000Z" }), null);
@@ -221,30 +273,125 @@ test("the registry bootstrap accepts only one new #373 record bound to successfu
   ]) {
     const original = object[field];
     object[field] = changed;
-    write(head, [...old, { digest: hash(proof), proof }]);
+    writeCandidate();
     assert.equal(await inspect(), null, field);
     object[field] = original;
   }
-  write(head, [...old, { digest: hash(proof), proof }]);
+  writeCandidate();
   delete receipt.costPolicyDigest;
   assert.equal(await inspect(), null);
   receipt.costPolicyDigest = proof.hostedEvidence.costPolicyDigest;
-  available = false;
+  setAvailable(false);
   assert.equal(await inspect(), null);
-  available = true;
+  setAvailable(true);
   proof.hostedEvidence.abortProcessExitMs = 17;
-  write(head, [...old, { digest: hash(proof), proof }]);
+  writeCandidate();
   assert.equal(await inspect(), null);
   proof.hostedEvidence.abortProcessExitMs = 16;
-  write(head, [{ digest: hash(proof), proof }]);
+  writeCandidate([{ digest: hash(proof), proof }]);
   assert.equal(await inspect(), null);
-  write(head, [...old, { digest: hash(proof), proof }]);
+  writeCandidate();
   receipt.qualification = false;
   assert.equal(await inspect(), null);
   receipt.qualification = true;
   proof.hostedEvidence.terminalDigest = "0".repeat(64);
-  write(head, [...old, { digest: hash(proof), proof }]);
+  writeCandidate();
   assert.equal(await inspect(), null);
+});
+
+test("the recovery PR itself requires #408's original settlement, scoped files and both pinned workflows", async (t) => {
+  const { readBootstrapPR, validBootstrapTarget, REGISTRY_RECOVERY_BOOTSTRAP_KEY } =
+    require("../factory/owner-pr-evidence.cjs");
+  const { failure } = registryFixture(t, true);
+  const f = trialFixture();
+  const pull = 409;
+  const base = failure.plan.target.base;
+  const ci = require("../factory/native-ci-index.cjs");
+  const gate = require("../factory/initial-review-check.cjs");
+  const blobs = {
+    verify: [ci.MANUAL_TRIAL_CI_WORKFLOW_BLOB, ci.REGISTRY_RECOVERY_CI_WORKFLOW_BLOB],
+    review: [gate.MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB, gate.REGISTRY_RECOVERY_REVIEW_WORKFLOW_BLOB],
+  };
+  f.pull.number = pull;
+  f.pull.base.sha = base;
+  f.pull.head.ref = "codex/v3-408-registry-recovery";
+  f.reads.get("/branches/main").commit.sha = base;
+  f.reads.get("/git/commits/" + merge).parents[0].sha = base;
+  f.compare.merge_base_commit.sha = base;
+  f.reads.set("/pulls/" + pull, f.pull);
+  f.reads.set("/compare/" + base + "..." + head, f.compare);
+  const files = f.pages.get("/pulls/404/files?per_page=100");
+  f.pages.set("/pulls/" + pull + "/files?per_page=100", files);
+  for (const [kind, path] of Object.entries(workflowPaths)) {
+    const [prior, next] = blobs[kind];
+    f.reads.set("/contents/" + path + "?ref=" + base, { type: "file", path, sha: prior });
+    for (const ref of [head, merge]) f.reads.get("/contents/" + path + "?ref=" + ref).sha = next;
+    for (const rows of [files, f.compare.files]) rows.find(file => file.filename === path).sha = next;
+    f.directory.tree.find(file => file.path === path).sha = next;
+  }
+  f.check.external_id = "factory-recovery:" + hash({ pull, base, head, tree: f.target.tree });
+  f.syncCheck();
+  const inspect = () => readBootstrapPR(f.api, checkId, "codex-check", REGISTRY_RECOVERY_BOOTSTRAP_KEY,
+    pull, { store: {}, snapshot: {} });
+  assert.equal(validBootstrapTarget(await inspect()), true);
+  for (const path of Object.values(workflowPaths)) {
+    const prior = f.reads.get("/contents/" + path + "?ref=" + base);
+    const original = prior.sha;
+    prior.sha = "0".repeat(40);
+    assert.equal(await inspect(), null);
+    prior.sha = original;
+  }
+  const changePath = (path) => {
+    files[0].filename = f.compare.files[0].filename = f.directory.tree[0].path = path;
+  };
+  changePath("scripts/factory/runtime-capabilities.json");
+  assert.equal(await inspect(), null);
+  changePath("scripts/tests/factory-discovery-action.test.cjs");
+  assert.equal(validBootstrapTarget(await inspect()), true);
+  failure.receipt.actualRunnerMs++;
+  assert.equal(await inspect(), null);
+});
+
+test("#408's successor record requires the exact failed settlement and fresh protected recovery CI", async (t) => {
+  const { bootstrapKeyFor, validBootstrapTarget, REGISTRY_BOOTSTRAP_KEY, REGISTRY_RETRY_BOOTSTRAP_KEY } =
+    require("../factory/owner-pr-evidence.cjs");
+  const { f, base, registryCost, inspect, receipt, proof, writeCandidate, failure, setup } =
+    registryFixture(t, true);
+  const target = await inspect(registryCost);
+  assert.equal(validBootstrapTarget(target), true);
+  assert.deepEqual([target.pull, target.base, target.head, target.reviewId], [408, base, head, checkId]);
+  assert.equal(bootstrapKeyFor(target), REGISTRY_RETRY_BOOTSTRAP_KEY);
+  assert.equal(bootstrapKeyFor({ ...target, pull: 409 }), REGISTRY_BOOTSTRAP_KEY);
+  assert.equal(validBootstrapTarget({ ...target, head: failure.plan.target.head }), false);
+
+  for (const [object, field, changed] of [
+    [failure, "receipt", undefined],
+    [failure.plan.target, "head", "9".repeat(40)],
+    [failure.receipt.checks.verify, "runnerMs", 699000],
+    [failure.receipt.checks.review, "conclusion", "success"],
+    [setup.receipt.checks.review, "conclusion", "failure"],
+    [receipt, "head", failure.plan.target.base],
+    [receipt, "base", head],
+    [receipt, "qualification", false],
+    [receipt, "planDigest", "9".repeat(64)],
+    [f.check, "external_id", "factory-recovery:" + hash({
+      pull: 408, base: failure.plan.target.base, head: failure.plan.target.head, tree: f.target.tree,
+    })],
+  ]) {
+    const original = object[field];
+    object[field] = changed;
+    f.syncCheck();
+    assert.equal(await inspect(registryCost), null, field);
+    object[field] = original;
+  }
+  f.syncCheck();
+  proof.scope.issue = 374;
+  writeCandidate();
+  assert.equal(await inspect(registryCost), null);
+  proof.scope.issue = 373;
+  writeCandidate();
+  assert.equal(await inspect({ ...registryCost, costPolicyDigest: "9".repeat(64) }), null);
+  assert.equal(validBootstrapTarget(await inspect(registryCost)), true);
 });
 
 test("bootstrap independently verifies the exact pull, base, merge tree, candidate workflow bytes and approval", async () => {

@@ -55,7 +55,7 @@ async function approveNativeCI({
     const appPublication = route.target.actorId === String(FACTORY_BOT_ID);
     const reviewRebind = Boolean(route.reviewRetry);
     const requiresCost = appPublication || reviewRebind;
-    const manualPilot = appPublication && !reviewRebind && route.target.workflowBlob === ix.MANUAL_TRIAL_CI_WORKFLOW_BLOB &&
+    const manualPilot = appPublication && !reviewRebind && ix.isManualTrialCI(route.target.workflowBlob) &&
       require("./manual-v3-pilot.cjs").manualPilotRebased(snapshot.state, lifecycle);
     if (manualPilot) {
       const code = lifecycle.runnerBudget?.grants?.[route.publication?.grantId];
