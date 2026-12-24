@@ -256,6 +256,32 @@ test("merge readiness rejects reruns even after original accounting succeeds", a
   assert.equal((await f.checkMerge()).reason, "HOLD_OWNER_PR_CURRENT_CHECKS");
 });
 
+test("owner merge readiness expires at the reserved deadline, including during evidence reads", async (t) => {
+  const f = fixture(t);
+  const reserved = await f.reserve();
+  assert.equal(reserved.ok, true);
+  f.complete([1000, 1000]);
+  assert.equal((await f.settle()).ok, true);
+  const ref = (await f.store.read()).ref;
+  const expiresAt = Date.parse(reserved.plan.expiresAt);
+  let time = expiresAt - 1;
+  f.store.now = () => time;
+  assert.equal((await f.checkMerge()).ok, true);
+  time = expiresAt;
+  assert.equal((await f.checkMerge()).reason, "HOLD_OWNER_PR_EXPIRED");
+
+  time = expiresAt - 1;
+  const read = f.store.read.bind(f.store);
+  let reads = 0;
+  f.store.read = async () => {
+    const snapshot = await read();
+    if (++reads === 3) time = expiresAt;
+    return snapshot;
+  };
+  assert.equal((await f.checkMerge()).reason, "HOLD_OWNER_PR_EXPIRED");
+  assert.equal((await read()).ref, ref);
+});
+
 test("holds a started run without its App claim and exhausts this PR's capacity on overrun", async (t) => {
   const f = fixture(t);
   assert.equal((await f.reserve()).ok, true);

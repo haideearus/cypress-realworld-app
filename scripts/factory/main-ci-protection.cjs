@@ -50,6 +50,18 @@ async function offRunnerCISettingsMatch(read, { issue, requireDeploymentHold = f
   return scopeAllows(ordinaryScope(selector), issue) &&
     (staged ? typeof verifyPrimary === "function" && await verifyPrimary(staged) : !requireStaged);
 }
+async function manualPilotCISettingsMatch(read) {
+  const { readManualPilotMode } = require("./manual-v3-pilot.cjs");
+  const [pilot, configured] = await Promise.all([
+    readManualPilotMode({ request: (_method, path) => read(path) }),
+    Promise.all(Object.entries(configuration).map(async ([name, value]) => {
+      const row = await read(ROOT + "/actions/variables/" + name);
+      return row?.name === name && row.value === value;
+    })),
+  ]);
+  return Boolean(pilot) && configured.every(Boolean);
+}
+
 function factoryDeploymentScope() {
   if (witness.version !== 1 || !ix.numericId(witness.evidenceRunId) ||
       !factoryBot(witness.deploymentCreator) || !factoryBot(witness.statusCreator) ||
@@ -174,4 +186,4 @@ async function observeFirstMainCI({ read, store, found, runId, spec, checkCost, 
   };
 }
 
-module.exports = { factoryBot, factoryDeploymentScope, observeFirstMainCI, offRunnerCISettingsMatch };
+module.exports = { factoryBot, factoryDeploymentScope, observeFirstMainCI, offRunnerCISettingsMatch, manualPilotCISettingsMatch };

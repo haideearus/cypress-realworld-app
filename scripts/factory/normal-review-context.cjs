@@ -22,7 +22,7 @@ function normalReviewRoute(state, lifecycle) {
     headBranch: `agent/factory-${lifecycle.issue}`,
   });
   const route = state.nativeCI?.[key];
-  return normalReviewPublicationMatches(lifecycle, route) ? route : null;
+  return normalReviewPublicationMatches(lifecycle, route, state) ? route : null;
 }
 
 function settledNormalReviewCI(state, lifecycle, result) {
@@ -50,7 +50,7 @@ async function normalReviewEvidence({ api, store, lifecycle, env }) {
     const route = normalReviewRoute(snapshot.state, lifecycle);
     const pullRequest = route?.attempts[1]?.pullRequest;
     if (
-      !normalReviewPublicationMatches(lifecycle, route) ||
+      !normalReviewPublicationMatches(lifecycle, route, snapshot.state) ||
       !ci.positive(pullRequest) ||
       (route.publicationPull !== undefined && route.publicationPull !== pullRequest)
     )
@@ -67,7 +67,7 @@ async function normalReviewEvidence({ api, store, lifecycle, env }) {
         pr?.number !== pullRequest ||
         pr.state !== "open" ||
         pr.draft !== false ||
-        !matchesPublishedPullAuthor(pr, route, lifecycle) ||
+        !matchesPublishedPullAuthor(pr, route, lifecycle, snapshot.state) ||
         !publicRepository(pr.head?.repo, repositoryId) ||
         !publicRepository(pr.base?.repo, repositoryId) ||
         pr.head?.ref !== branch ||

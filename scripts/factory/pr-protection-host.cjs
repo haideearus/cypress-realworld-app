@@ -90,13 +90,13 @@ function observationTrialGate({ api, env, verifyRelease, verifyTag = false }) {
   };
 }
 
-function ordinaryCostDeadline(env, now) {
+function ordinaryCostAuthorization(env, now) {
   try {
     const policy = env.FACTORY_ZERO_COST_POLICY;
     if (typeof policy !== "string" || policy.length > 24000 || env.CLAUDE_CODE_OAUTH_TOKEN)
       return null;
     const services = JSON.parse(policy);
-    assertZeroCostConfig({
+    const { policyDigest } = assertZeroCostConfig({
       env: {
         ...env,
         GITHUB_REPOSITORY: REPOSITORY,
@@ -108,10 +108,15 @@ function ordinaryCostDeadline(env, now) {
       requiresModel: false,
       now,
     });
-    return Date.parse(services.validUntil);
+    return { costPolicyDigest: policyDigest, costPolicyExpiresAt: services.validUntil };
   } catch {
     return null;
   }
+}
+
+function ordinaryCostDeadline(env, now) {
+  const cost = ordinaryCostAuthorization(env, now);
+  return cost ? Date.parse(cost.costPolicyExpiresAt) : null;
 }
 
 function ordinarySupervisionGate({ api, env, store }) {
@@ -135,6 +140,14 @@ function ordinarySupervisionGate({ api, env, store }) {
       ];
       const values = await Promise.all(variables.map(readVariable));
       const [pin, broad, enabled, automatic, scoped, qualification] = values;
+      const { MANUAL_PILOT_ISSUE, readManualPilotMode } = require("./manual-v3-pilot.cjs");
+      if (funded.manualPilotIssue === MANUAL_PILOT_ISSUE) {
+        const [config, snapshot] = await Promise.all([readManualPilotMode(api), store.read()]);
+        if (!config || !(await require("./supervision-funding.cjs").manualPilotWindowAvailable(
+          store, snapshot, funded.head
+        ))) return false;
+        return require("./stage-pickup.cjs").manualPilotWitness(config, funded.tick, now);
+      }
       if (qualification) {
         const controls = ["FACTORY_DEPLOYMENT_HOLD", "FACTORY_EXTERNAL_PICKUP_ENABLED",
           "FACTORY_FUNCTIONAL_DISCOVERY_ENABLED"];
@@ -177,6 +190,8 @@ function ledgerApi(client, writeEnabled) {
   const gitObjects = ["/git/blobs", "/git/trees", "/git/commits"].map((suffix) => ROOT + suffix);
   return {
     readPage: (path) => client.readPage(path),
+    pages: (path, key) => client.pages(path, key),
+    readManualPilotJobLog: (jobId) => require("./ci-job-log.cjs").readCIJobLog(client, jobId, 2 * 1024 * 1024),
     request(method, path, body) {
       if (method === "GET" && body === undefined) return client.request(method, path);
       if (
@@ -367,4 +382,4 @@ if (require.main === module)
       process.exitCode = 2;
     }
   );
-module.exports = { decideProtection, ledgerApi, ordinaryCostDeadline };
+module.exports = { decideProtection, ledgerApi, ordinaryCostAuthorization, ordinaryCostDeadline };

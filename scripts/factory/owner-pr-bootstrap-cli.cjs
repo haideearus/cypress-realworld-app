@@ -6,10 +6,10 @@ const { LifecycleStore } = require("./lifecycle-store.cjs");
 const { SHA, stringMatch } = require("./lifecycle-contract.cjs");
 const { numericId } = require("./native-ci-index.cjs");
 const { owner } = require("./protected-job-claim.cjs");
-const { ledgerApi, ordinaryCostDeadline } = require("./pr-protection-host.cjs");
+const { ledgerApi, ordinaryCostAuthorization, ordinaryCostDeadline } = require("./pr-protection-host.cjs");
 const { approveWaitingProtection } = require("./pr-protection-poll.cjs");
 const { createQuotaApprovalGitHub } = require("./offrunner-github.cjs");
-const { specs } = require("./owner-pr-evidence.cjs");
+const { BOOTSTRAP_PULL, TRIAL_BOOTSTRAP_KEY, REGISTRY_BOOTSTRAP_KEY, specs } = require("./owner-pr-evidence.cjs");
 const { approveOwnerProtection, authorizeBootstrapJob } = require("./owner-pr-protection.cjs");
 const {
   reserveBootstrap,
@@ -62,19 +62,46 @@ async function runGate(kind, env) {
   return result;
 }
 
+const trialOperations = Object.freeze({
+  "reserve-trial-app": "reserve-app",
+  "inspect-trial": "inspect",
+  "approve-trial": "approve",
+  "settle-trial": "settle",
+  "check-merge-trial": "check-merge",
+});
+
+const registryOperations = Object.freeze({
+  "reserve-registry-app": "reserve-app",
+  "inspect-registry": "inspect",
+  "approve-registry": "approve",
+  "settle-registry": "settle",
+  "check-merge-registry": "check-merge",
+});
+
 async function main(args, env = process.env) {
-  const [operation, first, second, verifyRunId, reviewRunId] = args;
+  const [command, ...input] = args;
+  const trial = Object.hasOwn(trialOperations, command);
+  const registry = Object.hasOwn(registryOperations, command);
+  const key = trial ? TRIAL_BOOTSTRAP_KEY : registry ? REGISTRY_BOOTSTRAP_KEY : "initial";
+  const operation = trial ? trialOperations[command] : registry ? registryOperations[command] : command;
+  let pull = BOOTSTRAP_PULL;
+  if (["reserve-trial-app", "reserve-registry-app"].includes(command)) {
+    const number = input.shift();
+    if (!numericId(number) || Number(number) <= BOOTSTRAP_PULL) return hold("INPUT");
+    pull = Number(number);
+  }
+  const [first, second, verifyRunId, reviewRunId] = input;
   const kindValid = Object.hasOwn(specs, first);
   if (operation === "gate")
-    return kindValid && args.length === 2 ? runGate(first, env) : hold("INPUT");
-  const approval = ["inspect", "approve"].includes(operation) && kindValid && args.length === 3;
+    return kindValid && input.length === 1 ? runGate(first, env) : hold("INPUT");
+  const approval = ["inspect", "approve"].includes(operation) && kindValid && input.length === 2;
   const reserve =
     ["reserve", "reserve-app"].includes(operation) &&
-    args.length === 5 &&
+    input.length === 4 &&
     [second, verifyRunId, reviewRunId].every(numericId) &&
     verifyRunId !== reviewRunId;
-  const settle = operation === "settle" && args.length === 1;
-  const checkMerge = operation === "check-merge" && args.length === 2;
+  const settle = operation === "settle" && input.length === 0;
+  const checkMerge = operation === "check-merge" && input.length === 1;
   const expectedHead = approval ? second : first;
   if (
     !(reserve || approval || settle || checkMerge) ||
@@ -98,12 +125,12 @@ async function main(args, env = process.env) {
   const api = ledgerApi(operator, writeEnabled);
   const store = new LifecycleStore(api, { writeEnabled });
   if (settle) {
-    const plan = await readBootstrapPlan(store, await store.read());
+    const plan = await readBootstrapPlan(store, await store.read(), key);
     if (plan && !checkoutMatches(plan.target.head)) return hold("REVIEWED_CHECKOUT");
-    return settleBootstrap({ api, store });
+    return settleBootstrap({ api, store, key });
   }
   if (checkMerge) {
-    const result = await checkBootstrapMergeReady({ api, store });
+    const result = await checkBootstrapMergeReady({ api, store, key });
     return result.ok && result.head !== expectedHead ? hold("REVIEWED_CHECKOUT") : result;
   }
   const costDeadline = (now) => ordinaryCostDeadline(env, now);
@@ -112,15 +139,21 @@ async function main(args, env = process.env) {
       api,
       store,
       expectedHead,
+      key,
+      pull,
       reviewId: Number(second),
       reviewSource: operation === "reserve-app" ? "codex-check" : "github-review",
       verifyRunId,
       reviewRunId,
-      checkCost: (current) => checkoutMatches(expectedHead) && costDeadline(current) !== null,
+      ...(registry ? {
+        authorizeRegistryCost: (current) => checkoutMatches(expectedHead) && ordinaryCostAuthorization(env, current),
+      } : {
+        checkCost: (current) => checkoutMatches(expectedHead) && costDeadline(current) !== null,
+      }),
     });
 
   const kind = first;
-  const plan = await readBootstrapPlan(store, await store.read());
+  const plan = await readBootstrapPlan(store, await store.read(), key);
   if (!plan || plan.target.head !== expectedHead) return hold("RESERVATION");
   const inspectOnly = operation === "inspect";
   let quotaApp;

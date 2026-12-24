@@ -123,7 +123,7 @@ advances. [PR #403](https://github.com/haideearus/cypress-realworld-app/pull/403
 6. After both original runs are terminal, settle their usage. Immediately before
    clicking **Merge pull request**, run the read-only merge check. Continue only
    with `OWNER_PR_BOOTSTRAP_MERGE_READY` and both GitHub required checks green on
-   that head.
+   that head. The squash must land before the reservation expires.
 
    ```sh
    node scripts/factory/owner-pr-bootstrap-cli.cjs settle
@@ -140,6 +140,117 @@ the original attempts accountable, while merge readiness still requires both
 original checks to be current. This sequence uses zero Claude calls. Automatic
 pickup stays paused and the owner merges through GitHub. Post-merge `Factory CI`
 on `main` follows its own protected admission rules.
+
+### Preparing the manual V3 pilot for issue #373
+
+The setup uses the existing lifecycle for [issue #373](https://github.com/haideearus/cypress-realworld-app/issues/373).
+That ticket already has triage receipts. Rebinding it updates its base revision
+while preserving the whole runner budget and all grants and usage. The setup
+starts from `980c1148e43011f3a0890380db36f658e3374add`. It keeps
+`verify` and `Factory review gate` required throughout.
+
+1. Keep automatic pickup, event pickup, ordinary pickup, automerge and
+   discovery false, the factory enabled in `runner-time` mode, the one-ticket
+   limit at `1`, and the deployment hold true. Independently review the setup
+   PR through the bootstrap review App, then mark the same commit ready for
+   review. Use the exact PR head and first-attempt waiting run IDs with the
+   dedicated owner bootstrap commands.
+
+   ```sh
+   node scripts/factory/owner-pr-bootstrap-cli.cjs reserve-trial-app PULL HEAD CHECK_RUN_ID VERIFY_RUN_ID REVIEW_RUN_ID
+   node scripts/factory/owner-pr-bootstrap-cli.cjs inspect-trial verify HEAD
+   node scripts/factory/owner-pr-bootstrap-cli.cjs approve-trial verify HEAD
+   ```
+
+   After `verify` passes, inspect and approve `review` with the same commands.
+   Run `settle-trial`, then `check-merge-trial HEAD` with the same CLI immediately
+   before merging. Merge through GitHub before the reservation expires, while
+   the merge check and both required checks pass.
+
+2. Record the squash commit and its waiting `Factory CI / main` run ID. Use a
+   clean checkout with LF line endings and a current private zero-cost policy
+   bound to the hosted controller. Use the installed quota App key with the
+   same protected operator credentials as for other CI approvals.
+
+   ```sh
+   node scripts/factory/owner-main-ci-cli.cjs inspect MAIN_SHA MAIN_RUN_ID
+   node scripts/factory/owner-main-ci-cli.cjs approve MAIN_SHA MAIN_RUN_ID
+   ```
+
+   The job runs model-free tests and measures SDK startup, close and abort
+   inside the protected runner. Its success is needed on the exact `main`
+   revision. The original owner push for #403 stays in its existing denied
+   environment. The controller rechecks branch protection and the waiting job,
+   then reads the ledger again after checking the operator checkout. A Stop
+   recorded during that checkout check holds the approval. If the controller
+   confirms the approval was never sent, it can restore the claim to pending
+   while preserving newer ledger state. An uncertain callback stays held for
+   reconciliation against the original run. The runner checks its zero-cost
+   authorization deadline after its final ledger read.
+
+3. Generate the single-issue capability record from the successful protected
+   setup job using the same unexpired zero-cost policy that authorized that job.
+   The receipt binds the policy digest and expiry. The reviewed ticket runner
+   profile supplies the cleanup allowance. The source checkout, controller and
+   SDK digests, quota App approval and terminal evidence must also verify.
+   Add only the returned `record` to `scripts/factory/runtime-capabilities.json`
+   on branch `codex/v3-373-runtime-proof`. Have the App independently review the
+   exact registry PR. Use the scoped bootstrap checks and then pass protected
+   owner-main CI for its squash before arming the pilot.
+
+   ```sh
+   node scripts/factory/manual-v3-pilot-cli.cjs proof MAIN_SHA MAIN_RUN_ID
+   node scripts/factory/owner-pr-bootstrap-cli.cjs reserve-registry-app PULL HEAD CHECK_RUN_ID VERIFY_RUN_ID REVIEW_RUN_ID
+   ```
+
+   The registry reservation requires enough time for both checks under the
+   exact policy recorded in the setup CI receipt. The reservation expires by
+   that policy's expiry. Use `inspect-registry` and `approve-registry` for each
+   job, `settle-registry` after both finish, and `check-merge-registry HEAD`
+   before merging. The approved setup CI report remains the evidence when
+   only the capability registry changes. Once the registry PR merges, use
+   `owner-main-ci-cli.cjs` to verify its exact squash commit too.
+
+4. For a separately authorized trial, save the existing
+   `FACTORY_ORDINARY_PILOT_ISSUE` value and set it to `373`. Keep the paused
+   settings from step 1 and use a hosted private cost policy matching the
+   installed capability. In a clean checkout of the current protected head,
+   inspect and then rebind the queued lifecycle. Replace `MAIN_SHA` with the full
+   commit SHA of that checkout. The rebind is permitted once while its history
+   has only terminal triage and companion grants.
+
+   ```sh
+   node scripts/factory/manual-v3-pilot-cli.cjs inspect MAIN_SHA
+   node scripts/factory/manual-v3-pilot-cli.cjs rebase MAIN_SHA
+   node scripts/factory/supervision-sponsor-cli.cjs --manual-373 MAIN_SHA
+   ```
+
+   The last command requires the installed sponsor App and starts the bound
+   funded supervision run. The operator's existing
+   `FACTORY_SUPERVISION_PROTECTION_BINDING` must match the reviewed
+   `factory-funded-supervision.yml` blob on the protected commit. Inspect and
+   approve only that waiting `pickup` job
+   through `pr-protection-host.cjs`. Inspect the matching #373 stage and its
+   metered observer and completion jobs before releasing them through the quota
+   App. After coding publishes its candidate, use the same manual sponsor
+   command to bind or settle that candidate's original CI if needed. When
+   exact-head CI passes, the next manual window can fund independent review
+   on the same lifecycle. Use `inspect scan-once` to identify the original
+   protected jobs and release only their bound run IDs. If review passes, settle
+   the original review-status job. If the verdict requires changes, cancel only
+   that original review-status run if it is still waiting. Once it is terminal,
+   use the same manual sponsor to account for the original check grant. After
+   that final pickup job is terminal, run the same sponsor command in the next
+   ten-minute window. The sponsor can record the original pickup's measured
+   time without starting another run. Confirm the original pickup has a
+   settlement receipt before restoring the saved selector. Older pending
+   windows rotate through the bounded scan, so an invocation that settles zero
+   grants can require another check. The pilot permits one grant per model role
+   and holds automatic merge and deployment.
+
+The scoped record is used only for the #373 pilot. Regular coding and review
+continue to require the separate live evidence and regular capabilities
+described in the [runtime metering guide](RUNTIME-METERING.md#remaining-activation-evidence).
 
 ### Reserving native checks for an owner maintenance PR
 

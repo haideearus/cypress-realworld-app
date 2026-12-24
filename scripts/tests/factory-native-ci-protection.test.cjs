@@ -258,6 +258,87 @@ test("App-published CI needs the settled publication, linked quota and fresh mod
   assert.equal(s.requests.length, 0);
 });
 
+test("the paused #373 pilot approves only its exact combined CI and retains its prior reservation", async () => {
+  const { approveNativeCI } = require("../factory/native-ci-protection.cjs");
+  const { REBASE_ID } = require("../factory/manual-v3-pilot.cjs");
+  const { MANUAL_TRIAL_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
+  const { stageRunnerMs } = require("../factory/resource-policy.cjs");
+  const s = await fixture();
+  const { lifecycle } = await s.store.load(s.ticket.id);
+  Object.assign(lifecycle, {
+    id: "lc-" + c.hash("issue:373"), issue: 373, sourceKey: "issue:373",
+    phase: "ci", status: "waiting-ci", head,
+  });
+  const { profile, grants } = lifecycle.runnerBudget;
+  profile.firstMainReserveMs = 4743996;
+  grants.code = { phase: "code", status: "settled", identity: { workflowSha: base, head: base },
+    run: { runAttempt: 1 } };
+  grants.ci = { phase: "ci", status: "reserved", identity: { head }, runnerMs: stageRunnerMs(lifecycle, "ci") };
+  const branch = "agent/factory-373";
+  const raw = { ...s.raw, head_branch: branch, actor: factoryBot, triggering_actor: factoryBot };
+  s.endpoints[runPath] = raw;
+  s.endpoints[ROOT + "/pulls/18"].head.ref = branch;
+  s.job.name = "verify";
+  for (const sha of [base, head, merge])
+    s.endpoints[`${ROOT}/contents/${CI_WORKFLOW}?ref=${sha}`].sha = MANUAL_TRIAL_CI_WORKFLOW_BLOB;
+  for (const [name, value] of Object.entries({
+    FACTORY_NATIVE_CI_RECEIVER: "offrunner-reserved",
+    FACTORY_NATIVE_CI_SETTLEMENT: "supervised",
+    FACTORY_METERED_COMPLETION: "reserved",
+    FACTORY_ENABLED: "true",
+    FACTORY_AUTOMATION_ENABLED: "false",
+    FACTORY_ORDINARY_PICKUP_ENABLED: "false",
+    FACTORY_ORDINARY_PILOT_ISSUE: "373",
+    FACTORY_AUTOMERGE_ENABLED: "false",
+    FACTORY_EVENT_PICKUP_ENABLED: "false",
+    FACTORY_DISCOVERY_ENABLED: "false",
+    FACTORY_DEPLOYMENT_HOLD: "true",
+    FACTORY_MAX_CONCURRENT_TICKETS: "1",
+    FACTORY_OBSERVATION_TRIAL_POLICY: "",
+    FACTORY_FUNCTIONAL_DISCOVERY_QUALIFICATION: "",
+  })) s.endpoints[ROOT + "/actions/variables/" + name] = { name, value };
+  const snapshot = await s.store.read();
+  snapshot.state.sources[lifecycle.sourceKey] = lifecycle.id;
+  const marker = {
+    lifecycleId: lifecycle.id, operation: "update", digest: c.hash("manual rebase"),
+    path: "mutations/" + c.hash(REBASE_ID) + ".json",
+  };
+  snapshot.state.mutations[REBASE_ID] = marker;
+  const found = {
+    raw, lifecycle, snapshot, grantId: "ci",
+    binding: { runId: "123", pullRequest: 18, triggeringActorId: String(factoryBot.id) },
+    route: { lifecycleId: lifecycle.id, target: { event: "pull_request", head,
+      headBranch: branch, workflowSha: base, workflowBlob: MANUAL_TRIAL_CI_WORKFLOW_BLOB,
+      actorId: String(factoryBot.id), repositoryId: String(repo.id) },
+    publication: { grantId: "code", base } },
+  };
+  const input = {
+    ...s.options,
+    role: "ci-verify",
+    readBound: async () => found,
+    checkMainCost: () => true,
+    async approveWaitingProtection({ scope, readWaitingJob }) {
+      assert.equal(scope.roles["ci-verify"].runnerMs, grants.ci.runnerMs);
+      assert.equal((await readWaitingJob()).jobId, 789);
+      return { code: "READY" };
+    },
+  };
+  assert.equal((await approveNativeCI(input)).code, "READY");
+  for (const role of ["ci-admission", "ci-app", "ci-discovery"]) {
+    assert.equal((await approveNativeCI({ ...input, role })).code, "HOLD_NATIVE_PROTECTION_GRANT");
+  }
+  const pin = s.endpoints[ROOT + "/actions/variables/FACTORY_ORDINARY_PILOT_ISSUE"];
+  pin.value = "374";
+  assert.equal((await approveNativeCI(input)).code, "HOLD_NATIVE_PROTECTION_GRANT");
+  pin.value = "373";
+  delete snapshot.state.mutations[REBASE_ID];
+  assert.equal((await approveNativeCI(input)).code, "HOLD_NATIVE_PROTECTION_GRANT");
+  snapshot.state.mutations[REBASE_ID] = marker;
+  found.route.target.workflowBlob = CI_WORKFLOW_BLOB;
+  assert.equal((await approveNativeCI(input)).code, "HOLD_NATIVE_PROTECTION_GRANT");
+  assert.equal(s.requests.length, 0);
+});
+
 test("pre-runner CI holds V1, unsupported roles, changed actor, rerun and unfunded provider job", async () => {
   const s = await fixture();
   for (const role of ["review-status", "review-target", "ci-activity", "ci-wake", "rerun-denied"]) {

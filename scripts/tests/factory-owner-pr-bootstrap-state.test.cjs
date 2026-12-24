@@ -139,6 +139,9 @@ function fixture(t) {
         review: { runnerMs: reviewMs, conclusion: review },
       };
     },
+    waitForChecks() {
+      terminal = null;
+    },
     rerun() {
       rerun = true;
     },
@@ -169,6 +172,38 @@ test("bootstrap reserves the one exact pair and excludes concurrent and ordinary
     ).reason,
     "HOLD_OWNER_PR_ACTIVE"
   );
+});
+
+test("the trial bootstrap cannot reopen or overwrite the settled #403 reservation", async (t) => {
+  const f = fixture(t);
+  const initialReservationPath = "owner-pr-bootstrap/reservation.json";
+  const initialSettlementPath = "owner-pr-bootstrap/settled.json";
+  const trialPath = "owner-pr-bootstrap/manual-trial-373/reservation.json";
+  const trialTarget = {
+    ...target,
+    pull: 404,
+    branch: ownerEvidence.TRIAL_BOOTSTRAP_BRANCH,
+    base: ownerEvidence.TRIAL_BOOTSTRAP_BASE,
+    reviewSource: "codex-check",
+    reviewerId: 6022589,
+  };
+  assert.equal((await f.reserve()).ok, true);
+  f.changeReview(trialTarget);
+  const options = { key: ownerEvidence.TRIAL_BOOTSTRAP_KEY, pull: 404, reviewSource: "codex-check" };
+  assert.equal((await f.reserve(options)).reason, "HOLD_OWNER_PR_BOOTSTRAP_ACTIVE");
+  f.complete();
+  assert.equal((await f.settle()).ok, true);
+  const reservation = f.files.get(initialReservationPath);
+  const settlement = f.files.get(initialSettlementPath);
+
+  f.waitForChecks();
+  const trial = await f.reserve({ ...options, verifyRunId: "41", reviewRunId: "42" });
+  assert.equal(trial.ok, true);
+  assert.equal(f.files.get(initialReservationPath), reservation);
+  assert.equal(f.files.get(initialSettlementPath), settlement);
+  assert.equal(JSON.parse(f.files.get(trialPath)).target.pull, 404);
+  assert.equal(await f.active(), true);
+  assert.equal((await f.reserve(options)).reason, "HOLD_OWNER_PR_BOOTSTRAP_USED");
 });
 
 test("bootstrap controls, exact scope and sufficient zero-cost window are checked before reservation", async (t) => {
@@ -204,6 +239,57 @@ test("bootstrap compares the live approval and head again at the shared ledger C
   assert.equal(held.reason, "HOLD_OWNER_PR_BOOTSTRAP_EVIDENCE");
   assert.equal(f.files.size, 0);
   assert.equal(await f.active(), false);
+});
+
+test("the one-shot registry bootstrap requires the setup policy to cover both checks through reservation", async (t) => {
+  const f = fixture(t);
+  const key = ownerEvidence.REGISTRY_BOOTSTRAP_KEY;
+  f.changeReview({
+    ...target,
+    pull: 405,
+    branch: ownerEvidence.REGISTRY_BOOTSTRAP_BRANCH,
+    base: "d".repeat(40),
+    reviewSource: "codex-check",
+    reviewerId: 6022589,
+    workflowBlobs: {
+      verify: require("../factory/native-ci-index.cjs").MANUAL_TRIAL_CI_WORKFLOW_BLOB,
+      review: require("../factory/initial-review-check.cjs").MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB,
+    },
+  });
+  const { verify, review } = ownerEvidence.specs;
+  const runnerMs = verify.runnerMs + review.runnerMs;
+  const cost = {
+    costPolicyDigest: "6".repeat(64),
+    costPolicyExpiresAt: new Date(now + runnerMs + 1000).toISOString(),
+  };
+  const reserve = (authorizeRegistryCost) => f.reserve({
+    key, pull: 405, reviewSource: "codex-check", authorizeRegistryCost,
+  });
+  const nearExpiry = { ...cost, costPolicyExpiresAt: new Date(now + runnerMs).toISOString() };
+  assert.equal((await reserve(() => nearExpiry)).reason, "HOLD_OWNER_PR_BOOTSTRAP_COST");
+  assert.equal(f.files.size, 0);
+
+  let costReads = 0;
+  const changedCost = () => ++costReads === 1 ? cost : { ...cost, costPolicyDigest: "7".repeat(64) };
+  assert.equal((await reserve(changedCost)).reason, "HOLD_OWNER_PR_BOOTSTRAP_EVIDENCE");
+  assert.equal(f.files.size, 0);
+
+  let clock = now;
+  f.store.now = () => clock;
+  let nativeReads = 0;
+  t.mock.method(bootstrapEvidence, "bootstrapChecksCurrent", async () => {
+    if (++nativeReads === 2) clock += 1000;
+    return true;
+  });
+  assert.equal((await reserve(() => cost)).reason, "HOLD_OWNER_PR_BOOTSTRAP_EVIDENCE");
+  assert.equal(f.files.size, 0);
+
+  clock = now;
+  assert.equal((await reserve(() => cost)).ok, true);
+  assert.deepEqual(bootstrapEvidence.readBootstrapPR.mock.calls.at(-1).arguments[5].registryCost, cost);
+  const plan = await readBootstrapPlan(f.store, await f.store.read(), key);
+  assert.equal(plan.expiresAt, cost.costPolicyExpiresAt);
+  assert.equal(f.files.size, 1);
 });
 
 test("bootstrap keeps App and human evidence distinct through reservation and merge readiness", async (t) => {
@@ -292,4 +378,66 @@ test("merge readiness rechecks exact native success and a live, independent appr
   f.changeReview(target);
   f.rerun();
   assert.equal((await f.mergeReady()).reason, "HOLD_OWNER_PR_BOOTSTRAP_CURRENT_CHECKS");
+});
+
+test("bootstrap merge readiness holds at expiry and when expiry passes during the final ledger read", async (t) => {
+  const cost = {
+    costPolicyDigest: "6".repeat(64),
+    costPolicyExpiresAt: new Date(now + 48 * 60 * 60 * 1000).toISOString(),
+  };
+  const workflowBlobs = {
+    verify: require("../factory/native-ci-index.cjs").MANUAL_TRIAL_CI_WORKFLOW_BLOB,
+    review: require("../factory/initial-review-check.cjs").MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB,
+  };
+  for (const [key, branch, base] of [
+    ["initial", target.branch, target.base],
+    [ownerEvidence.TRIAL_BOOTSTRAP_KEY, ownerEvidence.TRIAL_BOOTSTRAP_BRANCH, ownerEvidence.TRIAL_BOOTSTRAP_BASE],
+    [ownerEvidence.REGISTRY_BOOTSTRAP_KEY, ownerEvidence.REGISTRY_BOOTSTRAP_BRANCH, "d".repeat(40)],
+  ]) {
+    await t.test(key, async (t) => {
+      const f = fixture(t);
+      const scoped = key !== "initial";
+      const options = scoped ? { key, pull: 406, reviewSource: "codex-check" } : { key };
+      if (scoped) {
+        f.changeReview({
+          ...target, pull: options.pull, reviewSource: options.reviewSource, branch, base,
+          reviewerId: 6022589, workflowBlobs,
+        });
+      }
+      const { api, store } = f;
+      let clock = now;
+      store.now = () => clock;
+      const reserve = () => f.reserve({ ...options, authorizeRegistryCost: () => cost });
+      const reservation = await reserve();
+      assert.equal(reservation.ok, true);
+      f.complete();
+      const settled = await settleBootstrap({ api, store, key });
+      assert.equal(settled.ok, true);
+
+      const expiresAt = Date.parse(reservation.plan.expiresAt);
+      const mergeReady = () => checkBootstrapMergeReady({ api, store, key });
+      clock = expiresAt - 1;
+      assert.equal((await mergeReady()).ok, true);
+      clock = expiresAt;
+      assert.equal((await mergeReady()).reason, "HOLD_OWNER_PR_BOOTSTRAP_EXPIRED");
+
+      let finalRead = false;
+      bootstrapEvidence.bootstrapChecksCurrent.mock.mockImplementation(async () => {
+        finalRead = true;
+        return true;
+      });
+      const read = store.read;
+      store.read = async () => {
+        if (finalRead) clock = expiresAt;
+        return read();
+      };
+      clock = expiresAt - 1;
+      assert.equal((await mergeReady()).reason, "HOLD_OWNER_PR_BOOTSTRAP_EXPIRED");
+      assert.equal(clock, expiresAt);
+      const replay = await settleBootstrap({ api, store, key });
+      assert.equal(replay.replayed, true);
+      assert.deepEqual(replay.receipt, settled.receipt);
+      assert.equal((await reserve()).reason, "HOLD_OWNER_PR_BOOTSTRAP_USED");
+    });
+  }
 });

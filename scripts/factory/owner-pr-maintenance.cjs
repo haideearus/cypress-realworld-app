@@ -41,7 +41,9 @@ async function optional(read) {
   }
 }
 
-function validPlan(plan, validTarget = evidence.validOwnerTarget) {
+function validPlan(plan, validTarget = evidence.validOwnerTarget, { allowShorterWindow = false } = {}) {
+  if (!c.isCanonicalDate(plan?.issuedAt) || !c.isCanonicalDate(plan?.expiresAt)) return false;
+  const durationMs = Date.parse(plan?.expiresAt) - Date.parse(plan?.issuedAt);
   return (
     c.exact(plan, ["version", "target", "jobs", "issuedAt", "expiresAt"]) &&
     plan.version === 1 &&
@@ -54,9 +56,9 @@ function validPlan(plan, validTarget = evidence.validOwnerTarget) {
     ) &&
     plan.jobs.verify.runId !== plan.jobs.review.runId &&
     plan.jobs.verify.jobId !== plan.jobs.review.jobId &&
-    c.isCanonicalDate(plan.issuedAt) &&
-    c.isCanonicalDate(plan.expiresAt) &&
-    Date.parse(plan.expiresAt) - Date.parse(plan.issuedAt) === approvalMs
+    (allowShorterWindow
+      ? durationMs > reservedMs && durationMs <= approvalMs
+      : durationMs === approvalMs)
   );
 }
 
@@ -360,6 +362,8 @@ async function checkOwnerMergeReady({ api, store, pull }) {
     const plan = await store.readJson(historyPath(receipt), snapshot.ref, receipt.planDigest);
     if (!validPlan(plan) || plan.target.pull !== pull || plan.target.head !== receipt.head)
       return hold("HOLD_OWNER_PR_EVIDENCE");
+    const expiresAt = Date.parse(plan.expiresAt);
+    if (!(store.now() < expiresAt)) return hold("HOLD_OWNER_PR_EXPIRED");
     const { base, head, reviewId } = plan.target;
     const currentTarget = () => evidence.readOwnerPR(api, pull, reviewId);
     const [target, checks] = await Promise.all([
@@ -374,6 +378,7 @@ async function checkOwnerMergeReady({ api, store, pull }) {
     if (!(await checkOwnerMode(api, fresh))) return hold("HOLD_OWNER_PR_PAUSED");
     if (!same(await currentTarget(), plan.target)) return hold("HOLD_OWNER_PR_CURRENT_REVIEW");
     if ((await store.read()).ref !== fresh.ref) return hold("HOLD_OWNER_PR_STATE_CHANGED");
+    if (!(store.now() < expiresAt)) return hold("HOLD_OWNER_PR_EXPIRED");
     return { ok: true, reason: "OWNER_PR_MERGE_READY", pull, head, base, ref: fresh.ref };
   } catch {
     return hold("HOLD_OWNER_PR_EVIDENCE");
@@ -385,6 +390,8 @@ module.exports = {
   settleOwnerPR,
   checkOwnerMergeReady,
   readOwnerPlan,
+  readAccount,
+  historyPath,
   checkOwnerMode,
   claimPath,
   optional,

@@ -18,16 +18,16 @@ const make = () =>
     stageWorkflow: stage,
     ordinaryWorker: from("stage-ticket-code").ordinaryWorker,
     installedPilotCapability: (role, scope) =>
-      ["code", "review"].includes(role) && scope.issue === 123 ? proof : null,
+      ["code", "review"].includes(role) && [123, 373].includes(scope.issue) ? proof : null,
   });
-function fixture(phase, checkpoint) {
+function fixture(phase, checkpoint, issue = 123) {
   const profile = r.selectProfile("ticket").profile;
-  const sourceKey = "issue:123",
+  const sourceKey = "issue:" + issue,
     id = "lc-" + c.hash(sourceKey);
   const lifecycle = {
     kind: "ticket",
     id,
-    issue: 123,
+    issue,
     sourceKey,
     phase,
     status: "queued",
@@ -59,7 +59,7 @@ function fixture(phase, checkpoint) {
     runnerMs: r.stageRunnerMs(lifecycle, phase),
   };
   const env = {
-    FACTORY_ORDINARY_PILOT_ISSUE: "123",
+    FACTORY_ORDINARY_PILOT_ISSUE: String(issue),
     FACTORY_ORDINARY_PICKUP_ENABLED: "false",
     FACTORY_LIFECYCLE_MODE: "runner-time",
     FACTORY_ENABLED: "true",
@@ -137,6 +137,59 @@ test("the store deletes a released companion index before the next stage preview
   const input = fixture("review", "preview");
   delete input.state.meteredCompletion;
   assert.equal(make()(input), proof);
+});
+
+function manualFixture(phase, point) {
+  const x = fixture(phase, point, 373);
+  Object.assign(x.env, {
+    FACTORY_AUTOMATION_ENABLED: "false",
+    FACTORY_AUTOMERGE_ENABLED: "false",
+    FACTORY_EVENT_PICKUP_ENABLED: "false",
+    FACTORY_DISCOVERY_ENABLED: "false",
+    FACTORY_DEPLOYMENT_HOLD: "true",
+    FACTORY_MAX_CONCURRENT_TICKETS: "1",
+  });
+  const { REBASE_ID } = from("manual-v3-pilot");
+  x.state.mutations[REBASE_ID] = {
+    lifecycleId: x.lifecycle.id, operation: "update", digest: "d".repeat(64),
+    path: "mutations/" + c.hash(REBASE_ID) + ".json",
+  };
+  return x;
+}
+
+test("the paused manual pilot accepts one bound code or review stage of #373", () => {
+  for (const phase of ["code", "review"])
+    for (const point of ["preview", "armed", "bound"])
+      assert.equal(make()(manualFixture(phase, point)), proof);
+});
+
+test("the manual pilot holds replay, other work, changes in flags and a missing protected rebind", () => {
+  for (const phase of ["code", "review"])
+    for (const change of [
+      (x) => { x.lifecycle.runnerBudget.grants.prior = { phase, status: "settled" }; },
+      (x) => { x.env.FACTORY_ORDINARY_PILOT_ISSUE = "374"; },
+      (x) => { x.env.FACTORY_EVENT_PICKUP_ENABLED = "true"; },
+      (x) => { x.env.FACTORY_AUTOMERGE_ENABLED = "true"; },
+      (x) => { x.env.FACTORY_MAX_CONCURRENT_TICKETS = "2"; },
+      (x) => { delete x.state.mutations[from("manual-v3-pilot").REBASE_ID]; },
+    ]) {
+      const fixture = manualFixture(phase, "bound");
+      change(fixture);
+      assert.equal(make()(fixture), null);
+    }
+});
+
+test("the paused manual scope has a single restricted supervision window", () => {
+  const { PICKUP_WINDOW_MS } = from("wake-contract");
+  const { manualPilotWitness } = from("stage-pickup");
+  const tick = PICKUP_WINDOW_MS * 10;
+  const { env } = manualFixture("code", "preview");
+  assert.deepEqual(manualPilotWitness(env, tick, tick), {
+    selectorDigest: c.hash("manual-v3-pilot:373"),
+    expiresAt: new Date(tick + PICKUP_WINDOW_MS).toISOString(),
+  });
+  assert.equal(manualPilotWitness(env, tick, tick + PICKUP_WINDOW_MS), null);
+  assert.equal(manualPilotWitness({ ...env, FACTORY_AUTOMATION_ENABLED: "true" }, tick, tick), null);
 });
 
 function stoppedRetry(point) {

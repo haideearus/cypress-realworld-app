@@ -1,9 +1,9 @@
 const c = require("./lifecycle-contract.cjs");
 const { ROOT } = require("./github.cjs");
 const { REPOSITORY } = require("./policy.cjs");
-const { selectProfile } = require("./resource-policy.cjs");
+const { selectProfile, manualPilotCIBounds } = require("./resource-policy.cjs");
 const ix = require("./native-ci-index.cjs");
-const { factoryBot, factoryDeploymentScope, observeFirstMainCI, offRunnerCISettingsMatch } =
+const { factoryBot, factoryDeploymentScope, observeFirstMainCI, offRunnerCISettingsMatch, manualPilotCISettingsMatch } =
   require("./main-ci-protection.cjs");
 const { isFactoryPullForIssue, normalReviewPublicationMatches } =
   require("./factory-pr-identity.cjs");
@@ -55,6 +55,17 @@ async function approveNativeCI({
     const appPublication = route.target.actorId === String(FACTORY_BOT_ID);
     const reviewRebind = Boolean(route.reviewRetry);
     const requiresCost = appPublication || reviewRebind;
+    const manualPilot = appPublication && !reviewRebind && route.target.workflowBlob === ix.MANUAL_TRIAL_CI_WORKFLOW_BLOB &&
+      require("./manual-v3-pilot.cjs").manualPilotRebased(snapshot.state, lifecycle);
+    if (manualPilot) {
+      const code = lifecycle.runnerBudget?.grants?.[route.publication?.grantId];
+      const ci = lifecycle.runnerBudget?.grants?.[grantId];
+      if (spec.job !== "verify" || lifecycle.phase !== "ci" || lifecycle.status !== "waiting-ci" ||
+          code?.phase !== "code" || code.status !== "settled" || code.run?.runAttempt !== 1 ||
+          code.identity?.workflowSha !== route.target.workflowSha ||
+          ci?.phase !== "ci" || ci.status !== "reserved" || ci.identity?.head !== lifecycle.head)
+        return null;
+    }
     const runActor = appPublication ? factoryBot : owner;
     if (route.target.event !== "pull_request" || lifecycle.kind !== "ticket" ||
         !["code", "ci"].includes(lifecycle.phase) || lifecycle.observationTrial ||
@@ -63,7 +74,8 @@ async function approveNativeCI({
         raw.workflow_id !== WORKFLOW_ID) return null;
     const profile = lifecycle.runnerBudget.profile;
     const selected = (store.selectRunnerProfile || selectProfile)("ticket");
-    const job = profile.jobs.ci.find((item) => item.key === spec.job);
+    const job = (manualPilot ? manualPilotCIBounds(lifecycle, route.target.workflowBlob) : profile.jobs.ci)
+      ?.find((item) => item.key === spec.job);
     const timeouts = ix.ciTimeouts(route.target.workflowBlob);
     if (!selected?.ok || selected.digest !== lifecycle.policyId || !job ||
         job.timeoutMinutes !== timeouts?.[spec.job] ||
@@ -79,12 +91,12 @@ async function approveNativeCI({
           route.target.head !== lifecycle.head ||
           route.target.repositoryId !== String(REPO_ID) ||
           binding.triggeringActorId !== route.target.actorId ||
-          !normalReviewPublicationMatches(lifecycle, route) ||
+          !normalReviewPublicationMatches(lifecycle, route, snapshot.state) ||
           typeof checkMainCost !== "function" || !checkMainCost(store.now()))) return null;
     let stagedDeadline;
     const [main, pull, latest, mode] = await Promise.all([
       read(`${ROOT}/branches/main`), read(`${ROOT}/pulls/${binding.pullRequest}`), read(runPath),
-      requiresCost ? offRunnerCISettingsMatch(read, {
+      manualPilot ? manualPilotCISettingsMatch(read) : requiresCost ? offRunnerCISettingsMatch(read, {
         issue: lifecycle.issue, requireDeploymentHold: reviewRebind,
         verifyPrimary: plan => {
           stagedDeadline = Date.parse(plan.expiresAt);
@@ -121,9 +133,9 @@ async function approveNativeCI({
       pullAuthorId: pull.user.id,
       runId, runAttempt: 1, environment: spec.environment, environmentId: spec.id,
       ...(stagedDeadline === undefined ? {} : { stagedDeadline }),
-      runnerMs: job.timeoutMinutes * 60000 + job.cleanupMs,
+      runnerMs: manualPilot ? lifecycle.runnerBudget.grants[grantId].runnerMs : job.timeoutMinutes * 60000 + job.cleanupMs,
     };
-    return { snapshot, identity, scope, requiresCost };
+    return { snapshot, identity, scope, requiresCost, manualPilot };
   }
 
   try {
@@ -162,10 +174,11 @@ async function approveNativeCI({
       readWaitingJob, approveWaitingProtection, inspectOnly,
       matchesDeploymentCreator: first.scope?.creators.deployment,
       async requestApproval(path, body) {
-        if (identity.stagedDeadline !== undefined) {
+        if (first.manualPilot || identity.stagedDeadline !== undefined) {
           const latest = await observeBound();
-          if (!latest || c.json(latest.identity) !== c.json(identity) || store.now() >= identity.stagedDeadline)
-            throw Error("Staged primary authority changed before runner approval");
+          if (!latest || latest.manualPilot !== first.manualPilot || c.json(latest.identity) !== c.json(identity) ||
+              (identity.stagedDeadline !== undefined && store.now() >= identity.stagedDeadline))
+            throw Error("Scoped CI authority changed before runner approval");
         }
         signal?.throwIfAborted();
         if (first.requiresCost && !checkMainCost(store.now()))

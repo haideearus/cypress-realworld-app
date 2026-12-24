@@ -17,10 +17,11 @@ const TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB = "407ca057d12b3f0e13fe5b95ccb4ca1cf6
 const DURABLE_APPROVAL_REVIEW_WORKFLOW_BLOB = "a018d6c97f22649c6f09c50c9cf99746f5d49db9";
 const BUDGET_RELEASE_REVIEW_WORKFLOW_BLOB = "838b76c5b0ec3016ddda2ed8df888a45f1d257dd";
 const OWNER_PR_BOOTSTRAP_REVIEW_WORKFLOW_BLOB = "c746c539a948cd50457b3b1beb0f3a6eaa0a4364";
+const MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB = "8771b9fb7a197eb9d8edc6b773760075f7fd062b";
 const protectedWorkflow = (blob) => [WORKFLOW_BLOB, PREVIOUS_RECOVERY_WORKFLOW_BLOB,
   RECOVERY_WORKFLOW_BLOB, DURABLE_RECOVERY_WORKFLOW_BLOB, PICKUP_RECOVERY_WORKFLOW_BLOB,
   SUCCESSOR_RECOVERY_WORKFLOW_BLOB, TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB, DURABLE_APPROVAL_REVIEW_WORKFLOW_BLOB,
-  BUDGET_RELEASE_REVIEW_WORKFLOW_BLOB, OWNER_PR_BOOTSTRAP_REVIEW_WORKFLOW_BLOB].includes(blob);
+  BUDGET_RELEASE_REVIEW_WORKFLOW_BLOB, OWNER_PR_BOOTSTRAP_REVIEW_WORKFLOW_BLOB, MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB].includes(blob);
 const PRE_PROTECTION_BLOB = "a24aaad3fea812d97b86d50c81604513e7d9f7e0";
 const proofs = new WeakMap();
 const hold = () => ({ ok: false, reason: "HOLD_NATIVE_INITIAL_REVIEW" });
@@ -193,8 +194,10 @@ async function matchesClaim({ store, snapshot, route, lifecycle, exact, job }) {
       Object.entries(exact.identity).every(([field, value]) => receipt[field] === value)
     );
   } catch (error) {
-    // A provider-cancelled waiting job can terminate before an allocation claim exists.
-    return error?.status === 404 && job.evidence.jobs[0].runnerless === true;
+    // A terminal job without a runner can finish before an allocation claim exists.
+    const [terminal] = job.evidence.jobs;
+    return error?.status === 404 && (terminal.runnerless === true ||
+      (route.initialReview.workflowBlob === MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB && terminal.conclusion === "skipped"));
   }
 }
 
@@ -241,7 +244,8 @@ async function settle({ api, store, snapshot, key, route, lifecycle }) {
     if (grant?.status !== "reserved" || grant.run !== null) return hold();
     const exact = await exactInitialRun(api, route, key);
     if (exact?.raw.status !== "completed") return hold();
-    const job = await reviewJob(api, exact.scope, exact.identity, exact.raw.conclusion);
+    const job = await reviewJob(api, exact.scope, exact.identity, exact.raw.conclusion,
+      { allowSkipped: route.initialReview.workflowBlob === MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB });
     if (!job || !(await matchesClaim({ store, snapshot, route, lifecycle, exact, job })))
       return hold();
     const proof = Object.freeze({});
@@ -270,6 +274,7 @@ module.exports = {
   DURABLE_APPROVAL_REVIEW_WORKFLOW_BLOB,
   BUDGET_RELEASE_REVIEW_WORKFLOW_BLOB,
   OWNER_PR_BOOTSTRAP_REVIEW_WORKFLOW_BLOB,
+  MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB,
   PREVIOUS_RECOVERY_WORKFLOW_BLOB,
   protectedWorkflow,
   grantIdFor,

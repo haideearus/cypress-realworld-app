@@ -46,6 +46,15 @@ jobs:
       FACTORY_CLAUDE_RUNTIME: factory-supervisor-sdk@0.3.322
       FACTORY_ENABLED: ${{ vars.FACTORY_ENABLED }}
       FACTORY_AUTOMATION_ENABLED: ${{ vars.FACTORY_AUTOMATION_ENABLED }}
+      FACTORY_AUTOMERGE_ENABLED: ${{ vars.FACTORY_AUTOMERGE_ENABLED }}
+      FACTORY_EVENT_PICKUP_ENABLED: ${{ vars.FACTORY_EVENT_PICKUP_ENABLED }}
+      FACTORY_DISCOVERY_ENABLED: ${{ vars.FACTORY_DISCOVERY_ENABLED }}
+      FACTORY_DEPLOYMENT_HOLD: ${{ vars.FACTORY_DEPLOYMENT_HOLD }}
+      FACTORY_ORDINARY_PICKUP_ENABLED: ${{ vars.FACTORY_ORDINARY_PICKUP_ENABLED }}
+      FACTORY_ORDINARY_PILOT_ISSUE: ${{ vars.FACTORY_ORDINARY_PILOT_ISSUE }}
+      FACTORY_MAX_CONCURRENT_TICKETS: ${{ vars.FACTORY_MAX_CONCURRENT_TICKETS }}
+      FACTORY_OBSERVATION_TRIAL_POLICY: ${{ vars.FACTORY_OBSERVATION_TRIAL_POLICY }}
+      FACTORY_FUNCTIONAL_DISCOVERY_QUALIFICATION: ${{ vars.FACTORY_FUNCTIONAL_DISCOVERY_QUALIFICATION }}
       FACTORY_GITHUB_APP_SLUG: ${{ vars.FACTORY_GITHUB_APP_SLUG }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -59,7 +68,10 @@ jobs:
         with:
           node-version: 22.20.0
       - name: Authenticate terminal coding evidence before obtaining write credentials
-        if: vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' && vars.FACTORY_ENABLED == 'true' && vars.FACTORY_AUTOMATION_ENABLED == 'true'
+        if: >-
+          ${{ vars.FACTORY_OBSERVATION_TRIAL_POLICY == '' && vars.FACTORY_ENABLED == 'true' &&
+              (vars.FACTORY_AUTOMATION_ENABLED == 'true' ||
+               (vars.FACTORY_AUTOMATION_ENABLED == 'false' && vars.FACTORY_ORDINARY_PILOT_ISSUE == '373')) }}
         id: effect_admission
         continue-on-error: true
         run: node scripts/factory/metered-completion-cli.cjs

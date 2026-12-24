@@ -45,8 +45,10 @@ function beforeAbort(promise, signal) {
   });
 }
 
-async function readCIJobLog(api, jobId) {
+async function readCIJobLog(api, jobId, maxBytes = MAX_BYTES) {
   if (!Number.isSafeInteger(jobId) || jobId < 1) throw new JobLogError("Invalid GitHub job ID");
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 2 * 1024 * 1024)
+    throw new JobLogError("Invalid GitHub job log bound");
   if (typeof api?.fetch !== "function" || typeof api.token !== "string" || !api.token.trim())
     throw new JobLogError("GitHub job log credentials are unavailable");
 
@@ -81,18 +83,18 @@ async function readCIJobLog(api, jobId) {
     if (contentType && !["text/plain", "application/octet-stream"].includes(contentType))
       throw new JobLogError("GitHub job log response is not plain text");
     const length = response.headers.get("content-length");
-    if (length !== null && (!/^\d{1,9}$/.test(length) || Number(length) > MAX_BYTES))
+    if (length !== null && (!/^\d{1,9}$/.test(length) || Number(length) > maxBytes))
       throw new JobLogError("GitHub job log size exceeds its limit");
     if (!response.body || typeof response.body.getReader !== "function")
       throw new JobLogError("GitHub job log body is unavailable");
 
-    const bytes = Buffer.allocUnsafe(MAX_BYTES);
+    const bytes = Buffer.allocUnsafe(maxBytes);
     let received = 0;
     reader = response.body.getReader();
     for (;;) {
       const { done, value } = await beforeAbort(reader.read(), signal);
       if (done) break;
-      if (!(value instanceof Uint8Array) || received + value.byteLength > MAX_BYTES)
+      if (!(value instanceof Uint8Array) || received + value.byteLength > maxBytes)
         throw new JobLogError("GitHub job log size exceeds its limit");
       bytes.set(value, received);
       received += value.byteLength;

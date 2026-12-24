@@ -51,14 +51,32 @@ function workflow(name) {
   );
 }
 
-test("both required workflows select the bootstrap only for the exact paused #403 event", () => {
+test("both required workflows select only the named paused bootstrap scopes", () => {
   for (const name of ["factory-ci", "factory-review-status"]) {
     const expression = workflow(name).env[boot].replace(/^\$\{\{\s*|\s*\}\}$/g, "");
     const admits = (context = github, variables = vars) =>
       Boolean(
-        vm.runInNewContext(expression, { github: context, vars: variables, toJSON: JSON.stringify })
+        vm.runInNewContext(expression, {
+          github: context, vars: variables, toJSON: JSON.stringify,
+          format: (pattern, value) => pattern.replace("{0}", value),
+        })
       );
     assert.equal(admits(), true);
+    const trial = structuredClone(github);
+    trial.ref = "refs/pull/404/merge";
+    trial.head_ref = "codex/v3-373-manual-trial";
+    trial.event.pull_request.number = 404;
+    trial.event.pull_request.base.sha = "980c1148e43011f3a0890380db36f658e3374add";
+    assert.equal(admits(trial), true);
+    assert.equal(admits({ ...trial, ref: "refs/pull/405/merge" }), false);
+    assert.equal(admits({ ...trial, actor: "elsewhere" }), false);
+    assert.equal(admits(trial, { ...vars, FACTORY_AUTOMATION_ENABLED: "true" }), false);
+    trial.event.pull_request.base.sha = "7".repeat(40);
+    assert.equal(admits(trial), false);
+    trial.head_ref = "codex/v3-373-runtime-proof";
+    assert.equal(admits(trial), true);
+    assert.equal(admits({ ...trial, ref: "refs/pull/405/merge" }), false);
+    assert.equal(admits({ ...trial, run_attempt: 2 }), false);
     for (const changed of [
       { event_name: "push" },
       { run_attempt: 2 },

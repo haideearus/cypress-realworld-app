@@ -643,7 +643,7 @@ function scopeWitness({ plan, selector, tick, now }) {
     { selectorDigest: c.hash(selector), expiresAt: new Date(expiresAt).toISOString() } : null;
 }
 
-async function readPickupScopeWitness({ store, snapshot, head, runId, tick, witness }) {
+async function readPickupScopeWitness({ store, snapshot, head, runId, tick, witness, manualPilotIssue }) {
   if (snapshot.legacy || snapshot.state.stopped) return null;
   const expected = witness();
   if (!expected) return null;
@@ -657,6 +657,8 @@ async function readPickupScopeWitness({ store, snapshot, head, runId, tick, witn
         window.grant.run.runAttempt !== 1 || claim?.version !== 1 || claim.tick !== tick ||
         claim.runId !== Number(runId) || claim.runAttempt !== 1 || claim.grantId !== funding.grantFor(tick) ||
         claim.head !== head || window.stamp.workflowSha !== claim.head ||
+        (manualPilotIssue !== undefined && (window.stamp.manualPilotIssue !== manualPilotIssue ||
+          claim.manualPilotIssue !== manualPilotIssue)) ||
         claim.stampDigest !== c.hash({ stamp: window.stamp, dispatchArmedAt: window.dispatchArmedAt }) ||
         claim.authorizationSource !== "github-rest" || claim.environment !== "factory-funded-supervision-pickup" ||
         c.json(claim.stagedScope) !== c.json(expected) || (await store.read()).ref !== snapshot.ref || !witness()) return null;

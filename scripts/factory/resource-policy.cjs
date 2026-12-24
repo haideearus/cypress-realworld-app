@@ -687,20 +687,38 @@ function recordTokenReceipts({ lifecycle, grantId, receipts }) {
   next.consumed = c.sum(next.consumed, tokenTotals);
   return c.validateLifecycle(next);
 }
+function manualPilotCIBounds(lifecycle, workflowBlob) {
+  const { MANUAL_TRIAL_CI_WORKFLOW_BLOB, CI_TIMEOUTS, CI_CLEANUP_MS, ciTimeouts } = require("./native-ci-index.cjs");
+  if (workflowBlob !== MANUAL_TRIAL_CI_WORKFLOW_BLOB ||
+      !require("./manual-v3-pilot.cjs").manualPilotLifecycle(lifecycle)) return null;
+  const jobs = lifecycle.runnerBudget?.profile.jobs.ci;
+  if (jobs?.length !== Object.keys(CI_TIMEOUTS).length ||
+      jobs.some((job) => !Object.hasOwn(CI_TIMEOUTS, job.key) || job.recordsTokens ||
+        job.timeoutMinutes < CI_TIMEOUTS[job.key] || job.cleanupMs < CI_CLEANUP_MS)) return null;
+  const verify = { key: "verify", timeoutMinutes: ciTimeouts(workflowBlob).verify,
+    cleanupMs: CI_CLEANUP_MS, recordsTokens: false };
+  return bounds(verify) <= stageRunnerMs(lifecycle, "ci") ? [verify] : null;
+}
+
 function settleGrant({ lifecycle, grantId, terminalEvidence }) {
   c.validateLifecycle(lifecycle);
   const grants = lifecycle.runnerBudget?.grants;
   const grant = grants && Object.hasOwn(grants, grantId) ? grants[grantId] : null;
   const held = () => ({ settled: false, reason: "RUNNER_TERMINAL_EVIDENCE_REQUIRED", lifecycle });
+  const scopedCI = Object.hasOwn(terminalEvidence ?? {}, "ciWorkflowBlob");
   if (
     !grant?.run ||
-    !c.exact(terminalEvidence, ["run", "jobs", "evidenceDigest"]) ||
+    !c.exact(terminalEvidence, ["run", "jobs", "evidenceDigest", ...(scopedCI ? ["ciWorkflowBlob"] : [])]) ||
     !digest(terminalEvidence.evidenceDigest) ||
     c.hash(terminalEvidence.run) !== c.hash(grant.run) ||
     !Array.isArray(terminalEvidence.jobs)
   )
     return held();
-  const jobBounds = lifecycle.runnerBudget.profile.jobs[grant.phase];
+  const jobBounds = scopedCI
+    ? grant.phase === "ci" && grant.run.runAttempt === 1 &&
+      grant.runnerMs === stageRunnerMs(lifecycle, "ci") && manualPilotCIBounds(lifecycle, terminalEvidence.ciWorkflowBlob)
+    : lifecycle.runnerBudget.profile.jobs[grant.phase];
+  if (!jobBounds) return held();
   const jobs = terminalEvidence.jobs;
   if (
     jobs.length !== jobBounds.length ||
@@ -847,6 +865,7 @@ module.exports = {
   withdrawUnsentGrant,
   bindRunnerGrant,
   settleGrant,
+  manualPilotCIBounds,
   measureTerminalJob,
   assertTokenReceipt,
   recordTokenReceipts,

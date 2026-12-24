@@ -1,7 +1,8 @@
 const { readFileSync } = require("node:fs");
 const { createHash } = require("node:crypto");
 const { load } = require("js-yaml");
-const { CI_WORKFLOW_BLOB, CI_CLEANUP_MS, CI_TIMEOUTS } = require("../factory/native-ci-index.cjs");
+const { CI_WORKFLOW_BLOB, CI_CLEANUP_MS, CI_TIMEOUTS, OWNER_PR_BOOTSTRAP_CI_WORKFLOW_BLOB } =
+  require("../factory/native-ci-index.cjs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
 const test = require("node:test");
@@ -637,9 +638,9 @@ function workflowBlob(file) {
     .digest("hex");
 }
 
-test("the combined verify workflow requires its own bound grant and exact protected PR evidence", async () => {
+test("the historical combined verify workflow still requires its own bound grant and exact PR evidence", async () => {
   const file = workflowFile();
-  const actual = workflowBlob(file);
+  const actual = OWNER_PR_BOOTSTRAP_CI_WORKFLOW_BLOB;
   const masked = workflowBlob(file.replace("'factory-pr-quota-ci-verify'", "'factory-bootstrap-ci-off'"));
   assert.notEqual(actual, masked);
   const revised = { ...target, workflowBlob: actual };
@@ -735,7 +736,8 @@ test("only the unmodified combined workflow receives its checked verify bounds",
   const actual = workflowBlob(file);
   const index = require("../factory/native-ci-index.cjs");
   const definition = load(file);
-  assert.equal(actual, index.OWNER_PR_BOOTSTRAP_CI_WORKFLOW_BLOB);
+  assert.equal(actual, index.MANUAL_TRIAL_CI_WORKFLOW_BLOB);
+  assert.deepEqual(index.ciTimeouts(index.OWNER_PR_BOOTSTRAP_CI_WORKFLOW_BLOB), { verify: 57 });
   assert.deepEqual(index.ciTimeouts(index.BUDGET_RELEASE_CI_WORKFLOW_BLOB), { verify: 57 });
   assert.deepEqual(index.ciTimeouts(index.DURABLE_APPROVAL_RETRY_CI_WORKFLOW_BLOB), { verify: 57 });
   assert.deepEqual(index.ciTimeouts(index.DURABLE_APPROVAL_CI_WORKFLOW_BLOB), { verify: 57 });

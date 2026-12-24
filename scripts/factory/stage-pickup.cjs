@@ -25,6 +25,9 @@ const functionalStage = require("./functional-stage.cjs");
 const observationRepair = require("./observation-repair.cjs");
 const ordinary = require("./ordinary-admission.cjs");
 const {
+  MANUAL_PILOT_ISSUE, manualPilotMode, manualPilotLifecycle, manualPilotPhaseAvailable, manualPilotRebased,
+} = require("./manual-v3-pilot.cjs");
+const {
   observationTrialWindowOpen,
   readObservationTrialPolicy,
   serializeObservationTrialPolicy,
@@ -87,11 +90,31 @@ function readPickupSource(proof, store, api, observation) {
     : null;
 }
 
+function manualPilotWitness(env, tick, now) {
+  if (!manualPilotMode(env)) return null;
+  const { scopeWitness } = require("./ordinary-handoff.cjs");
+  const expiresAt = new Date(tick + PICKUP_WINDOW_MS).toISOString();
+  return scopeWitness({ plan: { expiresAt }, selector: "manual-v3-pilot:" + MANUAL_PILOT_ISSUE, tick, now });
+}
+
+async function verifiedManualPilot({ store, snapshot, head, runId, tick, env }) {
+  const { readPickupScopeWitness } = require("./ordinary-handoff.cjs");
+  return readPickupScopeWitness({
+    store, snapshot, head, runId, tick, manualPilotIssue: MANUAL_PILOT_ISSUE,
+    witness: () => manualPilotWitness(env, tick, store.now()),
+  });
+}
+
 async function stagedPickupCurrent({ proof, store, api, env, snapshot }) {
   const { readHandoff, readPredecessor, readPickupWitness, readPickupScopeWitness } = require("./ordinary-handoff.cjs");
   const plan = readHandoff(env);
   const source = readPickupSource(proof, store, api);
   const qualification = functionalStage.readQualification(env);
+  if (source?.manualPilot) {
+    return Boolean(await verifiedManualPilot({
+      store, snapshot, env, head: source.workflowSha, runId: source.runId, tick: source.window,
+    }));
+  }
   if (qualification || source?.qualification) {
     return Boolean(
       qualification && source?.qualification && source.funded &&
@@ -202,7 +225,11 @@ async function verifyPickupSource({ store, api, env, inputs, trigger, event }) {
   const qualification = functionalStage.readQualification(env);
   if (qualification === null || (qualification &&
     (!funded || !functionalStage.qualificationMatches(qualification, raw.head_sha, now)))) return null;
-  const snapshot = staged || qualification ? await store.read() : null;
+  const manualPilot = funded && manualPilotMode(env);
+  const snapshot = staged || qualification || manualPilot ? await store.read() : null;
+  if (manualPilot && !(await verifiedManualPilot({
+    store, snapshot, head: raw.head_sha, runId, tick: window, env,
+  }))) return null;
   if (qualification && !(await readPickupScopeWitness({
     store, snapshot, head: raw.head_sha, runId, tick: window,
     witness: () => functionalStage.qualificationWitness(qualification, env, window, store.now()),
@@ -227,6 +254,7 @@ async function verifyPickupSource({ store, api, env, inputs, trigger, event }) {
       window,
       source: trigger === "workflow_run" ? "completion" : funded ? "timer" : trigger,
       ...(funded ? { funded: true } : {}),
+      ...(manualPilot ? { manualPilot: true } : {}),
       ...(qualification ? { qualification: functionalStage.qualificationSource(qualification) } : {}),
       ...(staged ? { staged, pickupVariables, ...(handoff ? { handoff } : {}) } : {}),
       ...(ordinaryScope
@@ -676,17 +704,18 @@ async function pickup({
   now = Date.now,
   transport = createStageTransport({ now }),
 }) {
+  const pickupSource = readPickupSource(proof, store, api);
+  const manualPilot = trigger === "funded" && pickupSource?.manualPilot === true && manualPilotMode(env);
   if (
     env?.FACTORY_LIFECYCLE_MODE !== "runner-time" ||
     env.FACTORY_ENABLED !== "true" ||
-    env.FACTORY_AUTOMATION_ENABLED !== "true"
+    (env.FACTORY_AUTOMATION_ENABLED !== "true" && !manualPilot)
   )
     return hold("HOLD_STAGE_MODE");
   if (!pickupContext(env, trigger)) return hold("HOLD_STAGE_PICKUP_PROVENANCE");
   const trial = readObservationTrialPolicy(env);
   if (trial === null) return hold("HOLD_OBSERVATION_TRIAL");
   const pinnedPilot = Boolean(env.FACTORY_ORDINARY_PILOT_ISSUE);
-  const pickupSource = readPickupSource(proof, store, api);
   const qualification = functionalStage.readQualification(env);
   if (qualification === null || (qualification && (!pickupSource?.funded || !pickupSource.qualification)))
     return hold("HOLD_FUNCTIONAL_SOURCE");
@@ -708,6 +737,12 @@ async function pickup({
     if (trigger === "issues" && !eventSource?.issue) return hold("HOLD_STAGE_PICKUP_PROVENANCE");
     if (snapshot.state.stageIntent) {
       if (eventSource) return hold("WORKER_BUSY");
+      if (manualPilot) {
+        const { lifecycle } = await store.load(snapshot.state.stageIntent.lifecycleId, snapshot);
+        if (!manualPilotRebased(snapshot.state, lifecycle) || !["code", "review"].includes(lifecycle.phase) ||
+            (!snapshot.state.stageIntent.dispatch && !(await stagedPickupCurrent({ proof, store, api, env, snapshot }))))
+          return hold("HOLD_MANUAL_V3_PILOT");
+      }
       if (qualification && (!await stagedPickupCurrent({ proof, store, api, env, snapshot }) ||
           !await functionalStage.recoverableQualification({
             store, view: snapshot, qualification, head: pickupSource.workflowSha, now: now(),
@@ -760,6 +795,9 @@ async function pickup({
           providerPause ||= selection.reason;
         return admit ? selection : null;
       }
+      if (manualPilot && (!manualPilotRebased(view.state, lifecycle) ||
+          !manualPilotPhaseAvailable(lifecycle, selection.phase)))
+        return hold("HOLD_MANUAL_V3_PILOT");
       if (
         selection.phase === "merge" &&
         !lifecycle.dependencyOrigin &&
@@ -875,6 +913,16 @@ async function pickup({
     };
 
     if (pinnedPilot && eventSource) return hold("HOLD_ORDINARY_ADMISSION");
+
+    if (manualPilot) {
+      const issue = await readCurrentIssue(api, MANUAL_PILOT_ISSUE);
+      const id = snapshot.state.sources["issue:" + MANUAL_PILOT_ISSUE];
+      if (!id || !ordinary.isAdmitted(snapshot, MANUAL_PILOT_ISSUE)) return hold("HOLD_MANUAL_V3_PILOT");
+      const { lifecycle } = await store.load(id, snapshot);
+      if (!manualPilotLifecycle(lifecycle) || !matchesOwnerIssue(issue, lifecycle, env))
+        return hold("HOLD_MANUAL_V3_PILOT");
+      return await claim(lifecycle, snapshot) ?? hold(providerPause || "HOLD_MANUAL_V3_PILOT");
+    }
 
     if (qualification) {
       const discovery = await functionalStage.prepareFunctionalDiscovery({
@@ -1222,12 +1270,14 @@ function pickupCompletionAllowed(snapshot, { staged, qualification }) {
 
 async function supervisePickup(input) {
   const { store, env, services, trigger } = input;
-  const pick = env?.FACTORY_ENABLED === "true" && env.FACTORY_AUTOMATION_ENABLED === "true";
+  const manualRequested = trigger === "funded" && manualPilotMode(env);
+  const ordinaryPick = env?.FACTORY_ENABLED === "true" && env.FACTORY_AUTOMATION_ENABLED === "true";
   const metered =
     env?.FACTORY_METERED_COMPLETION === "reserved" &&
     ["schedule", "timer", "funded"].includes(trigger);
-  if (env?.FACTORY_LIFECYCLE_MODE !== "runner-time" || (!pick && !metered))
+  if (env?.FACTORY_LIFECYCLE_MODE !== "runner-time" || (!ordinaryPick && !metered))
     return hold("HOLD_STAGE_MODE");
+  if (manualRequested && !metered) return hold("HOLD_MANUAL_V3_PILOT");
   if (!pickupContext(env, trigger)) return hold("HOLD_STAGE_PICKUP_PROVENANCE");
   if (env.FACTORY_ORDINARY_PILOT_ISSUE && ordinary.ordinaryScope(env) === null) return hold("HOLD_ORDINARY_ADMISSION");
   const trial = readObservationTrialPolicy(env);
@@ -1261,11 +1311,16 @@ async function supervisePickup(input) {
   }
   if (!admitted.ok) return admitted;
 
-  const staged = readPickupSource(proof, store, input.api)?.staged;
+  const source = readPickupSource(proof, store, input.api);
+  const staged = source?.staged;
+  const manualPilot = source?.manualPilot === true;
+  const pick = ordinaryPick || manualPilot;
   const qualification = functionalStage.readQualification(env);
-  const scopedView = staged || qualification ? await store.read() : null;
+  const scopedView = staged || qualification || manualPilot ? await store.read() : null;
   const { scopedLifecycles } = require("./ordinary-handoff.cjs");
-  const lifecycleIds = staged ? scopedLifecycles(scopedView, staged, false) : undefined;
+  const lifecycleIds = manualPilot
+    ? new Set([scopedView.state.sources["issue:" + MANUAL_PILOT_ISSUE]].filter(Boolean))
+    : staged ? scopedLifecycles(scopedView, staged, false) : undefined;
   const completionAllowed = pickupCompletionAllowed(scopedView, { staged, qualification });
   const qualificationIds = qualification
     ? new Set([scopedView.state.sources[functionalStage.qualificationSource(qualification).sourceKey]].filter(Boolean))
@@ -1279,7 +1334,7 @@ async function supervisePickup(input) {
         expectedActorId: env.FACTORY_METERED_COMPLETION_ACTOR_ID,
         env,
         services,
-        lifecycleIds: qualificationIds,
+        lifecycleIds: manualPilot ? lifecycleIds : qualificationIds,
         ...(scopedTrial ? { trial } : {}),
       })
     : null;
@@ -1297,7 +1352,7 @@ async function supervisePickup(input) {
         api: input.api,
         env,
         services,
-        allowRequests: pick && trial === undefined,
+        allowRequests: ordinaryPick && trial === undefined,
         lifecycleIds,
       })
     : null;
@@ -1307,6 +1362,7 @@ async function supervisePickup(input) {
           store,
           api: input.api,
           lifecycleIds,
+          bindWaiting: manualPilot,
         })
       : null;
   const nativeCIResult =
@@ -1349,7 +1405,7 @@ async function supervisePickup(input) {
     if (!metered) trialSettlement = await settleTrialOwner(input, trial);
   }
   let publication = null;
-  if (!staged && !qualification && trial === undefined && env.FACTORY_FUNCTIONAL_DISCOVERY_ENABLED === "true") {
+  if (!manualPilot && !staged && !qualification && trial === undefined && env.FACTORY_FUNCTIONAL_DISCOVERY_ENABLED === "true") {
     const publicationApi = input.publicationApi ?? input.api;
     if (publicationApi === input.api) {
       publication = await functionalFinding.publishFunctionalFinding(verifiedInput);
@@ -1550,4 +1606,5 @@ module.exports = {
   assertPickupCost,
   stagedPickupCurrent,
   pickupCompletionAllowed,
+  manualPilotWitness,
 };

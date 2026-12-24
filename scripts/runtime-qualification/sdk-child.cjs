@@ -42,14 +42,7 @@ function probeEnvironment(directory, source = process.env) {
 const hash = (file) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 const measureMs = (start) => Math.ceil(performance.now() - start);
 
-function observedStop(exit) {
-  return (
-    exit &&
-    Object.keys(exit).length === 2 &&
-    ((exit.code === 0 && exit.signal === null) ||
-      (exit.code === null && ["SIGTERM", "SIGKILL"].includes(exit.signal)))
-  );
-}
+const { observedStop } = require("../factory/v3-runtime-qualification-report.cjs");
 
 async function beforeTimeout(promise, seconds) {
   let timer;

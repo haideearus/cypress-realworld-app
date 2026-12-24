@@ -223,7 +223,18 @@ async function approveTrialJob({
         FACTORY_AUTOMATION_ENABLED: automatic,
         FACTORY_OBSERVATION_TRIAL_POLICY: scoped,
       };
-      if (
+      const {
+        MANUAL_PILOT_ISSUE, readManualPilotMode, manualPilotRebased,
+      } = require("./manual-v3-pilot.cjs");
+      const manualEnv = automatic === "false" && pin === String(MANUAL_PILOT_ISSUE)
+        ? await readManualPilotMode(api)
+        : null;
+      if (manualEnv) {
+        if (!manualPilotRebased(snapshot.state, lifecycle) || !["code", "review"].includes(lifecycle.phase) ||
+            Object.values(lifecycle.runnerBudget.grants).filter(({ phase }) => phase === lifecycle.phase).length !== 1)
+          return null;
+        ordinaryScopeEnv = manualEnv;
+      } else if (
         enabled !== "true" ||
         automatic !== "true" ||
         scoped !== "" ||
@@ -341,13 +352,14 @@ async function approveTrialJob({
       ![latest, attempt].every(match)
     )
       return null;
+    const manualPilot = require("./manual-v3-pilot.cjs").manualPilotMode(ordinaryScopeEnv);
     const scopedCode = lifecycle.phase === "code" &&
       lifecycle.reason === require("./pilot-runtime-scope.cjs").heldCodeQueuedReason;
     if (
       ordinaryScopeEnv &&
       role === "trial-stage" &&
       ["code", "review"].includes(lifecycle.phase) &&
-      (scopedCode || !require("./runtime-authority.cjs").installedRoleCapability(lifecycle.phase))
+      (manualPilot || scopedCode || !require("./runtime-authority.cjs").installedRoleCapability(lifecycle.phase))
     ) {
       const pilot = require("./pilot-stage.cjs").firstPassStage({
         checkpoint: "bound",
@@ -359,7 +371,7 @@ async function approveTrialJob({
         now: store.now(),
       });
       if (!pilot) return null;
-      if (scopedCode) {
+      if (manualPilot || scopedCode) {
         const deadline = Date.parse(pilot.scope?.expiresAt);
         if (!Number.isSafeInteger(deadline) || store.now() >= deadline) return null;
         approvalDeadlineMs = Math.min(approvalDeadlineMs, deadline);

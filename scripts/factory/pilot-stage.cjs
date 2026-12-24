@@ -4,6 +4,7 @@ const { validCodeContinuation, codeRebaseId, scopedCodeContinuation, watchdogCod
   require("./pilot-runtime-scope.cjs");
 const c = require("./lifecycle-contract.cjs");
 const meter = require("./metered-completion-contract.cjs");
+const { manualPilotMode, manualPilotRebased } = require("./manual-v3-pilot.cjs");
 const { STAGE_WORKFLOW } = require("./stage-dispatch-contract.cjs");
 
 function mutationPointer(state, lifecycle, id, digest) {
@@ -141,12 +142,13 @@ function createPilotStageScope({
   const same = (left, right) => c.json(left) === c.json(right);
   return function firstPassStage({ checkpoint, env, state, lifecycle, grant, controllerSha, now }) {
     try {
+      const manualPilot = manualPilotMode(env);
       if (
         !["preview", "armed", "bound"].includes(checkpoint) ||
         !Number.isSafeInteger(now) ||
         env.FACTORY_LIFECYCLE_MODE !== "runner-time" ||
         env.FACTORY_ENABLED !== "true" ||
-        env.FACTORY_AUTOMATION_ENABLED !== "true" ||
+        (env.FACTORY_AUTOMATION_ENABLED !== "true" && !manualPilot) ||
         !disabled(env.FACTORY_ORDINARY_PICKUP_ENABLED) ||
         ![undefined, ""].includes(env.FACTORY_OBSERVATION_TRIAL_POLICY) ||
         state.stopped !== false ||
@@ -193,6 +195,7 @@ function createPilotStageScope({
       const previousPhase = Object.entries(grants).some(
         ([id, previous]) => id !== key && previous.phase === phase
       );
+      if (manualPilot && (!manualPilotRebased(state, lifecycle) || previousPhase)) return null;
       if (
         phase === "review" &&
         previousPhase &&
@@ -261,6 +264,7 @@ function createPilotStageScope({
         policyId: lifecycle.policyId,
         now,
       });
+      if (manualPilot && capability?.scope?.codeContinuation) return null;
       if (!capability || phase === "review") return capability || null;
       const permit = capability.scope?.codeContinuation;
       if (!permit) return previousPhase || lifecycle.reason === heldCodeQueuedReason ? null : capability;

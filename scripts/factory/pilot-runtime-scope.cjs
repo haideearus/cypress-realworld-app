@@ -177,6 +177,8 @@ function pilotGrantMatches(proof, role, grant, env, policyDigest, now) {
 }
 
 module.exports = {
+  kind,
+  runtime,
   exactPilot,
   pilotGrantMatches,
   validCodeContinuation,

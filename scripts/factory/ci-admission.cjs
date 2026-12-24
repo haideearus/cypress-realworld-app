@@ -148,7 +148,11 @@ async function readTerminalCI({
       (!index.numericId(cancelledVerifyJobId) || proof.event !== "push" || run.runAttempt !== 1 ||
         lifecycle.kind !== "release" || run.workflowSha !== run.head || !hasCIJobBounds(lifecycle)))
     return hold("HOLD_FIRST_MAIN_CANCELLATION");
-  const keys = new Set(budget.profile.jobs.ci.map(({ key }) => key));
+  const scopedCI = workflowBlob === index.MANUAL_TRIAL_CI_WORKFLOW_BLOB;
+  const bounds = scopedCI ? resource.manualPilotCIBounds(lifecycle, workflowBlob) : budget.profile.jobs.ci;
+  if (!bounds || (scopedCI && (proof.event !== "pull_request" || run.runAttempt !== 1)))
+    return hold("HOLD_CI_JOB_BOUNDS");
+  const keys = new Set(bounds.map(({ key }) => key));
   const path = ROOT + "/actions/runs/" + run.runId + "/attempts/" + run.runAttempt;
   let roster;
   try {
@@ -205,7 +209,8 @@ async function readTerminalCI({
   }
   return {
     ok: true,
-    evidence: { run, jobs, evidenceDigest: c.hash({ run, proof, jobs }) },
+    evidence: { run, jobs, evidenceDigest: c.hash({ run, proof, jobs, ...(scopedCI ? { workflowBlob } : {}) }),
+      ...(scopedCI ? { ciWorkflowBlob: workflowBlob } : {}) },
   };
 }
 
@@ -275,6 +280,8 @@ async function deniedAdmission({ api, run, proof, raw }) {
 }
 
 function hasCIJobBounds(root, workflowBlob = index.CI_WORKFLOW_BLOB) {
+  if (workflowBlob === index.MANUAL_TRIAL_CI_WORKFLOW_BLOB)
+    return Boolean(resource.manualPilotCIBounds(root, workflowBlob));
   const timeouts = index.ciTimeouts(workflowBlob);
   if (!timeouts) return false;
   const jobs = root.runnerBudget?.profile.jobs.ci;
@@ -1084,7 +1091,16 @@ async function settleNativeCIOnce({ store, api, runId, runAttempt, cancelledVeri
     const { snapshot, route, binding, lifecycle, proof, grantId } = found;
     if (!route.attempts[runAttempt]) return await recoverMissedAdmission({ store, api, found });
     if (c.json(route.attempts[runAttempt]) !== c.json(binding)) return hold("HOLD_CI_ATTEMPT");
-    const readResult = await readTerminalCI({ api, lifecycle, grantId, provenance: proof, cancelledVerifyJobId });
+    const scopedCI = route.target.workflowBlob === index.MANUAL_TRIAL_CI_WORKFLOW_BLOB;
+    if (scopedCI && !require("./manual-v3-pilot.cjs").manualPilotRebased(snapshot.state, lifecycle))
+      return hold("HOLD_MANUAL_V3_PILOT");
+    const requireSuccess = scopedCI && found.raw.conclusion === "success";
+    const claim = requireSuccess && await readCombinedClaim({ store, snapshot, route, lifecycle, grantId, binding });
+    if (requireSuccess && !claim) return hold("HOLD_CI_EVIDENCE");
+    const readResult = await readTerminalCI({
+      api, lifecycle, grantId, provenance: proof, cancelledVerifyJobId, requireSuccess,
+      ...(scopedCI ? { workflowBlob: route.target.workflowBlob, verifyJobId: claim?.jobId } : {}),
+    });
     if (!readResult.ok) return readResult;
     const result = resource.settleGrant({
       lifecycle,
