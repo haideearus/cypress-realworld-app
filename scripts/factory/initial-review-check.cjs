@@ -18,10 +18,13 @@ const DURABLE_APPROVAL_REVIEW_WORKFLOW_BLOB = "a018d6c97f22649c6f09c50c9cf99746f
 const BUDGET_RELEASE_REVIEW_WORKFLOW_BLOB = "838b76c5b0ec3016ddda2ed8df888a45f1d257dd";
 const OWNER_PR_BOOTSTRAP_REVIEW_WORKFLOW_BLOB = "c746c539a948cd50457b3b1beb0f3a6eaa0a4364";
 const MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB = "8771b9fb7a197eb9d8edc6b773760075f7fd062b";
-const protectedWorkflow = (blob) => [WORKFLOW_BLOB, PREVIOUS_RECOVERY_WORKFLOW_BLOB,
+const REGISTRY_RECOVERY_REVIEW_WORKFLOW_BLOB = "5966fe96def6483f723115d4ca9a77aeb09cdf4f";
+const isManualTrialReview = (blob) =>
+  blob === MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB || blob === REGISTRY_RECOVERY_REVIEW_WORKFLOW_BLOB;
+const protectedWorkflow = (blob) => isManualTrialReview(blob) || [WORKFLOW_BLOB, PREVIOUS_RECOVERY_WORKFLOW_BLOB,
   RECOVERY_WORKFLOW_BLOB, DURABLE_RECOVERY_WORKFLOW_BLOB, PICKUP_RECOVERY_WORKFLOW_BLOB,
   SUCCESSOR_RECOVERY_WORKFLOW_BLOB, TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB, DURABLE_APPROVAL_REVIEW_WORKFLOW_BLOB,
-  BUDGET_RELEASE_REVIEW_WORKFLOW_BLOB, OWNER_PR_BOOTSTRAP_REVIEW_WORKFLOW_BLOB, MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB].includes(blob);
+  BUDGET_RELEASE_REVIEW_WORKFLOW_BLOB, OWNER_PR_BOOTSTRAP_REVIEW_WORKFLOW_BLOB].includes(blob);
 const PRE_PROTECTION_BLOB = "a24aaad3fea812d97b86d50c81604513e7d9f7e0";
 const proofs = new WeakMap();
 const hold = () => ({ ok: false, reason: "HOLD_NATIVE_INITIAL_REVIEW" });
@@ -197,7 +200,7 @@ async function matchesClaim({ store, snapshot, route, lifecycle, exact, job }) {
     // A terminal job without a runner can finish before an allocation claim exists.
     const [terminal] = job.evidence.jobs;
     return error?.status === 404 && (terminal.runnerless === true ||
-      (route.initialReview.workflowBlob === MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB && terminal.conclusion === "skipped"));
+      (isManualTrialReview(route.initialReview.workflowBlob) && terminal.conclusion === "skipped"));
   }
 }
 
@@ -245,7 +248,7 @@ async function settle({ api, store, snapshot, key, route, lifecycle }) {
     const exact = await exactInitialRun(api, route, key);
     if (exact?.raw.status !== "completed") return hold();
     const job = await reviewJob(api, exact.scope, exact.identity, exact.raw.conclusion,
-      { allowSkipped: route.initialReview.workflowBlob === MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB });
+      { allowSkipped: isManualTrialReview(route.initialReview.workflowBlob) });
     if (!job || !(await matchesClaim({ store, snapshot, route, lifecycle, exact, job })))
       return hold();
     const proof = Object.freeze({});
@@ -275,6 +278,8 @@ module.exports = {
   BUDGET_RELEASE_REVIEW_WORKFLOW_BLOB,
   OWNER_PR_BOOTSTRAP_REVIEW_WORKFLOW_BLOB,
   MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB,
+  REGISTRY_RECOVERY_REVIEW_WORKFLOW_BLOB,
+  isManualTrialReview,
   PREVIOUS_RECOVERY_WORKFLOW_BLOB,
   protectedWorkflow,
   grantIdFor,

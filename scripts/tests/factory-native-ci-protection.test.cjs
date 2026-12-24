@@ -261,7 +261,7 @@ test("App-published CI needs the settled publication, linked quota and fresh mod
 test("the paused #373 pilot approves only its exact combined CI and retains its prior reservation", async () => {
   const { approveNativeCI } = require("../factory/native-ci-protection.cjs");
   const { REBASE_ID } = require("../factory/manual-v3-pilot.cjs");
-  const { MANUAL_TRIAL_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
+  const { MANUAL_TRIAL_CI_WORKFLOW_BLOB, REGISTRY_RECOVERY_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
   const { stageRunnerMs } = require("../factory/resource-policy.cjs");
   const s = await fixture();
   const { lifecycle } = await s.store.load(s.ticket.id);
@@ -323,6 +323,11 @@ test("the paused #373 pilot approves only its exact combined CI and retains its 
       return { code: "READY" };
     },
   };
+  assert.equal((await approveNativeCI(input)).code, "READY");
+  found.route.target.workflowBlob = REGISTRY_RECOVERY_CI_WORKFLOW_BLOB;
+  assert.equal((await approveNativeCI(input)).code, "HOLD_NATIVE_PROTECTION_GRANT");
+  for (const sha of [base, head, merge])
+    s.endpoints[ROOT + "/contents/" + CI_WORKFLOW + "?ref=" + sha].sha = REGISTRY_RECOVERY_CI_WORKFLOW_BLOB;
   assert.equal((await approveNativeCI(input)).code, "READY");
   for (const role of ["ci-admission", "ci-app", "ci-discovery"]) {
     assert.equal((await approveNativeCI({ ...input, role })).code, "HOLD_NATIVE_PROTECTION_GRANT");

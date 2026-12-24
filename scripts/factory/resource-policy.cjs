@@ -688,8 +688,8 @@ function recordTokenReceipts({ lifecycle, grantId, receipts }) {
   return c.validateLifecycle(next);
 }
 function manualPilotCIBounds(lifecycle, workflowBlob) {
-  const { MANUAL_TRIAL_CI_WORKFLOW_BLOB, CI_TIMEOUTS, CI_CLEANUP_MS, ciTimeouts } = require("./native-ci-index.cjs");
-  if (workflowBlob !== MANUAL_TRIAL_CI_WORKFLOW_BLOB ||
+  const { isManualTrialCI, CI_TIMEOUTS, CI_CLEANUP_MS, ciTimeouts } = require("./native-ci-index.cjs");
+  if (!isManualTrialCI(workflowBlob) ||
       !require("./manual-v3-pilot.cjs").manualPilotLifecycle(lifecycle)) return null;
   const jobs = lifecycle.runnerBudget?.profile.jobs.ci;
   if (jobs?.length !== Object.keys(CI_TIMEOUTS).length ||

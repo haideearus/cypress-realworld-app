@@ -24,6 +24,19 @@ const controls = {
   FACTORY_ORDINARY_PICKUP_ENABLED: "false",
   FACTORY_DEPLOYMENT_HOLD: "true",
 };
+
+test("the #408 retry has its own one-shot scope and leaves the original reservation addressable", () => {
+  const failedBase = "a4c372cf66571f16a788936c47702df185ddf026";
+  const recoveryBase = "7".repeat(40);
+  const registry = { pull: 408, branch: "codex/v3-373-runtime-proof" };
+  assert.equal(ownerEvidence.bootstrapKeyFor({ ...registry, base: failedBase }), "runtime-proof-373");
+  assert.equal(ownerEvidence.bootstrapKeyFor({ ...registry, base: recoveryBase }), "runtime-proof-373-retry-408");
+  assert.equal(ownerEvidence.bootstrapKeyFor({ ...registry, pull: 409, base: recoveryBase }), "runtime-proof-373");
+  const recovery = { pull: 409, branch: "codex/v3-408-registry-recovery", base: failedBase };
+  assert.equal(ownerEvidence.bootstrapKeyFor(recovery), "registry-recovery-408");
+  assert.equal(ownerEvidence.bootstrapKeyFor({ ...recovery, pull: 408 }), null);
+  assert.equal(ownerEvidence.bootstrapKeyFor({ ...recovery, base: recoveryBase }), null);
+});
 const now = Date.parse("2026-12-23T12:00:00.000Z");
 const head = "a".repeat(40);
 const target = {
@@ -290,6 +303,84 @@ test("the one-shot registry bootstrap requires the setup policy to cover both ch
   const plan = await readBootstrapPlan(f.store, await f.store.read(), key);
   assert.equal(plan.expiresAt, cost.costPolicyExpiresAt);
   assert.equal(f.files.size, 1);
+});
+
+test("the #408 successor settles independently and cannot replace either historical reservation", async (t) => {
+  const f = fixture(t);
+  const {
+    REGISTRY_BOOTSTRAP_BRANCH, REGISTRY_BOOTSTRAP_KEY,
+    REGISTRY_RECOVERY_BOOTSTRAP_KEY, REGISTRY_RETRY_BOOTSTRAP_KEY,
+  } = ownerEvidence;
+  const originalWorkflows = {
+    verify: require("../factory/native-ci-index.cjs").MANUAL_TRIAL_CI_WORKFLOW_BLOB,
+    review: require("../factory/initial-review-check.cjs").MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB,
+  };
+  const recoveryWorkflows = {
+    verify: require("../factory/native-ci-index.cjs").REGISTRY_RECOVERY_CI_WORKFLOW_BLOB,
+    review: require("../factory/initial-review-check.cjs").REGISTRY_RECOVERY_REVIEW_WORKFLOW_BLOB,
+  };
+  const original = {
+    ...target, pull: 408, branch: REGISTRY_BOOTSTRAP_BRANCH,
+    base: "a4c372cf66571f16a788936c47702df185ddf026",
+    head: "36c52c1a2bfb7aa1eba6256cfd6a062bb7a43f5e",
+    reviewSource: "codex-check", reviewerId: 6022589, workflowBlobs: originalWorkflows,
+  };
+  const recovery = {
+    ...original, pull: 409, branch: "codex/v3-408-registry-recovery",
+    head: "6".repeat(40), reviewId: 24, workflowBlobs: recoveryWorkflows,
+  };
+  const retry = {
+    ...original, base: "d".repeat(40), head: "7".repeat(40),
+    reviewId: 25, workflowBlobs: recoveryWorkflows,
+  };
+  const cost = {
+    costPolicyDigest: "6".repeat(64),
+    costPolicyExpiresAt: new Date(now + 4 * 60 * 60 * 1000).toISOString(),
+  };
+  function options(key, subject, verifyRunId, reviewRunId) {
+    return {
+      key, pull: subject.pull, expectedHead: subject.head, reviewId: subject.reviewId, reviewSource: "codex-check",
+      verifyRunId, reviewRunId, authorizeRegistryCost: () => cost,
+    };
+  }
+  const first = options(REGISTRY_BOOTSTRAP_KEY, original, "41", "42");
+  const delivery = options(REGISTRY_RECOVERY_BOOTSTRAP_KEY, recovery, "43", "44");
+  const successor = options(REGISTRY_RETRY_BOOTSTRAP_KEY, retry, "45", "46");
+  f.changeReview(original);
+  assert.ok((await f.reserve(first)).ok);
+  f.changeReview(recovery);
+  assert.equal((await f.reserve(delivery)).reason, "HOLD_OWNER_PR_BOOTSTRAP_ACTIVE");
+  f.complete({ verify: "failure", review: "cancelled", reviewMs: 0 });
+  assert.ok((await settleBootstrap({ api: f.api, store: f.store, key: REGISTRY_BOOTSTRAP_KEY })).ok);
+  assert.equal((await f.reserve(first)).reason, "HOLD_OWNER_PR_BOOTSTRAP_USED");
+
+  f.waitForChecks();
+  assert.ok((await f.reserve(delivery)).ok);
+  f.changeReview(retry);
+  assert.equal((await f.reserve(successor)).reason, "HOLD_OWNER_PR_BOOTSTRAP_ACTIVE");
+  f.complete();
+  assert.ok((await settleBootstrap({ api: f.api, store: f.store, key: REGISTRY_RECOVERY_BOOTSTRAP_KEY })).ok);
+  const history = new Map(f.files);
+  f.waitForChecks();
+
+  assert.ok((await f.reserve(successor)).ok);
+  assert.equal((await f.reserve(successor)).reason, "HOLD_OWNER_PR_BOOTSTRAP_USED");
+  assert.equal(await f.active(), true);
+  f.complete();
+  assert.ok((await settleBootstrap({ api: f.api, store: f.store, key: REGISTRY_RETRY_BOOTSTRAP_KEY })).ok);
+  assert.equal((await f.reserve(successor)).reason, "HOLD_OWNER_PR_BOOTSTRAP_USED");
+  const ready = await checkBootstrapMergeReady({ api: f.api, store: f.store, key: REGISTRY_RETRY_BOOTSTRAP_KEY });
+  assert.equal(ready.reason, "OWNER_PR_BOOTSTRAP_MERGE_READY");
+  assert.equal(ready.head, retry.head);
+  assert.equal(await f.active(), false);
+  for (const [file, contents] of history) assert.equal(f.files.get(file), contents);
+  assert.equal(f.files.size, history.size + 2);
+  assert.deepEqual(f.state, { version: 3, stopped: false, activeTickets: {} });
+
+  const afterExpiry = Date.parse(cost.costPolicyExpiresAt);
+  f.store.now = () => afterExpiry;
+  assert.equal((await checkBootstrapMergeReady({ api: f.api, store: f.store, key: REGISTRY_RETRY_BOOTSTRAP_KEY })).reason,
+    "HOLD_OWNER_PR_BOOTSTRAP_EXPIRED");
 });
 
 test("bootstrap keeps App and human evidence distinct through reservation and merge readiness", async (t) => {
