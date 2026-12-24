@@ -11,7 +11,7 @@ const { approveWaitingProtection } = require("./pr-protection-poll.cjs");
 const { createQuotaApprovalGitHub } = require("./offrunner-github.cjs");
 const {
   BOOTSTRAP_PULL, TRIAL_BOOTSTRAP_KEY, REGISTRY_BOOTSTRAP_KEY,
-  REGISTRY_RECOVERY_BOOTSTRAP_KEY, REGISTRY_RETRY_BOOTSTRAP_KEY, specs,
+  REGISTRY_RECOVERY_BOOTSTRAP_KEY, REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY, REGISTRY_RETRY_BOOTSTRAP_KEY, specs,
 } = require("./owner-pr-evidence.cjs");
 const { approveOwnerProtection, authorizeBootstrapJob } = require("./owner-pr-protection.cjs");
 const {
@@ -76,11 +76,23 @@ const trialOperations = Object.freeze({
 const registryOperations = Object.freeze(Object.fromEntries([
   ["registry", REGISTRY_BOOTSTRAP_KEY],
   ["registry-recovery", REGISTRY_RECOVERY_BOOTSTRAP_KEY],
+  ["registry-requalification", REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY],
   ["registry-retry", REGISTRY_RETRY_BOOTSTRAP_KEY],
 ].flatMap(([lane, key]) => [
   [`reserve-${lane}-app`, { key, operation: "reserve-app" }],
   ...["inspect", "approve", "settle", "check-merge"].map(operation => [`${operation}-${lane}`, { key, operation }]),
 ])));
+
+function retryCostAuthorization(proof, env, now) {
+  const cost = ordinaryCostAuthorization(env, now);
+  const { exactPilot, pilotCostDigest } = require("./pilot-runtime-scope.cjs");
+  if (!cost || proof?.scope?.issue !== 373 || !exactPilot(proof, "code", { ...proof.scope, now }) ||
+      pilotCostDigest(proof) !== cost.costPolicyDigest ||
+      proof.scope.expiresAt !== cost.costPolicyExpiresAt) return null;
+  if (proof.scope.renewal &&
+      proof.scope.renewal.verifiedAt !== JSON.parse(env.FACTORY_ZERO_COST_POLICY).verifiedAt) return null;
+  return cost;
+}
 
 async function main(args, env = process.env) {
   const [command, ...input] = args;
@@ -137,14 +149,9 @@ async function main(args, env = process.env) {
     const result = await checkBootstrapMergeReady({ api, store, key });
     return result.ok && result.head !== expectedHead ? hold("REVIEWED_CHECKOUT") : result;
   }
-  const authorizeCost = (now) => {
-    const cost = ordinaryCostAuthorization(env, now);
-    if (!cost || key !== REGISTRY_RETRY_BOOTSTRAP_KEY) return cost;
-    const proof = require("./runtime-capabilities.json").records.at(-1)?.proof;
-    return proof?.scope?.issue === 373 &&
-      proof.hostedEvidence?.costPolicyDigest === cost.costPolicyDigest &&
-      proof.scope.expiresAt === cost.costPolicyExpiresAt ? cost : null;
-  };
+  const authorizeCost = (now) => key === REGISTRY_RETRY_BOOTSTRAP_KEY
+    ? retryCostAuthorization(require("./runtime-capabilities.json").records.at(-1)?.proof, env, now)
+    : ordinaryCostAuthorization(env, now);
   const costDeadline = (now) => {
     const cost = authorizeCost(now);
     return cost ? Date.parse(cost.costPolicyExpiresAt) : null;
@@ -224,4 +231,4 @@ if (require.main === module)
     }
   );
 
-module.exports = { main };
+module.exports = { main, retryCostAuthorization };

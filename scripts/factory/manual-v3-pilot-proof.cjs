@@ -1,6 +1,7 @@
 const c = require("./lifecycle-contract.cjs");
 const { ROOT } = require("./github.cjs");
-const { specs } = require("./owner-pr-evidence.cjs");
+const { specs, REGISTRY_REQUALIFICATION_BASE } = require("./owner-pr-evidence.cjs");
+const { REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB } = require("./native-ci-index.cjs");
 const { readOwnerMainCIReceipt } = require("./owner-main-ci.cjs");
 const { readCIJobLog } = require("./ci-job-log.cjs");
 const { selectProfile } = require("./resource-policy.cjs");
@@ -71,9 +72,13 @@ async function prepareManualPilotProof({ api, store, head, runId, env }) {
       ]);
     if (!tested.ok || String(tested.ciRunId) !== runId || !receipt?.qualification ||
         receipt.head !== head || receipt.runId !== runId ||
-        cost.costPolicyDigest !== receipt.costPolicyDigest || cost.costPolicyExpiresAt !== receipt.costPolicyExpiresAt ||
         !ownerIssue(ticket, Number(activity?.value)) || criteriaHash(ticket) !== lifecycle.criteriaHash ||
         (unusedTimer && unusedTimer.value !== "false")) return hold();
+    const requalified = receipt.workflowBlob === REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB;
+    if (requalified && (receipt.base !== REGISTRY_REQUALIFICATION_BASE ||
+        !Number.isSafeInteger(receipt.pull) || receipt.pull <= 409)) return hold();
+    const renewed = cost.costPolicyDigest !== receipt.costPolicyDigest;
+    if (renewed ? !requalified : cost.costPolicyExpiresAt !== receipt.costPolicyExpiresAt) return hold();
     const controller = controllerVersion(), lock = sdkLockDigest();
     const report = verifyManualPilotReport(await readManualPilotJobLog(api, receipt.jobId), {
       commit: head, runId, controllerDigest: controller, sdkLockDigest: lock,
@@ -81,10 +86,18 @@ async function prepareManualPilotProof({ api, store, head, runId, env }) {
     if (!report) return hold();
     const cleanupReserveMs = manualPilotCleanupReserve(lifecycle.policyId);
     if (cleanupReserveMs === null) return hold();
+    if ((await store.read()).ref !== snapshot.ref) return hold();
     const now = store.now();
+    if (now + specs.verify.runnerMs + specs.review.runnerMs >= Date.parse(cost.costPolicyExpiresAt))
+      return { ok: false, reason: "HOLD_MANUAL_PILOT_COST_WINDOW" };
     const scope = {
       issue: MANUAL_PILOT_ISSUE, criteriaHash: lifecycle.criteriaHash, policyId: lifecycle.policyId,
-      expiresAt: receipt.costPolicyExpiresAt,
+      expiresAt: cost.costPolicyExpiresAt,
+      ...(renewed ? { renewal: {
+        priorExpiresAt: receipt.costPolicyExpiresAt,
+        costPolicyDigest: cost.costPolicyDigest,
+        verifiedAt: JSON.parse(env.FACTORY_ZERO_COST_POLICY).verifiedAt,
+      } } : {}),
     };
     const proof = {
       version: 3, kind, runtime, verified: true, helperCoverage: "unknown", cleanupReserveMs,
@@ -98,7 +111,7 @@ async function prepareManualPilotProof({ api, store, head, runId, env }) {
         normalCloseMs: report.sdk.normalCloseMs, abortProcessExitMs: report.sdk.abortProcessExitMs,
       },
     };
-    if (!exactPilot(proof, "code", { ...scope, now }) || (await store.read()).ref !== snapshot.ref) return hold();
+    if (!exactPilot(proof, "code", { ...scope, now })) return hold();
     return { ok: true, reason: "MANUAL_PILOT_PROOF_READY", record: { digest: c.hash(proof), proof } };
   } catch {
     return hold();

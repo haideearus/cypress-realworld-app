@@ -93,6 +93,21 @@ test("both required workflows select only the named paused bootstrap scopes", ()
     recovery.event.pull_request.number = 408;
     recovery.ref = "refs/pull/408/merge";
     assert.equal(admits(recovery), false);
+    const renewal = structuredClone(recovery);
+    renewal.ref = "refs/pull/410/merge";
+    renewal.head_ref = "codex/v3-408-protected-requalification";
+    renewal.event.pull_request.number = 410;
+    renewal.event.pull_request.base.sha = "c1710e2e01196c15cbda475ecf43a2ea4c10848b";
+    assert.equal(admits(renewal), true);
+    assert.equal(admits({ ...renewal, run_attempt: 2 }), false);
+    assert.equal(admits({ ...renewal, ref: "refs/pull/409/merge" }), false);
+    assert.equal(admits(renewal, { ...vars, FACTORY_ORDINARY_PICKUP_ENABLED: "true" }), false);
+    renewal.event.pull_request.base.sha = registryRecoveryBase;
+    assert.equal(admits(renewal), false);
+    renewal.event.pull_request.base.sha = "c1710e2e01196c15cbda475ecf43a2ea4c10848b";
+    renewal.event.pull_request.number = 409;
+    renewal.ref = "refs/pull/409/merge";
+    assert.equal(admits(renewal), false);
     for (const changed of [
       { event_name: "push" },
       { run_attempt: 2 },
@@ -182,6 +197,12 @@ test("owner-main SDK qualification remains confined to admitted setup and recove
     });
   assert.equal(qualifies("980c1148e43011f3a0890380db36f658e3374add"), true);
   assert.equal(qualifies(registryRecoveryBase), true);
+  const requalificationBase = "c1710e2e01196c15cbda475ecf43a2ea4c10848b";
+  assert.equal(qualifies(requalificationBase), true);
+  assert.equal(qualifies(requalificationBase, "false"), false);
+  assert.equal(qualifies(requalificationBase, "true", "false"), false);
+  assert.equal(qualifies(requalificationBase, "true", "true", "18"), false);
+  assert.equal(qualifies(requalificationBase, "true", "true", "17", "2"), false);
   assert.equal(qualifies("8".repeat(40)), false);
   assert.equal(qualifies(registryRecoveryBase, "false"), false);
   assert.equal(qualifies(registryRecoveryBase, "true", "false"), false);

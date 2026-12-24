@@ -10,6 +10,7 @@ const {
   OWNER_PR_BOOTSTRAP_CI_WORKFLOW_BLOB,
   MANUAL_TRIAL_CI_WORKFLOW_BLOB,
   REGISTRY_RECOVERY_CI_WORKFLOW_BLOB,
+  REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB,
   CI_WORKFLOW,
   numericId,
   positive,
@@ -19,6 +20,7 @@ const {
   OWNER_PR_BOOTSTRAP_REVIEW_WORKFLOW_BLOB,
   MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB,
   REGISTRY_RECOVERY_REVIEW_WORKFLOW_BLOB,
+  REGISTRY_REQUALIFICATION_REVIEW_WORKFLOW_BLOB,
 } = require("./initial-review-check.cjs");
 const { measureTerminalJob } = require("./resource-policy.cjs");
 const { readAttemptJobs } = require("./runner-terminal.cjs");
@@ -78,6 +80,10 @@ const registryRecoveryWorkflowBlobs = Object.freeze({
   verify: REGISTRY_RECOVERY_CI_WORKFLOW_BLOB,
   review: REGISTRY_RECOVERY_REVIEW_WORKFLOW_BLOB,
 });
+const registryRequalificationWorkflowBlobs = Object.freeze({
+  verify: REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB,
+  review: REGISTRY_REQUALIFICATION_REVIEW_WORKFLOW_BLOB,
+});
 const BOOTSTRAP_PULL = 403;
 const BOOTSTRAP_BASE = "74439e05f533eca711f5188feeabd7ebc403bda8";
 const BOOTSTRAP_BRANCH = "codex/v3-regular-runtime-qualification";
@@ -88,6 +94,10 @@ const REGISTRY_BOOTSTRAP_KEY = "runtime-proof-373";
 const REGISTRY_BOOTSTRAP_BRANCH = "codex/v3-373-runtime-proof";
 const REGISTRY_RECOVERY_BOOTSTRAP_KEY = "registry-recovery-408";
 const REGISTRY_RETRY_BOOTSTRAP_KEY = "runtime-proof-373-retry-408";
+const REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY = "registry-requalification-408";
+const REGISTRY_REQUALIFICATION_BASE = "c1710e2e01196c15cbda475ecf43a2ea4c10848b";
+const REGISTRY_REQUALIFICATION_BRANCH = "codex/v3-408-protected-requalification";
+const recoveryReceiptDigest = "f4c7d4b934d81580014ffc03eb370fa2f66d5eb6b4c3090a119237dd3bd1e8b5";
 const REGISTRY_RECOVERY_BRANCH = "codex/v3-408-registry-recovery";
 const failedRegistry = Object.freeze({
   pull: 408,
@@ -96,13 +106,20 @@ const failedRegistry = Object.freeze({
   receiptDigest: "fda8b927ed0a0c8378678bdc58e834a2c45a1af502e27032aaed9e3155f54e90",
 });
 const registryCandidateKey = (key) => key === REGISTRY_BOOTSTRAP_KEY || key === REGISTRY_RETRY_BOOTSTRAP_KEY;
-const policyBoundBootstrapKey = (key) => registryCandidateKey(key) || key === REGISTRY_RECOVERY_BOOTSTRAP_KEY;
+const policyBoundBootstrapKey = (key) => registryCandidateKey(key) ||
+  key === REGISTRY_RECOVERY_BOOTSTRAP_KEY || key === REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY;
 const pinnedBootstrapWorkflows = {
   initial: bootstrapWorkflowBlobs,
   [REGISTRY_BOOTSTRAP_KEY]: manualTrialWorkflowBlobs,
   [REGISTRY_RECOVERY_BOOTSTRAP_KEY]: registryRecoveryWorkflowBlobs,
-  [REGISTRY_RETRY_BOOTSTRAP_KEY]: registryRecoveryWorkflowBlobs,
+  [REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY]: registryRequalificationWorkflowBlobs,
 };
+function pinnedPair(key, base) {
+  if (key !== REGISTRY_RETRY_BOOTSTRAP_KEY) return pinnedBootstrapWorkflows[key];
+  // The original #409 squash and its protected successor share one retry, never two.
+  return base === REGISTRY_REQUALIFICATION_BASE
+    ? registryRecoveryWorkflowBlobs : registryRequalificationWorkflowBlobs;
+}
 const registryPath = "scripts/factory/runtime-capabilities.json";
 const BOOTSTRAP_REVIEW_APP_ID = 6022589;
 const BOOTSTRAP_REVIEW_APP_SLUG = "haide-factory-bootstrap-review";
@@ -118,6 +135,9 @@ function bootstrapKeyFor(target) {
   if (bootstrapScope(target)) return "initial";
   if (trialBootstrapScope(target)) return TRIAL_BOOTSTRAP_KEY;
   if (!positive(target?.pull) || target.pull <= BOOTSTRAP_PULL || !sha(target.base)) return null;
+  if (target.branch === REGISTRY_REQUALIFICATION_BRANCH)
+    return target.pull > 409 && target.base === REGISTRY_REQUALIFICATION_BASE
+      ? REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY : null;
   if (target.branch === REGISTRY_RECOVERY_BRANCH)
     return target.pull > failedRegistry.pull && target.base === failedRegistry.base ? REGISTRY_RECOVERY_BOOTSTRAP_KEY : null;
   if (target.branch !== REGISTRY_BOOTSTRAP_BRANCH) return null;
@@ -255,6 +275,24 @@ const registryRecoveryPaths = new Set([
   "scripts/tests/fixtures/claude-code-action/LICENSE",
   "scripts/tests/fixtures/claude-code-action/parse-sdk-options.ts.txt",
 ]);
+const registryRequalificationPaths = new Set([
+  ".github/workflows/factory-ci.yml",
+  ".github/workflows/factory-review-status.yml",
+  "docs/factory/OPERATIONS.md",
+  "scripts/factory/initial-review-check.cjs",
+  "scripts/factory/manual-v3-pilot-proof.cjs",
+  "scripts/factory/native-ci-index.cjs",
+  "scripts/factory/owner-pr-bootstrap-cli.cjs",
+  "scripts/factory/owner-pr-bootstrap-state.cjs",
+  "scripts/factory/owner-pr-evidence.cjs",
+  "scripts/factory/pilot-runtime-scope.cjs",
+  "scripts/tests/factory-gate-status.test.cjs",
+  "scripts/tests/factory-manual-v3-pilot.test.cjs",
+  "scripts/tests/factory-native-ci-gate.test.cjs",
+  "scripts/tests/factory-owner-pr-bootstrap-evidence.test.cjs",
+  "scripts/tests/factory-owner-pr-bootstrap-state.test.cjs",
+  "scripts/tests/factory-owner-pr-bootstrap-workflows.test.cjs",
+]);
 const ownerLaneFiles = [
   "ci-admission-cli.cjs",
   "initial-review-check.cjs",
@@ -282,7 +320,8 @@ const validWorkflowBlobs = (blobs) =>
   c.exact(blobs, ["verify", "review"]) && Object.values(blobs).every(sha);
 const knownWorkflows = (blobs) =>
   validWorkflowBlobs(blobs) &&
-  [workflowBlobs, bootstrapWorkflowBlobs, manualTrialWorkflowBlobs, registryRecoveryWorkflowBlobs]
+  [workflowBlobs, bootstrapWorkflowBlobs, manualTrialWorkflowBlobs, registryRecoveryWorkflowBlobs,
+    registryRequalificationWorkflowBlobs]
     .some(expected => same(blobs, expected));
 const isOwner = (user) => user?.id === OWNER_ID && user.login === OWNER && user.type === "User";
 const isRepository = (repo) =>
@@ -378,6 +417,7 @@ function permittedFile(file, bootstrapKey) {
   if (bootstrapKey === "initial") return bootstrapPaths.has(path);
   if (bootstrapKey === TRIAL_BOOTSTRAP_KEY) return trialBootstrapPaths.has(path);
   if (bootstrapKey === REGISTRY_RECOVERY_BOOTSTRAP_KEY) return registryRecoveryPaths.has(path);
+  if (bootstrapKey === REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY) return registryRequalificationPaths.has(path);
   if (registryCandidateKey(bootstrapKey)) return path === registryPath && file.status === "modified";
   if (appFile.test(path)) return !protectedAppPath.test(path);
   if (/^docs\/factory\/[A-Za-z0-9][A-Za-z0-9._-]*\.md$/u.test(path)) return true;
@@ -579,13 +619,27 @@ async function settledRegistryFailure(context) {
     c.hash(receipt) === failedRegistry.receiptDigest;
 }
 
+async function settledRegistryRecovery(context, requireUnused = false) {
+  if (!(await settledRegistryFailure(context))) return false;
+  const { readBootstrap } = require("./owner-pr-bootstrap-state.cjs");
+  const { store, snapshot } = context;
+  const { plan, receipt } = await readBootstrap(store, snapshot, REGISTRY_RECOVERY_BOOTSTRAP_KEY);
+  if (plan?.target.pull !== 409 || plan.target.base !== failedRegistry.base ||
+      !receipt || c.hash(receipt) !== recoveryReceiptDigest) return false;
+  return !requireUnused || !(await readBootstrap(store, snapshot, REGISTRY_RETRY_BOOTSTRAP_KEY)).plan;
+}
+
 async function verifyRegistryCandidate(api, subject, files, context, retry) {
   if (!context?.store || !context.snapshot || files.length !== 1) return false;
   const { readBootstrap } = require("./owner-pr-bootstrap-state.cjs");
   const { readOwnerMainCIReceipt } = require("./owner-main-ci.cjs");
   const { store, snapshot } = context;
-  if (retry && (subject.head === failedRegistry.head || !(await settledRegistryFailure(context)))) return false;
-  const setup = await readBootstrap(store, snapshot, retry ? REGISTRY_RECOVERY_BOOTSTRAP_KEY : TRIAL_BOOTSTRAP_KEY);
+  const requalified = retry && subject.base !== REGISTRY_REQUALIFICATION_BASE;
+  if (retry && (subject.head === failedRegistry.head ||
+      !(await (requalified ? settledRegistryRecovery(context) : settledRegistryFailure(context))))) return false;
+  const setupKey = requalified ? REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY
+    : retry ? REGISTRY_RECOVERY_BOOTSTRAP_KEY : TRIAL_BOOTSTRAP_KEY;
+  const setup = await readBootstrap(store, snapshot, setupKey);
   if (!setup.plan || !setup.receipt || setup.receipt.overrun ||
       (retry && (setup.receipt.checks.verify.conclusion !== "success" ||
         setup.receipt.checks.review.conclusion !== "success"))) return false;
@@ -611,7 +665,7 @@ async function verifyRegistryCandidate(api, subject, files, context, retry) {
   const id = snapshot.state.sources?.["issue:373"];
   if (!id) return false;
   const { lifecycle } = await store.load(id, snapshot);
-  const { exactPilot } = require("./pilot-runtime-scope.cjs");
+  const { exactPilot, pilotCostDigest } = require("./pilot-runtime-scope.cjs");
   const { rebaseAvailable } = require("./manual-v3-pilot.cjs");
   const { manualPilotCleanupReserve, readManualPilotJobLog, verifyManualPilotReport } = require("./manual-v3-pilot-proof.cjs");
   if (
@@ -626,6 +680,7 @@ async function verifyRegistryCandidate(api, subject, files, context, retry) {
   const evidence = proof.hostedEvidence;
   const receipt = await readOwnerMainCIReceipt({ api, store, snapshot, head: subject.base, runId: evidence.runId });
   const { registryCost } = context;
+  const renewal = scope.renewal;
   if (
     receipt?.qualification !== true || receipt.pull !== setup.plan.target.pull ||
     receipt.planDigest !== setup.receipt.planDigest || evidence.workflowId !== String(specs.verify.workflowId) ||
@@ -633,19 +688,22 @@ async function verifyRegistryCandidate(api, subject, files, context, retry) {
     evidence.environmentId !== String(receipt.environmentId) || evidence.protectionRuleId !== String(receipt.protectionRuleId) ||
     evidence.runAttempt !== receipt.runAttempt || evidence.terminalDigest !== receipt.terminalDigest ||
     evidence.observedAt !== new Date(receipt.completedAt).toISOString() ||
-    evidence.costPolicyDigest !== receipt.costPolicyDigest || scope.expiresAt !== receipt.costPolicyExpiresAt ||
+    evidence.costPolicyDigest !== receipt.costPolicyDigest ||
+    (renewal && !requalified) ||
+    (renewal?.priorExpiresAt ?? scope.expiresAt) !== receipt.costPolicyExpiresAt ||
     (registryCost !== undefined && (
-      registryCost?.costPolicyDigest !== receipt.costPolicyDigest ||
-      registryCost?.costPolicyExpiresAt !== receipt.costPolicyExpiresAt
+      registryCost?.costPolicyDigest !== pilotCostDigest(proof) ||
+      registryCost?.costPolicyExpiresAt !== scope.expiresAt
     ))
   ) return false;
-  if (retry && (receipt.head !== subject.base || receipt.base !== failedRegistry.base ||
-      receipt.workflowBlob !== registryRecoveryWorkflowBlobs.verify)) return false;
+  if (retry && (receipt.head !== subject.base ||
+      receipt.base !== (requalified ? REGISTRY_REQUALIFICATION_BASE : failedRegistry.base) ||
+      receipt.workflowBlob !== pinnedPair(REGISTRY_RETRY_BOOTSTRAP_KEY, subject.base).verify)) return false;
   const report = verifyManualPilotReport(await readManualPilotJobLog(api, receipt.jobId), {
     commit: subject.base, runId: receipt.runId,
     controllerDigest: proof.controllerVersion, sdkLockDigest: proof.sdkLockDigest,
   });
-  return Boolean(report) && store.now() < Date.parse(receipt.costPolicyExpiresAt) &&
+  return Boolean(report) && store.now() < Date.parse(scope.expiresAt) &&
     evidence.normalCloseMs === report.sdk.normalCloseMs &&
     evidence.abortProcessExitMs === report.sdk.abortProcessExitMs;
 }
@@ -701,7 +759,7 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
   const observedBlobs = Object.fromEntries(
     blobs.map(({ kind, observations }) => [kind, observations[1]])
   );
-  const pinnedBlobs = bootstrapKey && pinnedBootstrapWorkflows[bootstrapKey];
+  const pinnedBlobs = bootstrapKey && pinnedPair(bootstrapKey, base);
   // The App's attestation binds the exact tree, including both candidate workflows.
   // Require the checked-out workflow bytes to agree with the blobs in that tree.
   if (
@@ -711,15 +769,17 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
     blobs.some(({ kind, observations: [baseBlob, headBlob, mergeBlob] }) => {
       const expectedBase = bootstrapKey === "initial" ? workflowBlobs[kind]
         : bootstrapKey === TRIAL_BOOTSTRAP_KEY ? bootstrapWorkflowBlobs[kind]
-        : bootstrapKey === REGISTRY_RECOVERY_BOOTSTRAP_KEY ? manualTrialWorkflowBlobs[kind] : headBlob;
+        : bootstrapKey === REGISTRY_RECOVERY_BOOTSTRAP_KEY ? manualTrialWorkflowBlobs[kind]
+        : bootstrapKey === REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY ? registryRecoveryWorkflowBlobs[kind] : headBlob;
       return headBlob !== mergeBlob || baseBlob !== expectedBase ||
-        ([TRIAL_BOOTSTRAP_KEY, REGISTRY_RECOVERY_BOOTSTRAP_KEY].includes(bootstrapKey) && !directory?.tree?.some(entry =>
+        ([TRIAL_BOOTSTRAP_KEY, REGISTRY_RECOVERY_BOOTSTRAP_KEY, REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY].includes(bootstrapKey) && !directory?.tree?.some(entry =>
           entry.path === specs[kind].workflow && entry.type === "blob" &&
           entry.mode === "100644" && entry.sha === headBlob));
     }) ||
     !diffMatches(files, comparison, directory, subject, tree, bootstrapKey) ||
     !review ||
     (bootstrapKey === REGISTRY_RECOVERY_BOOTSTRAP_KEY && !(await settledRegistryFailure(context))) ||
+    (bootstrapKey === REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY && !(await settledRegistryRecovery(context, true))) ||
     (registryCandidateKey(bootstrapKey) && !(await verifyRegistryCandidate(api, subject, files, context,
       bootstrapKey === REGISTRY_RETRY_BOOTSTRAP_KEY)))
   )
@@ -757,7 +817,7 @@ function validBootstrapTarget(target) {
   return (key === TRIAL_BOOTSTRAP_KEY || policyBoundBootstrapKey(key)) &&
     target.reviewSource === "codex-check" && validReviewTarget(target, true, validWorkflowBlobs) &&
     (key !== REGISTRY_RETRY_BOOTSTRAP_KEY || target.head !== failedRegistry.head) &&
-    (!pinnedBootstrapWorkflows[key] || same(target.workflowBlobs, pinnedBootstrapWorkflows[key]));
+    (!pinnedPair(key, target.base) || same(target.workflowBlobs, pinnedPair(key, target.base)));
 }
 
 function validOwnerJob(job, kind, status) {
@@ -1018,6 +1078,8 @@ module.exports = {
   REGISTRY_BOOTSTRAP_KEY,
   REGISTRY_BOOTSTRAP_BRANCH,
   REGISTRY_RECOVERY_BOOTSTRAP_KEY,
+  REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY,
+  REGISTRY_REQUALIFICATION_BASE,
   REGISTRY_RETRY_BOOTSTRAP_KEY,
   policyBoundBootstrapKey,
   bootstrapKeyFor,

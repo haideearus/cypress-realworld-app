@@ -2,7 +2,7 @@ const c = require("./lifecycle-contract.cjs");
 const { numericId, positive } = require("./native-ci-index.cjs");
 const {
   BOOTSTRAP_PULL, TRIAL_BOOTSTRAP_KEY, REGISTRY_BOOTSTRAP_KEY,
-  REGISTRY_RECOVERY_BOOTSTRAP_KEY, REGISTRY_RETRY_BOOTSTRAP_KEY,
+  REGISTRY_RECOVERY_BOOTSTRAP_KEY, REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY, REGISTRY_RETRY_BOOTSTRAP_KEY,
   bootstrapKeyFor, policyBoundBootstrapKey, specs, validOwnerJob,
 } = require("./owner-pr-evidence.cjs");
 const {
@@ -18,6 +18,7 @@ const bootstrapPaths = Object.freeze({
   [TRIAL_BOOTSTRAP_KEY]: "owner-pr-bootstrap/manual-trial-373",
   [REGISTRY_BOOTSTRAP_KEY]: "owner-pr-bootstrap/runtime-proof-373",
   [REGISTRY_RECOVERY_BOOTSTRAP_KEY]: "owner-pr-bootstrap/registry-recovery-408",
+  [REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY]: "owner-pr-bootstrap/registry-requalification-408",
   [REGISTRY_RETRY_BOOTSTRAP_KEY]: "owner-pr-bootstrap/runtime-proof-373-retry-408",
 });
 const kinds = ["verify", "review"];
