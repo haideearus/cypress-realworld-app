@@ -60,6 +60,27 @@ function validCodeContinuation(permit) {
   );
 }
 
+// A renewal changes the authorization for future work only. The original
+// digest in hostedEvidence remains bound to the protected CI observation.
+function pilotCostDigest(proof) {
+  return proof?.scope?.renewal?.costPolicyDigest ?? proof?.hostedEvidence?.costPolicyDigest;
+}
+
+function validRenewal(scope, hosted, now) {
+  if (!Object.hasOwn(scope, "renewal")) return true;
+  const renewal = scope.renewal;
+  const { REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB } = require("./native-ci-index.cjs");
+  return scope.issue === 373 && !Object.hasOwn(scope, "codeContinuation") &&
+    hosted.workflowBlob === REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB &&
+    c.exact(renewal, ["costPolicyDigest", "priorExpiresAt", "verifiedAt"]) &&
+    digest(renewal.costPolicyDigest) && renewal.costPolicyDigest !== hosted.costPolicyDigest &&
+    utc(renewal.verifiedAt) && utc(renewal.priorExpiresAt) &&
+    Date.parse(hosted.observedAt) <= Date.parse(renewal.verifiedAt) &&
+    Date.parse(renewal.verifiedAt) <= now &&
+    Date.parse(hosted.observedAt) <= Date.parse(renewal.priorExpiresAt) &&
+    Date.parse(renewal.priorExpiresAt) < Date.parse(scope.expiresAt);
+}
+
 function exactPilot(proof, role, { issue, criteriaHash, policyId, now }) {
   if (
     !["code", "review"].includes(role) ||
@@ -98,6 +119,7 @@ function exactPilot(proof, role, { issue, criteriaHash, policyId, now }) {
       "criteriaHash",
       "policyId",
       "expiresAt",
+      ...(Object.hasOwn(scope ?? {}, "renewal") ? ["renewal"] : []),
       ...(Object.hasOwn(scope ?? {}, "codeContinuation") ? ["codeContinuation"] : []),
     ]) &&
     (!Object.hasOwn(scope, "codeContinuation") || validCodeContinuation(scope.codeContinuation)) &&
@@ -139,6 +161,7 @@ function exactPilot(proof, role, { issue, criteriaHash, policyId, now }) {
     utc(hosted.observedAt) &&
     Date.parse(hosted.observedAt) <= now &&
     now < Date.parse(scope.expiresAt) &&
+    validRenewal(scope, hosted, now) &&
     [hosted.normalCloseMs, hosted.abortProcessExitMs].every(ms) &&
     hosted.abortProcessExitMs > 0 &&
     Math.max(hosted.normalCloseMs, hosted.abortProcessExitMs) <= proof.cleanupReserveMs
@@ -156,7 +179,7 @@ function pilotGrantMatches(proof, role, grant, env, policyDigest, now) {
       policyId: grant.policyId,
       now,
     }) &&
-    proof.hostedEvidence.costPolicyDigest === policyDigest &&
+    pilotCostDigest(proof) === policyDigest &&
     grant.lifecycleId === `lc-${c.hash("issue:" + issue)}` &&
     grant.role === role &&
     (role !== "code" || grant.head === workflowSha) &&
@@ -181,6 +204,7 @@ module.exports = {
   runtime,
   exactPilot,
   pilotGrantMatches,
+  pilotCostDigest,
   validCodeContinuation,
   codeRebaseId,
   codeRebaseNamespace,

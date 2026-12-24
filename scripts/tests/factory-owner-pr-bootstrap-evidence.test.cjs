@@ -121,7 +121,33 @@ test("the trial bootstrap binds its approved tree and workflow blobs to the sepa
   assert.equal(await readBootstrapPR(f.api, checkId, "codex-check", TRIAL_BOOTSTRAP_KEY, 404), null);
 });
 
-function registryFixture(t, retry = false) {
+const requalificationBase = "c1710e2e01196c15cbda475ecf43a2ea4c10848b";
+
+function recoverySettlement() {
+  const head = "e68118cb2744fa5f8a037ad8e42a19c50d713f9a";
+  return {
+    plan: { target: { pull: 409, base: "a4c372cf66571f16a788936c47702df185ddf026", head } },
+    receipt: {
+      version: 1, planDigest: "5ad75f0998866be22fc4fcb27b458d1b103e4a94580bc99dfa23f91ae45cf941",
+      actualRunnerMs: 948998, overrun: false,
+      checks: {
+        review: { action: "ready_for_review", checkSuiteId: 139379328279, conclusion: "success",
+          head, jobId: 159419215897, kind: "review", runId: "51579937436", runnerMs: 14999, status: "completed" },
+        verify: { checkSuiteId: 139371054012, conclusion: "success", head, jobId: 159409370218,
+          kind: "verify", runId: "51576997482", runnerMs: 933999, status: "completed" },
+      },
+    },
+  };
+}
+
+function requalificationPair() {
+  return {
+    verify: require("../factory/native-ci-index.cjs").REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB,
+    review: require("../factory/initial-review-check.cjs").REGISTRY_REQUALIFICATION_REVIEW_WORKFLOW_BLOB,
+  };
+}
+
+function registryFixture(t, retry = false, requalified = false) {
   const f = trialFixture();
   const { readBootstrapPR } = require("../factory/owner-pr-bootstrap-evidence.cjs");
   const {
@@ -130,12 +156,12 @@ function registryFixture(t, retry = false) {
   } = require("../factory/owner-pr-evidence.cjs");
   const { MANUAL_TRIAL_CI_WORKFLOW_BLOB, REGISTRY_RECOVERY_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
   const { MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB, REGISTRY_RECOVERY_REVIEW_WORKFLOW_BLOB } = require("../factory/initial-review-check.cjs");
-  const base = "7".repeat(40);
+  const base = retry && !requalified ? requalificationBase : "7".repeat(40);
   const failedBase = "a4c372cf66571f16a788936c47702df185ddf026";
   const failedHead = "36c52c1a2bfb7aa1eba6256cfd6a062bb7a43f5e";
   const pull = retry ? 408 : 405;
   const key = retry ? REGISTRY_RETRY_BOOTSTRAP_KEY : REGISTRY_BOOTSTRAP_KEY;
-  const pinnedBlobs = retry
+  const pinnedBlobs = requalified ? requalificationPair() : retry
     ? { verify: REGISTRY_RECOVERY_CI_WORKFLOW_BLOB, review: REGISTRY_RECOVERY_REVIEW_WORKFLOW_BLOB }
     : { verify: MANUAL_TRIAL_CI_WORKFLOW_BLOB, review: MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB };
   f.pull.number = pull;
@@ -164,7 +190,8 @@ function registryFixture(t, retry = false) {
   const lifecycle = { issue: 373, criteriaHash: "1".repeat(64), policyId: profile.digest };
   const cleanupReserveMs = Math.min(profile.profile.jobs.code[0].cleanupMs, profile.profile.jobs.review[0].cleanupMs);
   const receipt = {
-    qualification: true, head: base, base: failedBase, pull: retry ? 409 : 404,
+    qualification: true, head: base, base: requalified ? requalificationBase : failedBase,
+    pull: requalified ? 410 : retry ? 409 : 404,
     planDigest: "3".repeat(64), workflowBlob: pinnedBlobs.verify,
     runId: "123", jobId: 321, environmentId: 29289083488, protectionRuleId: 74884439, runAttempt: 1,
     terminalDigest: "4".repeat(64), completedAt: retry ? "2026-12-24T11:59:00Z" : "2026-12-23T23:59:00Z",
@@ -199,6 +226,10 @@ function registryFixture(t, retry = false) {
   const history = new Map(retry
     ? [[REGISTRY_BOOTSTRAP_KEY, failure], [REGISTRY_RECOVERY_BOOTSTRAP_KEY, setup]]
     : [[TRIAL_BOOTSTRAP_KEY, setup]]);
+  if (requalified) {
+    history.set(REGISTRY_RECOVERY_BOOTSTRAP_KEY, recoverySettlement());
+    history.set("registry-requalification-408", setup);
+  }
   t.mock.method(require("../factory/owner-pr-bootstrap-state.cjs"), "readBootstrap", async (_store, _snapshot, key) =>
     history.get(key) ?? {});
   t.mock.method(require("../factory/owner-main-ci.cjs"), "readOwnerMainCIReceipt", async (query) => {
@@ -255,7 +286,7 @@ function registryFixture(t, retry = false) {
   return {
     f, base, pull, cleanupReserveMs, registryCost, inspect, receipt, proof, writeCandidate,
     setAvailable: (next) => (available = next),
-    failure, setup,
+    failure, setup, history,
   };
 }
 
@@ -299,22 +330,29 @@ test("the registry bootstrap accepts only one new #373 record bound to successfu
   assert.equal(await inspect(), null);
 });
 
-test("the recovery PR itself requires #408's original settlement, scoped files and both pinned workflows", async (t) => {
-  const { readBootstrapPR, validBootstrapTarget, REGISTRY_RECOVERY_BOOTSTRAP_KEY } =
+for (const renewal of [false, true]) {
+test((renewal ? "requalification" : "recovery") + " requires its history, scoped files and both pinned workflows", async (t) => {
+  const { readBootstrapPR, validBootstrapTarget, REGISTRY_RECOVERY_BOOTSTRAP_KEY,
+    REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY, REGISTRY_RETRY_BOOTSTRAP_KEY } =
     require("../factory/owner-pr-evidence.cjs");
-  const { failure } = registryFixture(t, true);
+  const { failure, history } = registryFixture(t, true, renewal);
+  history.delete("registry-requalification-408");
+  const key = renewal ? REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY : REGISTRY_RECOVERY_BOOTSTRAP_KEY;
   const f = trialFixture();
-  const pull = 409;
-  const base = failure.plan.target.base;
+  const pull = renewal ? 410 : 409;
+  const base = renewal ? requalificationBase : failure.plan.target.base;
   const ci = require("../factory/native-ci-index.cjs");
   const gate = require("../factory/initial-review-check.cjs");
-  const blobs = {
+  const blobs = renewal ? {
+    verify: [ci.REGISTRY_RECOVERY_CI_WORKFLOW_BLOB, ci.REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB],
+    review: [gate.REGISTRY_RECOVERY_REVIEW_WORKFLOW_BLOB, gate.REGISTRY_REQUALIFICATION_REVIEW_WORKFLOW_BLOB],
+  } : {
     verify: [ci.MANUAL_TRIAL_CI_WORKFLOW_BLOB, ci.REGISTRY_RECOVERY_CI_WORKFLOW_BLOB],
     review: [gate.MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB, gate.REGISTRY_RECOVERY_REVIEW_WORKFLOW_BLOB],
   };
   f.pull.number = pull;
   f.pull.base.sha = base;
-  f.pull.head.ref = "codex/v3-408-registry-recovery";
+  f.pull.head.ref = renewal ? "codex/v3-408-protected-requalification" : "codex/v3-408-registry-recovery";
   f.reads.get("/branches/main").commit.sha = base;
   f.reads.get("/git/commits/" + merge).parents[0].sha = base;
   f.compare.merge_base_commit.sha = base;
@@ -331,7 +369,7 @@ test("the recovery PR itself requires #408's original settlement, scoped files a
   }
   f.check.external_id = "factory-recovery:" + hash({ pull, base, head, tree: f.target.tree });
   f.syncCheck();
-  const inspect = () => readBootstrapPR(f.api, checkId, "codex-check", REGISTRY_RECOVERY_BOOTSTRAP_KEY,
+  const inspect = () => readBootstrapPR(f.api, checkId, "codex-check", key,
     pull, { store: {}, snapshot: {} });
   assert.equal(validBootstrapTarget(await inspect()), true);
   for (const path of Object.values(workflowPaths)) {
@@ -347,9 +385,61 @@ test("the recovery PR itself requires #408's original settlement, scoped files a
   changePath("scripts/factory/runtime-capabilities.json");
   assert.equal(await inspect(), null);
   changePath("scripts/tests/factory-discovery-action.test.cjs");
+  if (renewal) {
+    assert.equal(await inspect(), null, "unrelated test");
+    changePath("scripts/factory/manual-v3-pilot-proof.cjs");
+    history.set(REGISTRY_RETRY_BOOTSTRAP_KEY, { plan: {} });
+    assert.equal(await inspect(), null, "retry already claimed");
+    history.delete(REGISTRY_RETRY_BOOTSTRAP_KEY);
+    history.get(REGISTRY_RECOVERY_BOOTSTRAP_KEY).receipt.actualRunnerMs++;
+    assert.equal(await inspect(), null, "changed recovery settlement");
+    history.set(REGISTRY_RECOVERY_BOOTSTRAP_KEY, recoverySettlement());
+  }
   assert.equal(validBootstrapTarget(await inspect()), true);
   failure.receipt.actualRunnerMs++;
   assert.equal(await inspect(), null);
+});
+}
+
+test("only #408 can reuse requalified evidence under a current independently checked policy", async (t) => {
+  const { REGISTRY_RECOVERY_BOOTSTRAP_KEY, validBootstrapTarget } = require("../factory/owner-pr-evidence.cjs");
+  const { inspect, receipt, proof, history, setup, writeCandidate, failure, registryCost } =
+    registryFixture(t, true, true);
+  assert.equal(validBootstrapTarget(await inspect(registryCost)), true);
+  const fresh = { costPolicyDigest: "c".repeat(64), costPolicyExpiresAt: "2026-12-24T16:30:00.000Z" };
+  assert.equal(await inspect(fresh), null, "changed policy without renewal");
+  receipt.costPolicyExpiresAt = "2026-12-24T11:59:30.000Z";
+  proof.scope.expiresAt = fresh.costPolicyExpiresAt;
+  proof.scope.renewal = {
+    priorExpiresAt: receipt.costPolicyExpiresAt, verifiedAt: "2026-12-24T11:59:55.000Z",
+    costPolicyDigest: fresh.costPolicyDigest,
+  };
+  writeCandidate();
+  assert.equal(validBootstrapTarget(await inspect(fresh)), true);
+  assert.equal(validBootstrapTarget(await inspect()), true, "runner revalidates the public proof");
+  assert.equal(await inspect(registryCost), null, "stale policy");
+  assert.equal(await inspect({ ...fresh, costPolicyDigest: "f".repeat(64) }), null);
+  assert.equal(await inspect({ ...fresh, costPolicyExpiresAt: registryCost.costPolicyExpiresAt }), null);
+  const prior = history.get(REGISTRY_RECOVERY_BOOTSTRAP_KEY);
+  for (const [object, field, changed] of [
+    [failure, "receipt", undefined], [prior, "receipt", undefined],
+    [prior.receipt.checks.verify, "runnerMs", 934000],
+    [proof.scope.renewal, "priorExpiresAt", "2026-12-24T11:59:31.000Z"],
+    [proof.scope.renewal, "verifiedAt", "2026-12-24T11:58:00.000Z"],
+    [proof.hostedEvidence, "costPolicyDigest", "a".repeat(64)],
+    [setup.receipt.checks.verify, "conclusion", "failure"],
+    [receipt, "base", failure.plan.target.base], [receipt, "pull", 409],
+    [receipt, "qualification", false], [receipt, "planDigest", "a".repeat(64)],
+    [receipt, "terminalDigest", "a".repeat(64)], [receipt, "costPolicyDigest", "b".repeat(64)],
+  ]) {
+    const original = object[field];
+    object[field] = changed;
+    writeCandidate();
+    assert.equal(await inspect(fresh), null, field);
+    object[field] = original;
+  }
+  writeCandidate();
+  assert.equal(validBootstrapTarget(await inspect(fresh)), true);
 });
 
 test("#408's successor record requires the exact failed settlement and fresh protected recovery CI", async (t) => {
