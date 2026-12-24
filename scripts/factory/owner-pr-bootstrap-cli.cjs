@@ -6,10 +6,13 @@ const { LifecycleStore } = require("./lifecycle-store.cjs");
 const { SHA, stringMatch } = require("./lifecycle-contract.cjs");
 const { numericId } = require("./native-ci-index.cjs");
 const { owner } = require("./protected-job-claim.cjs");
-const { ledgerApi, ordinaryCostAuthorization, ordinaryCostDeadline } = require("./pr-protection-host.cjs");
+const { ledgerApi, ordinaryCostAuthorization } = require("./pr-protection-host.cjs");
 const { approveWaitingProtection } = require("./pr-protection-poll.cjs");
 const { createQuotaApprovalGitHub } = require("./offrunner-github.cjs");
-const { BOOTSTRAP_PULL, TRIAL_BOOTSTRAP_KEY, REGISTRY_BOOTSTRAP_KEY, specs } = require("./owner-pr-evidence.cjs");
+const {
+  BOOTSTRAP_PULL, TRIAL_BOOTSTRAP_KEY, REGISTRY_BOOTSTRAP_KEY,
+  REGISTRY_RECOVERY_BOOTSTRAP_KEY, REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY, REGISTRY_RETRY_BOOTSTRAP_KEY, specs,
+} = require("./owner-pr-evidence.cjs");
 const { approveOwnerProtection, authorizeBootstrapJob } = require("./owner-pr-protection.cjs");
 const {
   reserveBootstrap,
@@ -70,22 +73,35 @@ const trialOperations = Object.freeze({
   "check-merge-trial": "check-merge",
 });
 
-const registryOperations = Object.freeze({
-  "reserve-registry-app": "reserve-app",
-  "inspect-registry": "inspect",
-  "approve-registry": "approve",
-  "settle-registry": "settle",
-  "check-merge-registry": "check-merge",
-});
+const registryOperations = Object.freeze(Object.fromEntries([
+  ["registry", REGISTRY_BOOTSTRAP_KEY],
+  ["registry-recovery", REGISTRY_RECOVERY_BOOTSTRAP_KEY],
+  ["registry-requalification", REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY],
+  ["registry-retry", REGISTRY_RETRY_BOOTSTRAP_KEY],
+].flatMap(([lane, key]) => [
+  [`reserve-${lane}-app`, { key, operation: "reserve-app" }],
+  ...["inspect", "approve", "settle", "check-merge"].map(operation => [`${operation}-${lane}`, { key, operation }]),
+])));
+
+function retryCostAuthorization(proof, env, now) {
+  const cost = ordinaryCostAuthorization(env, now);
+  const { exactPilot, pilotCostDigest } = require("./pilot-runtime-scope.cjs");
+  if (!cost || proof?.scope?.issue !== 373 || !exactPilot(proof, "code", { ...proof.scope, now }) ||
+      pilotCostDigest(proof) !== cost.costPolicyDigest ||
+      proof.scope.expiresAt !== cost.costPolicyExpiresAt) return null;
+  if (proof.scope.renewal &&
+      proof.scope.renewal.verifiedAt !== JSON.parse(env.FACTORY_ZERO_COST_POLICY).verifiedAt) return null;
+  return cost;
+}
 
 async function main(args, env = process.env) {
   const [command, ...input] = args;
   const trial = Object.hasOwn(trialOperations, command);
-  const registry = Object.hasOwn(registryOperations, command);
-  const key = trial ? TRIAL_BOOTSTRAP_KEY : registry ? REGISTRY_BOOTSTRAP_KEY : "initial";
-  const operation = trial ? trialOperations[command] : registry ? registryOperations[command] : command;
+  const registry = Object.hasOwn(registryOperations, command) ? registryOperations[command] : null;
+  const key = trial ? TRIAL_BOOTSTRAP_KEY : registry?.key ?? "initial";
+  const operation = trial ? trialOperations[command] : registry?.operation ?? command;
   let pull = BOOTSTRAP_PULL;
-  if (["reserve-trial-app", "reserve-registry-app"].includes(command)) {
+  if (operation === "reserve-app" && (trial || registry)) {
     const number = input.shift();
     if (!numericId(number) || Number(number) <= BOOTSTRAP_PULL) return hold("INPUT");
     pull = Number(number);
@@ -133,7 +149,13 @@ async function main(args, env = process.env) {
     const result = await checkBootstrapMergeReady({ api, store, key });
     return result.ok && result.head !== expectedHead ? hold("REVIEWED_CHECKOUT") : result;
   }
-  const costDeadline = (now) => ordinaryCostDeadline(env, now);
+  const authorizeCost = (now) => key === REGISTRY_RETRY_BOOTSTRAP_KEY
+    ? retryCostAuthorization(require("./runtime-capabilities.json").records.at(-1)?.proof, env, now)
+    : ordinaryCostAuthorization(env, now);
+  const costDeadline = (now) => {
+    const cost = authorizeCost(now);
+    return cost ? Date.parse(cost.costPolicyExpiresAt) : null;
+  };
   if (reserve)
     return reserveBootstrap({
       api,
@@ -146,7 +168,7 @@ async function main(args, env = process.env) {
       verifyRunId,
       reviewRunId,
       ...(registry ? {
-        authorizeRegistryCost: (current) => checkoutMatches(expectedHead) && ordinaryCostAuthorization(env, current),
+        authorizeRegistryCost: (current) => checkoutMatches(expectedHead) && authorizeCost(current),
       } : {
         checkCost: (current) => checkoutMatches(expectedHead) && costDeadline(current) !== null,
       }),
@@ -209,4 +231,4 @@ if (require.main === module)
     }
   );
 
-module.exports = { main };
+module.exports = { main, retryCostAuthorization };

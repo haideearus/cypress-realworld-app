@@ -43,6 +43,12 @@ env:
          (github.head_ref == 'codex/v3-373-manual-trial' &&
           github.event.pull_request.base.sha == '980c1148e43011f3a0890380db36f658e3374add' &&
           github.event.pull_request.number > 403 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
+         (github.head_ref == 'codex/v3-408-registry-recovery' &&
+          github.event.pull_request.base.sha == 'a4c372cf66571f16a788936c47702df185ddf026' &&
+          github.event.pull_request.number > 408 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
+         (github.head_ref == 'codex/v3-408-protected-requalification' &&
+          github.event.pull_request.base.sha == 'c1710e2e01196c15cbda475ecf43a2ea4c10848b' &&
+          github.event.pull_request.number > 409 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
          (github.head_ref == 'codex/v3-373-runtime-proof' &&
           github.event.pull_request.number > 403 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number))) &&
         github.event.pull_request.head.repo.id == 1453935262 && github.event.pull_request.base.repo.id == 1453935262 &&
@@ -296,7 +302,9 @@ jobs:
         if: >-
           ${{ env.FACTORY_OWNER_MAIN_CI == 'true' && steps.gate.outputs.allowed == 'true' &&
               steps.gate.outputs.run_id == github.run_id && steps.gate.outputs.attempt == '1' &&
-              github.event.before == '980c1148e43011f3a0890380db36f658e3374add' }}
+              (github.event.before == '980c1148e43011f3a0890380db36f658e3374add' ||
+               github.event.before == 'a4c372cf66571f16a788936c47702df185ddf026' ||
+               github.event.before == 'c1710e2e01196c15cbda475ecf43a2ea4c10848b') }}
         timeout-minutes: 6
         shell: bash
         run: bash scripts/runtime-qualification/hosted.sh

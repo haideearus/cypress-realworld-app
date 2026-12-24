@@ -24,6 +24,12 @@ env:
          (github.event.pull_request.number > 403 &&
           ((github.head_ref == 'codex/v3-373-manual-trial' &&
             github.event.pull_request.base.sha == '980c1148e43011f3a0890380db36f658e3374add') ||
+           (github.head_ref == 'codex/v3-408-registry-recovery' &&
+            github.event.pull_request.number > 408 &&
+            github.event.pull_request.base.sha == 'a4c372cf66571f16a788936c47702df185ddf026') ||
+           (github.head_ref == 'codex/v3-408-protected-requalification' &&
+            github.event.pull_request.number > 409 &&
+            github.event.pull_request.base.sha == 'c1710e2e01196c15cbda475ecf43a2ea4c10848b') ||
            github.head_ref == 'codex/v3-373-runtime-proof') &&
           github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number))) &&
         github.event.pull_request.head.repo.id == 1453935262 && github.event.pull_request.base.repo.id == 1453935262 &&

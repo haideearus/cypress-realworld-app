@@ -210,6 +210,84 @@ test("the scoped proof requires the genuine protected main job, App approval and
   protectedReceipt.costPolicyDigest = policyDigest;
   protectedReceipt.costPolicyExpiresAt = new Date(clock + 90000000).toISOString();
   assert.equal((await compile()).reason, "HOLD_MANUAL_PILOT_PROOF");
+  // A new authorization can outlast the protected observation, never rewrite it.
+  const { REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
+  const priorExpiresAt = new Date(clock - 5000).toISOString();
+  Object.assign(protectedReceipt, {
+    pull: 410, base: "c1710e2e01196c15cbda475ecf43a2ea4c10848b",
+    workflowBlob: REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB,
+    costPolicyDigest: "9".repeat(64), costPolicyExpiresAt: priorExpiresAt,
+  });
+  assert.equal((await compile()).ok, false, "pre-observation authorization");
+  services.verifiedAt = new Date(clock - 1000).toISOString();
+  const renewed = await compile();
+  assert.equal(renewed.ok, true);
+  const { proof } = renewed.record;
+  assert.equal(proof.hostedEvidence.costPolicyDigest, protectedReceipt.costPolicyDigest);
+  assert.equal(proof.scope.renewal.priorExpiresAt, priorExpiresAt);
+  assert.equal(proof.scope.renewal.verifiedAt, services.verifiedAt);
+  assert.equal(proof.scope.expiresAt, services.validUntil);
+  const { exactPilot, pilotCostDigest } = require("../factory/pilot-runtime-scope.cjs");
+  assert.notEqual(pilotCostDigest(proof), protectedReceipt.costPolicyDigest);
+  const { retryCostAuthorization } = require("../factory/owner-pr-bootstrap-cli.cjs");
+  const current = () => retryCostAuthorization(proof, {
+    FACTORY_ZERO_COST_POLICY: JSON.stringify(services),
+  }, clock);
+  assert.deepEqual(current(), {
+    costPolicyDigest: pilotCostDigest(proof), costPolicyExpiresAt: services.validUntil,
+  });
+  const verifiedAt = proof.scope.renewal.verifiedAt;
+  proof.scope.renewal.verifiedAt = new Date(clock - 2000).toISOString();
+  assert.equal(current(), null, "proof cannot move the private verification time");
+  proof.scope.renewal.verifiedAt = verifiedAt;
+  services.additionalSpendUsd = 1;
+  assert.equal(current(), null, "paid route");
+  assert.equal((await compile()).ok, false);
+  services.additionalSpendUsd = 0;
+  const { pilotGrantMatches } = require("../factory/pilot-runtime-scope.cjs");
+  const { STAGE_WORKFLOW } = require("../factory/stage-dispatch-contract.cjs");
+  const ref = "refs/tags/factory-stage-" + head;
+  for (const role of ["code", "review"]) {
+    const grant = {
+      acceptanceDigest: lifecycle.criteriaHash, policyId: lifecycle.policyId, lifecycleId: lifecycle.id,
+      head, role, identity: { runId: "123", runAttempt: 1, workflowSha: head, workflowPath: STAGE_WORKFLOW },
+    };
+    const env = {
+      ...config, GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_JOB: "stage",
+      GITHUB_RUN_ATTEMPT: "1", GITHUB_RUN_ID: "123", GITHUB_ACTOR_ID: "356310548",
+      GITHUB_WORKFLOW_SHA: head, GITHUB_REF: ref,
+      GITHUB_WORKFLOW_REF: ROOT.slice(7) + "/" + STAGE_WORKFLOW + "@" + ref,
+    };
+    assert.equal(pilotGrantMatches(proof, role, grant, env, pilotCostDigest(proof), clock), true);
+    assert.equal(pilotGrantMatches(proof, role, grant, env, protectedReceipt.costPolicyDigest, clock), false);
+    assert.equal(pilotGrantMatches(proof, role, grant, env, pilotCostDigest(proof),
+      Date.parse(proof.scope.expiresAt)), false);
+  }
+  assert.equal(exactPilot(proof, "review", { ...proof.scope, now: clock }), true);
+  for (const [object, field, changed] of [
+    [proof.scope, "issue", 374],
+    [proof.scope.renewal, "verifiedAt", new Date(clock + 1).toISOString()],
+    [proof.scope.renewal, "costPolicyDigest", protectedReceipt.costPolicyDigest],
+    [proof.scope.renewal, "priorExpiresAt", proof.scope.expiresAt],
+    [proof.scope.renewal, "priorExpiresAt", new Date(clock - 15000).toISOString()],
+    [proof.hostedEvidence, "workflowBlob", "a".repeat(40)],
+  ]) {
+    const original = object[field];
+    object[field] = changed;
+    assert.equal(exactPilot(proof, "review", { ...proof.scope, now: clock }), false, field);
+    object[field] = original;
+  }
+  for (const [field, changed] of [["base", "a".repeat(40)], ["pull", 409], ["workflowBlob", "d".repeat(40)]]) {
+    const original = protectedReceipt[field];
+    protectedReceipt[field] = changed;
+    assert.equal((await compile()).ok, false, field);
+    protectedReceipt[field] = original;
+  }
+  services.validUntil = new Date(clock + spec.runnerMs + specs.review.runnerMs).toISOString();
+  assert.equal((await compile()).reason, "HOLD_MANUAL_PILOT_COST_WINDOW");
+  services.validUntil = new Date(clock - 1).toISOString();
+  assert.equal((await compile()).ok, false, "expired current policy");
+  services.validUntil = new Date(clock + 86400000).toISOString();
   protectedReceipt = null;
   assert.equal((await compile()).reason, "HOLD_MANUAL_PILOT_PROOF");
 });

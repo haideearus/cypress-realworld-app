@@ -1,24 +1,27 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
+const { readFileSync } = require("node:fs");
 const Module = require("node:module");
 const path = require("node:path");
 const { argsFor } = require("../factory/discovery-worker.cjs");
 test(
   "pinned action parser preserves a genuinely empty builtin tool list",
   { skip: process.env.FACTORY_DISCOVERY_ACTION_TEST !== "true" },
-  async () => {
-    const url =
-      "https://raw.githubusercontent.com/anthropics/claude-code-action/4fa93a88de49bbef68b10eb15aabedf28ca0e1ed/base-action/src/parse-sdk-options.ts";
-    const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
-    assert.equal(response.ok, true);
-    const source = await response.text();
+  () => {
+    // Unmodified upstream parser from the pinned action. Update the fixture,
+    // MIT license, and checksum together when the action pin changes.
+    // https://github.com/anthropics/claude-code-action/blob/4fa93a88de49bbef68b10eb15aabedf28ca0e1ed/base-action/src/parse-sdk-options.ts
+    const source = readFileSync(
+      path.join(__dirname, "fixtures", "claude-code-action", "parse-sdk-options.ts.txt")
+    );
     assert.equal(
       createHash("sha256").update(source).digest("hex"),
-      "b42cc8daa1d15fb00321784cec375b1c855bb2e41bf03b37dfd462385f9e5548"
+      "b42cc8daa1d15fb00321784cec375b1c855bb2e41bf03b37dfd462385f9e5548",
+      "Pinned parser fixture differs from the upstream bytes"
     );
     // Exercise the actual pinned parser without importing/calling its model runner.
-    const js = require("typescript").transpileModule(source, {
+    const js = require("typescript").transpileModule(source.toString("utf8"), {
       compilerOptions: {
         module: require("typescript").ModuleKind.CommonJS,
         target: require("typescript").ScriptTarget.ES2022,

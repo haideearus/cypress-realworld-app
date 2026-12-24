@@ -200,10 +200,10 @@ function pendingManualCompletion(state, lifecycle, controllerHead) {
 
 function pendingManualCI(state, lifecycle, controllerHead) {
   if (lifecycle.phase !== "ci" || lifecycle.status !== "waiting-ci") return false;
-  const { routeKey, runnerGrantId, CI_WORKFLOW, MANUAL_TRIAL_CI_WORKFLOW_BLOB } = require("./native-ci-index.cjs");
+  const { routeKey, runnerGrantId, CI_WORKFLOW, isManualTrialCI } = require("./native-ci-index.cjs");
   const key = routeKey({ event: "pull_request", head: lifecycle.head, headBranch: "agent/factory-" + MANUAL_PILOT_ISSUE });
   const route = state.nativeCI?.[key];
-  if (route?.target?.workflowBlob !== MANUAL_TRIAL_CI_WORKFLOW_BLOB || route.target.workflowSha !== controllerHead ||
+  if (!isManualTrialCI(route?.target?.workflowBlob) || route.target.workflowSha !== controllerHead ||
       !require("./factory-pr-identity.cjs").normalReviewPublicationMatches(lifecycle, route, state))
     return false;
   const grantId = runnerGrantId(key, 1);
@@ -224,7 +224,7 @@ function pendingManualInitialReview(state, lifecycle, controllerHead) {
     (["merge", "code"].includes(lifecycle.phase) && lifecycle.status === "queued") ||
     (lifecycle.phase === "review" && ["held-evidence", "waiting-provider", "queued"].includes(lifecycle.status));
   if (!completedReview) return false;
-  const { routeKey, MANUAL_TRIAL_CI_WORKFLOW_BLOB } = require("./native-ci-index.cjs");
+  const { routeKey, isManualTrialCI } = require("./native-ci-index.cjs");
   const { normalReviewPublicationMatches } = require("./factory-pr-identity.cjs");
   const initial = require("./initial-review-check.cjs");
   const key = routeKey({ event: "pull_request", head: lifecycle.head, headBranch: "agent/factory-" + MANUAL_PILOT_ISSUE });
@@ -235,9 +235,9 @@ function pendingManualInitialReview(state, lifecycle, controllerHead) {
   const check = grants[grantId];
   const reviews = Object.values(grants).filter(({ phase }) => phase === "review");
   const [review] = reviews;
-  return target?.workflowBlob === MANUAL_TRIAL_CI_WORKFLOW_BLOB && target.workflowSha === controllerHead &&
+  return isManualTrialCI(target?.workflowBlob) && target.workflowSha === controllerHead &&
     normalReviewPublicationMatches(lifecycle, route, state) && route.initialReview?.grantId === grantId &&
-    route.initialReview.workflowBlob === initial.MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB &&
+    initial.isManualTrialReview(route.initialReview.workflowBlob) &&
     check?.phase === "review-check" && check.status === "reserved" && check.run === null &&
     same(check.identity, initial.identityFor(target, key)) &&
     !state.mutations["settle:" + c.hash(grantId)] &&

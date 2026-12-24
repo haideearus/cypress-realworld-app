@@ -211,6 +211,64 @@ starts from `980c1148e43011f3a0890380db36f658e3374add`. It keeps
    only the capability registry changes. Once the registry PR merges, use
    `owner-main-ci-cli.cjs` to verify its exact squash commit too.
 
+   PR #408 has a single protected recovery path for its settled parser-fetch
+   failure. The original reservation and settlement stay in the ledger. The
+   recovery PR must use `codex/v3-408-registry-recovery` from `a4c372cf` and
+   carry an exact-head Bootstrap Review App verdict. With a current private
+   zero-cost policy for that checkout, reserve its original waiting check pair
+   using `reserve-registry-recovery-app PULL HEAD CHECK_RUN_ID VERIFY_RUN_ID
+   REVIEW_RUN_ID`. Use `inspect-registry-recovery` and
+   `approve-registry-recovery` for `verify` first and `review` after CI
+   passes. Finish with `settle-registry-recovery` and
+   `check-merge-registry-recovery HEAD`. Both required checks must pass before
+   the recovery squash.
+
+   PR #409 passed both checks and its squash at `c1710e2e` passed protected
+   model-free main CI. Its original cost window became too short to reserve
+   both checks for #408. Keep the failed #408 receipt and the successful #409
+   receipts unchanged. Leave #408 on its existing head until the following
+   protected requalification is complete.
+
+   * Use `codex/v3-408-protected-requalification` from `c1710e2e`. This setup
+     has one separate ledger entry. It requires the exact #408 failure, the
+     #409 settlement, an unused #408 retry and a fresh Bootstrap Review App
+     verdict on the setup tree. Keep pickup paused and the pilot disarmed.
+   * In the reviewed checkout with a current private zero-cost policy, use
+     `owner-pr-bootstrap-cli.cjs reserve-registry-requalification-app PULL
+     HEAD CHECK_RUN_ID VERIFY_RUN_ID REVIEW_RUN_ID`. Use
+     `inspect-registry-requalification` and `approve-registry-requalification`
+     with `verify HEAD` first and `review HEAD` only after CI passes. Run
+     `settle-registry-requalification` and `check-merge-registry-requalification HEAD`.
+     Squash only after both required checks pass.
+   * Approve and verify the protected main CI for that exact squash via
+     `owner-main-ci-cli.cjs`. Its first attempt must include the model-free
+     SDK report. The controller changed, so the #409 report cannot attest
+     the new controller. No model or pilot runs in this setup.
+
+   Generate the record in that tested checkout with
+   `manual-v3-pilot-cli.cjs proof MAIN_SHA MAIN_RUN_ID`. Keep the original
+   main CI policy when it still has enough time. If the private window is
+   short or expired, use current zero-cost evidence verified at or after CI
+   completion. A renewal binds the new policy digest and expiry to
+   the same #373 proof. The historic authorization, completion time, tested
+   tree and terminal digest remain independently verifiable. Never change
+   old dates or put private controls into the repository. The proof command
+   returns `HOLD_MANUAL_PILOT_COST_WINDOW` if a valid policy has 4,321,998 ms
+   or less remaining. Allow time for the App verdict and reservation. If the policy
+   changes before reservation, regenerate the proof and obtain a new verdict.
+
+   Update #408 from that tested `main` and replace its proposed record with
+   the fresh record. Its diff must append exactly one record and preserve
+   the existing registry. Publish a new Bootstrap Review App verdict for that exact
+   head. Reserve only the new first-attempt pair for #408 with
+   `reserve-registry-retry-app 408 HEAD CHECK_RUN_ID VERIFY_RUN_ID REVIEW_RUN_ID`
+   under the policy bound to the fresh proof. Use `inspect-registry-retry`
+   and `approve-registry-retry` in the same order, then
+   `settle-registry-retry` and `check-merge-registry-retry HEAD`. The combined
+   runner bounds must fit the proof policy at reservation. A failed retry is
+   terminal for this path. These operations leave pickup paused and #373's
+   lifecycle and budget untouched.
+
 4. For a separately authorized trial, save the existing
    `FACTORY_ORDINARY_PILOT_ISSUE` value and set it to `373`. Keep the paused
    settings from step 1 and use a hosted private cost policy matching the
