@@ -173,6 +173,7 @@ const pilotRenewalPaths = new Set([
   "scripts/factory/owner-pr-bootstrap-cli.cjs",
   "scripts/factory/owner-pr-bootstrap-state.cjs",
   "scripts/factory/owner-pr-evidence.cjs",
+  "scripts/factory/owner-pr-maintenance.cjs",
   "scripts/factory/pilot-runtime-scope.cjs",
   "scripts/factory/pilot-stage.cjs",
   "scripts/factory/pr-protection-host.cjs",

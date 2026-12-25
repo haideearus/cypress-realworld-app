@@ -212,11 +212,33 @@ expiry with time left for the stage, completion and two pickup windows.
 The first registration requires the original job log. A later renewal can
 reuse the saved report while the protected CI receipt, issue, controller,
 SDK lock and profile still match. The owner checks the job details and
-original expiry against GitHub and verifies the full sequence of renewals
-on the pinned ledger revision. A missing row or a restored older approval
-blocks use. If evidence changes or disappears, stop and investigate.
+original expiry against GitHub. Hosted pickup, stage workers and the owner
+check the full sequence of renewals at the pinned ledger revision. A missing
+row, an unavailable history or a restored older approval blocks use, even
+while the earlier policy is still valid. Hosted jobs use their existing read
+access to the ledger. Only private owner operations need the protected CI
+receipt. If evidence changes or disappears, stop and investigate.
 Do not advance dates by hand or replay a spent grant. If a write is
 interrupted, inspect before retrying.
+
+#### If a reserved job has not started
+
+The latest safe start is earlier than the billing expiry. The remaining
+time must cover the worker, its completion job and two pickup windows.
+When the window closes after reservation, leave the original pair in place.
+After verifying a fresh zero-cost policy, use the same `inspect-renewal`
+and `renew` commands above with the original protected commit and CI run.
+This operation only updates the authorization. A separately authorized
+funded pickup can send the same pending code or review job once. The stage
+and completion grants, review reserve, recorded usage and attempts stay
+unchanged. An independent review still needs its original publication and CI.
+
+If the sender recorded a dispatch marker and then stopped before making
+the request, only that sender can record a deferral and return the pair to
+pending. A lost response remains unconfirmed. Keep that reservation for
+reconciliation with the original GitHub run. A missing run alone does
+not prove that GitHub received no request. A stopped, withdrawn, running
+or spent attempt cannot be reset by renewal.
 
 **Stop here until the trial is authorized.** Renewal neither selects #373 nor
 dispatches any work. The separate manual rebase below preserves all seven

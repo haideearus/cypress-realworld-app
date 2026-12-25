@@ -2,13 +2,13 @@
 // allowance is short-lived, checked separately, and never enables pickup.
 const c = require("./lifecycle-contract.cjs");
 const { ROOT } = require("./github.cjs");
-const { checkOwnerMode, optional } = require("./owner-pr-maintenance.cjs");
+const { checkPausedControls, optional } = require("./owner-pr-maintenance.cjs");
 const { PILOT_RENEWAL_BASE, specs } = require("./owner-pr-evidence.cjs");
 const { PILOT_RENEWAL_CI_WORKFLOW_BLOB } = require("./native-ci-index.cjs");
 const { controllerVersion, sdkLockDigest } = require("./runtime-authority.cjs");
 const { exactPilot, pilotCostDigest } = require("./pilot-runtime-scope.cjs");
 const { qualificationReport, ownerMainWorkflowRef } = require("./v3-runtime-qualification-report.cjs");
-const { stageRunnerMs } = require("./resource-policy.cjs");
+const { stageRunnerMs, reserveStage } = require("./resource-policy.cjs");
 const { MANUAL_PILOT_ISSUE: issue, REBASE_ID, manualPilotLifecycle, manualPilotPhaseAvailable,
   manualPilotRebased, rebaseAvailable, readManualPilotMode } = require("./manual-v3-pilot.cjs");
 const { manualPilotCleanupReserve, manualHostedEvidence, buildManualPilotRecord, verifyManualPilotReport,
@@ -83,10 +83,79 @@ function waitingForReview(state, lifecycle, head) {
     same(check.identity, initial.identityFor(target, key)) && !state.mutations["settle:" + c.hash(checkId)];
 }
 
+function pilotMutation(state, key) {
+  const entry = state.mutations[key];
+  if (!entry || entry.lifecycleId !== state.sources["issue:" + issue] || entry.operation !== "update" ||
+      entry.path !== "mutations/" + c.hash(key) + ".json" || !digest(entry.digest))
+    throw Error("Missing or unrelated pilot mutation");
+  return entry;
+}
+
+// A reservation is durable before dispatch. Reconstruct the queue entry only
+// in memory, then require an exact replay of both allocations and the original
+// claim. Renewal never writes that reconstruction or creates a second grant.
+async function beforeUnsentClaim(store, snapshot, lifecycle, head) {
+  const { state, ref } = snapshot;
+  const { stageIntent: intent, meteredCompletion: receiver } = state;
+  const { id, phase } = lifecycle;
+  const { STAGE_WORKFLOW } = require("./stage-dispatch-contract.cjs");
+  const { receiverIdentity } = require("./metered-completion-contract.cjs");
+  const grantId = intent?.grantId;
+  if (!c.stringMatch(/^pickup:[a-f0-9]{64}$/, grantId) ||
+      !same(intent, { lifecycleId: id, grantId, phase }) || state.lifecycleIndex?.[id]?.digest !== c.hash(lifecycle) ||
+      state.mutations[manualDispatchSlot(state, grantId).dispatch] ||
+      state.mutations["stage-unsent:" + c.hash([id, grantId])]) return null;
+  const identity = { workflowPath: STAGE_WORKFLOW, workflowSha: head, head: lifecycle.head, requestKey: grantId };
+  const companion = receiverIdentity(identity);
+  if (!same(receiver, { lifecycleId: id, stageGrantId: grantId, grantId: companion.requestKey, dispatch: null }))
+    return null;
+  const mutationId = "stage-claim:" + c.hash(grantId);
+  const claim = pilotMutation(state, mutationId);
+  const saved = await store.readJson(claim.path, ref, claim.digest);
+  if (saved.mutationId !== mutationId || saved.operation !== "update" ||
+      saved.intentDigest !== c.hash({ id, mutationId }) || !same(saved.lifecycle, lifecycle)) return null;
+
+  const prior = structuredClone(lifecycle);
+  const grants = prior.runnerBudget.grants;
+  for (const key of [grantId, companion.requestKey]) {
+    const grant = grants[key];
+    if (grant?.status !== "reserved" || grant.run !== null) return null;
+    prior.reserved.runnerMs -= grant.runnerMs;
+    prior.reviewReserve.runnerMs += grant.drawnReviewMs;
+    delete grants[key];
+  }
+  if (phase === "review") delete prior.normalReviewGrantId;
+  if (!manualPilotPhaseAvailable(prior, phase)) return null;
+  const stage = reserveStage({ lifecycle: prior, phase, grantId, identity });
+  if (!stage.decision.ok) return null;
+  const pair = reserveStage({ lifecycle: stage.lifecycle, phase: "completion",
+    grantId: companion.requestKey, identity: companion });
+  return pair.decision.ok && same(pair.lifecycle, lifecycle) ? prior : null;
+}
+
+// Only the original sender can prove a marker was withdrawn before its POST.
+// Each later marker has a new receipt, even though the two grants stay fixed.
+function manualDispatchSlot(state, grantId) {
+  const key = c.hash(grantId);
+  for (let index = 0; ; index++) {
+    const dispatch = "stage-dispatch:" + key + (index ? ":" + index : "");
+    const park = "stage-unsent:park:" + key + ":" + index;
+    if (state.mutations[dispatch]) pilotMutation(state, dispatch);
+    if (!state.mutations[park]) return { dispatch, park };
+    if (!state.mutations[dispatch]) throw Error("Missing dispatch receipt");
+    pilotMutation(state, park);
+  }
+}
+
 async function canRenew(store, snapshot, lifecycle, head) {
   if (!matchesScope(lifecycle) || !isAdmitted(snapshot, issue)) return false;
   if (rebaseAvailable(snapshot, lifecycle)) return Boolean(boundedLifecycle(lifecycle, head));
-  if (!manualPilotRebased(snapshot.state, lifecycle) || !manualPilotPhaseAvailable(lifecycle, lifecycle.phase) ||
+  if (!manualPilotRebased(snapshot.state, lifecycle)) return false;
+  if (snapshot.state.stageIntent || snapshot.state.meteredCompletion) {
+    lifecycle = await beforeUnsentClaim(store, snapshot, lifecycle, head);
+    if (!lifecycle) return false;
+  }
+  if (!manualPilotPhaseAvailable(lifecycle, lifecycle.phase) ||
       lifecycle.status !== "queued" || lifecycle.runnerBudget.claudeUsageCapMicroUsd !== 1500000 ||
       Object.values(lifecycle.runnerBudget.grants).some(g => g.status === "overrun")) return false;
   if (lifecycle.phase === "review" ? !waitingForReview(snapshot.state, lifecycle, head)
@@ -160,15 +229,18 @@ async function readCurrent({ store, snapshot, head, lifecycle, operatorApi, rece
   if (!c.stringMatch(c.SHA, head) || snapshot.legacy ||
       snapshot.state.sources?.["issue:" + issue] !== lifecycle?.id) throw Error("Scope mismatch");
   const { ref } = snapshot;
+  // Both the hosted reader and the operator can verify public ledger history.
+  // Only private operations also need the live protected CI receipt below.
+  const historyApi = operatorApi ?? store.api;
   const [ptr, anchor, history] = await Promise.all([
     optional(() => store.readJson(currentPath(head), ref)),
     optional(() => store.readJson(observationPath(head), ref)),
-    operatorApi?.readPage(ROOT + "/commits?sha=" + ref + "&path=" + observationPath(head) + "&per_page=2"),
+    historyApi.readPage(ROOT + "/commits?sha=" + ref + "&path=" + observationPath(head) + "&per_page=2"),
   ]);
-  if (operatorApi && (history?.link !== null || !Array.isArray(history.value) ||
+  if (history?.link !== null || !Array.isArray(history.value) ||
       history.value.length !== (anchor === undefined ? 0 : 1) ||
-      history.value.some(item => !c.stringMatch(c.SHA, item?.sha)))) throw Error("Observation changed");
-  const revisions = operatorApi && await readRevisions(operatorApi, ref, head, history.value[0]?.sha);
+      history.value.some(item => !c.stringMatch(c.SHA, item?.sha))) throw Error("Observation changed");
+  const revisions = await readRevisions(historyApi, ref, head, history.value[0]?.sha);
   if (ptr === undefined && anchor === undefined) return null;
   if (!c.exact(ptr, ["version", "digest"]) || ptr.version !== 1 || !digest(ptr.digest) ||
       !c.exact(anchor, ["version", "receiptDigest", "reportDigest", "hosted", "first", "originalExpiry"]) ||
@@ -181,9 +253,8 @@ async function readCurrent({ store, snapshot, head, lifecycle, operatorApi, rece
     return row;
   };
   const entry = await read(ptr.digest);
-  // Only private owner operations have access to provider history. Before
-  // rebase, approval or renewal, reconstruct every hosted field from the
-  // live receipt, even if the original job log has aged out.
+  // Reconstruct every hosted field from the operator's protected CI receipt,
+  // even when the original job log has aged out.
   if (operatorApi) {
     const original = receipt ?? await require("./owner-main-ci.cjs").readOwnerMainCIReceipt({
       api: operatorApi, store, snapshot, head, runId: anchor.hosted.runId,
@@ -199,14 +270,12 @@ async function readCurrent({ store, snapshot, head, lifecycle, operatorApi, rece
     if (Date.parse(previous.verifiedAt) >= Date.parse(row.verifiedAt) ||
         Date.parse(previous.proof.scope.expiresAt) >= Date.parse(row.proof.scope.expiresAt))
       throw Error("Broken predecessor");
-    if (revisions) {
-      const priorRef = revisions[++index]?.sha;
-      if (!priorRef || !same(await store.readJson(currentPath(head), priorRef), { version: 1, digest: row.previous }))
-        throw Error("Conflicting authorization history");
-    }
+    const priorRef = revisions[++index]?.sha;
+    if (!priorRef || !same(await store.readJson(currentPath(head), priorRef), { version: 1, digest: row.previous }))
+      throw Error("Conflicting authorization history");
     row = previous;
   }
-  if (revisions && revisions.length !== index + 1) throw Error("Superseded authorization");
+  if (revisions.length !== index + 1) throw Error("Superseded authorization");
   return entry;
 }
 
@@ -234,7 +303,7 @@ async function observe({ api, store, head, runId, env, checkoutMatches }) {
   if (!(await canRenew(store, snapshot, lifecycle, head))) return hold("HISTORY");
   const get = path => api.request("GET", ROOT + path);
   const [paused, mode, ticket, activity, timer, tested, receipt] = await Promise.all([
-    checkOwnerMode(api, snapshot),
+    checkPausedControls(api, snapshot),
     readManualPilotMode(api, { preparing: true }),
     get("/issues/" + issue),
     get("/actions/variables/FACTORY_ACTIVITY_ISSUE_NUMBER"),
@@ -305,4 +374,4 @@ async function renewManualPilot(input) {
   }
 }
 
-module.exports = { renewManualPilot, readManualAuthorization, boundedLifecycle, manualStartDeadline };
+module.exports = { renewManualPilot, readManualAuthorization, boundedLifecycle, manualStartDeadline, manualDispatchSlot };

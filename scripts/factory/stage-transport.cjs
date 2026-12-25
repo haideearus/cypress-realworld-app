@@ -437,6 +437,23 @@ async function withdrawArmedIntent({ store, snapshot, intent, lifecycleDigest, r
       store,
       data: { reason: disposition, intent: structuredClone(intent), lifecycleDigest },
     });
+    const { MANUAL_PILOT_ISSUE, REBASE_ID } = require("./manual-v3-pilot.cjs");
+    if (!snapshot.state.stopped &&
+        snapshot.state.sources?.["issue:" + MANUAL_PILOT_ISSUE] === intent.lifecycleId &&
+        snapshot.state.mutations?.[REBASE_ID]?.lifecycleId === intent.lifecycleId) {
+      try {
+        await store.parkManualDispatch({ expectedRef: snapshot.ref, unsentDispatch: proof });
+        return hold("HOLD_MANUAL_DISPATCH_DEFERRED");
+      } catch (error) {
+        const transient = error?.name === "TimeoutError" || [500, 502, 503, 504].includes(error?.status) ||
+          ["REF_CONFLICT", "ECONNRESET", "ETIMEDOUT"].includes(error?.cause?.code ?? error?.code);
+        if (attempt || !transient) return hold("HOLD_STAGE_DISPATCH_UNCONFIRMED");
+        // A failed ledger write may already have landed. Retry once only
+        // after re-reading the exact same marked intent at the loop head.
+        snapshot = await store.read();
+        continue;
+      }
+    }
     const withdrawn = await reconcileUnsentStage({
       store,
       snapshot,
@@ -636,6 +653,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       if (!pending.ok) return pending;
       const { snapshot, intent, lifecycle, grant } = pending;
       if (intent.dispatch) return hold("HOLD_STAGE_DISPATCH_UNCONFIRMED");
+      const manual = require("./manual-v3-pilot.cjs").manualPilotRebased(snapshot.state, lifecycle);
       const observationRepair = require("./observation-repair.cjs");
       if (!observationRepair.trialParentAllows(lifecycle, env, now()))
         return lifecycle.observationTrial
@@ -675,6 +693,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
           return reconcileUnsentStage({ store, snapshot, reason: "SOURCE_EVIDENCE_CHANGED" });
         if (matches !== true) return hold("HOLD_WEEKLY_PLAN_HEAD");
       }
+      if (!checked.ok && manual) return checked;
       if (!checked.ok)
         return dependency || observation || checked.reason === "HOLD_COMPLETION_WORKFLOW_AUTHORITY"
           ? reconcileUnsentStage({ store, snapshot, reason: "SOURCE_EVIDENCE_UNAVAILABLE" })
@@ -734,7 +753,6 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       const { readHandoff, handoffTriageRunway } = require("./ordinary-handoff.cjs");
       const handoff = readHandoff(env);
       const qualifying = qualificationLifecycle(lifecycle);
-      const manual = require("./manual-v3-pilot.cjs").manualPilotRebased(snapshot.state, lifecycle);
       const hasRunway = () => manual
         ? now() < require("./manual-pilot-renewal.cjs").manualStartDeadline(lifecycle, services?.validUntil)
         : qualifying
@@ -753,14 +771,19 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       };
       const stageIntent = { ...intent, dispatch: marker };
       const lifecycleDigest = c.hash(lifecycle);
-      if (dependency || observation || qualifying) recoverableArm = { intent: stageIntent, lifecycleDigest };
+      // The ledger update may succeed without a response. Only a readback
+      // matching this sender's nonce can recover it before the workflow POST.
+      if (dependency || observation || qualifying || manual)
+        recoverableArm = { intent: stageIntent, lifecycleDigest };
       let claim, unsent;
       try {
         claim = await store.mutateLifecycle(
           {
             expectedRef: snapshot.ref,
             id: lifecycle.id,
-            mutationId: "stage-dispatch:" + c.hash(grantId),
+            mutationId: manual
+              ? require("./manual-pilot-renewal.cjs").manualDispatchSlot(snapshot.state, grantId).dispatch
+              : "stage-dispatch:" + c.hash(grantId),
             ...(observationGuard ? { observationGuard } : {}),
             ...(!observation && scopedRepair
               ? {
@@ -906,8 +929,11 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
           lateReason = "SOURCE_EVIDENCE_UNAVAILABLE";
         }
       }
+      if (manual && (!sameMain || !sameTag || !sameRepo || env.FACTORY_LIFECYCLE_MODE !== "runner-time" ||
+          c.providerPauseReason(fresh.state, grant.phase, now(), lifecycle)))
+        lateReason = "SOURCE_EVIDENCE_UNAVAILABLE";
       if (
-        (weekly || functional || scopedRepair || dependency) &&
+        (weekly || functional || scopedRepair || dependency || manual) &&
         (lateReason || fresh.state.stopped) &&
         matchesPendingStage(fresh, stageIntent, lifecycleDigest)
       ) {

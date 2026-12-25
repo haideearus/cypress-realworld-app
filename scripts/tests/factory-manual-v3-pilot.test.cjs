@@ -375,6 +375,11 @@ async function renewalFixture(t) {
   t.mock.method(require("../factory/owner-main-ci.cjs"), "readOwnerMainCIReceipt",
     async args => args.head === head && args.runId === runId ? receipt : null);
   const files = new Map();
+  // The hosted ledger reader can read commit history, but has no private job log.
+  store.api = {
+    readPage: path => api.readPage(path),
+    pages: path => api.pages(path),
+  };
   const revisions = result.revisions = [];
   api.pages = async path => {
     assert.equal(path, ROOT + "/commits?sha=" + snapshot.ref + "&path=manual-pilot/373/" + head);
@@ -425,6 +430,7 @@ async function renewalFixture(t) {
   const costNow = () => require("../factory/pr-protection-host.cjs").ordinaryCostAuthorization(env, time);
   return Object.assign(result, {
     env, files, costNow,
+    advance(ms) { time += ms; },
     run: (write = false, overrides = {}) => renewal.renewManualPilot({
       api, store, head, runId, env, write, checkoutMatches: sha => result.clean && sha === head, ...overrides,
     }),
@@ -847,7 +853,41 @@ test("three overlapping policies cannot obscure a missing first receipt or resur
   assert.equal(f.writes, 3);
 });
 
-test("real store round trip preserves seven legacy entries and bounds the first code grant", async t => {
+test("hosted pickup and workers reject a superseded policy even while both policies are valid", async t => {
+  const f = await renewalFixture(t);
+  const { authorizedFirstPassStage } = require("../factory/pilot-stage.cjs");
+  assert.equal((await f.run(true)).ok, true);
+  const path = "manual-pilot/373/" + head + "/current.json";
+  const oldPointer = f.files.get(path), oldPolicy = structuredClone(f.services);
+  f.rotate(60000);
+  assert.equal((await f.run(true)).ok, true);
+  const current = f.files.get(path), registrationReads = f.reads;
+  for (const phase of ["code", "review"]) {
+    for (const checkpoint of ["preview", "armed", "bound"]) {
+      const input = pendingStage(f, phase, checkpoint);
+      assert.ok(await authorizedFirstPassStage(input));
+      f.files.set(path, oldPointer);
+      assert.equal(Boolean(await authorizedFirstPassStage({ ...input, services: oldPolicy })), false,
+        phase + " " + checkpoint + " must reject a superseded ledger pointer");
+      f.files.set(path, current);
+    }
+  }
+  assert.equal(f.reads, registrationReads, "hosted reads do not need private job logs");
+});
+
+test("a hosted preflight without complete ledger history cannot reserve the pilot", async t => {
+  const f = await renewalFixture(t);
+  assert.equal((await f.run(true)).ok, true);
+  const input = pendingStage(f, "code", "preview");
+  const { authorizedFirstPassStage } = require("../factory/pilot-stage.cjs");
+  assert.ok(await authorizedFirstPassStage(input));
+  f.store.api.pages = async () => { throw Error("history unavailable"); };
+  assert.equal(Boolean(await authorizedFirstPassStage(input)), false);
+  delete f.store.api;
+  assert.equal(Boolean(await authorizedFirstPassStage(input)), false);
+});
+
+async function rebasedStore(t) {
   const f = await renewalFixture(t);
   const helpers = require("./helpers/lifecycle-fixture.cjs");
   const { store } = await helpers.setup({ now: f.store.now });
@@ -878,13 +918,24 @@ test("real store round trip preserves seven legacy entries and bounds the first 
   state.lifecycleIndex[id] = { path, digest: c.hash(before) };
   state.mutations[admission] = { lifecycleId: id, operation: "admit", path: admissionPath, digest: c.hash(admitted) };
   await store.save(state, { [path]: c.json(before), [admissionPath]: c.json(admitted) }, ref);
-  f.api.readPage = async () => {
-    const snap = await store.read();
-    const recorded = await require("../factory/owner-pr-maintenance.cjs").optional(() =>
-      store.readJson("manual-pilot/373/" + head + "/observation.json", snap.ref));
-    return { value: recorded ? [{ sha: snap.ref }] : [], link: null };
+  // Query path history on the in-memory Git graph, including intervening claims.
+  const history = path => {
+    const query = new URL("https://example.invalid" + path).searchParams;
+    const entries = [];
+    const filesAt = sha => {
+      const commit = store.api.objects.get(sha);
+      return commit ? store.api.objects.get(commit.tree).tree.filter(file =>
+        file.path.startsWith(query.get("path"))).map(file => file.sha).sort() : [];
+    };
+    for (let sha = query.get("sha"); sha;) {
+      const parent = store.api.objects.get(sha).parents?.[0];
+      if (c.json(filesAt(sha)) !== c.json(filesAt(parent))) entries.push({ sha });
+      sha = parent;
+    }
+    return entries;
   };
-  f.api.pages = async () => (await f.api.readPage()).value;
+  f.api.readPage = store.api.readPage = async path => ({ value: history(path), link: null });
+  f.api.pages = store.api.pages = async path => history(path);
   const renewal = await f.run(true, { store });
   assert.equal(renewal.ok, true, renewal.reason);
   const original = await store.read();
@@ -900,6 +951,13 @@ test("real store round trip preserves seven legacy entries and bounds the first 
   assert.equal(lifecycle.consumed.runnerMs, 103995);
   assert.deepEqual(after.state.mutations[admission], original.state.mutations[admission]);
   assert.equal(pilot.manualPilotRebased(after.state, lifecycle), true);
+  return { f, store, after, lifecycle };
+}
+
+test("real store round trip preserves seven legacy entries and bounds the first code grant", async t => {
+  const { store, after, lifecycle } = await rebasedStore(t);
+  const { STAGE_WORKFLOW } = require("../factory/stage-dispatch-contract.cjs");
+  const r = require("../factory/resource-policy.cjs");
   const grantId = "pickup:" + c.hash("proposed code");
   const proposal = r.reserveStage({ lifecycle, phase: "code", grantId,
     identity: { workflowPath: STAGE_WORKFLOW, workflowSha: head, head, requestKey: grantId } });
@@ -907,4 +965,292 @@ test("real store round trip preserves seven legacy entries and bounds the first 
   assert.equal(proposal.grant.claudeUsageMicroUsd, 1200000);
   assert.equal(r.availableClaudeUsage(proposal.lifecycle.runnerBudget, "review"), 300000);
   assert.equal((await store.read()).ref, after.ref, "a proposal must never reserve live time");
+});
+
+async function reservedPilot(t) {
+  const { f, store, after, lifecycle } = await rebasedStore(t);
+  const { STAGE_WORKFLOW, stageTag } = require("../factory/stage-dispatch-contract.cjs");
+  const { claimStage, selectNextStage } = require("../factory/lifecycle-engine.cjs");
+  const { createStageTransport } = require("../factory/stage-transport.cjs");
+  const { env } = require("./helpers/runtime-fixture.cjs").cost();
+  delete env.CLAUDE_CODE_OAUTH_TOKEN;
+  Object.assign(env, config, { FACTORY_METERED_COMPLETION: "reserved" });
+  const pickup = require("../factory/stage-pickup.cjs");
+  const source = t.mock.method(pickup, "readPickupSource", () => ({ manualPilot: true }));
+  t.mock.method(pickup, "stagedPickupCurrent", async () => true);
+  t.mock.method(require("../factory/metered-completion.cjs"), "preflightCompletion", async () => ({ ok: true }));
+  const selection = selectNextStage({ state: after.state, queue: [lifecycle], now: new Date(store.now()).toISOString() });
+  const grantId = "pickup:" + c.hash({ id: lifecycle.id, phase: "code", ref: after.ref });
+  const identity = { workflowPath: STAGE_WORKFLOW, workflowSha: head, head, requestKey: grantId };
+  const claim = await claimStage({ store, api: f.api, selection, expectedRef: after.ref, grantId, identity,
+    env, services: f.services, pickupProof: {}, now: store.now() });
+  assert.equal(claim.ok, true, claim.reason);
+  source.mock.restore();
+  const claimed = await store.read();
+  const reserved = (await store.load(lifecycle.id, claimed)).lifecycle;
+  const worker = { workflowId: "51", rulesetId: "52", actorId: "53", repositoryId: "54",
+    workflowBlob: "c".repeat(40), jobs: lifecycle.runnerBudget.profile.jobs.code };
+  const transport = createStageTransport({ now: store.now, lookupWorker: () => worker });
+  const posts = [];
+  const tag = stageTag(head);
+  const api = {
+    async request(method, path, body) {
+      const route = path.slice(ROOT.length);
+      if (method === "POST" && route === "/actions/workflows/51/dispatches") {
+        posts.push(body);
+        throw Error("lost acknowledgement");
+      }
+      if (method !== "GET") throw Error("unexpected write");
+      if (route === "") return { private: false, id: 54, full_name: ROOT.slice(7) };
+      if (route === "/actions/workflows/51") return { id: 51, state: "active", path: STAGE_WORKFLOW };
+      if (route === "/contents/" + STAGE_WORKFLOW + "?ref=" + head)
+        return { path: STAGE_WORKFLOW, type: "file", sha: worker.workflowBlob };
+      if (route === "/git/ref/tags/" + tag) return { ref: "refs/tags/" + tag, object: { type: "commit", sha: head } };
+      if (route === "/rulesets/52") return { id: 52, source: ROOT.slice(7), target: "tag", source_type: "Repository",
+        enforcement: "active", bypass_actors: [], conditions: { ref_name: { exclude: [], include: ["refs/tags/" + tag] } },
+        rules: [{ type: "update" }, { type: "deletion" }] };
+      if (route === "/branches/main" && (await store.read()).state.stageIntent?.dispatch) f.afterMarker?.();
+      return f.api.request(method, path);
+    },
+  };
+  const dispatch = () => transport.dispatch({ store, api, grantId, env, services: f.services, pickupProof: {} });
+  const renew = () => f.run(true, { store });
+  return { f, store, claimed, reserved, posts, grantId, dispatch, renew, env, api, transport };
+}
+
+test("a reserved independent review renews only with its original publication, CI and exact companion", async t => {
+  const f = await renewalFixture(t);
+  assert.equal((await f.run(true)).ok, true);
+  const r = require("../factory/resource-policy.cjs");
+  const { STAGE_WORKFLOW } = require("../factory/stage-dispatch-contract.cjs");
+  const meter = require("../factory/metered-completion-contract.cjs");
+  const ci = require("../factory/native-ci-index.cjs");
+  const initial = require("../factory/initial-review-check.cjs");
+  const { sourceKey, criteriaHash: hash, id } = f.lifecycle;
+  const helper = require("./helpers/lifecycle-fixture.cjs");
+  const { state } = f.snapshot;
+  let root = r.initializeRunnerBudget({ ...helper.lifecycle(sourceKey, hash), head }, f.lifecycle.runnerBudget.profile);
+  function record(mutationId) {
+    const path = "mutations/" + c.hash(mutationId) + ".json", operation = "update";
+    const receipt = { operation, mutationId, lifecycle: root, intentDigest: c.hash({ id, mutationId }) };
+    f.files.set(path, c.json(receipt));
+    state.mutations[mutationId] = { operation, path, digest: c.hash(receipt), lifecycleId: id };
+  }
+  function reserve(phase, identity, runId) {
+    const grantId = identity.requestKey;
+    const result = r.reserveStage({ lifecycle: root, phase, grantId, identity });
+    assert.ok(result.decision.ok, result.decision.reason);
+    root = result.lifecycle;
+    const grant = root.runnerBudget.grants[grantId];
+    if (runId) {
+      Object.assign(grant, { status: "settled", run: { ...identity, runAttempt: 1, runId },
+        actualRunnerMs: 20000, terminalDigest: c.hash(grantId), tokenEvents: {},
+        terminalModelJobIds: phase === "code" ? ["506"] : [], tokenCoverage: phase === "code" ? "none" : "not-applicable" });
+      root.reserved.runnerMs -= grant.runnerMs;
+      root.consumed.runnerMs += grant.actualRunnerMs;
+    }
+    c.validateLifecycle(root);
+  }
+  record(pilot.REBASE_ID);
+  const codeId = "pickup:" + c.hash("original code");
+  reserve("code", { workflowPath: STAGE_WORKFLOW, workflowSha: head, head, requestKey: codeId }, "505");
+  const target = { head: "c".repeat(40), headBranch: "agent/factory-373", event: "pull_request",
+    workflowSha: head, workflowBlob: ci.PILOT_RENEWAL_CI_WORKFLOW_BLOB,
+    actorId: String(require("../factory/discovery-contract.cjs").FACTORY_APP_ID) };
+  const key = ci.routeKey(target);
+  root.head = target.head;
+  root.phase = "review";
+  reserve("ci", { workflowPath: ci.CI_WORKFLOW, workflowSha: head, head: target.head,
+    requestKey: ci.runnerGrantId(key, 1) }, "557");
+  reserve("review-check", initial.identityFor(target, key));
+  state.nativeCI[key] = { target, lifecycleId: id, publication: { grantId: codeId, base: head },
+    initialReview: { grantId: initial.grantIdFor(key), workflowBlob: initial.PILOT_RENEWAL_REVIEW_WORKFLOW_BLOB },
+    attempts: { 1: { triggeringActorId: target.actorId, runId: "557", pullRequest: 415 } } };
+  const grantId = "pickup:" + c.hash("independent review");
+  const identity = { workflowPath: STAGE_WORKFLOW, workflowSha: head, head: target.head, requestKey: grantId };
+  reserve("review", identity);
+  reserve("completion", meter.receiverIdentity(identity));
+  record("stage-claim:" + c.hash(grantId));
+  state.stageIntent = { lifecycleId: id, grantId, phase: "review" };
+  state.meteredCompletion = { lifecycleId: id, stageGrantId: grantId, grantId: meter.companionId(grantId), dispatch: null };
+  state.lifecycleIndex = { [id]: { digest: c.hash(root) } };
+  Object.assign(f.lifecycle, root);
+  const original = structuredClone(root);
+  f.rotate(86500000);
+  const renewed = await f.run(true);
+  assert.equal(renewed.ok, true, renewed.reason);
+  assert.equal(root.runnerBudget.grants[grantId].claudeUsageMicroUsd, 300000);
+  assert.deepEqual(f.lifecycle, original);
+  f.rotate(60000);
+  const { checkOwnerMode } = require("../factory/owner-pr-maintenance.cjs");
+  assert.equal(await checkOwnerMode(f.api, f.snapshot), false, "owner PR work still requires an idle ledger");
+  state.activeTickets.other = {};
+  assert.equal((await f.run()).ok, false);
+  delete state.activeTickets.other;
+  f.changeConfig({ FACTORY_AUTOMATION_ENABLED: "true" });
+  assert.equal((await f.run()).ok, false);
+  f.changeConfig({ FACTORY_AUTOMATION_ENABLED: "false" });
+  const get = f.api.request;
+  f.api.request = async (method, path) => {
+    const data = await get(method, path);
+    return path.endsWith("/required_status_checks") ? { ...data, checks: data.checks.slice(1) } : data;
+  };
+  assert.equal((await f.run()).ok, false);
+  f.api.request = get;
+  const claimKey = "stage-claim:" + c.hash(grantId);
+  const claim = state.mutations[claimKey];
+  delete state.mutations[claimKey];
+  assert.equal((await f.run()).ok, false);
+  state.mutations[claimKey] = claim;
+  assert.equal((await f.run()).ok, true);
+  state.nativeCI[key].publication.base = prior;
+  assert.equal((await f.run()).ok, false);
+  state.nativeCI[key].publication.base = head;
+  state.meteredCompletion.dispatch = {};
+  assert.equal((await f.run()).ok, false);
+  state.meteredCompletion.dispatch = null;
+  record("stage-dispatch:" + c.hash(grantId));
+  assert.equal((await f.run()).ok, false, "an unexplained dispatch receipt blocks renewal");
+  const parkKey = "stage-unsent:park:" + c.hash(grantId) + ":0";
+  record(parkKey);
+  state.mutations[parkKey].lifecycleId = "lc-" + c.hash("other");
+  assert.equal((await f.run()).ok, false, "a different lifecycle cannot account for this dispatch");
+});
+
+test("the safe start deadline after a claim allows one renewed dispatch of the same reserved pair", async t => {
+  const { f, store, claimed, reserved, posts, grantId, dispatch, renew } = await reservedPilot(t);
+  f.advance(86400000 - 3602997);
+  assert.equal((await dispatch()).ok, false);
+  assert.equal(posts.length, 0);
+  assert.equal((await store.read()).ref, claimed.ref);
+  assert.equal((await renew()).ok, false, "still too late on the original authorization");
+  f.rotate(60000);
+  const renewed = await renew();
+  assert.equal(renewed.ok, true, renewed.reason);
+  const fresh = await store.read();
+  assert.deepEqual(fresh.state, claimed.state, "renewal cannot release or reallocate either grant");
+  assert.deepEqual((await store.load(reserved.id, fresh)).lifecycle, reserved);
+  assert.equal((await dispatch()).reason, "HOLD_STAGE_DISPATCH_UNCONFIRMED");
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].inputs.grant_id, grantId);
+  f.rotate(60000);
+  assert.equal((await renew()).ok, false, "an ambiguous POST cannot be renewed");
+  await dispatch();
+  assert.equal(posts.length, 1, "an ambiguous POST cannot be repeated");
+});
+
+test("a lost acknowledgement for the ledger marker is recoverable before the first workflow POST", async t => {
+  const { store, claimed, reserved, posts, dispatch } = await reservedPilot(t);
+  const request = store.api.request.bind(store.api);
+  let lost = false;
+  t.mock.method(store.api, "request", async (method, path, body) => {
+    const response = await request(method, path, body);
+    if (!lost && method === "PATCH" && path === ROOT + "/git/refs/heads/factory/state") {
+      lost = true;
+      throw Error("ledger update succeeded but the response was lost");
+    }
+    return response;
+  });
+  assert.equal((await dispatch()).ok, false);
+  assert.equal(lost, true);
+  assert.equal(posts.length, 0);
+  const parked = await store.read();
+  assert.deepEqual(parked.state.stageIntent, claimed.state.stageIntent);
+  assert.deepEqual((await store.load(reserved.id, parked)).lifecycle, reserved);
+  await dispatch();
+  assert.equal(posts.length, 1);
+});
+
+test("the pending pilot survives an incomplete issue read by the funded pickup", async t => {
+  const { f, store, env, api, transport, claimed, reserved, posts, renew } = await reservedPilot(t);
+  const { pickupStage } = require("../factory/stage-pickup.cjs");
+  const { pickupWindowStart } = require("../factory/wake-contract.cjs");
+  const path = ".github/workflows/factory-funded-supervision.yml";
+  Object.assign(env, { FACTORY_SUPERVISION_MODE: "reserved", GITHUB_RUN_ID: "805", GITHUB_RUN_ATTEMPT: "1",
+    GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REF: "refs/heads/main", GITHUB_SHA: head,
+    GITHUB_WORKFLOW_REF: env.GITHUB_REPOSITORY + "/" + path + "@refs/heads/main", GITHUB_WORKFLOW_SHA: head });
+  const repo = { id: 54, full_name: env.GITHUB_REPOSITORY, private: false };
+  const request = api.request.bind(api);
+  let issueRead = false, missing;
+  api.request = async (method, url, body) => {
+    if (method === "GET" && url === ROOT + "/actions/runs/" + env.GITHUB_RUN_ID) return {
+      id: Number(env.GITHUB_RUN_ID), event: env.GITHUB_EVENT_NAME, run_attempt: 1, status: "in_progress", path, head_branch: "main",
+      head_sha: head, repository: repo, head_repository: repo, created_at: new Date(store.now()).toISOString(),
+    };
+    const data = await request(method, url, body);
+    if (method === "GET" && url === ROOT + "/issues/373") {
+      issueRead = true;
+      return { ...data, ...missing };
+    }
+    return data;
+  };
+  t.mock.method(require("../factory/supervision-funding.cjs"), "createSupervisionFunding",
+    () => ({ admit: async () => ({ ok: true }) }));
+  t.mock.method(require("../factory/ordinary-handoff.cjs"), "readPickupScopeWitness", async () => true);
+  for (missing of [
+    { labels: [{ name: "factory-ready" }, {}] }, { labels: undefined }, { title: undefined },
+    { user: { login: "haideearus", type: "User" } }, { created_at: undefined },
+  ]) {
+    issueRead = false;
+    env.GITHUB_RUN_ID = String(Number(env.GITHUB_RUN_ID) + 1);
+    const inputs = { timer_tick: String(pickupWindowStart(store.now())), supervision_nonce: c.hash(env.GITHUB_RUN_ID), supervision_sha: head };
+    const result = await pickupStage({ store, api, env, services: f.services, now: store.now, inputs, transport });
+    assert.ok(issueRead, result.reason);
+    assert.equal(posts.length, 0);
+    const pending = await store.read();
+    assert.deepEqual(pending.state.stageIntent, claimed.state.stageIntent, Object.keys(missing)[0]);
+    assert.deepEqual(pending.state.meteredCompletion, claimed.state.meteredCompletion);
+    assert.deepEqual((await store.load(reserved.id, pending)).lifecycle, reserved);
+    f.advance(600000);
+  }
+  f.rotate(86500000);
+  assert.equal((await renew()).ok, true);
+});
+
+for (const kind of ["502", "timeout", "repeated timeout"]) {
+  test("a transient ledger failure while parking has one retry against the same marker: " + kind, async t => {
+    const { f, store, claimed, posts, dispatch } = await reservedPilot(t);
+    const request = store.api.request.bind(store.api);
+    let writes = 0;
+    t.mock.method(store.api, "request", async (method, path, body) => {
+      if (method === "PATCH" && path === ROOT + "/git/refs/heads/factory/state") {
+        writes++;
+        if (writes === 2 || (kind === "repeated timeout" && writes === 3))
+          throw kind === "502" ? Object.assign(Error("temporary state write failure"), { status: 502 }) :
+            new DOMException("timeout", "TimeoutError");
+      }
+      return request(method, path, body);
+    });
+    f.afterMarker = () => { throw Error("temporary GitHub read failure"); };
+    await dispatch();
+    assert.equal(posts.length, 0);
+    assert.equal(writes, 3, "one marker and a single retry of the deferral");
+    const current = (await store.read()).state.stageIntent;
+    if (kind === "repeated timeout") {
+      assert.ok(current.dispatch);
+      assert.equal((await dispatch()).reason, "HOLD_STAGE_DISPATCH_UNCONFIRMED");
+      assert.equal(posts.length, 0);
+      assert.equal(writes, 3);
+    } else assert.deepEqual(current, claimed.state.stageIntent);
+  });
+}
+
+test("the sender can park its own pre-POST interruption without spending the code attempt", async t => {
+  const { f, store, claimed, reserved, posts, dispatch, renew } = await reservedPilot(t);
+  f.afterMarker = () => { throw Error("temporary GitHub read failure"); };
+  assert.equal((await dispatch()).ok, false);
+  assert.equal(posts.length, 0);
+  const parked = await store.read();
+  assert.deepEqual(parked.state.stageIntent, claimed.state.stageIntent);
+  assert.deepEqual(parked.state.meteredCompletion, claimed.state.meteredCompletion);
+  assert.deepEqual((await store.load(reserved.id, parked)).lifecycle, reserved);
+  f.afterMarker = () => f.advance(86400000 - 3602997);
+  assert.equal((await dispatch()).ok, false);
+  assert.equal(posts.length, 0);
+  assert.deepEqual((await store.read()).state.stageIntent, claimed.state.stageIntent);
+  f.rotate(60000);
+  assert.equal((await renew()).ok, true);
+  delete f.afterMarker;
+  await dispatch();
+  assert.equal(posts.length, 1);
 });
