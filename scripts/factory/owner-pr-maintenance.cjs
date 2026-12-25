@@ -73,6 +73,13 @@ async function readOwnerPlan(store, snapshot) {
 }
 
 async function checkOwnerMode(api, snapshot) {
+  if (snapshot.state.stageIntent || snapshot.state.meteredCompletion) return false;
+  return checkPausedControls(api, snapshot);
+}
+
+// Renewing an existing unsent pilot pair may leave it pending. All owner PR
+// operations still require the completely idle ledger in checkOwnerMode.
+async function checkPausedControls(api, snapshot) {
   const { state } = snapshot;
   if (
     snapshot.legacy ||
@@ -80,8 +87,6 @@ async function checkOwnerMode(api, snapshot) {
     state.stopped !== false ||
     !c.record(state.activeTickets) ||
     Object.keys(state.activeTickets).length ||
-    state.stageIntent ||
-    state.meteredCompletion ||
     Object.values(state.nativeMerges ?? {}).some(
       (item) => item.releaseSha === null && item.resolution === null
     )
@@ -393,6 +398,7 @@ module.exports = {
   readAccount,
   historyPath,
   checkOwnerMode,
+  checkPausedControls,
   claimPath,
   optional,
   validPlan,

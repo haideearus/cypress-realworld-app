@@ -82,7 +82,7 @@ function validateCapability(value, role) {
   )
     c.fail("HOLD_RUNTIME_CAPABILITY", "HOLD_RUNTIME_CAPABILITY");
 }
-function verifyPilotLaunch(capability, role, grant, env, cost, now) {
+function verifyPilotLaunch(original, capability, role, grant, env, cost, now) {
   if (!pilotGrantMatches(capability, role, grant, env, cost.policyDigest, now))
     c.fail("HOLD_RUNTIME_CAPABILITY", "HOLD_RUNTIME_CAPABILITY");
   const { issue, criteriaHash, policyId } = capability.scope;
@@ -92,6 +92,7 @@ function verifyPilotLaunch(capability, role, grant, env, cost, now) {
     policyId,
     now,
   });
+  if (!installed && require("./pilot-stage.cjs").matchesRenewedLaunch(original, capability, grant, env, now)) return;
   if (!installed || c.json(installed) !== c.json(capability))
     c.fail("HOLD_RUNTIME_CAPABILITY", "HOLD_RUNTIME_CAPABILITY");
 }
@@ -297,7 +298,7 @@ function createRuntime({
       if ((production || !query) && grant.claudeUsageMicroUsd === undefined)
         return held("HOLD_CLAUDE_RUN_BUDGET_MIGRATION");
       if (firstPass) {
-        verifyPilotLaunch(cap, role, grant, initialEnv, initialCost, now());
+        verifyPilotLaunch(capability, cap, role, grant, initialEnv, initialCost, now());
         if (typeof authorizeLaunch !== "function" || !Number.isSafeInteger(runnerDeadlineAt))
           return held("HOLD_STAGE_LAUNCH");
       }
@@ -461,7 +462,7 @@ function createRuntime({
         return held("HOLD_COST_CONFIGURATION");
       if (firstPass) {
         try {
-          verifyPilotLaunch(cap, role, grant, launchEnv, boundaryCost, now());
+          verifyPilotLaunch(capability, cap, role, grant, launchEnv, boundaryCost, now());
         } catch {
           return held("HOLD_RUNTIME_CAPABILITY");
         }

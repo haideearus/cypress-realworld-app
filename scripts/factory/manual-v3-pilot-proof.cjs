@@ -2,7 +2,6 @@ const c = require("./lifecycle-contract.cjs");
 const { ROOT } = require("./github.cjs");
 const { specs, REGISTRY_REQUALIFICATION_BASE } = require("./owner-pr-evidence.cjs");
 const { REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB } = require("./native-ci-index.cjs");
-const { readOwnerMainCIReceipt } = require("./owner-main-ci.cjs");
 const { readCIJobLog } = require("./ci-job-log.cjs");
 const { selectProfile } = require("./resource-policy.cjs");
 const { controllerVersion, sdkLockDigest } = require("./runtime-authority.cjs");
@@ -10,7 +9,6 @@ const { exactPilot, kind, runtime } = require("./pilot-runtime-scope.cjs");
 const { MANUAL_PILOT_ISSUE, rebaseAvailable } = require("./manual-v3-pilot.cjs");
 const { ownerIssue } = require("./ordinary-admission.cjs");
 const { criteriaHash } = require("./controller.cjs");
-const { verifyWeeklyTestedMain } = require("./feature-run.cjs");
 const { ownerMainWorkflowRef, qualificationReport } = require("./v3-runtime-qualification-report.cjs");
 
 const hold = () => ({ ok: false, reason: "HOLD_MANUAL_PILOT_PROOF" });
@@ -46,6 +44,41 @@ function manualPilotCleanupReserve(policyId) {
   return Number.isSafeInteger(cleanupReserveMs) && cleanupReserveMs > 0 ? cleanupReserveMs : null;
 }
 
+function manualHostedEvidence(receipt, report) {
+  const { runId, head } = receipt, spec = specs.verify;
+  return {
+    repositoryId: "1453935262", workflowId: String(spec.workflowId), runId, jobId: String(receipt.jobId),
+    environmentId: String(receipt.environmentId), protectionRuleId: String(receipt.protectionRuleId), runAttempt: 1,
+    checkout: head, workflowBlob: receipt.workflowBlob, observedAt: new Date(receipt.completedAt).toISOString(),
+    terminalDigest: receipt.terminalDigest,
+    costPolicyDigest: receipt.costPolicyDigest,
+    normalCloseMs: report.sdk.normalCloseMs, abortProcessExitMs: report.sdk.abortProcessExitMs,
+  };
+}
+
+function buildManualPilotRecord({ receipt, report, lifecycle, cost, verifiedAt, now }) {
+  const { controllerDigest: controller, sdkLockDigest: lock } = report.source;
+  const renewed = cost.costPolicyDigest !== receipt.costPolicyDigest;
+  const cleanupReserveMs = manualPilotCleanupReserve(lifecycle.policyId);
+  if (!cleanupReserveMs || (!renewed && receipt.costPolicyExpiresAt !== cost.costPolicyExpiresAt)) return hold();
+  const scope = {
+    issue: MANUAL_PILOT_ISSUE, criteriaHash: lifecycle.criteriaHash, policyId: lifecycle.policyId,
+    expiresAt: cost.costPolicyExpiresAt,
+    ...(renewed ? { renewal: {
+      priorExpiresAt: receipt.costPolicyExpiresAt,
+      costPolicyDigest: cost.costPolicyDigest,
+      verifiedAt,
+    } } : {}),
+  };
+  const proof = {
+    version: 3, kind, runtime, verified: true, helperCoverage: "unknown", cleanupReserveMs,
+    controllerVersion: controller, sdkLockDigest: lock, roles: ["code", "review"], scope,
+    hostedEvidence: manualHostedEvidence(receipt, report),
+  };
+  if (!exactPilot(proof, "code", { ...scope, now })) return hold();
+  return { ok: true, reason: "MANUAL_PILOT_PROOF_READY", record: { digest: c.hash(proof), proof } };
+}
+
 async function prepareManualPilotProof({ api, store, head, runId, env }) {
   try {
     if (!c.stringMatch(c.SHA, head) || !/^[1-9]\d*$/.test(runId) ||
@@ -58,7 +91,8 @@ async function prepareManualPilotProof({ api, store, head, runId, env }) {
     const { lifecycle } = await store.load(id, snapshot);
     if (!rebaseAvailable(snapshot, lifecycle)) return hold();
     const get = (path) => api.request("GET", ROOT + path);
-    const spec = specs.verify;
+    const { readOwnerMainCIReceipt } = require("./owner-main-ci.cjs");
+    const { verifyWeeklyTestedMain } = require("./feature-run.cjs");
     const [tested, receipt, ticket, activity, unusedTimer] =
       await Promise.all([
         verifyWeeklyTestedMain(api, head),
@@ -84,38 +118,15 @@ async function prepareManualPilotProof({ api, store, head, runId, env }) {
       commit: head, runId, controllerDigest: controller, sdkLockDigest: lock,
     });
     if (!report) return hold();
-    const cleanupReserveMs = manualPilotCleanupReserve(lifecycle.policyId);
-    if (cleanupReserveMs === null) return hold();
     if ((await store.read()).ref !== snapshot.ref) return hold();
     const now = store.now();
     if (now + specs.verify.runnerMs + specs.review.runnerMs >= Date.parse(cost.costPolicyExpiresAt))
       return { ok: false, reason: "HOLD_MANUAL_PILOT_COST_WINDOW" };
-    const scope = {
-      issue: MANUAL_PILOT_ISSUE, criteriaHash: lifecycle.criteriaHash, policyId: lifecycle.policyId,
-      expiresAt: cost.costPolicyExpiresAt,
-      ...(renewed ? { renewal: {
-        priorExpiresAt: receipt.costPolicyExpiresAt,
-        costPolicyDigest: cost.costPolicyDigest,
-        verifiedAt: JSON.parse(env.FACTORY_ZERO_COST_POLICY).verifiedAt,
-      } } : {}),
-    };
-    const proof = {
-      version: 3, kind, runtime, verified: true, helperCoverage: "unknown", cleanupReserveMs,
-      controllerVersion: controller, sdkLockDigest: lock, roles: ["code", "review"], scope,
-      hostedEvidence: {
-        repositoryId: "1453935262", workflowId: String(spec.workflowId), runId, jobId: String(receipt.jobId),
-        environmentId: String(receipt.environmentId), protectionRuleId: String(receipt.protectionRuleId), runAttempt: 1,
-        checkout: head, workflowBlob: receipt.workflowBlob, observedAt: new Date(receipt.completedAt).toISOString(),
-        terminalDigest: receipt.terminalDigest,
-        costPolicyDigest: receipt.costPolicyDigest,
-        normalCloseMs: report.sdk.normalCloseMs, abortProcessExitMs: report.sdk.abortProcessExitMs,
-      },
-    };
-    if (!exactPilot(proof, "code", { ...scope, now })) return hold();
-    return { ok: true, reason: "MANUAL_PILOT_PROOF_READY", record: { digest: c.hash(proof), proof } };
+    return buildManualPilotRecord({ receipt, report, lifecycle, cost, now,
+      verifiedAt: JSON.parse(env.FACTORY_ZERO_COST_POLICY).verifiedAt });
   } catch {
     return hold();
   }
 }
 
-module.exports = { prepareManualPilotProof, verifyManualPilotReport, readManualPilotJobLog, manualPilotCleanupReserve };
+module.exports = { manualHostedEvidence, buildManualPilotRecord, prepareManualPilotProof, verifyManualPilotReport, readManualPilotJobLog, manualPilotCleanupReserve };

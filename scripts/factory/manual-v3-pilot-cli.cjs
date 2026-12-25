@@ -21,17 +21,22 @@ function checkoutMatches(head) {
 async function main(args, env = process.env) {
   const [operation, head, runId] = args;
   const proofOnly = operation === "proof" && args.length === 3;
-  if ((!proofOnly && (args.length !== 2 || !["inspect", "rebase"].includes(operation))) || !stringMatch(SHA, head))
+  const renewal = ["inspect-renewal", "renew"].includes(operation) && args.length === 3;
+  if ((!renewal && !proofOnly && (args.length !== 2 || !["inspect", "rebase"].includes(operation))) || !stringMatch(SHA, head))
     return hold("HOLD_MANUAL_PILOT_INPUT");
   if (env.GITHUB_ACTIONS === "true" || !checkoutMatches(head)) return hold("HOLD_MANUAL_PILOT_CHECKOUT");
   const operator = new GitHub({ token: localGitHubToken(env) });
   if (!owner(await operator.authenticatedUser())) return hold("HOLD_MANUAL_PILOT_OPERATOR");
-  const writable = operation === "rebase";
+  const writable = operation === "rebase" || operation === "renew";
   const api = ledgerApi(operator, writable);
   const store = new LifecycleStore(api, { writeEnabled: writable });
+  if (renewal)
+    return require("./manual-pilot-renewal.cjs").renewManualPilot({
+      api, store, head, runId, env, write: writable, checkoutMatches,
+    });
   if (proofOnly)
     return require("./manual-v3-pilot-proof.cjs").prepareManualPilotProof({ api: operator, store, head, runId, env });
-  const prepared = await prepareManualPilotRebase({ api, store, head });
+  const prepared = await prepareManualPilotRebase({ api, store, head, env });
   if (!prepared.ok) return prepared;
   if (!writable)
     return { ok: true, reason: "MANUAL_PILOT_REBASE_READY", issue: MANUAL_PILOT_ISSUE, head, ciRunId: prepared.ciRunId };

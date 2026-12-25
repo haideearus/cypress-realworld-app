@@ -49,6 +49,9 @@ env:
          (github.head_ref == 'codex/v3-408-protected-requalification' &&
           github.event.pull_request.base.sha == 'c1710e2e01196c15cbda475ecf43a2ea4c10848b' &&
           github.event.pull_request.number > 409 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
+         (github.head_ref == 'codex/v3-pilot-renewal' &&
+          github.event.pull_request.base.sha == '54a079eb7be5326ee87337727a147629d70ee0d2' &&
+          github.event.pull_request.number > 410 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
          (github.head_ref == 'codex/v3-373-runtime-proof' &&
           github.event.pull_request.number > 403 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number))) &&
         github.event.pull_request.head.repo.id == 1453935262 && github.event.pull_request.base.repo.id == 1453935262 &&
@@ -304,7 +307,8 @@ jobs:
               steps.gate.outputs.run_id == github.run_id && steps.gate.outputs.attempt == '1' &&
               (github.event.before == '980c1148e43011f3a0890380db36f658e3374add' ||
                github.event.before == 'a4c372cf66571f16a788936c47702df185ddf026' ||
-               github.event.before == 'c1710e2e01196c15cbda475ecf43a2ea4c10848b') }}
+               github.event.before == 'c1710e2e01196c15cbda475ecf43a2ea4c10848b' ||
+               github.event.before == '54a079eb7be5326ee87337727a147629d70ee0d2') }}
         timeout-minutes: 6
         shell: bash
         run: bash scripts/runtime-qualification/hosted.sh

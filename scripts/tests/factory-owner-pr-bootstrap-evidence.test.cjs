@@ -330,20 +330,41 @@ test("the registry bootstrap accepts only one new #373 record bound to successfu
   assert.equal(await inspect(), null);
 });
 
-for (const renewal of [false, true]) {
-test((renewal ? "requalification" : "recovery") + " requires its history, scoped files and both pinned workflows", async (t) => {
+for (const renewal of [false, true, "pilot"]) {
+const pilot = renewal === "pilot";
+test((pilot ? "pilot setup" : renewal ? "requalification" : "recovery") + " requires its history, scoped files and both pinned workflows", async (t) => {
   const { readBootstrapPR, validBootstrapTarget, REGISTRY_RECOVERY_BOOTSTRAP_KEY,
-    REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY, REGISTRY_RETRY_BOOTSTRAP_KEY } =
+    PILOT_RENEWAL_LANE, REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY, REGISTRY_RETRY_BOOTSTRAP_KEY } =
     require("../factory/owner-pr-evidence.cjs");
   const { failure, history } = registryFixture(t, true, renewal);
   history.delete("registry-requalification-408");
-  const key = renewal ? REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY : REGISTRY_RECOVERY_BOOTSTRAP_KEY;
+  if (pilot) {
+    // Successful, already-settled #408 receipt. No new retry may be allocated for it.
+    const tip = "62db4de4febcbcda1160a070ef556687d67faccf";
+    history.set(REGISTRY_RETRY_BOOTSTRAP_KEY, {
+      plan: { target: { pull: 408, head: tip, tree: "b8b276cd327596d3443cb70a48c969cf20b2fa03" } },
+      receipt: {
+        actualRunnerMs: 1156998, overrun: false, version: 1,
+        planDigest: "57c49fd01999efe1649d51a399a5800519ea80a3a4da8a9690909fb52386e252",
+        checks: {
+          review: { action: "synchronize", checkSuiteId: 139477294301, conclusion: "success",
+            head: tip, jobId: 159535030132, kind: "review", runId: "51614591468", runnerMs: 14999, status: "completed" },
+          verify: { checkSuiteId: 139477294298, conclusion: "success", head: tip, jobId: 159535019014,
+            kind: "verify", runId: "51614591463", runnerMs: 1141999, status: "completed" },
+        },
+      },
+    });
+  }
+  const key = pilot ? PILOT_RENEWAL_LANE : renewal ? REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY : REGISTRY_RECOVERY_BOOTSTRAP_KEY;
   const f = trialFixture();
-  const pull = renewal ? 410 : 409;
-  const base = renewal ? requalificationBase : failure.plan.target.base;
+  const pull = pilot ? 411 : renewal ? 410 : 409;
+  const base = pilot ? "54a079eb7be5326ee87337727a147629d70ee0d2" : renewal ? requalificationBase : failure.plan.target.base;
   const ci = require("../factory/native-ci-index.cjs");
   const gate = require("../factory/initial-review-check.cjs");
-  const blobs = renewal ? {
+  const blobs = pilot ? {
+    verify: [ci.REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB, ci.PILOT_RENEWAL_CI_WORKFLOW_BLOB],
+    review: [gate.REGISTRY_REQUALIFICATION_REVIEW_WORKFLOW_BLOB, gate.PILOT_RENEWAL_REVIEW_WORKFLOW_BLOB],
+  } : renewal ? {
     verify: [ci.REGISTRY_RECOVERY_CI_WORKFLOW_BLOB, ci.REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB],
     review: [gate.REGISTRY_RECOVERY_REVIEW_WORKFLOW_BLOB, gate.REGISTRY_REQUALIFICATION_REVIEW_WORKFLOW_BLOB],
   } : {
@@ -352,7 +373,7 @@ test((renewal ? "requalification" : "recovery") + " requires its history, scoped
   };
   f.pull.number = pull;
   f.pull.base.sha = base;
-  f.pull.head.ref = renewal ? "codex/v3-408-protected-requalification" : "codex/v3-408-registry-recovery";
+  f.pull.head.ref = pilot ? "codex/v3-pilot-renewal" : renewal ? "codex/v3-408-protected-requalification" : "codex/v3-408-registry-recovery";
   f.reads.get("/branches/main").commit.sha = base;
   f.reads.get("/git/commits/" + merge).parents[0].sha = base;
   f.compare.merge_base_commit.sha = base;
@@ -385,6 +406,16 @@ test((renewal ? "requalification" : "recovery") + " requires its history, scoped
   changePath("scripts/factory/runtime-capabilities.json");
   assert.equal(await inspect(), null);
   changePath("scripts/tests/factory-discovery-action.test.cjs");
+  if (pilot) {
+    assert.equal(await inspect(), null, "unrelated test");
+    changePath("scripts/factory/manual-pilot-renewal.cjs");
+    assert.equal(validBootstrapTarget(await inspect()), true);
+    history.get(REGISTRY_RETRY_BOOTSTRAP_KEY).receipt.actualRunnerMs++;
+    assert.equal(await inspect(), null, "changed #408 settlement");
+    history.delete(REGISTRY_RETRY_BOOTSTRAP_KEY);
+    assert.equal(await inspect(), null, "missing #408 settlement");
+    return;
+  }
   if (renewal) {
     assert.equal(await inspect(), null, "unrelated test");
     changePath("scripts/factory/manual-v3-pilot-proof.cjs");

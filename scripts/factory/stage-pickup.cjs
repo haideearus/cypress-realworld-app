@@ -299,7 +299,8 @@ async function currentTicketIssueReason(
   env,
   services,
   observationFetch,
-  ordinaryOwner = false
+  ordinaryOwner = false,
+  pendingManual = false
 ) {
   if (lifecycle.observationOrigin) {
     const verified = await observationRepair
@@ -315,19 +316,22 @@ async function currentTicketIssueReason(
     return verified ? null : "SOURCE_EVIDENCE_UNAVAILABLE";
   }
   const issue = await readCurrentIssue(api, lifecycle.issue);
-  if (ordinaryOwner && !ordinary.ownerIssue(issue, Number(env.FACTORY_ACTIVITY_ISSUE_NUMBER)))
-    return "SOURCE_EVIDENCE_CHANGED";
-  if (
+  const incomplete =
     issue?.number !== lifecycle.issue ||
     !["open", "closed"].includes(issue.state) ||
     typeof issue.user?.login !== "string" ||
+    (pendingManual && (!Number.isSafeInteger(issue.user.id) || typeof issue.user.type !== "string")) ||
     typeof issue.title !== "string" ||
     (issue.body !== null && typeof issue.body !== "string") ||
     !Number.isFinite(Date.parse(issue.created_at)) ||
     !Array.isArray(issue.labels) ||
-    issue.labels.some((label) => typeof label?.name !== "string")
-  )
-    return "SOURCE_EVIDENCE_UNAVAILABLE";
+    issue.labels.some((label) => typeof label?.name !== "string");
+  // Do not mistake a truncated response for a change of owner or a removed
+  // label. A missing issue (404/410) still follows the withdrawal path.
+  if (pendingManual && issue != null && incomplete) return "SOURCE_EVIDENCE_UNAVAILABLE";
+  if (ordinaryOwner && !ordinary.ownerIssue(issue, Number(env.FACTORY_ACTIVITY_ISSUE_NUMBER)))
+    return "SOURCE_EVIDENCE_CHANGED";
+  if (incomplete) return "SOURCE_EVIDENCE_UNAVAILABLE";
   const accepted = await acceptedTicketIssue({
     api,
     store,
@@ -469,6 +473,7 @@ async function sendUnarmed({
     !ordinary.scopeAllows(scope, lifecycle.issue)
   )
     return reconcileUnsentStage({ store, snapshot, reason: "SOURCE_EVIDENCE_UNAVAILABLE" });
+  const pendingManual = source?.manualPilot === true && manualPilotRebased(snapshot.state, lifecycle);
   const reason = await currentTicketIssueReason(
     api,
     store,
@@ -476,8 +481,10 @@ async function sendUnarmed({
     env,
     services,
     observationFetch,
-    managed
+    managed,
+    pendingManual
   );
+  if (pendingManual && reason === "SOURCE_EVIDENCE_UNAVAILABLE") return hold("HOLD_MANUAL_V3_PILOT");
   if (reason) return reconcileUnsentStage({ store, snapshot, reason });
   return transport.dispatch({
     store,
@@ -521,6 +528,7 @@ async function pickupWeekly({ store, api, env, services, proof, transport, now, 
     grant: preview.grant,
     env,
     services,
+    store, snapshot,
     state: snapshot.state,
   });
   if (!preflight.ok) return preflight;
@@ -839,6 +847,7 @@ async function pickup({
         grant: preview.grant,
         env,
         services,
+        store, snapshot: view,
         state: view.state,
       });
       if (preflight.reason === "HOLD_STAGE_WORKFLOW_AUTHORITY") {

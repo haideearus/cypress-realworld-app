@@ -315,8 +315,15 @@ class LifecycleStore {
       const grant = lifecycle.runnerBudget?.grants[intent?.grantId];
       const owner = state.activeTickets[lifecycle.id];
       const providerPause = next && c.providerPauseReason(state, next.phase, this.now(), lifecycle);
-      if (providerPause) c.fail("Subscription is waiting for capacity", providerPause);
-      if (extras.unsent) {
+      if (providerPause && !extras.manualDeferral) c.fail("Subscription is waiting for capacity", providerPause);
+      if (extras.manualDeferral) {
+        // Only parkManualDispatch supplies this proof. No public mutation
+        // can remove a dispatch marker or alter the grants it protects.
+        if (state.stopped || !prior?.dispatch || prior.lifecycleId !== lifecycle.id ||
+            c.json({ ...next, dispatch: prior.dispatch }) !== c.json(prior) || next.dispatch !== undefined ||
+            grant?.status !== "reserved" || grant.run !== null || Object.keys(state.activeTickets).length)
+          c.fail("Invalid manual deferral");
+      } else if (extras.unsent) {
         if (
           next !== null ||
           prior?.lifecycleId !== lifecycle.id ||
@@ -508,6 +515,7 @@ class LifecycleStore {
       intentDigest: extras.intentDigest,
       lifecycle,
       amendmentRequired: extras.amendmentRequired || false,
+      ...(extras.manualDeferral ? { manualDeferral: extras.manualDeferral } : {}),
       ...(extras.completion ? { completion: extras.completion } : {}),
       ...(extras.interruption ? { interruption: extras.interruption } : {}),
       ...(extras.providerResume ? { providerResume: extras.providerResume } : {}),
@@ -1499,6 +1507,35 @@ class LifecycleStore {
     });
     return { ok: true, ...saved, ...(withheldUsageUnreconciled ? { reason: "HOLD_ORDINARY_CODE_USAGE" } : {}) };
   }
+  // An absent HTTP response is never proof of non-delivery. Only the sender
+  // still before its first POST can return this exact pilot pair to pending.
+  async parkManualDispatch({ expectedRef, unsentDispatch }) {
+    this.assertWritable();
+    const proof = require("./stage-transport.cjs").readUnsentWeeklyDispatch(unsentDispatch, this);
+    if (!proof || !["SOURCE_EVIDENCE_CHANGED", "SOURCE_EVIDENCE_UNAVAILABLE"].includes(proof.reason))
+      c.fail("Missing manual deferral evidence");
+    const snapshot = await this.read();
+    this.checkRef(snapshot, expectedRef);
+    const { state } = snapshot;
+    const { dispatch, ...pending } = proof.intent;
+    const { lifecycleId: id, grantId } = pending;
+    if (!dispatch || state.stopped || Object.keys(state.activeTickets).length ||
+        !require("./stage-dispatch-contract.cjs").matchesPendingStage(snapshot, proof.intent, proof.lifecycleDigest))
+      c.fail("Manual dispatch changed");
+    const { lifecycle } = await this.load(id, snapshot);
+    const slot = require("./manual-pilot-renewal.cjs").manualDispatchSlot(state, grantId);
+    const marker = state.mutations[slot.dispatch];
+    if (!require("./manual-v3-pilot.cjs").manualPilotRebased(state, lifecycle) ||
+        !["code", "review"].includes(lifecycle.phase) || marker?.lifecycleId !== id ||
+        marker.operation !== "update" || state.meteredCompletion?.stageGrantId !== grantId ||
+        state.meteredCompletion.dispatch !== null || state.meteredCompletion.lifecycleId !== id)
+      c.fail("Missing manual dispatch receipt");
+    const manualDeferral = { grantId, reason: proof.reason, dispatchDigest: c.hash(dispatch), receipt: marker.digest };
+    return this.#persist(snapshot, lifecycle, slot.park, "update", {
+      stageIntent: pending, manualDeferral, intentDigest: c.hash(manualDeferral),
+    });
+  }
+
   async withdrawUnsentStage({ expectedRef, id, grantId, reason, unsentDispatch }) {
     this.assertWritable();
     const resource = require("./resource-policy.cjs");
@@ -2365,8 +2402,11 @@ class LifecycleStore {
     if (snapshot.legacy) return hold;
     this.checkRef(snapshot, expectedRef);
     const { lifecycle: before } = await this.load(lifecycle.id, snapshot);
-    if (!rebaseAvailable(snapshot, before) || before.head === lifecycle.head ||
-        c.json(lifecycle) !== c.json({ ...before, head: lifecycle.head })) return hold;
+    const expected = accepted.renewed
+      ? require("./manual-pilot-renewal.cjs").boundedLifecycle(before, lifecycle.head)
+      : { ...before, head: lifecycle.head };
+    if (!expected || !rebaseAvailable(snapshot, before) || before.head === lifecycle.head ||
+        c.json(lifecycle) !== c.json(expected)) return hold;
     const saved = await this.#persist(snapshot, lifecycle, REBASE_ID, "update", {
       intentDigest,
       checkPilotCodeRebase: check,
@@ -3523,6 +3563,9 @@ class LifecycleStore {
       checkStagedPickup = async () => {
         if (!(await stagedPickupCurrent({ proof, store: this, api, env, snapshot })))
           c.fail("Funded pickup scope changed before the reservation", "HOLD_SCOPE_WITNESS");
+        if (manualStage && this.now() >= require("./manual-pilot-renewal.cjs").manualStartDeadline(
+          before, services?.validUntil
+        )) c.fail("Insufficient time before the pilot policy expires", "HOLD_SUPERVISION_WINDOW");
         if (qualifying && !functional.qualificationRunway(
           functional.readQualification(env), before.runnerBudget.profile, this.now(), Date.parse(services?.validUntil)
         )) c.fail("Insufficient time before the qualification expires", "HOLD_SUPERVISION_WINDOW");

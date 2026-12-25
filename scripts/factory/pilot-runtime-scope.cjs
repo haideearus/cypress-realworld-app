@@ -69,9 +69,9 @@ function pilotCostDigest(proof) {
 function validRenewal(scope, hosted, now) {
   if (!Object.hasOwn(scope, "renewal")) return true;
   const renewal = scope.renewal;
-  const { REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB } = require("./native-ci-index.cjs");
+  const { REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB, PILOT_RENEWAL_CI_WORKFLOW_BLOB } = require("./native-ci-index.cjs");
   return scope.issue === 373 && !Object.hasOwn(scope, "codeContinuation") &&
-    hosted.workflowBlob === REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB &&
+    [REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB, PILOT_RENEWAL_CI_WORKFLOW_BLOB].includes(hosted.workflowBlob) &&
     c.exact(renewal, ["costPolicyDigest", "priorExpiresAt", "verifiedAt"]) &&
     digest(renewal.costPolicyDigest) && renewal.costPolicyDigest !== hosted.costPolicyDigest &&
     utc(renewal.verifiedAt) && utc(renewal.priorExpiresAt) &&
