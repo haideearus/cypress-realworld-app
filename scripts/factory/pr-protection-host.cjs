@@ -272,6 +272,7 @@ async function decideProtection({
     signal,
     inspectOnly,
     trialGate,
+    ordinaryCostAuthorization: (now) => ordinaryCostAuthorization(env, now),
     ordinaryCostDeadline: (now) => ordinaryCostDeadline(env, now),
     checkMainCost: (now) => ordinaryCostDeadline(env, now) !== null,
     approveWaitingProtection(args) {

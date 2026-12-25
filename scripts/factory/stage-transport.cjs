@@ -543,7 +543,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
     }
   }
 
-  async function preflight({ api, lifecycle, grant, env, services, state }) {
+  async function preflight({ api, lifecycle, grant, env, services, state, store, snapshot }) {
     if (env?.FACTORY_LIFECYCLE_MODE !== "runner-time") return hold("HOLD_STAGE_MODE");
     const observationRepair = require("./observation-repair.cjs");
     if (!observationRepair.trialParentAllows(lifecycle, env, now()))
@@ -563,7 +563,8 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
         require("./stage-ticket-code.cjs").ordinaryWorker(lifecycle) &&
         (require("./manual-v3-pilot.cjs").manualPilotMode(env) || scopedCode ||
           !require("./runtime-authority.cjs").installedRoleCapability(grant.phase)) &&
-        !require("./pilot-stage.cjs").firstPassStage({
+        !(await require("./pilot-stage.cjs").authorizedFirstPassStage({
+          store, snapshot, services,
           checkpoint: lifecycle.runnerBudget.grants[grant.identity.requestKey]
             ? "armed"
             : "preview",
@@ -573,7 +574,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
           env,
           controllerSha: grant.identity.workflowSha,
           now: now(),
-        })
+        }))
       )
         return hold("HOLD_RUNTIME_CAPABILITY");
       if (
@@ -641,7 +642,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
           ? reconcileUnsentStage({ store, snapshot, reason: "SOURCE_EVIDENCE_UNAVAILABLE" })
           : hold("HOLD_OBSERVATION_TRIAL");
       const checked = await preflight({
-        api,
+        api, store, snapshot,
         lifecycle,
         grant,
         env,
@@ -734,7 +735,9 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       const handoff = readHandoff(env);
       const qualifying = qualificationLifecycle(lifecycle);
       const manual = require("./manual-v3-pilot.cjs").manualPilotRebased(snapshot.state, lifecycle);
-      const hasRunway = () => qualifying
+      const hasRunway = () => manual
+        ? now() < require("./manual-pilot-renewal.cjs").manualStartDeadline(lifecycle, services?.validUntil)
+        : qualifying
         ? qualificationRunway(readQualification(env), lifecycle.runnerBudget.profile, now(), Date.parse(services?.validUntil))
         : !handoff || handoff.successor !== lifecycle.issue || lifecycle.phase !== "triage" ||
           handoffTriageRunway(handoff, lifecycle, now(), Date.parse(services.validUntil));

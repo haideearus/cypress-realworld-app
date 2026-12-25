@@ -117,6 +117,64 @@ function matchesCodeContinuation({ state, lifecycle, permit, successorId }) {
 }
 
 function firstPassStage(input) {
+  return checkedStage(input, require("./runtime-authority.cjs").installedPilotCapability);
+}
+
+// A ledger proof is not an installed general-purpose credential. Only the exact
+// object returned for a bound stage can cross the in-process SDK boundary.
+const renewedStages = new WeakMap();
+
+function matchesRenewedLaunch(original, copy, request, env, now) {
+  const match = renewedStages.get(original);
+  const run = request.identity;
+  return Boolean(match && manualPilotMode(env) && run && match.digest === c.hash(copy) &&
+    match.digest === c.hash(original) && match.lifecycleId === request.lifecycleId &&
+    match.role === request.role && match.id === request.id && match.head === request.head &&
+    match.runId === run.runId && run.runAttempt === 1 && match.controller === run.workflowSha &&
+    match.jobId === run.jobId && Number.isSafeInteger(now) && now < match.startBefore &&
+    match.allowance === request.claudeUsageMicroUsd &&
+    copy.controllerVersion === require("./runtime-authority.cjs").controllerVersion() &&
+    copy.sdkLockDigest === require("./runtime-authority.cjs").sdkLockDigest());
+}
+
+async function authorizedFirstPassStage(input) {
+  const { snapshot, store, state, env, services, lifecycle, grant, controllerSha, now } = input;
+  if (!manualPilotMode(env)) return module.exports.firstPassStage(input);
+  try {
+    if (!snapshot || snapshot.state !== state || !store || lifecycle.runnerBudget.claudeUsageCapMicroUsd !== 1500000 ||
+        !Number.isSafeInteger(grant.claudeUsageMicroUsd) || grant.claudeUsageMicroUsd <= 0 ||
+        grant.claudeUsageMicroUsd > lifecycle.runnerBudget.claudeUsageCapMicroUsd) return null;
+    // The approval operator has the private authorization. A hosted worker
+    // must independently derive the identical digest from its own policy.
+    let cost = input.cost;
+    if (services !== undefined) {
+      const { policyDigest } = require("./cost-guard.cjs").assertZeroCostConfig({
+        env, services, now, requiresModel: false,
+      });
+      cost = { costPolicyDigest: policyDigest, costPolicyExpiresAt: services.validUntil };
+    }
+    const proof = await require("./manual-pilot-renewal.cjs").readManualAuthorization({
+      store, snapshot, head: controllerSha, lifecycle, cost, now, operatorApi: input.operatorApi,
+    });
+    if (!proof || !checkedStage(input, () => proof)) return null;
+    const startBefore = require("./manual-pilot-renewal.cjs").manualStartDeadline(lifecycle, proof.scope.expiresAt);
+    if (!input.evidenceOnly && Math.max(now, store.now()) >= startBefore) return null;
+    if (input.checkpoint === "bound" && !input.evidenceOnly && services !== undefined &&
+        env.GITHUB_JOB === "stage" && c.stringMatch(/^[1-9]\d*$/, input.jobId)) {
+      renewedStages.set(proof, {
+        jobId: input.jobId, startBefore,
+        digest: c.hash(proof), lifecycleId: lifecycle.id, role: lifecycle.phase,
+        id: grant.identity.requestKey, head: lifecycle.head, controller: controllerSha,
+        runId: grant.run.runId, allowance: grant.claudeUsageMicroUsd,
+      });
+    }
+    return proof;
+  } catch {
+    return null;
+  }
+}
+
+function checkedStage(input, installedPilotCapability) {
   return createPilotStageScope({
     contract: require("./lifecycle-contract.cjs"),
     resources: require("./resource-policy.cjs"),
@@ -124,7 +182,7 @@ function firstPassStage(input) {
     ordinary: require("./ordinary-admission.cjs"),
     ordinaryWorker: require("./stage-ticket-code.cjs").ordinaryWorker,
     stageWorkflow: require("./stage-dispatch-contract.cjs").STAGE_WORKFLOW,
-    installedPilotCapability: require("./runtime-authority.cjs").installedPilotCapability,
+    installedPilotCapability,
   })(input);
 }
 function createPilotStageScope({
@@ -291,5 +349,6 @@ function createPilotStageScope({
   };
 }
 module.exports = {
+  authorizedFirstPassStage, matchesRenewedLaunch,
   createPilotStageScope, firstPassStage, matchesCodeContinuation, heldCodeReceiptIds, heldCodePickupGrant,
 };

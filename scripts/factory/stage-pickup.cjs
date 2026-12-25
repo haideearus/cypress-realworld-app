@@ -521,6 +521,7 @@ async function pickupWeekly({ store, api, env, services, proof, transport, now, 
     grant: preview.grant,
     env,
     services,
+    store, snapshot,
     state: snapshot.state,
   });
   if (!preflight.ok) return preflight;
@@ -839,6 +840,7 @@ async function pickup({
         grant: preview.grant,
         env,
         services,
+        store, snapshot: view,
         state: view.state,
       });
       if (preflight.reason === "HOLD_STAGE_WORKFLOW_AUTHORITY") {

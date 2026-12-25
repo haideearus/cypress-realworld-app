@@ -130,6 +130,7 @@ async function approveTrialJob({
   readCompletionArm = readTrialCompletionArm,
   trialGate,
   ordinaryCostDeadline,
+  ordinaryCostAuthorization,
 }) {
   const spec = Object.hasOwn(trialRoles, role) && trialRoles[role];
   if (
@@ -361,7 +362,8 @@ async function approveTrialJob({
       ["code", "review"].includes(lifecycle.phase) &&
       (manualPilot || scopedCode || !require("./runtime-authority.cjs").installedRoleCapability(lifecycle.phase))
     ) {
-      const pilot = require("./pilot-stage.cjs").firstPassStage({
+      const pilot = await require("./pilot-stage.cjs").authorizedFirstPassStage({
+        store, snapshot, operatorApi: api, cost: manualPilot ? ordinaryCostAuthorization?.(store.now()) : undefined,
         checkpoint: "bound",
         state: snapshot.state,
         lifecycle,
@@ -372,7 +374,9 @@ async function approveTrialJob({
       });
       if (!pilot) return null;
       if (manualPilot || scopedCode) {
-        const deadline = Date.parse(pilot.scope?.expiresAt);
+        const deadline = manualPilot
+          ? require("./manual-pilot-renewal.cjs").manualStartDeadline(lifecycle, pilot.scope.expiresAt)
+          : Date.parse(pilot.scope?.expiresAt);
         if (!Number.isSafeInteger(deadline) || store.now() >= deadline) return null;
         approvalDeadlineMs = Math.min(approvalDeadlineMs, deadline);
       }

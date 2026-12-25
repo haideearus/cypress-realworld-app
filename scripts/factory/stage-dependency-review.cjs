@@ -139,20 +139,20 @@ async function runDependencyReviewStage({
     const grant = lifecycle.runnerBudget?.grants[allowed.grantId];
     const run = grant?.run;
     if (Boolean(lifecycle.dependencyOrigin) === normal || !run) return blocked("EVIDENCE");
-    const pilot = (state) =>
+    const pilot = (view) =>
       normal &&
-      require("./pilot-stage.cjs").firstPassStage({
+      require("./pilot-stage.cjs").authorizedFirstPassStage({
         checkpoint: "bound",
-        state,
+        store, snapshot: view, services, state: view.state, jobId: job.jobId, evidenceOnly: observe || evidenceOnly,
         lifecycle,
         grant,
         env,
         controllerSha: run.workflowSha,
         now: now(),
       });
-    const currentCapability = () => require("./manual-v3-pilot.cjs").manualPilotMode(env)
-      ? pilot(snapshot.state)
-      : runtimeOptions?.capability ?? installedRoleCapability("review") ?? pilot(snapshot.state);
+    const currentCapability = async () => require("./manual-v3-pilot.cjs").manualPilotMode(env)
+      ? await pilot(snapshot)
+      : runtimeOptions?.capability ?? installedRoleCapability("review") ?? await pilot(snapshot);
     const readJob = (permission) => identifyStageJobs(api, run, permission, jobKey, now());
     const job = await readJob(allowed);
     if (!job) return hold("HOLD_STAGE_JOB_PROVENANCE");
@@ -197,7 +197,7 @@ async function runDependencyReviewStage({
       };
     };
     if (evidenceOnly) {
-      if (normal && !currentCapability()) return hold("HOLD_RUNTIME_CAPABILITY");
+      if (normal && !(await currentCapability())) return hold("HOLD_RUNTIME_CAPABILITY");
       const checked = await refresh();
       return checked.ok ? { ok: true, receipt: identity } : checked;
     }
@@ -260,7 +260,7 @@ async function runDependencyReviewStage({
       }
     }
 
-    const capability = currentCapability();
+    const capability = await currentCapability();
     if (!capability) return hold("HOLD_RUNTIME_CAPABILITY");
     let source;
     try {
@@ -360,7 +360,7 @@ async function runDependencyReviewStage({
             return hold("HOLD_COST_CONFIGURATION");
           if (capability.version === 3) {
             const fresh = await store.read();
-            if (c.json(pilot(fresh.state)) !== c.json(capability))
+            if (c.json(await pilot(fresh)) !== c.json(capability))
               return hold("HOLD_RUNTIME_CAPABILITY");
           }
           return authorized;

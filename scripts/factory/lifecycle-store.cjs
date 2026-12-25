@@ -2365,8 +2365,11 @@ class LifecycleStore {
     if (snapshot.legacy) return hold;
     this.checkRef(snapshot, expectedRef);
     const { lifecycle: before } = await this.load(lifecycle.id, snapshot);
-    if (!rebaseAvailable(snapshot, before) || before.head === lifecycle.head ||
-        c.json(lifecycle) !== c.json({ ...before, head: lifecycle.head })) return hold;
+    const expected = accepted.renewed
+      ? require("./manual-pilot-renewal.cjs").boundedLifecycle(before, lifecycle.head)
+      : { ...before, head: lifecycle.head };
+    if (!expected || !rebaseAvailable(snapshot, before) || before.head === lifecycle.head ||
+        c.json(lifecycle) !== c.json(expected)) return hold;
     const saved = await this.#persist(snapshot, lifecycle, REBASE_ID, "update", {
       intentDigest,
       checkPilotCodeRebase: check,
@@ -3523,6 +3526,9 @@ class LifecycleStore {
       checkStagedPickup = async () => {
         if (!(await stagedPickupCurrent({ proof, store: this, api, env, snapshot })))
           c.fail("Funded pickup scope changed before the reservation", "HOLD_SCOPE_WITNESS");
+        if (manualStage && this.now() >= require("./manual-pilot-renewal.cjs").manualStartDeadline(
+          before, services?.validUntil
+        )) c.fail("Insufficient time before the pilot policy expires", "HOLD_SUPERVISION_WINDOW");
         if (qualifying && !functional.qualificationRunway(
           functional.readQualification(env), before.runnerBudget.profile, this.now(), Date.parse(services?.validUntil)
         )) c.fail("Insufficient time before the qualification expires", "HOLD_SUPERVISION_WINDOW");

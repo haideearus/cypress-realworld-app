@@ -11,6 +11,7 @@ const { approveWaitingProtection } = require("./pr-protection-poll.cjs");
 const { createQuotaApprovalGitHub } = require("./offrunner-github.cjs");
 const {
   BOOTSTRAP_PULL, TRIAL_BOOTSTRAP_KEY, REGISTRY_BOOTSTRAP_KEY,
+  PILOT_RENEWAL_LANE,
   REGISTRY_RECOVERY_BOOTSTRAP_KEY, REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY, REGISTRY_RETRY_BOOTSTRAP_KEY, specs,
 } = require("./owner-pr-evidence.cjs");
 const { approveOwnerProtection, authorizeBootstrapJob } = require("./owner-pr-protection.cjs");
@@ -77,6 +78,7 @@ const registryOperations = Object.freeze(Object.fromEntries([
   ["registry", REGISTRY_BOOTSTRAP_KEY],
   ["registry-recovery", REGISTRY_RECOVERY_BOOTSTRAP_KEY],
   ["registry-requalification", REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY],
+  ["pilot-renewal", PILOT_RENEWAL_LANE],
   ["registry-retry", REGISTRY_RETRY_BOOTSTRAP_KEY],
 ].flatMap(([lane, key]) => [
   [`reserve-${lane}-app`, { key, operation: "reserve-app" }],

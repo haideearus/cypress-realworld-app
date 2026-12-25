@@ -396,10 +396,10 @@ async function runTicketCode({
     if (!job) return hold("HOLD_STAGE_JOB_PROVENANCE");
     const identity = codeIdentity(lifecycle, grant, job.jobId);
     const cost = assertZeroCostConfig({ env, services, requiresModel: usesModel, now: now() });
-    const pilot = (state, at = now()) =>
-      require("./pilot-stage.cjs").firstPassStage({
+    const pilot = (view, at = now()) =>
+      require("./pilot-stage.cjs").authorizedFirstPassStage({
         checkpoint: "bound",
-        state,
+        store, snapshot: view, services, state: view.state, jobId: job.jobId, evidenceOnly: observe,
         lifecycle,
         grant,
         env,
@@ -463,7 +463,7 @@ async function runTicketCode({
       if (wire?.version === 2 && JSON.stringify(wire) !== prior) return hold("HOLD_ORDINARY_CODE_RESULT");
       const packet = decodeCodePacket(wire, dispatchNonce);
       const historicalCapability = seed.matchesSeedContext(lifecycle, grant)
-        ? pilot(snapshot.state, job.modelStartedAt) : null;
+        ? await pilot(snapshot, job.modelStartedAt) : null;
       const seeded = seed.seedFor(lifecycle, grant, historicalCapability);
       if (
         !packet || !validatePacket(
@@ -496,8 +496,8 @@ async function runTicketCode({
 
     const manualPilot = require("./manual-v3-pilot.cjs").manualPilotMode(env);
     const capability = manualPilot || lifecycle.reason === heldCodeQueuedReason
-      ? pilot(snapshot.state)
-      : runtimeOptions?.capability ?? installedRoleCapability("code") ?? pilot(snapshot.state);
+      ? await pilot(snapshot)
+      : runtimeOptions?.capability ?? installedRoleCapability("code") ?? await pilot(snapshot);
     if (!capability) return hold("HOLD_RUNTIME_CAPABILITY");
     const seeded = seed.seedFor(lifecycle, grant, capability);
     const seedRunway = () => {
@@ -570,7 +570,7 @@ async function runTicketCode({
           const current = await refresh();
           if (!current.ok || capability.version !== 3) return current;
           const fresh = await store.read();
-          if (c.json(pilot(fresh.state)) !== c.json(capability)) return hold("HOLD_RUNTIME_CAPABILITY");
+          if (c.json(await pilot(fresh)) !== c.json(capability)) return hold("HOLD_RUNTIME_CAPABILITY");
           return seeded && !seedRunway() ? hold("HOLD_ORDINARY_CODE_SEED_RUNWAY") : current;
         },
       }

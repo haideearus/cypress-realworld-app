@@ -1,6 +1,5 @@
 const c = require("./lifecycle-contract.cjs");
 const { ROOT } = require("./github.cjs");
-const { criteriaHash } = require("./controller.cjs");
 
 const MANUAL_PILOT_ISSUE = 373;
 const PREVIOUS_HEAD = "cad9a78e4a2f8fd3c47f6b073f7acd8759696f96";
@@ -30,17 +29,22 @@ function manualPilotMode(env) {
     competingScopes.every((name) => env[name] === undefined || env[name] === "");
 }
 
-async function readManualPilotMode(api) {
+async function readManualPilotMode(api, { preparing = false } = {}) {
   const rows = await Promise.all([...Object.keys(expected), ...competingScopes].map(async (name) => {
     try {
       const row = await api.request("GET", ROOT + "/actions/variables/" + name);
       return [name, row?.name === name ? row.value : null];
     } catch (error) {
-      if (error?.status === 404 && competingScopes.includes(name)) return [name, ""];
+      if (error?.status === 404 && (competingScopes.includes(name) ||
+          (preparing && name === "FACTORY_ORDINARY_PILOT_ISSUE"))) return [name, ""];
       throw error;
     }
   }));
   const env = Object.fromEntries(rows);
+  // Inspection and renewal never arm a pilot. An existing handoff can stay parked.
+  if (preparing && (env.FACTORY_ORDINARY_PILOT_ISSUE === "" ||
+      require("./ordinary-handoff.cjs").readHandoff(env)))
+    return manualPilotMode({ ...env, FACTORY_ORDINARY_PILOT_ISSUE: String(MANUAL_PILOT_ISSUE) }) ? env : null;
   return manualPilotMode(env) ? env : null;
 }
 
@@ -80,7 +84,9 @@ function rebaseAvailable(snapshot, lifecycle) {
       ["triage", "completion"].includes(grant.phase) && ["settled", "unsent"].includes(grant.status));
 }
 
-async function prepareManualPilotRebase({ api, store, head }) {
+async function prepareManualPilotRebase({ api, store, head, env: operatorEnv = {} }) {
+  const { criteriaHash } = require("./controller.cjs");
+  const { boundedLifecycle, readManualAuthorization } = require("./manual-pilot-renewal.cjs");
   if (!c.stringMatch(c.SHA, head) || head === PREVIOUS_HEAD) return hold();
   const { isAdmitted, ownerIssue } = require("./ordinary-admission.cjs");
   const { verifyWeeklyTestedMain } = require("./feature-run.cjs");
@@ -114,6 +120,13 @@ async function prepareManualPilotRebase({ api, store, head }) {
       policyId: lifecycle.policyId, now: store.now() };
     const code = installedPilotCapability("code", scope);
     const review = installedPilotCapability("review", scope);
+    if (!code && !review) {
+      const cost = require("./pr-protection-host.cjs").ordinaryCostAuthorization(operatorEnv, scope.now);
+      const renewed = await readManualAuthorization({ store, snapshot, head, lifecycle, cost, now: scope.now, operatorApi: api });
+      if (!renewed || renewed.hostedEvidence.runId !== String(tested.ciRunId) || !boundedLifecycle(lifecycle, head))
+        return hold("HOLD_RUNTIME_CAPABILITY");
+      return { ok: true, ciRunId: tested.ciRunId, capabilityDigest: c.hash(renewed), renewed: true };
+    }
     if (!code || !review || code.scope.codeContinuation || c.json(code) !== c.json(review))
       return hold("HOLD_RUNTIME_CAPABILITY");
     return { ok: true, ciRunId: tested.ciRunId, capabilityDigest: c.hash(code) };
@@ -124,7 +137,8 @@ async function prepareManualPilotRebase({ api, store, head }) {
   proofs.set(proof, {
     store,
     expectedRef: snapshot.ref,
-    lifecycle: { ...lifecycle, head },
+    lifecycle: current.renewed ? boundedLifecycle(lifecycle, head) : { ...lifecycle, head },
+    renewed: current.renewed === true,
     intentDigest: c.hash({ mutation: REBASE_ID, head, evidence: current }),
     async check() {
       if (c.json(await observe()) !== c.json(current) || (await store.read()).ref !== snapshot.ref)

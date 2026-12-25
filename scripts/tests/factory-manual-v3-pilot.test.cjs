@@ -327,3 +327,584 @@ test("the protected single-job CI settles measured time under #373's original fo
   const overrun = { ...evidence, jobs: [{ ...evidence.jobs[0], completedAt: "2026-12-24T01:12:00Z" }] };
   assert.equal(resource.settleGrant({ lifecycle: before, grantId, terminalEvidence: overrun }).reason, "HOLD_RUNNER_OVERRUN");
 });
+
+async function renewalFixture(t) {
+  const f = fixture();
+  const { snapshot, lifecycle, api, store } = f;
+  const { specs, PILOT_RENEWAL_BASE } = require("../factory/owner-pr-evidence.cjs");
+  const { PILOT_RENEWAL_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
+  const { qualificationReport, ownerMainWorkflowRef } = require("../factory/v3-runtime-qualification-report.cjs");
+  const { cost } = require("./helpers/runtime-fixture.cjs");
+  const { services } = cost();
+  const runId = "51700000100";
+  const issueScope = require("../factory/runtime-capabilities.json").records.find(r => r.proof.scope.issue === 373).proof.scope;
+  const selected = require("../factory/resource-policy.cjs").selectProfile("ticket");
+  lifecycle.runnerBudget.profile = selected.profile;
+  lifecycle.approved.runnerMs = selected.profile.totalRunnerMs;
+  lifecycle.policyId = selected.digest;
+  lifecycle.criteriaHash = issueScope.criteriaHash;
+  const controller = require("../factory/controller.cjs");
+  t.mock.method(controller, "criteriaHash", ticket => ticket.title === "Keep both dismissals" ? issueScope.criteriaHash : "a".repeat(64));
+  let time = store.now();
+  const date = delta => new Date(time + delta).toISOString();
+  store.now = () => time;
+  snapshot.state.version = 3;
+  const request = api.request.bind(api);
+  api.request = async (method, path) => path === ROOT + "/actions/cache/usage" ?
+    { full_name: ROOT.slice(7), active_caches_count: 0, active_caches_size_in_bytes: 0 } : request(method, path);
+  const receipt = {
+    qualification: true, head, pull: 411, base: PILOT_RENEWAL_BASE, runId, runAttempt: 1,
+    jobId: 159777712200, environmentId: specs.verify.id, protectionRuleId: specs.verify.ruleId,
+    completedAt: date(-100000), workflowBlob: PILOT_RENEWAL_CI_WORKFLOW_BLOB,
+    terminalDigest: "e".repeat(64), costPolicyDigest: "9".repeat(64), costPolicyExpiresAt: date(-1000),
+  };
+  const report = qualificationReport({
+    commit: head, runId, runAttempt: "1", controllerDigest: authority.controllerVersion(),
+    sdkLockDigest: authority.sdkLockDigest(), sourceWorkflowRef: ownerMainWorkflowRef,
+    sdk: { state: "measured", sdkSha256: "a".repeat(64), binarySha256: "b".repeat(64),
+      initializedMs: 99, normalCloseMs: 18, abortProcessExitMs: 22,
+      normalExit: { code: 0, signal: null }, abortExit: { code: 0, signal: null }, configRemoved: true },
+  });
+  const result = { ...f, receipt, report, runId, services, reads: 0, writes: 0, clean: true };
+  api.readManualPilotJobLog = async id => {
+    assert.equal(id, receipt.jobId);
+    result.reads++;
+    return date(-100000) + " " + JSON.stringify(report) + "\n";
+  };
+  t.mock.method(feature, "verifyWeeklyTestedMain", async () => ({ ok: true, ciRunId: runId }));
+  t.mock.method(require("../factory/owner-main-ci.cjs"), "readOwnerMainCIReceipt",
+    async args => args.head === head && args.runId === runId ? receipt : null);
+  const files = new Map();
+  const revisions = result.revisions = [];
+  api.pages = async path => {
+    assert.equal(path, ROOT + "/commits?sha=" + snapshot.ref + "&path=manual-pilot/373/" + head);
+    return revisions.map(({ sha }) => ({ sha }));
+  };
+  // GitHub records exactly one commit creating the protected observation.
+  api.readPage = async path => {
+    assert.ok(path.startsWith(ROOT + "/commits?sha=" + snapshot.ref + "&path="));
+    assert.ok(path.endsWith("observation.json&per_page=2"));
+    const present = [...files.keys()].some(path => path.endsWith("observation.json"));
+    const commits = result.anchorChanges ?? (present ? 1 : 0);
+    return { link: null, value: Array.from({ length: commits }, () => ({ sha: revisions.at(-1)?.sha ?? "7".repeat(40) })) };
+  };
+  store.readJson = async (path, ref, digest) => {
+    if (path.endsWith("/current.json") && ref !== snapshot.ref)
+      return JSON.parse(revisions.find(v => v.sha === ref).pointer);
+    assert.equal(ref, snapshot.ref);
+    if (!files.has(path)) throw Object.assign(Error("absent"), { status: 404 });
+    const data = files.get(path);
+    if (digest && c.hash(data) !== digest) throw Error("changed");
+    return JSON.parse(data);
+  };
+  store.save = async (state, records, parent, options) => {
+    assert.equal(parent, snapshot.ref);
+    assert.deepEqual(state, snapshot.state);
+    if (result.race) await result.race();
+    await options.beforeRef();
+    for (const [path, content] of Object.entries(records)) {
+      assert.ok(path.startsWith("manual-pilot/373/" + head + "/"));
+      assert.ok(!files.has(path) || path.endsWith("/current.json"));
+      assert.doesNotMatch(content, /credentialFingerprint|controls|CLAUDE_CODE_OAUTH_TOKEN|FACTORY_ZERO_COST_POLICY/);
+      files.set(path, content);
+    }
+    snapshot.ref = c.hash([...files]).slice(0, 40);
+    revisions.unshift({ sha: snapshot.ref, pointer: files.get("manual-pilot/373/" + head + "/current.json") });
+    result.writes++;
+    return snapshot.ref;
+  };
+  const env = {};
+  result.rotate = (elapsed = 0, validFor = 86400000) => {
+    time += elapsed;
+    services.verifiedAt = date(-500);
+    services.validUntil = date(validFor);
+    env.FACTORY_ZERO_COST_POLICY = JSON.stringify(services);
+  };
+  result.rotate();
+  const renewal = require("../factory/manual-pilot-renewal.cjs");
+  const costNow = () => require("../factory/pr-protection-host.cjs").ordinaryCostAuthorization(env, time);
+  return Object.assign(result, {
+    env, files, costNow,
+    run: (write = false, overrides = {}) => renewal.renewManualPilot({
+      api, store, head, runId, env, write, checkoutMatches: sha => result.clean && sha === head, ...overrides,
+    }),
+    read: (overrides = {}) => renewal.readManualAuthorization({
+      store, snapshot, lifecycle, head, now: time, cost: costNow(), operatorApi: api, ...overrides,
+    }),
+  });
+}
+
+test("a protected measurement supports repeated private renewals without a PR, a new job or a budget change", async t => {
+  const f = await renewalFixture(t);
+  const before = structuredClone([f.lifecycle, f.snapshot.state]);
+  const preview = await f.run();
+  assert.equal(preview.ok, true, preview.reason);
+  assert.equal(f.writes, 0);
+  assert.equal(await f.read(), null);
+  assert.equal((await f.run(true)).ok, true);
+  assert.equal(f.writes, 1);
+  const first = await f.read();
+  assert.equal(first.hostedEvidence.terminalDigest, f.receipt.terminalDigest);
+  assert.equal(first.hostedEvidence.costPolicyDigest, f.receipt.costPolicyDigest);
+  assert.equal(first.scope.renewal.costPolicyDigest, f.costNow().costPolicyDigest);
+  assert.equal(first.scope.expiresAt, f.services.validUntil);
+  assert.equal((await f.run(true)).ok, true);
+  assert.equal(f.writes, 1, "same authorization must be idempotent");
+  const history = [...f.files].filter(([path]) => !path.endsWith("current.json"));
+  const old = f.env.FACTORY_ZERO_COST_POLICY;
+  f.api.readManualPilotJobLog = async () => { throw Error("log expired"); };
+  f.rotate(86500000);
+  assert.equal(await f.read(), null, "wrong or expired authorization");
+  assert.equal((await f.run(true)).ok, true);
+  assert.equal(f.writes, 2);
+  assert.deepEqual((await f.read()).hostedEvidence, first.hostedEvidence);
+  assert.ok(history.length > 0);
+  for (const [path, content] of history) assert.equal(f.files.get(path), content);
+  f.env.FACTORY_ZERO_COST_POLICY = old;
+  assert.equal((await f.run(true)).ok, false);
+  assert.equal(f.writes, 2);
+  assert.deepEqual([f.lifecycle, f.snapshot.state], before);
+});
+
+test("renewal refuses untrusted inputs, stale billing evidence, lost protection and a changed ledger", async t => {
+  const f = await renewalFixture(t);
+  const reject = async overrides => {
+    assert.equal((await f.run(true, overrides)).ok, false);
+    assert.equal(f.writes, 0);
+  };
+  await reject({ head: "8".repeat(40) });
+  await reject({ runId: "123" });
+  await reject({ env: { ...f.env, ANTHROPIC_API_KEY: "forbidden" } });
+  await reject({ env: { ...f.env, CLAUDE_CODE_OAUTH_TOKEN: "forbidden" } });
+  await reject({ env: { ...f.env, GITHUB_ACTIONS: "true" } });
+  await reject({ checkoutMatches: () => false });
+  for (const [object, key, bad] of [
+    [f.receipt, "qualification", false], [f.receipt, "workflowBlob", "a".repeat(40)],
+    [f.receipt, "runAttempt", 2], [f.receipt, "base", "8".repeat(40)], [f.receipt, "pull", 408],
+    [f.report, "modelCalls", 1], [f.report.source, "controllerDigest", "b".repeat(64)],
+    [f.lifecycle, "criteriaHash", "2".repeat(64)], [f.lifecycle, "policyId", "7".repeat(64)],
+    [f.lifecycle.consumed, "inputTokens", 1], [f.snapshot.state, "activeTickets", { other: {} }],
+    [f.snapshot.state, "stopped", true],
+  ]) {
+    const saved = object[key]; object[key] = bad;
+    await reject();
+    object[key] = saved;
+  }
+  f.changeConfig({ FACTORY_AUTOMATION_ENABLED: "true" }); await reject();
+  f.changeConfig({ FACTORY_AUTOMATION_ENABLED: "false", FACTORY_MAX_CONCURRENT_TICKETS: "2" }); await reject();
+  f.changeConfig({ FACTORY_MAX_CONCURRENT_TICKETS: "1" });
+  f.rotate(0, 60000); await reject(); f.rotate();
+  f.race = () => { f.clean = false; }; await reject();
+  f.clean = true;
+  f.race = () => { f.snapshot.ref = "f".repeat(40); }; await reject();
+});
+
+test("the separate #373 rebase consumes only a current renewal and caps future usage without refilling runner time", async t => {
+  const f = await renewalFixture(t);
+  const old = structuredClone(f.lifecycle);
+  const prepare = env => pilot.prepareManualPilotRebase({ ...f, head, env });
+  assert.equal((await prepare(f.env)).ok, false, "renewal required");
+  assert.equal((await f.run(true)).ok, true);
+  assert.equal((await prepare({})).ok, false, "matching private authorization required");
+  const ready = await prepare(f.env);
+  assert.equal(ready.ok, true, ready.reason);
+  const accepted = pilot.readManualPilotRebase(ready.proof, f.store);
+  assert.deepEqual(accepted.lifecycle, { ...old, head,
+    runnerBudget: { ...old.runnerBudget, claudeUsageCapMicroUsd: 1500000 } });
+  assert.deepEqual(f.lifecycle, old);
+  const r = require("../factory/resource-policy.cjs");
+  assert.equal(r.availableClaudeUsage(accepted.lifecycle.runnerBudget, "code"), 1200000);
+  assert.equal(r.availableClaudeUsage(accepted.lifecycle.runnerBudget, "review"), 1500000);
+  await accepted.check();
+  f.rotate(60000);
+  await assert.rejects(accepted.check(), { code: "HOLD_MANUAL_V3_PILOT" });
+  assert.equal((await prepare(f.env)).ok, false, "no policy substitution");
+  const { boundedLifecycle } = require("../factory/manual-pilot-renewal.cjs");
+  const dirty = structuredClone(f.lifecycle);
+  dirty.runnerBudget.grants.triage.tokenEvents = { event: {} };
+  assert.equal(boundedLifecycle(dirty, head), null, "no previous model receipts");
+  dirty.runnerBudget.grants.triage.tokenEvents = {};
+  dirty.runnerBudget.claudeUsageCapMicroUsd = 100;
+  assert.equal(boundedLifecycle(dirty, head), null, "no cap increase");
+});
+
+test("one measurement can cover a later independent review, never a second code or review attempt", async t => {
+  const f = await renewalFixture(t);
+  assert.equal((await f.run(true)).ok, true);
+  const before = structuredClone(f.lifecycle);
+  const { boundedLifecycle } = require("../factory/manual-pilot-renewal.cjs");
+  const bound = boundedLifecycle(before, head);
+  const path = "mutations/" + c.hash(pilot.REBASE_ID) + ".json";
+  const mutation = { lifecycle: bound, mutationId: pilot.REBASE_ID, operation: "update" };
+  f.files.set(path, c.json(mutation));
+  f.snapshot.state.mutations[pilot.REBASE_ID] = {
+    digest: c.hash(mutation), operation: "update", path, lifecycleId: bound.id,
+  };
+  Object.assign(f.lifecycle, structuredClone(bound));
+  f.lifecycle.runnerBudget.grants.code = { phase: "code", status: "settled", claudeUsageMicroUsd: 1200000 };
+  f.rotate(86500000);
+  assert.equal((await f.run(true)).ok, false);
+  f.lifecycle.phase = "review";
+  f.lifecycle.head = "c".repeat(40);
+  assert.equal((await f.run(true)).ok, false, "no verified publication");
+  const { routeKey, runnerGrantId, CI_WORKFLOW, PILOT_RENEWAL_CI_WORKFLOW_BLOB } = require("../factory/native-ci-index.cjs");
+  const initial = require("../factory/initial-review-check.cjs");
+  const target = {
+    head: f.lifecycle.head, headBranch: "agent/factory-373", event: "pull_request",
+    workflowSha: head, workflowBlob: PILOT_RENEWAL_CI_WORKFLOW_BLOB,
+    actorId: String(require("../factory/discovery-contract.cjs").FACTORY_APP_ID),
+  };
+  const key = routeKey(target), checkId = initial.grantIdFor(key), ciId = runnerGrantId(key, 1);
+  const grants = f.lifecycle.runnerBudget.grants;
+  grants.code.identity = { head, workflowSha: head };
+  grants[ciId] = { phase: "ci", status: "settled", terminalDigest: c.hash("ci"),
+    identity: { workflowPath: CI_WORKFLOW, workflowSha: head, head: target.head, requestKey: ciId },
+    run: { runAttempt: 1, runId: "557" } };
+  f.snapshot.state.nativeCI[key] = {
+    lifecycleId: bound.id, target, publication: { grantId: "code", base: head },
+    initialReview: { grantId: checkId, workflowBlob: initial.PILOT_RENEWAL_REVIEW_WORKFLOW_BLOB },
+    attempts: { 1: { triggeringActorId: target.actorId, runId: "557", pullRequest: 415 } },
+  };
+  f.lifecycle.reserved.runnerMs = require("../factory/resource-policy.cjs").stageRunnerMs(f.lifecycle, "review-check");
+  grants[checkId] = { phase: "review-check", identity: initial.identityFor(target, key), status: "reserved",
+    run: null, runnerMs: f.lifecycle.reserved.runnerMs };
+  f.lifecycle.reserved.runnerMs++;
+  assert.equal((await f.run(true)).ok, false, "unrelated reservation");
+  f.lifecycle.reserved.runnerMs--;
+  target.workflowSha = "0".repeat(40);
+  assert.equal((await f.run(true)).ok, false, "wrong publication base");
+  target.workflowSha = head;
+  const preserved = structuredClone(f.lifecycle);
+  assert.equal((await f.run(true)).ok, true);
+  assert.deepEqual(f.lifecycle, preserved);
+  f.lifecycle.runnerBudget.grants.review = { phase: "review", status: "unsent" };
+  assert.equal((await f.run(true)).ok, false);
+});
+
+function pendingStage(f, phase, checkpoint) {
+  const meter = require("../factory/metered-completion-contract.cjs");
+  const { STAGE_WORKFLOW } = require("../factory/stage-dispatch-contract.cjs");
+  const r = require("../factory/resource-policy.cjs");
+  const { boundedLifecycle } = require("../factory/manual-pilot-renewal.cjs");
+  const { env } = require("./helpers/runtime-fixture.cjs").cost();
+  Object.assign(env, config, { GITHUB_JOB: "stage" });
+  const lifecycle = boundedLifecycle(f.lifecycle, head);
+  const snapshot = structuredClone(f.snapshot);
+  const state = snapshot.state;
+  const { id } = lifecycle;
+  state.mutations[pilot.REBASE_ID] = {
+    lifecycleId: id, operation: "update", digest: "d".repeat(64),
+    path: "mutations/" + c.hash(pilot.REBASE_ID) + ".json",
+  };
+  lifecycle.phase = phase;
+  if (phase === "review") lifecycle.head = "c".repeat(40);
+  const key = "pickup:" + "1".repeat(64);
+  const identity = { workflowPath: STAGE_WORKFLOW, workflowSha: head, head: lifecycle.head, requestKey: key };
+  const grant = { identity, phase, status: "reserved", run: null,
+    runnerMs: r.stageRunnerMs(lifecycle, phase), claudeUsageMicroUsd: r.availableClaudeUsage(lifecycle.runnerBudget, phase) };
+  if (checkpoint !== "preview") {
+    const companion = meter.companionId(key);
+    const grants = lifecycle.runnerBudget.grants;
+    grants[key] = grant;
+    grants[companion] = { phase: "completion", status: "reserved", identity: meter.receiverIdentity(identity),
+      runnerMs: r.stageRunnerMs(lifecycle, "completion") };
+    state.meteredCompletion = { lifecycleId: id, stageGrantId: key, grantId: companion };
+    if (checkpoint === "armed") state.stageIntent = { lifecycleId: id, grantId: key, phase };
+    else {
+      lifecycle.status = "running";
+      grant.run = { ...identity, runAttempt: 1, runId: "12345" };
+      state.activeTickets[id] = { lifecycleId: id, grantId: key, runId: "12345", runAttempt: 1 };
+    }
+  }
+  return { env, services: f.services, snapshot, store: f.store, lifecycle, grant, checkpoint, state,
+    jobId: phase === "code" ? "55555" : "55556",
+    controllerSha: head, now: f.store.now() };
+}
+
+test("the renewable manual pilot is usable at preflight, protected approval and both model boundaries", async t => {
+  const f = await renewalFixture(t);
+  const { authorizedFirstPassStage, matchesRenewedLaunch } = require("../factory/pilot-stage.cjs");
+  assert.equal((await f.run(true)).ok, true);
+  for (const phase of ["code", "review"]) {
+    for (const checkpoint of ["preview", "armed", "bound"]) {
+      const input = pendingStage(f, phase, checkpoint);
+      const proof = await authorizedFirstPassStage(input);
+      assert.ok(proof, phase + " " + checkpoint);
+      assert.equal(proof.hostedEvidence.checkout, head);
+      const manualApproval = { ...input, env: config, operatorApi: f.api, jobId: undefined, services: undefined, cost: f.costNow() };
+      assert.deepEqual(await authorizedFirstPassStage(manualApproval), proof);
+      assert.equal(await authorizedFirstPassStage({ ...manualApproval, cost: null }), null);
+      const { lifecycle, grant, env } = input;
+      const request = {
+        role: phase, lifecycleId: lifecycle.id, id: grant.identity.requestKey, head: lifecycle.head,
+        identity: { ...grant.run, jobId: input.jobId }, claudeUsageMicroUsd: grant.claudeUsageMicroUsd,
+      };
+      assert.equal(matchesRenewedLaunch(proof, structuredClone(proof), request, env, input.now), checkpoint === "bound");
+      const approval = await authorizedFirstPassStage(manualApproval);
+      assert.equal(matchesRenewedLaunch(approval, approval, request, env, input.now), false);
+      assert.equal(matchesRenewedLaunch(proof, proof, { ...request, identity: { ...request.identity, jobId: "53" } },
+        env, input.now), false);
+      const late = Date.parse(f.services.validUntil) - 30000;
+      assert.equal(await authorizedFirstPassStage({ ...input, now: late }), null, "insufficient stage time");
+      assert.equal(matchesRenewedLaunch(proof, proof, request, env, late), false);
+      assert.equal(matchesRenewedLaunch(structuredClone(proof), proof, request, env, input.now), false);
+      assert.equal(matchesRenewedLaunch(proof, proof, { ...request, id: "another" }, env, input.now), false);
+      assert.equal(matchesRenewedLaunch(proof, proof, { ...request, claudeUsageMicroUsd: 2000000 }, env, input.now), false);
+      assert.equal(await authorizedFirstPassStage({ ...input, controllerSha: "9".repeat(40) }), null);
+      assert.equal(await authorizedFirstPassStage({ ...input, now: Date.parse(f.services.validUntil) }), null);
+      assert.equal(await authorizedFirstPassStage({ ...input, services: { ...f.services, additionalSpendUsd: 2 } }), null);
+      lifecycle.runnerBudget.grants.old = { phase, status: "settled" };
+      assert.equal(await authorizedFirstPassStage(input), null);
+    }
+  }
+});
+
+test("corrupt, missing or competing records and changed protected evidence cannot be renewed", async t => {
+  const f = await renewalFixture(t);
+  assert.equal((await f.run(true)).ok, true);
+  const original = f.receipt.terminalDigest;
+  f.receipt.terminalDigest = "0".repeat(64);
+  assert.equal((await f.run(true)).ok, false);
+  f.receipt.terminalDigest = original;
+  const [key, file] = [...f.files].find(([name]) => name.endsWith("/current.json"));
+  f.files.set(key, c.json({ ...JSON.parse(file), force: true }));
+  assert.equal(await f.read(), null);
+  assert.equal((await f.run(true)).ok, false);
+  f.files.set(key, file);
+  const record = [...f.files.keys()].find(name => name.includes("/history/"));
+  f.files.set(record, "{}");
+  assert.equal(await f.read(), null);
+  assert.equal((await f.run(true)).ok, false);
+  f.files.delete(record);
+  assert.equal((await f.run(true)).ok, false);
+  assert.equal(f.writes, 1);
+});
+
+test("only the original bound renewal reaches a fake transport, with a second cost check at launch", async t => {
+  const f = await renewalFixture(t);
+  const helpers = require("./helpers/runtime-fixture.cjs");
+  const runtime = require("../factory/model-runtime.cjs");
+  const { authorizedFirstPassStage } = require("../factory/pilot-stage.cjs");
+  const fs = require("node:fs"), path = require("node:path"), os = require("node:os");
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "factory-manual-authorization-"));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  assert.equal((await f.run(true)).ok, true);
+  for (const role of ["code", "review"]) {
+    const input = pendingStage(f, role, "bound");
+    const { env, grant, lifecycle } = input;
+    const run = grant.run;
+    const ref = "refs/tags/factory-stage-" + head;
+    Object.assign(env, {
+      GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_JOB: "stage", GITHUB_RUN_ID: run.runId,
+      GITHUB_RUN_ATTEMPT: "1", GITHUB_ACTOR_ID: "356310548", GITHUB_WORKFLOW_SHA: head,
+      GITHUB_REF: ref, GITHUB_WORKFLOW_REF: ROOT.slice(7) + "/" + run.workflowPath + "@" + ref,
+      RUNNER_TEMP: temp,
+    });
+    const capability = await authorizedFirstPassStage(input);
+    assert.ok(capability);
+    const toolPolicy = helpers.toolPolicy(role);
+    const request = {
+      role, prompt: "synthetic renewable authorization", toolPolicy, onReceipt() {},
+      runnerDeadlineAt: f.store.now() + 500000,
+      grant: {
+        ...helpers.grant(role, toolPolicy), id: run.requestKey, lifecycleId: lifecycle.id,
+        head: run.head, policyId: lifecycle.policyId, acceptanceDigest: lifecycle.criteriaHash,
+        reserved: { ...c.zero(), runnerMs: 500000 }, claudeUsageMicroUsd: grant.claudeUsageMicroUsd,
+        identity: { workflowPath: run.workflowPath, workflowSha: head, head: run.head,
+          runId: run.runId, runAttempt: 1, jobId: role === "code" ? "55555" : "55556" },
+      },
+    };
+    let called = 0;
+    const invoke = (proof, authorizeLaunch) => runtime.createRuntime({
+      now: f.store.now, elapsedNow: () => 0, sessionIdFactory: () => helpers.sessionId,
+      env, services: f.services, capability: proof, authorizeLaunch,
+      onStructuredOutput: async () => {}, scanOutput: async () => ({ clean: true }),
+      query: async function* () {
+        called++;
+        yield helpers.result(3, { total_cost_usd: 0.21, structured_output: { verdict: "approve" } });
+      },
+    }).runIncludedStage(request);
+    const approve = async () => ({ ok: true, policyDigest: f.costNow().costPolicyDigest });
+    assert.equal((await invoke(structuredClone(capability), approve)).reason, "HOLD_RUNTIME_CAPABILITY");
+    assert.equal((await invoke(capability, async () => ({ ok: true, policyDigest: "0".repeat(64) }))).reason,
+      "HOLD_COST_CONFIGURATION");
+    assert.equal(called, 0);
+    const ran = await invoke(capability, approve);
+    assert.equal(ran.status, "completed", ran.reason);
+    request.grant.identity.jobId = "55557";
+    assert.equal((await invoke(capability, approve)).reason, "HOLD_RUNTIME_CAPABILITY");
+    assert.equal(called, 1);
+  }
+  assert.equal(runtime.capabilityStatus().verified, false);
+});
+
+test("ledger writes cannot replace the original observation or detach the current policy from its predecessor", async t => {
+  const f = await renewalFixture(t);
+  assert.equal((await f.run(true)).ok, true);
+  const original = f.receipt.jobId;
+  f.receipt.jobId++;
+  assert.equal(await f.read(), null, "changed protected owner job");
+  f.receipt.jobId = original;
+  f.anchorChanges = 2;
+  assert.equal(await f.read(), null, "rewritten observation");
+  assert.equal((await f.run(true)).ok, false);
+  f.anchorChanges = undefined;
+  f.rotate(86500000);
+  assert.equal((await f.run(true)).ok, true);
+  const ptr = [...f.files.keys()].find(path => path.endsWith("/current.json"));
+  const value = f.files.get(ptr);
+  f.files.delete(ptr);
+  assert.equal((await f.run(true)).ok, false, "lost current pointer");
+  f.files.set(ptr, value);
+  const key = JSON.parse(value).digest;
+  const dir = ptr.replace("current.json", "history/");
+  const path = dir + key + ".json", record = f.files.get(path);
+  const originalEntry = JSON.parse(record);
+  const preceding = dir + originalEntry.previous + ".json";
+  const old = f.files.get(preceding);
+  f.files.delete(preceding);
+  assert.equal(await f.read(), null);
+  assert.equal((await f.run(true)).ok, false);
+  f.files.set(preceding, old);
+  assert.ok(await f.read());
+  for (const change of [
+    entry => { entry.proof.hostedEvidence.jobId = "999"; },
+    entry => { entry.proof.hostedEvidence.terminalDigest = "0".repeat(64); },
+    entry => {
+      entry.report.sdk.binarySha256 = "d".repeat(64);
+      const { evidenceDigest, ...fields } = entry.report;
+      entry.report.evidenceDigest = c.hash(fields);
+    },
+    entry => { entry.previous = null; },
+  ]) {
+    const entry = JSON.parse(record);
+    change(entry);
+    const digest = c.hash(entry);
+    f.files.set(dir + digest + ".json", c.json(entry));
+    f.files.set(ptr, c.json({ ...JSON.parse(value), digest }));
+    assert.equal(await f.read(), null);
+    assert.equal((await f.run(true)).ok, false);
+  }
+  assert.equal(f.writes, 2);
+});
+
+test("the first saved measurement must match the provider even if the whole first row is rewritten", async t => {
+  const f = await renewalFixture(t);
+  assert.equal((await f.run(true)).ok, true);
+  const base = "manual-pilot/373/" + head + "/";
+  const original = JSON.parse(f.files.get(base + "observation.json"));
+  const path = key => base + "history/" + key + ".json";
+  const first = f.files.get(path(original.first));
+  f.files.delete(path(original.first));
+  for (const change of [
+    entry => { entry.proof.hostedEvidence.jobId = "999"; },
+    entry => { entry.proof.hostedEvidence.terminalDigest = "0".repeat(64); },
+    entry => { entry.proof.scope.renewal.priorExpiresAt = new Date(Date.parse(original.originalExpiry) - 1000).toISOString(); },
+  ]) {
+    const entry = JSON.parse(first);
+    change(entry);
+    const digest = c.hash(entry);
+    f.files.set(path(digest), c.json(entry));
+    f.files.set(base + "current.json", c.json({ version: 1, digest }));
+    f.files.set(base + "observation.json", c.json({ ...original, first: digest,
+      hosted: entry.proof.hostedEvidence, originalExpiry: entry.proof.scope.renewal.priorExpiresAt }));
+    // Even the first recorded pointer agrees with the replaced file.
+    f.revisions[0].pointer = f.files.get(base + "current.json");
+    assert.equal(await f.read(), null);
+    assert.equal((await f.run(true)).ok, false);
+    f.files.delete(path(digest));
+  }
+  assert.equal(f.writes, 1);
+});
+
+test("three overlapping policies cannot obscure a missing first receipt or resurrect a superseded pointer", async t => {
+  const f = await renewalFixture(t);
+  const base = "manual-pilot/373/" + head + "/";
+  const pointer = base + "current.json";
+  assert.equal((await f.run(true)).ok, true);
+  const first = base + "history/" + JSON.parse(f.files.get(pointer)).digest + ".json";
+  const saved = f.files.get(first);
+  f.rotate(60000);
+  assert.equal((await f.run(true)).ok, true);
+  const priorPointer = f.files.get(pointer), priorPolicy = f.env.FACTORY_ZERO_COST_POLICY;
+  f.rotate(60000);
+  assert.equal((await f.run(true)).ok, true);
+  assert.ok(await f.read());
+  f.files.delete(first);
+  assert.equal(await f.read(), null, "the oldest history row must still exist");
+  assert.equal((await f.run(true)).ok, false);
+  f.files.set(first, saved);
+  assert.ok(await f.read());
+  const current = f.files.get(pointer);
+  f.revisions[1].pointer = current;
+  assert.equal(await f.read(), null, "competing history");
+  f.revisions[1].pointer = priorPointer;
+  assert.ok(await f.read());
+  f.files.set(pointer, priorPointer);
+  f.env.FACTORY_ZERO_COST_POLICY = priorPolicy;
+  assert.equal(await f.read(), null, "still valid but superseded");
+  assert.equal((await f.run(true)).ok, false);
+  assert.equal(f.writes, 3);
+});
+
+test("real store round trip preserves seven legacy entries and bounds the first code grant", async t => {
+  const f = await renewalFixture(t);
+  const helpers = require("./helpers/lifecycle-fixture.cjs");
+  const { store } = await helpers.setup({ now: f.store.now });
+  const r = require("../factory/resource-policy.cjs");
+  const { STAGE_WORKFLOW } = require("../factory/stage-dispatch-contract.cjs");
+  const { sourceKey, id } = f.lifecycle;
+  const before = { ...helpers.lifecycle(sourceKey, f.lifecycle.criteriaHash), ...f.lifecycle };
+  before.reviewReserve = { ...c.zero(), runnerMs: before.runnerBudget.profile.reviewReserveMs };
+  const grants = before.runnerBudget.grants = {};
+  for (let n = 0; n < 7; n++) {
+    const key = "pickup:" + c.hash("original-" + n);
+    const identity = { requestKey: key, workflowPath: STAGE_WORKFLOW, workflowSha: prior, head: prior };
+    const phase = n % 2 ? "completion" : "triage";
+    grants[key] = { phase, identity, runnerMs: r.stageRunnerMs(before, phase), drawnReviewMs: 0,
+      tokenEvents: {}, ...(n < 5
+        ? { status: "settled", run: { ...identity, runId: String(100 + n), runAttempt: 1 },
+          terminalModelJobIds: [], tokenCoverage: "not-applicable", actualRunnerMs: 20799, terminalDigest: c.hash(key) }
+        : { status: "unsent", run: null, unsentReason: "OWNER_STOP", terminalModelJobIds: null,
+          tokenCoverage: null, actualRunnerMs: null, terminalDigest: null }) };
+  }
+  c.validateLifecycle(before);
+  const { state, ref } = await store.read();
+  const admission = "ordinary-admit:" + c.hash(sourceKey);
+  const admitted = { lifecycle: before, operation: "admit", mutationId: admission };
+  const path = "lifecycles/" + id + ".json", admissionPath = "mutations/" + c.hash(admission) + ".json";
+  state.stopped = false;
+  state.sources[sourceKey] = id;
+  state.lifecycleIndex[id] = { path, digest: c.hash(before) };
+  state.mutations[admission] = { lifecycleId: id, operation: "admit", path: admissionPath, digest: c.hash(admitted) };
+  await store.save(state, { [path]: c.json(before), [admissionPath]: c.json(admitted) }, ref);
+  f.api.readPage = async () => {
+    const snap = await store.read();
+    const recorded = await require("../factory/owner-pr-maintenance.cjs").optional(() =>
+      store.readJson("manual-pilot/373/" + head + "/observation.json", snap.ref));
+    return { value: recorded ? [{ sha: snap.ref }] : [], link: null };
+  };
+  f.api.pages = async () => (await f.api.readPage()).value;
+  const renewal = await f.run(true, { store });
+  assert.equal(renewal.ok, true, renewal.reason);
+  const original = await store.read();
+  assert.deepEqual(original.state, state);
+  assert.deepEqual((await store.load(id, original)).lifecycle, before);
+  const prepared = await pilot.prepareManualPilotRebase({ api: f.api, store, head, env: f.env });
+  assert.equal(prepared.ok, true, prepared.reason);
+  assert.equal((await store.recordManualPilotRebase(prepared.proof)).ok, true);
+  const after = await store.read();
+  const { lifecycle } = await store.load(id, after);
+  assert.deepEqual(lifecycle, { ...before, head, runnerBudget: { ...before.runnerBudget, claudeUsageCapMicroUsd: 1500000 } });
+  assert.equal(Object.keys(lifecycle.runnerBudget.grants).length, 7);
+  assert.equal(lifecycle.consumed.runnerMs, 103995);
+  assert.deepEqual(after.state.mutations[admission], original.state.mutations[admission]);
+  assert.equal(pilot.manualPilotRebased(after.state, lifecycle), true);
+  const grantId = "pickup:" + c.hash("proposed code");
+  const proposal = r.reserveStage({ lifecycle, phase: "code", grantId,
+    identity: { workflowPath: STAGE_WORKFLOW, workflowSha: head, head, requestKey: grantId } });
+  assert.equal(proposal.decision.ok, true);
+  assert.equal(proposal.grant.claudeUsageMicroUsd, 1200000);
+  assert.equal(r.availableClaudeUsage(proposal.lifecycle.runnerBudget, "review"), 300000);
+  assert.equal((await store.read()).ref, after.ref, "a proposal must never reserve live time");
+});

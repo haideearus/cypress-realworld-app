@@ -63,6 +63,19 @@ test("both required workflows select only the named paused bootstrap scopes", ()
         })
       );
     assert.equal(admits(), true);
+    const setup = structuredClone(github);
+    setup.ref = "refs/pull/411/merge";
+    setup.head_ref = "codex/v3-pilot-renewal";
+    setup.event.pull_request.number = 411;
+    setup.event.pull_request.base.sha = "54a079eb7be5326ee87337727a147629d70ee0d2";
+    assert.equal(admits(setup), true, name);
+    assert.equal(admits({ ...setup, ref: "refs/pull/412/merge" }), false);
+    assert.equal(admits({ ...setup, run_attempt: 2 }), false);
+    assert.equal(admits({ ...setup, actor: "other" }), false);
+    for (const disabled of ["AUTOMATION", "AUTOMERGE", "EVENT_PICKUP", "ORDINARY_PICKUP", "DISCOVERY"])
+      assert.equal(admits(setup, { ...vars, ["FACTORY_" + disabled + "_ENABLED"]: "true" }), false);
+    setup.event.pull_request.base.sha = "7".repeat(40);
+    assert.equal(admits(setup), false);
     const trial = structuredClone(github);
     trial.ref = "refs/pull/404/merge";
     trial.head_ref = "codex/v3-373-manual-trial";
@@ -198,6 +211,12 @@ test("owner-main SDK qualification remains confined to admitted setup and recove
   assert.equal(qualifies("980c1148e43011f3a0890380db36f658e3374add"), true);
   assert.equal(qualifies(registryRecoveryBase), true);
   const requalificationBase = "c1710e2e01196c15cbda475ecf43a2ea4c10848b";
+  const renewalBase = "54a079eb7be5326ee87337727a147629d70ee0d2";
+  assert.equal(qualifies(renewalBase), true);
+  assert.equal(qualifies(renewalBase, "false"), false);
+  assert.equal(qualifies(renewalBase, "true", "false"), false);
+  assert.equal(qualifies(renewalBase, "true", "true", "18"), false);
+  assert.equal(qualifies(renewalBase, "true", "true", "17", "2"), false);
   assert.equal(qualifies(requalificationBase), true);
   assert.equal(qualifies(requalificationBase, "false"), false);
   assert.equal(qualifies(requalificationBase, "true", "false"), false);

@@ -141,7 +141,97 @@ original checks to be current. This sequence uses zero Claude calls. Automatic
 pickup stays paused and the owner merges through GitHub. Post-merge `Factory CI`
 on `main` follows its own protected admission rules.
 
+### Renewing the paused #373 pilot
+
+Use this route after the renewal setup merges. The [#408 record](https://github.com/haideearus/cypress-realworld-app/pull/408)
+identifies the reviewed issue, accepted criteria and resource profile. Its old
+billing dates and runtime measurements remain historical evidence. A new
+protected measurement covers the updated controller. A new private billing
+authorization can then cover the **same measured commit** without another
+registry edit, PR, model session or workflow dispatch.
+
+#### Install the change once
+
+1. Keep the factory in `runner-time` mode with `FACTORY_ENABLED=true`,
+   `FACTORY_MAX_CONCURRENT_TICKETS=1` and `FACTORY_DEPLOYMENT_HOLD=true`.
+   Leave automatic, ordinary and event pickup, auto-merge and discovery off.
+   The owner path requires strict `verify` and `Factory review gate` from
+   GitHub Actions. Leave the existing issue selector parked.
+2. Use `codex/v3-pilot-renewal` from `54a079eb7be5326ee87337727a147629d70ee0d2`.
+   The setup is scoped to the settled #408 receipt, the listed files and
+   the two exact workflow versions. Obtain an independent Bootstrap Review
+   App verdict for the exact head and tree. Mark the draft **Ready for review**
+   and identify the latest first-attempt pair for that head, including any
+   replacement review-status job. On the clean reviewed checkout
+   with the current private zero-cost policy, use that waiting pair.
+   Substitute the full SHA and numeric IDs in the commands below.
+
+   ```sh
+   node scripts/factory/owner-pr-bootstrap-cli.cjs reserve-pilot-renewal-app PULL HEAD CHECK_RUN_ID VERIFY_RUN_ID REVIEW_RUN_ID
+   node scripts/factory/owner-pr-bootstrap-cli.cjs inspect-pilot-renewal verify HEAD
+   node scripts/factory/owner-pr-bootstrap-cli.cjs approve-pilot-renewal verify HEAD
+   ```
+
+   Wait for `verify` to succeed. Inspect and approve `review` with the same
+   head. Once both original checks complete, use `settle-pilot-renewal` and
+   `check-merge-pilot-renewal HEAD` with this CLI. Merge through GitHub only
+   while the result and both required checks are green.
+3. On the resulting protected squash commit, use the existing
+   `owner-main-ci-cli.cjs inspect MAIN_SHA MAIN_RUN_ID` and
+   `approve MAIN_SHA MAIN_RUN_ID` operations. Wait for successful first-attempt
+   push CI on `main`, including **Run protected model-free SDK qualification**.
+   Use this new commit and run, even if an older CI job is green.
+
+#### Record or renew permission
+
+Use a clean LF checkout of the exact tested `main` commit on the owner's
+machine. Verify the current billing controls and load the matching, unexpired
+private `FACTORY_ZERO_COST_POLICY` through the usual secure operator setup.
+Keep private values out of commands, logs, the ledger and the PR. The hosted
+worker and private approver must independently validate that same policy.
+An expired policy, paid route, active worker or changed protection blocks the
+operation. No Claude credential is needed in this shell.
+
+```sh
+node scripts/factory/manual-v3-pilot-cli.cjs inspect-renewal MAIN_SHA MAIN_RUN_ID
+node scripts/factory/manual-v3-pilot-cli.cjs renew MAIN_SHA MAIN_RUN_ID
+```
+
+The first command is read-only. The second performs all checks itself and
+writes only after rechecking the checkout, settings, ticket, policy, protected
+CI and ledger revision. It stores a public, model-free observation and the
+authorization dates and digest in `manual-pilot/373/MAIN_SHA/history/` on
+`factory/state`. The current pointer changes atomically with the record.
+Only the digest and expiry of the current authorization are needed for
+identification. Historical receipts, attempts, grants and runner totals stay
+intact. Repeating an identical renewal returns `MANUAL_AUTHORIZATION_CURRENT`.
+
+When the policy expires, verify the controls again and repeat `renew` with
+the same SHA and run ID. A replacement needs a later verification and later
+expiry with time left for the stage, completion and two pickup windows.
+The first registration requires the original job log. A later renewal can
+reuse the saved report while the protected CI receipt, issue, controller,
+SDK lock and profile still match. The owner checks the job details and
+original expiry against GitHub and verifies the full sequence of renewals
+on the pinned ledger revision. A missing row or a restored older approval
+blocks use. If evidence changes or disappears, stop and investigate.
+Do not advance dates by hand or replay a spent grant. If a write is
+interrupted, inspect before retrying.
+
+**Stop here until the trial is authorized.** Renewal neither selects #373 nor
+dispatches any work. The separate manual rebase below preserves all seven
+prior non-model grants and the runner budget. It applies the standard
+1,500,000 micro-USD estimated usage ceiling to the original lifecycle, with
+300,000 set aside for review. These are usage limits on an included subscription.
+Additional spending remains zero. After coding, permission can be renewed for
+a still-unused review on the same controller. One grant per model role,
+independent review and manual production approval still apply.
+
 ### Preparing the manual V3 pilot for issue #373
+
+Steps 1 through 3 below document the completed setup through #408. For
+renewal, follow [the current procedure](#renewing-the-paused-373-pilot)
+above. Proceed to step 4 only after separate authorization.
 
 The setup uses the existing lifecycle for [issue #373](https://github.com/haideearus/cypress-realworld-app/issues/373).
 That ticket already has triage receipts. Rebinding it updates its base revision
