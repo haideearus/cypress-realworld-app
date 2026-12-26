@@ -74,6 +74,10 @@ async function restoreBudgetProgress({
   let patch;
   if (policy.testSubmission) {
     patch = require("./checkpoint-submission.cjs").take(interruption, grant);
+    // Compare the actual SDK tool invocation first. Scan the source and its
+    // canonical form before freezing the exact test used during recovery.
+    if (grant.claudeUsageMicroUsd === trial.firstAllocation({ exercise: trial.formatted }))
+      patch = await require("./publication-format.cjs").formatFiles(patch, scan, signal);
     // This turn received no editor. Refuse even a valid submission if
     // anything else wrote files, or if the test would replace a base file.
     if (fs.lstatSync(path.join(source, trial.testFile), { throwIfNoEntry: false }) ||

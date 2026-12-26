@@ -2408,7 +2408,7 @@ class LifecycleStore {
     const { expectedRef, lifecycle, intentDigest, check } = accepted;
     const snapshot = await this.read();
     this.checkRef(snapshot, expectedRef);
-    const before = await recovery.readHold(this, snapshot, accepted.submission);
+    const before = await recovery.readHold(this, snapshot, accepted.submission, accepted.formatted);
     const expected = before && q.requeue(before, lifecycle.head);
     if (!expected || c.json(expected) !== c.json(lifecycle)) return hold;
     require("./resource-policy.cjs").assertBudgetTransition(before, expected);

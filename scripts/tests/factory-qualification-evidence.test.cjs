@@ -336,6 +336,23 @@ test("live receipt totals require one interruption, a clean independent session 
   latest.review.claudeUsageMicroUsd = 1256474;
   submitted.code.progress = { firstLimitMicroUsd: 867356, remainingMicroUsd: 1056474 };
   assert.equal(evidence.exerciseUsage(submitted), 543526);
+  const restored = structuredClone(submitted);
+  const retry = { ...input, recovery: true, submission: true, formatted: true, receipt: {
+    ...receipt, base: q.thirdHead, pull: 426, workflowBlob: ix.PUBLICATION_CI_WORKFLOW_BLOB,
+  } };
+  restored.permit = evidence.permitRecord(retry);
+  assert.equal(restored.permit?.proof?.scope.exercise, "format-verified-checkpoint");
+  assert.equal(evidence.permitRecord({ ...retry, submission: false }), null);
+  assert.equal(evidence.permitRecord({ ...retry, recovery: false }), null);
+  assert.equal(evidence.permitRecord({ ...retry, formatted: false }), null);
+  const history = restored.lifecycle.runnerBudget.grants;
+  Object.assign(history, require("./helpers/qualification-publication.cjs")().ticket.runnerBudget.grants);
+  history.code.claudeUsageMicroUsd = 1045339;
+  history.review.claudeUsageMicroUsd = 1145339;
+  restored.code.progress = { firstLimitMicroUsd: 784005, remainingMicroUsd: 945339 };
+  assert.equal(evidence.exerciseUsage(restored), 654661);
+  history.review.claudeUsageMicroUsd++;
+  assert.equal(evidence.exerciseUsage(restored), null);
   latest.review.claudeUsageMicroUsd++;
   assert.equal(evidence.exerciseUsage(submitted), null);
   for (const change of [
@@ -458,16 +475,18 @@ test("protected registry verifies one exact append against fresh hosted evidence
   assert.equal(await verify(), false);
 });
 
-for (const submission of [false, true])
-test("recovery requires the exact preceding permits and labeled ticket, submission=" + submission, async t => {
+for (const attempt of [2, 3, 4])
+test("recovery requires the exact preceding permits and labeled ticket, attempt " + attempt, async t => {
+  const formatted = attempt === 4, submission = attempt >= 3;
   const prior = require("../factory/runtime-capabilities.json").records.find(row => row.digest === q.previousPermit);
   assert.equal(c.hash(prior.proof), q.previousPermit);
-  const resumed = submission ? { ...receipt, base: q.secondHead, pull: 423, workflowBlob: ix.DURABLE_CI_WORKFLOW_BLOB }
+  const resumed = formatted ? { ...receipt, base: q.thirdHead, pull: 426, workflowBlob: ix.PUBLICATION_CI_WORKFLOW_BLOB }
+    : submission ? { ...receipt, base: q.secondHead, pull: 423, workflowBlob: ix.DURABLE_CI_WORKFLOW_BLOB }
     : { ...receipt, base: owner.RECOVERY_SETUP_BASE, pull: 421,
     workflowBlob: ix.RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB };
-  const expected = evidence.permitRecord({ ...input, recovery: true, submission, receipt: resumed });
+  const expected = evidence.permitRecord({ ...input, recovery: true, submission, formatted, receipt: resumed });
   const held = require("./helpers/qualification-hold.cjs");
-  const fresh = require("./helpers/qualification-retry.cjs")();
+  const fresh = formatted ? require("./helpers/qualification-publication.cjs")() : require("./helpers/qualification-retry.cjs")();
   const { snapshot, receipt: released } = submission ? fresh : held.metadata();
   const ticket = submission ? fresh.ticket : held();
   const store = submission ? { ...fresh.store, now: () => now } : {
@@ -478,7 +497,8 @@ test("recovery requires the exact preceding permits and labeled ticket, submissi
   const issue = { ...require("./helpers/qualification-exercise.cjs"),
     state: "open", labels: [{ name: "factory-ready" }], user: { id: 101267861, login: "haideearus", type: "User" } };
   const prior2 = require("../factory/runtime-capabilities.json").records.find(row => row.digest === q.secondPermit);
-  const initial = submission ? [prior, prior2] : [prior];
+  const prior3 = require("../factory/runtime-capabilities.json").records.find(row => row.digest === q.thirdPermit);
+  const initial = formatted ? [prior, prior2, prior3] : submission ? [prior, prior2] : [prior];
   const next = [...initial, expected];
   const api = { request: async (method, url) => {
     assert.equal(method, "GET");
@@ -496,7 +516,7 @@ test("recovery requires the exact preceding permits and labeled ticket, submissi
     receipt: { planDigest: receipt.planDigest, overrun: false,
       checks: { verify: { conclusion: "success" }, review: { conclusion: "success" } } } };
   t.mock.method(require("../factory/owner-pr-bootstrap-state.cjs"), "readBootstrap",
-    async (_store, _s, key) => key === (submission ? owner.DURABLE_SETUP_LANE : owner.RECOVERY_SETUP_LANE) ? setup : {});
+    async (_store, _s, key) => key === (formatted ? owner.PUBLICATION_SETUP_LANE : submission ? owner.DURABLE_SETUP_LANE : owner.RECOVERY_SETUP_LANE) ? setup : {});
   t.mock.method(require("../factory/owner-main-ci.cjs"), "readOwnerMainCIReceipt",
     async args => args.head === base && args.runId === receipt.runId ? resumed : null);
   const hosted = require("../factory/manual-v3-pilot-proof.cjs");
@@ -504,17 +524,18 @@ test("recovery requires the exact preceding permits and labeled ticket, submissi
   t.mock.method(hosted, "verifyManualPilotReport", log => log === "probe" ? report : null);
   const verify = (options = {}) => evidence.verifyCandidate({ api, subject: { base, head, pull: resumed.pull + 1 },
     files: [{ filename: file, status: "modified", sha: head }], context: { snapshot, store, registryCost: cost },
-    recovery: true, submission, activation: false, ...options });
+    recovery: true, submission, formatted, activation: false, ...options });
   assert.equal(await verify(), true);
   assert.equal(await verify({ recovery: false }), false);
   assert.equal(await verify({ activation: true }), false);
+  if (formatted) assert.equal(await verify({ formatted: false }), false);
   if (submission) {
     assert.equal(await verify({ submission: false }), false);
     initial.reverse();
-    next.splice(0, 2, ...initial);
+    next.splice(0, initial.length, ...initial);
     assert.equal(await verify(), false);
     initial.reverse();
-    next.splice(0, 2, ...initial);
+    next.splice(0, initial.length, ...initial);
   }
   next.unshift(prior);
   initial.unshift(prior);

@@ -189,10 +189,11 @@ test("the single checkpoint exercise selects only its bounded stage and never a 
   assert.equal(lookup(fixture("code", "bound")), null);
 });
 
-for (const submission of [false, true])
-test("#418 recovery checks charged predecessors and cap at every boundary, submission=" + submission, () => {
+for (const attempt of [2, 3, 4])
+test("#418 recovery checks charged predecessors and cap at every boundary, attempt " + attempt, () => {
+  const formatted = attempt === 4, submission = attempt >= 3;
   const q = from("qualification-exercise");
-  const cap = { scope: { issue: q.issue, exercise: submission ? q.submission : q.recovery, criteriaHash: q.criteriaHash, policyId: q.policyId } };
+  const cap = { scope: { issue: q.issue, exercise: formatted ? q.formatted : submission ? q.submission : q.recovery, criteriaHash: q.criteriaHash, policyId: q.policyId } };
   const lookup = make(() => cap);
   for (const phase of ["code", "review"]) {
     for (const point of ["preview", "armed", "bound"]) {
@@ -202,7 +203,16 @@ test("#418 recovery checks charged predecessors and cap at every boundary, submi
         operation: "update", lifecycleId: q.lifecycleId, path: "mutations/" + c.hash(q.rebaseId) + ".json",
         digest: c.hash("original replay"),
       };
-      if (submission) {
+      if (formatted) {
+        const { ticket, snapshot } = require("./helpers/qualification-publication.cjs")();
+        Object.assign(exercise.state.mutations, snapshot.state.mutations);
+        exercise.state.mutations[q.publicationRebaseId] = {
+          operation: "update", lifecycleId: q.lifecycleId, path: "mutations/" + c.hash(q.publicationRebaseId) + ".json",
+          digest: c.hash("publication replay"),
+        };
+        exercise.state.nativeCI = snapshot.state.nativeCI;
+        Object.assign(grants, ticket.runnerBudget.grants);
+      } else if (submission) {
         const { ticket, snapshot } = require("./helpers/qualification-retry.cjs")();
         Object.assign(exercise.state.mutations, snapshot.state.mutations);
         exercise.state.mutations[q.submissionRebaseId] = {
@@ -211,9 +221,15 @@ test("#418 recovery checks charged predecessors and cap at every boundary, submi
         };
         Object.assign(grants, ticket.runnerBudget.grants);
       } else Object.assign(grants, require("./helpers/qualification-hold.cjs")().runnerBudget.grants);
-      (phase === "code" ? exercise.grant : grants.prior).claudeUsageMicroUsd = submission ? 1156474 : 1178220;
+      (phase === "code" ? exercise.grant : grants.prior).claudeUsageMicroUsd = formatted ? 1045339 : submission ? 1156474 : 1178220;
       assert.equal(lookup(exercise), cap, phase + " " + point);
       for (const change of [
+        ...(formatted ? [
+          x => delete x.state.mutations[q.publicationRebaseId],
+          x => x.state.mutations[q.submissionRebaseId].path += ".old",
+          x => delete x.lifecycle.runnerBudget.grants[q.thirdGrant],
+          x => x.state.nativeCI = {},
+        ] : []),
         ...(submission ? [
           x => delete x.state.mutations[q.submissionRebaseId],
           x => delete x.lifecycle.runnerBudget.grants[q.secondGrant],

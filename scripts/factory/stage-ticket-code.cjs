@@ -23,12 +23,14 @@ const seed = require("./seeded-ticket-code.cjs");
 
 const hold = (reason) => ({ ok: false, reason });
 const exercise = require("./qualification-exercise.cjs");
+const format = require("./publication-format.cjs");
 const exerciseHold = "HOLD_QUALIFICATION_CHECKPOINT";
 const checkpointErrors = Object.freeze({
   INVALID_EXERCISE_TEST: "test-not-accepted",
   SUBMISSION_MISSING: "submission-missing",
   SUBMISSION_INVALID: "submission-invalid",
   SOURCE_CHANGED: "source-changed",
+  HOLD_PUBLICATION_FORMAT: "format-failed",
   CHECKPOINT_SCREENING: "checkpoint-screening",
   CHECKPOINT_SAVE: "checkpoint-save",
   CHECKPOINT_AUTHORITY: "authority-changed",
@@ -52,7 +54,7 @@ const gzipHeader = Buffer.from("1f8b08000000000000", "hex");
 const packetLimit = "HOLD_ORDINARY_CODE_PACKET_LIMIT";
 const claudeBudgetExhausted = "CLAUDE_RUN_BUDGET_EXHAUSTED";
 const isCodePublicationHold = (reason) =>
-  [packetLimit, seed.seedHold, claudeBudgetExhausted, exerciseHold].includes(reason);
+  [packetLimit, seed.seedHold, claudeBudgetExhausted, exerciseHold, format.reason].includes(reason);
 const chunkBytes = 3000;
 const maxChunks = Math.ceil((maxPacketBytes * 4) / (3 * chunkBytes));
 const maxObserverJobId = String(Number.MAX_SAFE_INTEGER);
@@ -719,15 +721,28 @@ async function runTicketCode({
       packet = { ...identity, publicationHold: seed.seedHold, receipts };
     } else {
       const bundle = seedBundle ?? collectCode({ cwd, grantId: run.requestKey, head });
-      packet = { ...identity, bundle, receipts };
+      // Only a qualified worker can format a raw proposal. Keep old pilots
+      // and the seeded path on their original exact-file contracts.
+      let rejected = false;
+      if (!seeded && (capability.version === 2 || (qualifies && capability.scope.exercise === exercise.formatted))) {
+        try {
+          if (qualifies && restored?.testDigest !== c.hash(bundle.files.filter(file => file.path === exercise.testFile)))
+            throw Error("CHECKPOINT_UNTRUSTED");
+          bundle.files = await format.formatFiles(bundle.files, scan, signal);
+        } catch {
+          if (signal?.aborted) return hold("STOPPED");
+          rejected = true;
+        }
+      }
+      packet = rejected ? { ...identity, publicationHold: format.reason, receipts } : { ...identity, bundle, receipts };
       const window = result.includedWindow ?? (restored ? firstWindow : undefined);
-      if (window) packet.includedWindow = window;
-      if (restored) packet.progress = {
+      if (window && !rejected) packet.includedWindow = window;
+      if (restored && !rejected) packet.progress = {
         ref: restored.ref,
         firstLimitMicroUsd: allowance - recoveryReserve,
         remainingMicroUsd: allowance - firstFinal.estimatedUsageMicroUsd,
       };
-      if (qualifies) {
+      if (qualifies && !rejected) {
         packet.exercise = {
           interruption: exercise.interruption,
           testDigest: restored.testDigest,
@@ -754,7 +769,7 @@ async function runTicketCode({
     }
     if (!wire) return hold(packetLimit);
     // The model has stopped. Use the existing cleanup window to authenticate its usage evidence.
-    const confirmed = await refresh({ useCleanupWindow: seeded || runnerTimeout || claudeBudgetHold });
+    const confirmed = await refresh({ useCleanupWindow: seeded || runnerTimeout || claudeBudgetHold || packet.publicationHold === format.reason });
     return confirmed.ok ? { ok: true, packet: wire } : confirmed;
   } catch (error) {
     return hold(
