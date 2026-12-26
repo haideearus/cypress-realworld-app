@@ -19,7 +19,9 @@ export const transactionDetailMachine = dataMachine("transactionData").withConfi
       return resp.data;
     },
     updateData: async (ctx, event: any) => {
-      const payload = omit("type", event);
+      // Prefer the update the machine queued for this save; falling back to the
+      // triggering event keeps behavior unchanged for a plain, un-queued update.
+      const payload = ctx.pendingUpdate ?? omit("type", event);
       const contextTransactionId = !isEmpty(ctx.results) && first(ctx.results)["id"];
       const transactionId = contextTransactionId || payload.id;
       const resp = await httpClient.patch(`/transactions/${transactionId}`, payload);
