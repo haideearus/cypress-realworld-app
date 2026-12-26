@@ -605,6 +605,51 @@
         }
       },
       "digest": "9d5825c7fbbd95e6d926198081cd7996f827797bfe96239ea6c654b28878a747"
+    },
+    {
+      "proof": {
+        "version": 3,
+        "kind": "ordinary-first-pass-pilot",
+        "runtime": "factory-supervisor-sdk@0.3.322",
+        "verified": true,
+        "helperCoverage": "unknown",
+        "cleanupReserveMs": 300999,
+        "controllerVersion": "d5257202c8781e5e77f3a2da03362c412351248be8700c67a09a79cfa4a0b53a",
+        "sdkLockDigest": "adcb4a8512f74eef2066e1cd036dde112e36057af8126392ada6a9f3556ccf29",
+        "roles": [
+          "code",
+          "review"
+        ],
+        "scope": {
+          "issue": 418,
+          "criteriaHash": "35ccd8b0fdddb2279d2350cdf6a86e400d4401c823cd5807aeb777f36c779500",
+          "policyId": "bf323cd2965fe13b72ebb3060c2c1f82a78f1b24e092f5f9b0b26627181f7721",
+          "exercise": "one-turn-checkpoint-recovery",
+          "expiresAt": "2026-12-26T21:41:30.000Z",
+          "renewal": {
+            "verifiedAt": "2026-12-26T17:44:14.297Z",
+            "priorExpiresAt": "2026-12-26T18:44:50.000Z",
+            "costPolicyDigest": "210c97457db87d2cfc5be67b3bbb29d53db48a76e2cb1a58a7f644a6d4e67895"
+          }
+        },
+        "hostedEvidence": {
+          "repositoryId": "1453935262",
+          "workflowId": "414781558",
+          "runId": "51982294114",
+          "jobId": "160721318521",
+          "environmentId": "29289083488",
+          "protectionRuleId": "74884439",
+          "runAttempt": 1,
+          "checkout": "dcf15320baade8145bbe509977f9ad93b95fac91",
+          "workflowBlob": "0d7870fe04eed482aa35585a92c1152e9223df1b",
+          "observedAt": "2026-12-26T17:43:14.000Z",
+          "terminalDigest": "4303eed40a3364520e6dd8503ee8843a2913e3222e256e1dd16c8712b3372516",
+          "costPolicyDigest": "771d12fe2f97be48b937413009f802c3ac870e6faa011bcef707cc2ee013432d",
+          "normalCloseMs": 23,
+          "abortProcessExitMs": 17
+        }
+      },
+      "digest": "14de9dbe9ec15e9acbaa27db991069c8df45f2d3a0773baae38bdf0fc1076ef1"
     }
   ]
 }
