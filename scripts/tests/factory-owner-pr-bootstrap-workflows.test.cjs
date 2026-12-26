@@ -272,6 +272,12 @@ test("owner-main SDK qualification remains confined to admitted setup and recove
   assert.equal(qualifies(qualificationBase, "true", "false"), false);
   assert.equal(qualifies(qualificationBase, "true", "true", "18"), false);
   assert.equal(qualifies(qualificationBase, "true", "true", "17", "2"), false);
+  const durableBase = "b7109d44e4369f7ea7b036af89667c714fcba428";
+  assert.equal(qualifies(durableBase), true);
+  assert.equal(qualifies(durableBase, "false"), false);
+  assert.equal(qualifies(durableBase, "true", "false"), false);
+  assert.equal(qualifies(durableBase, "true", "true", "18"), false);
+  assert.equal(qualifies(durableBase, "true", "true", "17", "2"), false);
   assert.equal(qualifies(checkpointBase), true);
   assert.equal(qualifies(checkpointBase, "false"), false);
   assert.equal(qualifies(checkpointBase, "true", "false"), false);
