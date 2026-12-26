@@ -57,7 +57,7 @@ async function approveNativeCI({
     const requiresCost = appPublication || reviewRebind;
     const manualPilot = appPublication && !reviewRebind && ix.isManualTrialCI(route.target.workflowBlob) &&
       require("./manual-v3-pilot.cjs").manualPilotRebased(snapshot.state, lifecycle);
-    const combined = route.target.workflowBlob === ix.QUALIFICATION_CI_WORKFLOW_BLOB;
+    const combined = ix.isQualificationCI(route.target.workflowBlob);
     if (combined && (!appPublication || reviewRebind)) return null;
     const projected = combined || manualPilot;
     if (projected) {

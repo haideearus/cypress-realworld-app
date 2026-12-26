@@ -14,6 +14,7 @@ const { secretLike } = require("./artifacts.cjs"),
 const RUNTIME = "factory-supervisor-sdk@0.3.322";
 const providerWaits = new WeakMap();
 const exercise = require("./qualification-exercise.cjs");
+const { trackCheckpointExit, joined } = require("./sdk-checkpoint-exit.cjs");
 // A receipt printed in a job log cannot grant a second launch. The exact
 // stopped query and the object from the restore must both still exist here.
 const interruptions = new WeakMap();
@@ -22,16 +23,15 @@ function redeemInterruption(resume, cap, grant, root, deadline, injected) {
   interruptions.delete(resume?.outcome);
   if (!prior || prior.injected !== injected || prior.deadline !== deadline ||
       prior.policy !== c.hash(cap) || !resume.outcome.continuationReady ||
-      prior.grant.claudeUsageMicroUsd !== exercise.firstLimit ||
-      prior.charged < 1 || prior.charged > exercise.firstLimit ||
+      prior.grant.claudeUsageMicroUsd !== exercise.firstAllocation(cap.scope) ||
+      prior.charged < 1 || prior.charged > exercise.firstAllocation(cap.scope) ||
       c.json(grant) !== c.json({
         ...prior.grant,
         toolPolicyDigest: c.hash(exercise.role(true)),
-        claudeUsageMicroUsd: exercise.codingLimit - prior.charged,
+        claudeUsageMicroUsd: exercise.allowance(cap.scope) - prior.charged,
       })) return false;
   return require("./coding-progress.cjs").takeExerciseCheckout(resume.restored, prior.grant, root);
 }
-const { setTimeout: delay } = require("node:timers/promises");
 
 function readProviderWait(outcome) {
   const evidence = providerWaits.get(outcome);
@@ -347,7 +347,7 @@ function createRuntime({
       exerciseCode = firstPass && role === "code" && exercise.selected(cap.scope);
       if (request.exerciseResume !== undefined && !exerciseCode) return held("CHECKPOINT_UNTRUSTED");
       if (exerciseCode && (c.json(toolPolicy) !== c.json(exercise.role(Boolean(request.exerciseResume))) ||
-          (!request.exerciseResume && grant.claudeUsageMicroUsd !== exercise.firstLimit)))
+          (!request.exerciseResume && grant.claudeUsageMicroUsd !== exercise.firstAllocation(cap.scope))))
         return held("HOLD_RUNTIME_CAPABILITY");
       if (firstPass && (request.checkpoint != null || codeRecovery !== undefined))
         return held("CHECKPOINT_UNTRUSTED");
@@ -415,6 +415,7 @@ function createRuntime({
       watchdog = new AbortController();
     let stopReason = null,
       invocation,
+      tracked,
       iterator,
       configurationDirectory,
       cancelDeadline,
@@ -574,6 +575,9 @@ function createRuntime({
         if (launchTime >= Date.parse(launchServices.validUntil))
           return held("HOLD_COST_CONFIGURATION");
       }
+      // Only a test-injected iterator has no underlying CLI. A real coding
+      // continuation must also prove shutdown of the specific first child.
+      if (!query && role === "code" && request.confirmBudgetCleanup) tracked = trackCheckpointExit(root);
       invocation = execute({
         prompt,
         checkpoint: null,
@@ -619,6 +623,7 @@ function createRuntime({
           ],
           permissionMode: "dontAsk",
           abortController: execution,
+          ...(tracked ? { spawnClaudeCodeProcess: tracked.spawn } : {}),
           canUseTool: async (name, input) =>
             mcpTools.includes(name) ||
             (toolPolicy.tools.includes(name) &&
@@ -791,20 +796,11 @@ function createRuntime({
         const returning = iterator?.return?.();
         closed?.catch?.(() => {});
         returning?.catch?.(() => {});
-        const joinMs = budgetOutcome && Math.min(1000, cap.cleanupReserveMs, timeRemaining());
-        if (returning && joinMs > 0 && !signal?.aborted) {
-          const timer = new AbortController();
-          try {
-            const joinSignal = signal ? AbortSignal.any([signal, timer.signal]) : timer.signal;
-            const ended = await Promise.race([
-              Promise.all([closed, returning]).then(([, returned]) => returned?.done === true, () => false),
-              delay(Math.ceil(joinMs), false, { signal: joinSignal }).catch(() => false),
-            ]);
-            if (ended && !signal?.aborted && timeRemaining() > 0) budgetOutcome.continuationReady = true;
-          } finally {
-            timer.abort();
-          }
-        }
+        // Allow the SDK its graceful EOF window. This consumes existing work
+        // time and cannot borrow from cleanup or extend the runner deadline.
+        const ms = budgetOutcome && Math.min(7500, cap.cleanupReserveMs, timeRemaining());
+        if (budgetOutcome && (query || tracked) && await joined({ closed, returning, tracked, signal, ms }) &&
+            !signal?.aborted && timeRemaining() > 0) budgetOutcome.continuationReady = true;
         if (configurationDirectory) {
           const target = path.resolve(configurationDirectory),
             temporaryRoot = path.resolve(os.tmpdir()) + path.sep;

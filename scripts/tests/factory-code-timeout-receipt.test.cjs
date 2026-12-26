@@ -19,7 +19,7 @@ const dispatchNonce = "b".repeat(64);
 
 const filterExercise = require("./helpers/qualification-exercise.cjs");
 
-function exerciseConfiguration(t, { head, env, services, lifecycle, at, run }) {
+function exerciseConfiguration(t, { head, env, services, lifecycle, at, run, recovery }) {
   const temp = mkdtempSync(join(tmpdir(), "factory-scope-observation-"));
   t.after(() => rmSync(temp, { force: true, recursive: true }));
   Object.assign(env, {
@@ -43,11 +43,13 @@ function exerciseConfiguration(t, { head, env, services, lifecycle, at, run }) {
     roles: ["code", "review"],
     scope: {
       issue: 418, criteriaHash: lifecycle.criteriaHash, policyId: lifecycle.policyId,
-      exercise: "one-turn-checkpoint", expiresAt: services.validUntil,
+      exercise: recovery ? "one-turn-checkpoint-recovery" : "one-turn-checkpoint", expiresAt: services.validUntil,
     },
     hostedEvidence: {
       repositoryId: "1453935262", workflowId: "450", runId: "501", jobId: "502", environmentId: "503",
-      protectionRuleId: "504", runAttempt: 1, checkout: "c".repeat(40), workflowBlob: require("../factory/native-ci-index.cjs").QUALIFICATION_CI_WORKFLOW_BLOB,
+      protectionRuleId: "504", runAttempt: 1, checkout: "c".repeat(40),
+      workflowBlob: recovery ? require("../factory/native-ci-index.cjs").RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB
+        : require("../factory/native-ci-index.cjs").QUALIFICATION_CI_WORKFLOW_BLOB,
       observedAt: new Date(at - 1000).toISOString(), terminalDigest: c.hash("no inference fixture"),
       costPolicyDigest: policyDigest, normalCloseMs: 25, abortProcessExitMs: 40,
     },
@@ -156,7 +158,8 @@ function fixture(t, { observerJobId = 61, reason, claudeUsageMicroUsd, sparse = 
     services,
   } = runtime.cost();
   const env = { ...baseEnv, GITHUB_WORKSPACE: cwd };
-  const exerciseProof = exercise && exerciseConfiguration(t, { head, env, services, lifecycle, at, run });
+  const exerciseProof = exercise && exerciseConfiguration(t,
+    { head, env, services, lifecycle, at, run, recovery: exercise === "recovery" });
   let time = at + 1000;
   let observing = false;
   let abortRuntime;
@@ -919,6 +922,7 @@ function interruptedFilterTrial(events, parameters = {}) {
         });
       } finally {
         if (parameters.rejectCleanup) throw Error("process did not close");
+        if (parameters.cleanExitDelay) await new Promise(resolve => setTimeout(resolve, parameters.cleanExitDelay));
       }
       return;
     }
@@ -967,6 +971,33 @@ test("the selected qualification stops after one turn, restores the exact regres
   }
 });
 
+test("a clean SDK exit after the old one-second cutoff can restore the screened test once", async t => {
+  const events = [];
+  const s = fixture(t, { exercise: true, claudeUsageMicroUsd: 1200000 });
+  const result = await s.launch({ exerciseQuery: interruptedFilterTrial(events, { cleanExitDelay: 1260 }) });
+  assert.equal(events.length, 2, "one interrupted write then one recovery");
+  assert.notEqual(events[0].cwd, events[1].cwd);
+  assert.equal(result.packet?.exercise?.interruption, "error_max_turns");
+});
+
+test("the approved recovery restores once using only the actual remaining ticket allowance", async t => {
+  const events = [];
+  const s = fixture(t, { exercise: "recovery", claudeUsageMicroUsd: 1178220, sparse: true });
+  const result = await s.launch({ exerciseQuery: interruptedFilterTrial(events) });
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(events.length, 2);
+  assert.equal(events[0].options.maxBudgetUsd, 0.7952985);
+  assert.equal(events[1].options.maxBudgetUsd, 0.947898);
+  assert.notEqual(events[0].cwd, events[1].cwd);
+  const observed = await s.observe(result.packet);
+  assert.ok(observed.ok, observed.reason);
+  const packet = s.read(observed.receipt);
+  assert.equal(packet.progress.firstLimitMicroUsd, 883665);
+  assert.equal(packet.progress.remainingMicroUsd, 1053220);
+  assert.equal(packet.exercise.interruption, "error_max_turns");
+  assert.equal(packet.includedWindow.scope, "five_hour");
+});
+
 test("incomplete or out-of-scope interruptions never start a second pilot query", async t => {
   for (const parameters of [{ rejectCleanup: true }, { event: "error_during_execution" }, { foreign: true },
     { cost: 0 }, { cost: 1.26 }, { turns: 0 }, { turns: 3 }]) {
@@ -975,6 +1006,22 @@ test("incomplete or out-of-scope interruptions never start a second pilot query"
     const result = await s.launch({ exerciseQuery: interruptedFilterTrial(events, parameters) });
     assert.equal(events.length, 1, JSON.stringify(parameters));
     assert.equal(result.packet?.bundle, undefined);
+    t.mock.restoreAll();
+  }
+});
+
+test("a held checkpoint records a bounded reason without exposing process or file contents", async t => {
+  for (const [parameters, reason] of [
+    [{ rejectCleanup: true }, "exit-not-confirmed"], [{ foreign: true }, "test-not-accepted"],
+  ]) {
+    const s = fixture(t, { exercise: "recovery", claudeUsageMicroUsd: 1178220 });
+    const result = await s.launch({ exerciseQuery: interruptedFilterTrial([], parameters) });
+    const observed = await s.observe(result.packet);
+    assert.ok(observed.ok, observed.reason);
+    const packet = s.read(observed.receipt);
+    assert.equal(packet.checkpointReason, reason);
+    assert.equal(packet.bundle, undefined);
+    assert.equal(packet.receipts.at(-1).estimatedUsageMicroUsd, 125000);
     t.mock.restoreAll();
   }
 });

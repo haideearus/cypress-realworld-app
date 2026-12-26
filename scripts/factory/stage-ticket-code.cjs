@@ -24,6 +24,10 @@ const seed = require("./seeded-ticket-code.cjs");
 const hold = (reason) => ({ ok: false, reason });
 const exercise = require("./qualification-exercise.cjs");
 const exerciseHold = "HOLD_QUALIFICATION_CHECKPOINT";
+const checkpointReasons = new Set([
+  "turn-not-observed", "exit-not-confirmed", "test-not-accepted",
+  "restore-failed", "authority-changed", "incomplete-usage", "invalid-bundle",
+]);
 const marker = "Factory ordinary coding receipt ";
 const maxPacketBytes = 96000;
 // JSON can expand each byte of bundle text and each path code unit to six bytes.
@@ -105,6 +109,11 @@ function validatePacket(packet, identity, run, start, end, policyDigest, maxByte
   const qualifies = kind === "bundle" && identity.lifecycleId === exercise.lifecycleId &&
     identity.criteriaHash === exercise.criteriaHash;
   if (qualifies) fields.push("exercise");
+  if (kind === "publicationHold" && packet.publicationHold === exerciseHold &&
+      Object.hasOwn(packet, "checkpointReason")) {
+    if (!checkpointReasons.has(packet.checkpointReason)) return false;
+    fields.push("checkpointReason");
+  }
   const window = kind === "bundle" && Object.hasOwn(packet, "includedWindow");
   if (window) fields.push("includedWindow");
   if (truncated) fields.push("receiptsTruncated");
@@ -151,7 +160,7 @@ function validatePacket(packet, identity, run, start, end, policyDigest, maxByte
   if (kind === "publicationHold") {
     return maxBytes === maxDecodedCodeBytes && isCodePublicationHold(packet.publicationHold) &&
       (packet.publicationHold !== exerciseHold || (identity.lifecycleId === exercise.lifecycleId &&
-        identity.criteriaHash === exercise.criteriaHash && allowance === exercise.codingLimit)) &&
+        identity.criteriaHash === exercise.criteriaHash && [exercise.codingLimit, exercise.codingLimit - exercise.priorCharge].includes(allowance))) &&
       verifyCodeUsage(packet.receipts, identity, run, start, end, {
         policyDigest,
         partial: packet.publicationHold === claudeBudgetExhausted && packet.receipts.at(-1)?.kind !== "final",
@@ -547,7 +556,7 @@ async function runTicketCode({
     let seedVerdict;
     const allowance = grant.claudeUsageMicroUsd;
     const qualifies = capability.version === 3 && exercise.selected(capability.scope);
-    if (qualifies && (seeded || !exercise.controls(env) || allowance !== exercise.codingLimit ||
+    if (qualifies && (seeded || !exercise.controls(env) || allowance !== exercise.allowance(capability.scope) ||
         lifecycle.id !== exercise.lifecycleId || lifecycle.criteriaHash !== exercise.criteriaHash))
       return hold("HOLD_RUNTIME_CAPABILITY");
     let toolPolicy = qualifies ? exercise.role(false) : ordinaryPolicy;
@@ -605,12 +614,15 @@ async function runTicketCode({
     const firstFinal = receipts.at(-1);
     const firstWindow = result.includedWindow;
     let continuationUnreported = false;
+    let checkpointReason = result.reason !== "QUALIFICATION_TURN_LIMIT" ? "turn-not-observed"
+      : !result.continuationReady ? "exit-not-confirmed" : "incomplete-usage";
     if (recoveryReserve && (!qualifies || result.reason === "QUALIFICATION_TURN_LIMIT") &&
         result.continuationReady && !droppedReceipts &&
         firstFinal?.reportedComplete && firstFinal.estimatedUsageMicroUsd > 0) {
       const remainder = allowance - firstFinal.estimatedUsageMicroUsd;
       if (remainder >= recoveryReserve / 2 && !signal?.aborted) {
         try {
+          checkpointReason = "restore-failed";
           restored = await restoreBudgetProgress({
             source: cwd,
             grant: grantFor(allowance - recoveryReserve),
@@ -621,7 +633,9 @@ async function runTicketCode({
             prepare: (clean) => writeIssueInput(clean, head, ready.issue),
             signal,
           });
-        } catch {
+          checkpointReason = restored?.testDigest ? "authority-changed" : "test-not-accepted";
+        } catch (error) {
+          if (error?.code === "INVALID_EXERCISE_TEST") checkpointReason = "test-not-accepted";
           // Settle the interrupted query without publishing or retrying unscreened progress.
         }
       }
@@ -685,7 +699,8 @@ async function runTicketCode({
       packet = { ...identity, providerWait: { scope, source, observedAt, resetAt }, receipts,
         ...(continuationUnreported ? { continuationUnreported: true } : {}) };
     } else if (claudeBudgetHold) {
-      packet = { ...identity, publicationHold: incompleteExercise ? exerciseHold : claudeBudgetExhausted, receipts };
+      packet = { ...identity, publicationHold: incompleteExercise ? exerciseHold : claudeBudgetExhausted,
+        ...(incompleteExercise ? { checkpointReason } : {}), receipts };
     } else if (seedResult && !seedBundle) {
       packet = { ...identity, publicationHold: seed.seedHold, receipts };
     } else {
@@ -705,7 +720,7 @@ async function runTicketCode({
           filesDigest: c.hash(bundle.files),
         };
         if (!exercise.verifyExercise(packet, identity, allowance))
-          packet = { ...identity, publicationHold: exerciseHold, receipts };
+          packet = { ...identity, publicationHold: exerciseHold, checkpointReason: "invalid-bundle", receipts };
       }
     }
     const pack = isCodePublicationHold(packet.publicationHold) ||

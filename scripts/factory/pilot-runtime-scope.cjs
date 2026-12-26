@@ -67,12 +67,18 @@ function pilotCostDigest(proof) {
   return proof?.scope?.renewal?.costPolicyDigest ?? proof?.hostedEvidence?.costPolicyDigest;
 }
 
+function exerciseWorkflow(scope) {
+  const index = require("./native-ci-index.cjs");
+  return scope.exercise === exercise.recovery ? index.RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB :
+    index.QUALIFICATION_CI_WORKFLOW_BLOB;
+}
+
 function validRenewal(scope, hosted, now) {
   if (!Object.hasOwn(scope, "renewal")) return true;
   const renewal = scope.renewal;
   const { REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB, PILOT_RENEWAL_CI_WORKFLOW_BLOB } = require("./native-ci-index.cjs");
   const exerciseReceipt = exercise.selected(scope) &&
-    hosted.workflowBlob === require("./native-ci-index.cjs").QUALIFICATION_CI_WORKFLOW_BLOB;
+    hosted.workflowBlob === exerciseWorkflow(scope);
   const manual = scope.issue === 373 && !Object.hasOwn(scope, "codeContinuation") &&
     [REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB, PILOT_RENEWAL_CI_WORKFLOW_BLOB].includes(hosted.workflowBlob);
   return (manual || exerciseReceipt) &&
@@ -163,7 +169,7 @@ function exactPilot(proof, role, { issue, criteriaHash, policyId, now }) {
     sha(hosted.checkout) &&
     sha(hosted.workflowBlob) &&
     (scope.issue !== exercise.issue || (exercise.selected(scope) &&
-      hosted.workflowBlob === require("./native-ci-index.cjs").QUALIFICATION_CI_WORKFLOW_BLOB)) &&
+      hosted.workflowBlob === exerciseWorkflow(scope))) &&
     digest(hosted.terminalDigest) &&
     digest(hosted.costPolicyDigest) &&
     utc(hosted.observedAt) &&

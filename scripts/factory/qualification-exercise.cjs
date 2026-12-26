@@ -11,16 +11,59 @@ const sourceFile = "src/utils/transactionUtils.ts";
 const interruption = "error_max_turns";
 const codingLimit = 1200000;
 const firstLimit = codingLimit * 3 / 4;
+const recovery = "one-turn-checkpoint-recovery";
+const priorGrant = "pickup:560b3bce47ff245e7851f99582284473beb173784516dbf20d3632027dfe7ec5";
+const priorCharge = 21780;
+const priorHead = "a460dbf29ca56b45b6a8225b161781431041a36d";
+const heldDigest = "63864238124b22ecfad337f09a68be8057fa56b98f26a11ad27d2f6ce302a4c3";
+const previousPermit = "9d5825c7fbbd95e6d926198081cd7996f827797bfe96239ea6c654b28878a747";
+const rebaseId = "qualification-recovery:418:" + heldDigest;
+
+function allowance(scope) {
+  return scope?.exercise === recovery ? codingLimit - priorCharge : codingLimit;
+}
+
+function firstAllocation(scope) {
+  const available = allowance(scope);
+  return available - Math.floor(available / 4);
+}
+
+// Return null for altered history. Older, never-recovered receipts still
+// validate on their original controller. They cannot consume this permit.
+function debit(lifecycle) {
+  const grant = lifecycle?.runnerBudget?.grants?.[priorGrant];
+  if (!grant) return 0;
+  return c.hash(grant) === "92352d1bcd65dc762bceffe5ed51b8984c4f5fe96a39daf415cad67290081803"
+    ? priorCharge : null;
+}
+
+function requeue(before, head) {
+  if (!matchesTicket(before) || c.hash(before) !== heldDigest || debit(before) !== priorCharge ||
+      !c.stringMatch(c.SHA, head) || head === before.head ||
+      require("./resource-policy.cjs").availableClaudeUsage(before.runnerBudget, "code") !== codingLimit - priorCharge)
+    return null;
+  return { ...before, head, reason: null, status: "queued" };
+}
+
+function recoveryMatches(state, lifecycle, scope) {
+  const mutation = state.mutations?.[rebaseId];
+  if (scope?.exercise !== recovery) return !mutation && debit(lifecycle) === 0;
+  return selected(scope) && matchesTicket(lifecycle) && debit(lifecycle) === priorCharge &&
+    lifecycle.head !== priorHead && state.sources?.["issue:" + issue] === lifecycleId &&
+    mutation?.operation === "update" && mutation.lifecycleId === lifecycleId &&
+    mutation.path === "mutations/" + c.hash(rebaseId) + ".json" && c.stringMatch(c.DIGEST, mutation.digest);
+}
 
 function selected(scope) {
-  return scope?.exercise === exercise && scope.issue === issue && scope.criteriaHash === criteriaHash &&
+  return [exercise, recovery].includes(scope?.exercise) && scope.issue === issue && scope.criteriaHash === criteriaHash &&
     scope.policyId === policyId && !Object.hasOwn(scope, "codeContinuation");
 }
 
-function controls(env) {
+function controls(env, { preparing = false } = {}) {
   return env?.FACTORY_ORDINARY_PILOT_ISSUE === String(issue) &&
     env.FACTORY_LIFECYCLE_MODE === "runner-time" && env.FACTORY_ENABLED === "true" &&
-    env.FACTORY_AUTOMATION_ENABLED === "true" && env.FACTORY_ORDINARY_PICKUP_ENABLED === "false" &&
+    env.FACTORY_AUTOMATION_ENABLED === (preparing ? "false" : "true") &&
+    env.FACTORY_ORDINARY_PICKUP_ENABLED === "false" &&
     env.FACTORY_AUTOMERGE_ENABLED === "false" && env.FACTORY_DEPLOYMENT_HOLD === "true" &&
     env.FACTORY_MAX_CONCURRENT_TICKETS === "1" && env.FACTORY_EVENT_PICKUP_ENABLED === "false" &&
     env.FACTORY_DISCOVERY_ENABLED === "false" &&
@@ -86,13 +129,16 @@ function matchesTicket(lifecycle) {
 function settledRoles(lifecycle) {
   if (!matchesTicket(lifecycle)) return null;
   const grants = lifecycle.runnerBudget.grants;
-  const group = phase => Object.values(grants).filter(grant => grant.phase === phase);
+  const spent = debit(lifecycle);
+  if (spent === null) return null;
+  const sessions = Object.entries(grants).filter(([id]) => id !== priorGrant).map(([, grant]) => grant);
+  const group = phase => sessions.filter(grant => grant.phase === phase);
   const completed = phase => group(phase).length === 1 && group(phase)[0].status === "settled";
   if (!["code", "review", "ci", "review-check"].every(completed) ||
       Object.values(grants).some(grant => grant.status === "overrun")) return null;
   const [code] = group("code"), [review] = group("review");
   const { hasReportedModelUsage } = require("./resource-policy.cjs");
-  if (code.claudeUsageMicroUsd !== codingLimit || grants[lifecycle.normalReviewGrantId] !== review ||
+  if (code.claudeUsageMicroUsd !== codingLimit - spent || grants[lifecycle.normalReviewGrantId] !== review ||
       !hasReportedModelUsage(code) || !hasReportedModelUsage(review)) return null;
   return { code, review, ci: group("ci")[0], gate: group("review-check")[0] };
 }
@@ -123,11 +169,17 @@ function canClaim(lifecycle, current) {
   const grants = lifecycle.runnerBudget.grants;
   if (current !== undefined && (grants[current]?.phase !== lifecycle.phase || grants[current].status !== "reserved"))
     return false;
-  const earlier = Object.entries(grants).filter(([id]) => id !== current).map(([, grant]) => grant);
+  const spent = debit(lifecycle);
+  if (spent === null || (spent && (lifecycle.head === priorHead || lifecycle.phase === "triage" ||
+      lifecycle.status === "held-evidence" || current === priorGrant ||
+      (current && lifecycle.phase === "code" && grants[current].claudeUsageMicroUsd !== codingLimit - spent))))
+    return false;
+  const earlier = Object.entries(grants).filter(([id]) => id !== current && id !== priorGrant)
+    .map(([, grant]) => grant);
   const code = earlier.filter(grant => grant.phase === "code");
   return !earlier.some(grant => grant.phase === lifecycle.phase || grant.status === "overrun" ||
       ["merge", "review"].includes(grant.phase)) && (lifecycle.phase === "review"
-    ? code.length === 1 && code[0].status === "settled" && code[0].claudeUsageMicroUsd === codingLimit
+    ? code.length === 1 && code[0].status === "settled" && code[0].claudeUsageMicroUsd === codingLimit - spent
     : code.length === 0);
 }
 
@@ -162,7 +214,7 @@ function verifyExercise(packet, identity, allowance) {
   const marker = packet.exercise;
   const files = packet.bundle?.files;
   if (identity.lifecycleId !== lifecycleId || identity.criteriaHash !== criteriaHash ||
-      !packet.progress || allowance !== codingLimit || !Array.isArray(files) || files.length !== 2 ||
+      !packet.progress || ![codingLimit, codingLimit - priorCharge].includes(allowance) || !Array.isArray(files) || files.length !== 2 ||
       !c.exact(marker, ["interruption", "testDigest", "filesDigest"]) ||
       marker.interruption !== interruption || marker.filesDigest !== c.hash(files)) return false;
   const test = files.filter(row => row?.path === testFile);
@@ -172,6 +224,8 @@ function verifyExercise(packet, identity, allowance) {
 }
 module.exports = {
   issue, criteriaHash, policyId, lifecycleId, exercise, testFile, sourceFile, interruption,
+  recovery, priorGrant, priorCharge, priorHead, previousPermit, heldDigest, rebaseId,
+  debit, allowance, firstAllocation, requeue, recoveryMatches,
   codingLimit, firstLimit, selected, controls, pinned, readControls, canClaim, witness, permitAt,
   role, openingPrompt, validTest, verifyExercise,
   mergeMode, pickupWitness, claimInMode, settledRoles, ciScope,
