@@ -113,6 +113,53 @@ base verification and applying the validated patch without model credentials.
 Unsupported checkpoint scope must replay the last durable stage on the same balance;
 it never authorizes a replacement allowance.
 
+## Capped coding recovery
+
+For ordinary version 2 coding with at least 600,000 estimated microdollars left
+in the grant, the first query can use three quarters of its estimate. If the
+SDK stops that query at its budget, the controller requires a clean shutdown,
+a complete terminal estimate, a valid patch and time on the original job clock.
+The threshold for a second session is half the reserved quarter. Its limit is
+the original grant minus the first reported charge. For example, a 1,200,000
+grant with an observed 840,000 charge leaves 360,000. These estimates track
+included subscription usage. The additional spending allowance remains $0.
+
+The controller saves the scoped patch outside the working copy. It scans the
+unescaped contents of every changed file and the serialized record on save
+and restore. A fresh index uses only the stage's local Git objects and the same
+sparse checkout paths. The process needs no remote or additional downloads.
+It checks the restored changes against the exact base commit, reconstructs the
+issue input and starts with an empty output folder.
+It rechecks ownership, Stop, ticket eligibility, current main and the deadline.
+The second session has a new session ID. It gets no transcript or previous test
+results. A failed scan or stale source prevents continuation. Only a completed
+candidate with both usage receipts within the grant may move to verification.
+
+Inspect the observer's ordinary coding receipt for `progress`. It includes the
+checkpoint reference, first limit and remaining estimate. The two session
+finals are checked against the grant. Legacy receipts remain readable. A saved
+reference cannot grant a new allowance. The older portable checkpoint interface
+also checks the originating and current grants separately.
+
+This recovery happens inside the same funded job. A cancelled runner can lose
+its temporary files. This change does not install durable cross-run patch
+storage, permit a second first-pass pilot, or allow a retry after an incomplete
+terminal estimate. The independent reviewer still sees only the candidate.
+
+### Subscription window observations
+
+A successful capped coding session may carry `includedWindow` when the SDK
+provides a future reset for an applicable five-hour, seven-day or Sonnet window.
+The observer checks the session digest, timing and supported window. No account
+text, credential or transcript is retained. An allowed or warning event can
+document the reset signal. Only a verified rejection can create a provider wait.
+Unknown timing stays unknown. The factory never spends calls to exhaust a quota.
+
+Keep the qualification pending when any live observation is missing. Simulated
+tests and the model-free SDK report do not authorize a registry edit or change
+ticket status. Preserve the observed job URL, commit, grant, authenticated
+observer packet and settlement for independent verification.
+
 ## Remaining activation evidence
 
 1. With automatic pickup and merging paused and the deployment hold on, run

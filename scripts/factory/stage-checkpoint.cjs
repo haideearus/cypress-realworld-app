@@ -49,7 +49,8 @@ function createCodeRecovery({ store, checkpointStore, cleanCheckout }) {
         ) ||
         !Number.isSafeInteger(grant.reserved?.runnerMs) ||
         grant.reserved.runnerMs < 1 ||
-        grant.reserved.runnerMs > current.runnerMs
+        grant.reserved.runnerMs > current.runnerMs ||
+        !require("./checkpoint.cjs").withinAllocation(grant, current)
       )
         return hold();
 

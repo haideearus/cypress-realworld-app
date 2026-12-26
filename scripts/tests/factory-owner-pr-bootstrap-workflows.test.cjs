@@ -63,6 +63,19 @@ test("both required workflows select only the named paused bootstrap scopes", ()
         })
       );
     assert.equal(admits(), true);
+    const checkpoint = structuredClone(github);
+    checkpoint.ref = "refs/pull/416/merge";
+    checkpoint.head_ref = "codex/v3-339-capped-checkpoint-recovery";
+    checkpoint.event.pull_request.number = 416;
+    checkpoint.event.pull_request.base.sha = "731e679d82712374b9bb9a22f13f9eca073681ce";
+    assert.equal(admits(checkpoint), true, name);
+    assert.equal(admits({ ...checkpoint, ref: "refs/pull/415/merge" }), false);
+    assert.equal(admits({ ...checkpoint, run_attempt: 2 }), false);
+    assert.equal(admits({ ...checkpoint, actor: "other" }), false);
+    for (const disabled of ["AUTOMATION", "AUTOMERGE", "EVENT_PICKUP", "ORDINARY_PICKUP", "DISCOVERY"])
+      assert.equal(admits(checkpoint, { ...vars, ["FACTORY_" + disabled + "_ENABLED"]: "true" }), false);
+    checkpoint.event.pull_request.base.sha = "0".repeat(40);
+    assert.equal(admits(checkpoint), false);
     const handoff = structuredClone(github);
     handoff.ref = "refs/pull/415/merge";
     handoff.head_ref = "codex/v3-342-consistent-handoffs";
@@ -224,6 +237,12 @@ test("owner-main SDK qualification remains confined to admitted setup and recove
   assert.equal(qualifies("980c1148e43011f3a0890380db36f658e3374add"), true);
   assert.equal(qualifies(registryRecoveryBase), true);
   const requalificationBase = "c1710e2e01196c15cbda475ecf43a2ea4c10848b";
+  const checkpointBase = "731e679d82712374b9bb9a22f13f9eca073681ce";
+  assert.equal(qualifies(checkpointBase), true);
+  assert.equal(qualifies(checkpointBase, "false"), false);
+  assert.equal(qualifies(checkpointBase, "true", "false"), false);
+  assert.equal(qualifies(checkpointBase, "true", "true", "18"), false);
+  assert.equal(qualifies(checkpointBase, "true", "true", "17", "2"), false);
   const handoffBase = "5a3babd90bf82323a4e35178f631838762829d68";
   assert.equal(qualifies(handoffBase), true);
   assert.equal(qualifies(handoffBase, "false"), false);

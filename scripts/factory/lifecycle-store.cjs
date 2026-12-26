@@ -1881,6 +1881,7 @@ class LifecycleStore {
       ref.toolPolicyDigest === observed.toolPolicyDigest &&
       ref.controllerVersion === observed.controllerVersion &&
       saved.policyId === observed.policyId &&
+      require("./checkpoint.cjs").withinAllocation(saved, grant) &&
       c.json(saved.identity) === c.json(observed.identity)
     )
       next.codeCheckpoint = { ref, continuation: null };

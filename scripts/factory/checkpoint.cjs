@@ -3,7 +3,7 @@ const fs = require("node:fs"),
 const c = require("./lifecycle-contract.cjs"),
   authority = require("./runtime-authority.cjs"),
   roles = require("./role-policy.cjs"),
-  { identity } = require("./usage-receipts.cjs");
+  { validateGrant: validateRuntimeGrant } = require("./model-runtime.cjs");
 const { validateChanges, secretLike } = require("./artifacts.cjs"),
   { scanFiles } = require("./secret-scan.cjs");
 const MAX_BYTES = 1000000;
@@ -14,31 +14,12 @@ function readSavedCheckpoint(proof) {
   return saved ? structuredClone(saved) : null;
 }
 function validateGrant(grant, policy) {
-  if (
-    !c.exact(grant, [
-      "id",
-      "lifecycleId",
-      "role",
-      "head",
-      "policyId",
-      "reserved",
-      "identity",
-      "controllerVersion",
-      "acceptanceDigest",
-      "toolPolicyDigest",
-    ]) ||
-    !c.stringMatch(c.MUTATION, grant.id) ||
-    !c.stringMatch(c.ID, grant.lifecycleId) ||
-    !c.stringMatch(c.SHA, grant.head) ||
-    grant.role !== "code" ||
-    grant.controllerVersion !== authority.controllerVersion() ||
-    !c.stringMatch(c.DIGEST, grant.acceptanceDigest) ||
-    grant.toolPolicyDigest !== c.hash(policy)
-  )
+  // Save only grants the coding runtime itself can accept. The patch grants no new allowance.
+  try {
+    validateRuntimeGrant(grant, "code", policy);
+  } catch {
     c.fail("Invalid checkpoint grant authority");
-  identity(grant.identity);
-  c.validateResources(grant.reserved);
-  if (grant.identity.head !== grant.head) c.fail("Invalid checkpoint grant base");
+  }
 }
 function validatePatch(patch, policy) {
   validateChanges(patch);
@@ -81,7 +62,11 @@ function createCheckpointStore({ directory, scan = scanFiles, toolPolicy }) {
     if (Buffer.byteLength(text) > MAX_BYTES)
       c.fail("Checkpoint serialized byte size exceeds limit");
     if (secretLike(text)) c.fail("Checkpoint contains secret-like data");
-    if ((await scan([{ path: "checkpoint.json", content: text }]))?.clean !== true)
+    // A JSON envelope escapes line breaks and quotes. Also check each original file
+    // on both save and restore, without giving the scanner a mutable patch reference.
+    const files = record.patch.filter(file => !file.deleted)
+      .map(({ path, content }) => ({ path, content }));
+    if ((await scan([{ path: "checkpoint.json", content: text }, ...files]))?.clean !== true)
       c.fail("Checkpoint scan failed");
     return text;
   }
@@ -137,7 +122,13 @@ function createCheckpointStore({ directory, scan = scanFiles, toolPolicy }) {
     const source = structuredClone(input);
     const ref = await saveCheckpoint(source);
     const proof = Object.freeze({});
-    saves.set(proof, { ref, identity: source.grant.identity, policyId: source.grant.policyId });
+    const { identity, policyId, claudeUsageMicroUsd } = source.grant;
+    saves.set(proof, {
+      ref,
+      identity,
+      policyId,
+      ...(claudeUsageMicroUsd === undefined ? {} : { claudeUsageMicroUsd }),
+    });
     return proof;
   }
   async function restoreCheckpoint({ ref, expected, cleanCheckout }) {
@@ -190,4 +181,16 @@ function createCheckpointStore({ directory, scan = scanFiles, toolPolicy }) {
   }
   return { pathFor, saveCheckpoint, saveCheckpointEvidence, restoreCheckpoint };
 }
-module.exports = { createCheckpointStore, readSavedCheckpoint };
+// The runtime may reserve only part of the current funded grant for a first query.
+// A saved patch never transfers the previous grant's spending authority to the next one.
+function withinAllocation(query, grant) {
+  if (!Object.hasOwn(grant, "claudeUsageMicroUsd"))
+    return !Object.hasOwn(query, "claudeUsageMicroUsd");
+  return (
+    Number.isSafeInteger(grant.claudeUsageMicroUsd) &&
+    Number.isSafeInteger(query.claudeUsageMicroUsd) &&
+    query.claudeUsageMicroUsd > 0 &&
+    query.claudeUsageMicroUsd <= grant.claudeUsageMicroUsd
+  );
+}
+module.exports = { createCheckpointStore, readSavedCheckpoint, withinAllocation };

@@ -49,6 +49,9 @@ env:
          (github.head_ref == 'codex/v3-408-protected-requalification' &&
           github.event.pull_request.base.sha == 'c1710e2e01196c15cbda475ecf43a2ea4c10848b' &&
           github.event.pull_request.number > 409 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
+         (github.head_ref == 'codex/v3-339-capped-checkpoint-recovery' &&
+          github.event.pull_request.base.sha == '731e679d82712374b9bb9a22f13f9eca073681ce' &&
+          github.event.pull_request.number > 415 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
          (github.head_ref == 'codex/v3-342-consistent-handoffs' &&
           github.event.pull_request.base.sha == '5a3babd90bf82323a4e35178f631838762829d68' &&
           github.event.pull_request.number > 414 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
@@ -311,6 +314,7 @@ jobs:
               (github.event.before == '980c1148e43011f3a0890380db36f658e3374add' ||
                github.event.before == 'a4c372cf66571f16a788936c47702df185ddf026' ||
                github.event.before == 'c1710e2e01196c15cbda475ecf43a2ea4c10848b' ||
+               github.event.before == '731e679d82712374b9bb9a22f13f9eca073681ce' ||
                github.event.before == '5a3babd90bf82323a4e35178f631838762829d68' ||
                github.event.before == '54a079eb7be5326ee87337727a147629d70ee0d2') }}
         timeout-minutes: 6
