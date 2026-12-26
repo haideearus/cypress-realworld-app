@@ -179,7 +179,14 @@ export const getQueryWithoutFilterFields = (query: TransactionQueryPayload) =>
 const amountSliderScale = 1000;
 
 /* istanbul ignore next */
-export const padAmountWithZeros = (number: number) => Math.ceil(number * amountSliderScale);
+export const padAmountWithZeros = (number: number) => {
+  const scaled = number * amountSliderScale;
+  // Correct for binary floating-point noise introduced by the multiplication
+  // (e.g. 2.007 * 1000 === 2007.0000000000002) without masking real upward
+  // rounding for genuine fractional cents (e.g. 1.0001 * 1000 === 1000.1...).
+  const corrected = Math.round(scaled * 1e8) / 1e8;
+  return Math.ceil(corrected);
+};
 
 export const amountToSliderValue = (cents: number) => cents / amountSliderScale;
 
