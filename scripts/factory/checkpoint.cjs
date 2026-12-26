@@ -62,7 +62,11 @@ function createCheckpointStore({ directory, scan = scanFiles, toolPolicy }) {
     if (Buffer.byteLength(text) > MAX_BYTES)
       c.fail("Checkpoint serialized byte size exceeds limit");
     if (secretLike(text)) c.fail("Checkpoint contains secret-like data");
-    if ((await scan([{ path: "checkpoint.json", content: text }]))?.clean !== true)
+    // A JSON envelope escapes line breaks and quotes. Also check each original file
+    // on both save and restore, without giving the scanner a mutable patch reference.
+    const files = record.patch.filter(file => !file.deleted)
+      .map(({ path, content }) => ({ path, content }));
+    if ((await scan([{ path: "checkpoint.json", content: text }, ...files]))?.clean !== true)
       c.fail("Checkpoint scan failed");
     return text;
   }

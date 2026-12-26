@@ -587,6 +587,7 @@ async function runTicketCode({
     let result = await runCode(prompt, recoveryReserve ? allowance - recoveryReserve : allowance,
       recoveryReserve > 0);
     const firstFinal = receipts.at(-1);
+    const firstWindow = result.includedWindow;
     let continuationUnreported = false;
     if (recoveryReserve && result.continuationReady && !droppedReceipts &&
         firstFinal?.reportedComplete && firstFinal.estimatedUsageMicroUsd > 0) {
@@ -664,7 +665,8 @@ async function runTicketCode({
     } else {
       const bundle = seedBundle ?? collectCode({ cwd, grantId: run.requestKey, head });
       packet = { ...identity, bundle, receipts };
-      if (result.includedWindow) packet.includedWindow = result.includedWindow;
+      const window = result.includedWindow ?? (restored ? firstWindow : undefined);
+      if (window) packet.includedWindow = window;
       if (restored) packet.progress = {
         ref: restored.ref,
         firstLimitMicroUsd: allowance - recoveryReserve,

@@ -17,11 +17,25 @@ const runtime = require("./helpers/runtime-fixture.cjs");
 
 const dispatchNonce = "b".repeat(64);
 
-function fixture(t, { observerJobId = 61, reason, claudeUsageMicroUsd } = {}) {
-  const cwd = mkdtempSync(join(tmpdir(), "factory-code-timeout-fixture-"));
-  t.after(() => rmSync(cwd, { force: true, recursive: true }));
+function fixture(t, { observerJobId = 61, reason, claudeUsageMicroUsd, sparse = false } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "factory-code-timeout-fixture-"));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  let cwd = root;
+  if (sparse) {
+    cwd = join(root, "origin");
+    mkdirSync(cwd);
+  }
   const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
   git("init", "-q");
+  if (sparse) {
+    git("config", "core.autocrlf", "false");
+    git("config", "uploadpack.allowFilter", "true");
+    mkdirSync(join(cwd, "src"));
+    mkdirSync(join(cwd, "docs"));
+    writeFileSync(join(cwd, "src", "active.ts"), "export const active = true;\n");
+    writeFileSync(join(cwd, "docs", "skipped.md"), "Absent from the stage sparse checkout.\n");
+    git("add", "--", "src", "docs");
+  }
   git(
     "-c",
     "user.name=Fixture",
@@ -35,6 +49,18 @@ function fixture(t, { observerJobId = 61, reason, claudeUsageMicroUsd } = {}) {
     "base"
   );
   const head = git("rev-parse", "HEAD");
+  if (sparse) {
+    // Match the protected stage. Unselected blobs were never downloaded by actions/checkout.
+    const dest = join(root, "job");
+    git("-c", "protocol.file.allow=always", "clone", "-q", "--no-local", "--depth=1",
+      "--filter=blob:none", "--sparse", "--no-tags", "--config", "core.autocrlf=false", cwd, dest);
+    cwd = dest;
+    git("sparse-checkout", "set", "--cone", "scripts/factory", "scripts/tests", "src",
+      "backend", "cypress/tests", ".github/actions/factory-app-token");
+    git("remote", "set-url", "origin", join(root, "offline"));
+    assert.equal(git("rev-parse", "--is-shallow-repository"), "true");
+    assert.match(git("rev-list", "--objects", "--missing=print", "HEAD"), /^\?[a-f0-9]{40}$/m);
+  }
   const at = Date.parse("2026-11-29T04:00:00Z");
   const iso = (offset) => new Date(at + offset).toISOString();
   const workCutoffMs = 15 * 60_000 - 300999;
@@ -171,6 +197,12 @@ function fixture(t, { observerJobId = 61, reason, claudeUsageMicroUsd } = {}) {
           },
           async *query({ options }) {
             queryCount++;
+            if (observeWindow && queryCount === 1) yield {
+              type: "rate_limit_event", session_id: options.sessionId,
+              uuid: "99111111-1111-4111-8111-111111111111",
+              rate_limit_info: { status: "allowed", rateLimitType: "seven_day",
+                resetsAt: (at + 3600000) / 1000, utilization: 0.1 },
+            };
             if (continueAfterBudgetStop) {
               onCodeSession(options.cwd, queryCount);
               const candidate = join(options.cwd, "src", "selected.ts");
@@ -201,12 +233,6 @@ function fixture(t, { observerJobId = 61, reason, claudeUsageMicroUsd } = {}) {
               yield runtime.result(8, { session_id: options.sessionId, total_cost_usd: 0.12 });
               return;
             }
-            if (observeWindow) yield {
-              type: "rate_limit_event", session_id: options.sessionId,
-              uuid: "99111111-1111-4111-8111-111111111111",
-              rate_limit_info: { status: "allowed", rateLimitType: "seven_day",
-                resetsAt: (at + 3600000) / 1000, utilization: 0.1 },
-            };
             if (sourceContent === undefined) {
               writeFileSync(join(options.cwd, "unfinished.txt"), "PRIVATE unfinished patch");
             } else {
@@ -498,6 +524,30 @@ test("the observer binds an included reset window to a completed capped coding s
   }
 });
 
+test("a budget interruption uses only the local objects of the stage's sparse partial clone", async (t) => {
+  const s = fixture(t, { claudeUsageMicroUsd: 1200000, sparse: true });
+  const copies = [];
+  const produced = await s.launch({
+    continueAfterBudgetStop: true,
+    onCodeSession(cwd, attempt) {
+      copies.push(cwd);
+      assert.equal(readFileSync(join(cwd, "src", "active.ts"), "utf8"), "export const active = true;\n");
+      assert.equal(require("node:fs").existsSync(join(cwd, "docs", "skipped.md")), false);
+      if (attempt === 2)
+        assert.equal(execFileSync("git", ["remote"], { cwd, encoding: "utf8" }).trim(), "");
+    },
+  });
+  assert.equal(produced.ok, true, produced.reason);
+  assert.equal(s.queryCount(), 2);
+  assert.notEqual(copies[0], copies[1]);
+  const observed = await s.observe(produced.packet);
+  assert.ok(observed.ok, observed.reason);
+  const result = s.read(observed.receipt);
+  assert.deepEqual(result.receipts.map(row => row.estimatedUsageMicroUsd), [840000, 120000]);
+  assert.equal(result.progress.remainingMicroUsd, 360000);
+  assert.equal(result.bundle.files[0].content, "// Completed continuation\n");
+});
+
 test("a budget interruption restores only scanned progress on a fresh checkout under the same grant", async (t) => {
   const s = fixture(t, { claudeUsageMicroUsd: 1200000 });
   const fs = require("node:fs");
@@ -556,6 +606,31 @@ test("a budget interruption restores only scanned progress on a fresh checkout u
   }
 });
 
+for (const attempt of [1, 2]) {
+  test("raw first session files are scanned on " + (attempt === 1 ? "save" : "restore"), async (t) => {
+    const s = fixture(t, { claudeUsageMicroUsd: 1200000 });
+    let seen = 0;
+    const produced = await s.launch({
+      continueAfterBudgetStop: true,
+      async scanCheckpoint(files) {
+        const original = files.some(file =>
+          file.path === "src/selected.ts" && file.content === "// First pass progress\n");
+        return { clean: !original || ++seen !== attempt };
+      },
+    });
+    assert.equal(produced.ok, true, produced.reason);
+    assert.equal(s.queryCount(), 1);
+    assert.equal(seen, attempt);
+    const observed = await s.observe(produced.packet);
+    assert.ok(observed.ok, observed.reason);
+    const result = s.read(observed.receipt);
+    assert.equal(result.publicationHold, "CLAUDE_RUN_BUDGET_EXHAUSTED");
+    assert.deepEqual(result.receipts.map(row => row.estimatedUsageMicroUsd), [840000]);
+    assert.equal(result.progress, undefined);
+    assert.equal(result.bundle, undefined);
+  });
+}
+
 test("a failed restore scan prevents another session and preserves the first charge", async (t) => {
   const s = fixture(t, { claudeUsageMicroUsd: 1200000 });
   let calls = 0;
@@ -575,6 +650,20 @@ test("a failed restore scan prevents another session and preserves the first cha
   assert.equal(result.receipts.length, 1);
   assert.equal(result.receipts[0].estimatedUsageMicroUsd, 840000);
   assert.equal(result.progress, undefined);
+});
+
+test("a completed continuation retains an included window signaled only before interruption", async (t) => {
+  const s = fixture(t, { claudeUsageMicroUsd: 1200000 });
+  const result = await s.launch({ continueAfterBudgetStop: true, observeWindow: true });
+  assert.ok(result.ok, result.reason);
+  const observed = await s.observe(result.packet);
+  assert.ok(observed.ok, observed.reason);
+  const packet = s.read(observed.receipt);
+  assert.equal(s.queryCount(), 2);
+  assert.equal(packet.includedWindow?.scope, "seven_day");
+  assert.equal(packet.includedWindow.sessionId, packet.receipts[0].sessionId);
+  assert.notEqual(packet.includedWindow.sessionId, packet.receipts[1].sessionId);
+  assert.equal(packet.providerWait, undefined);
 });
 
 test("ordinary coding continues once using the remaining grant", async (t) => {

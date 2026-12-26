@@ -706,7 +706,12 @@ function createRuntime({
           })
         );
         checkTime();
-        if (stopReason) return outcome(stopReason);
+        if (stopReason) {
+          const stopped = outcome(stopReason);
+          if (budgetOutcome === stopped && includedWindow && receipt.reportedComplete && hasEstimate)
+            stopped.includedWindow = includedWindow;
+          return stopped;
+        }
         if (!terminal) continue;
         if (!success) return held("MODEL_STAGE_FAILED");
         if (toolPolicy.outputSchema) {

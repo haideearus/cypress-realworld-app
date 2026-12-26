@@ -17,7 +17,8 @@ function localGit(cwd, args) {
     GIT_CONFIG_NOSYSTEM: "1",
     // Git for Windows accepts /dev/null and rejects the Win32 device name.
     GIT_CONFIG_GLOBAL: "/dev/null",
-    GIT_ALLOW_PROTOCOL: "file",
+    GIT_ALLOW_PROTOCOL: "",
+    GIT_NO_LAZY_FETCH: "1",
     GIT_TERMINAL_PROMPT: "0",
     GIT_ATTR_NOSYSTEM: "1",
   };
@@ -74,7 +75,18 @@ async function restoreBudgetProgress({
     fs.mkdirSync(cwd, { mode: 0o700 });
     localGit(cwd, ["init", "--quiet", "--template="]);
     localGit(cwd, ["config", "--local", "core.autocrlf", "false"]);
-    localGit(cwd, ["fetch", "--quiet", "--depth=1", "--no-tags", "--no-recurse-submodules", "--", source, base]);
+    // The stage checks out a shallow, blob-filtered tree and removes credentials.
+    // Share only the local Git objects. Keep a separate index and no remote, and
+    // materialize the same cone so Git never needs to retrieve unrelated blobs.
+    const objects = localGit(source, ["rev-parse", "--path-format=absolute", "--git-path", "objects"]);
+    const expected = path.join(source, ".git", "objects");
+    if (!path.isAbsolute(objects) || /[\r\n]/.test(objects) || path.resolve(objects) !== expected ||
+        [path.dirname(expected), expected].some(p => !fs.lstatSync(p).isDirectory()))
+      throw Error("CHECKPOINT_UNTRUSTED");
+    fs.writeFileSync(path.join(cwd, ".git", "objects", "info", "alternates"),
+      objects + "\n", { encoding: "utf8", flag: "wx", mode: 0o600 });
+    localGit(cwd, ["sparse-checkout", "set", "--cone", "--", "scripts/factory", "scripts/tests",
+      "src", "backend", "cypress/tests", ".github/actions/factory-app-token"]);
     localGit(cwd, ["checkout", "--quiet", "--no-recurse-submodules", "--detach", base]);
     const result = await createCheckpointStore(options).restoreCheckpoint({
       ref,

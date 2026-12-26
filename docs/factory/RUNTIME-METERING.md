@@ -124,9 +124,12 @@ the original grant minus the first reported charge. For example, a 1,200,000
 grant with an observed 840,000 charge leaves 360,000. These estimates track
 included subscription usage. The additional spending allowance remains $0.
 
-The controller saves the scoped patch outside the working copy, scans it again
-on restore and checks the contents against a clean local copy of the exact
-commit. It reconstructs the issue input and starts with an empty output folder.
+The controller saves the scoped patch outside the working copy. It scans the
+unescaped contents of every changed file and the serialized record on save
+and restore. A fresh index uses only the stage's local Git objects and the same
+sparse checkout paths. The process needs no remote or additional downloads.
+It checks the restored changes against the exact base commit, reconstructs the
+issue input and starts with an empty output folder.
 It rechecks ownership, Stop, ticket eligibility, current main and the deadline.
 The second session has a new session ID. It gets no transcript or previous test
 results. A failed scan or stale source prevents continuation. Only a completed
