@@ -1746,6 +1746,7 @@ async function currentPullCI({ store, api, lifecycleId, head, branch, pullReques
 module.exports = {
   readTerminalCI,
   readHistoricalSettledCI,
+  readLatestSettledCI,
   readFailedMainAdmissionJob,
   readFailedFirstMainCI,
   readCancelledFirstMainCI,

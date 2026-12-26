@@ -173,6 +173,9 @@ test("rebuild the role record from one protected squash, paired completion, obse
     receipt: { overrun: false, checks: { verify: { conclusion: "success" }, review: { conclusion: "success" } } } }));
   t.mock.method(effects, "verifiedSquash", async () => true);
   let history;
+  let latest = { ok: true, run: { runId: "204", runAttempt: 1 }, terminalDigest: c.hash("after") };
+  t.mock.method(ci, "readLatestSettledCI", async args =>
+    args.key === mainKey && args.lifecycle === release && args.requireSuccess && args.route === main ? latest : null);
   t.mock.method(ci, "readHistoricalSettledCI", async ({ key: id, runId, mergedProof }) => {
     if (id === key) history = mergedProof;
     return ({
@@ -195,6 +198,13 @@ test("rebuild the role record from one protected squash, paired completion, obse
   const candidate = () => evidence.activationRecord({ api, store, snapshot, head: merged, permit });
   const sealed = await candidate();
   assert.ok(sealed);
+  const originalLatest = latest;
+  for (const invalid of [{ ok: false }, { ...latest, run: { runId: "205", runAttempt: 1 } },
+    { ...latest, run: { runId: "204", runAttempt: 2 } }]) {
+    latest = invalid;
+    assert.equal(await candidate(), null, "superseded release must fail closed");
+  }
+  latest = originalLatest;
   assert.ok(history, "archived linkage is available only after the actual protected merge");
   const gateRun = {
     id: 203, event: "pull_request", run_attempt: 1, head_sha: head, head_branch: request.headBranch,
@@ -330,10 +340,18 @@ test("protected registry verifies one exact append against fresh hosted evidence
   const original = { version: 1, records: [{ digest: c.hash("prior"), proof: { version: 3 } }] };
   const registry = structuredClone(original);
   registry.records.push(record);
+  const initial = { ...require("./helpers/qualification-exercise.cjs"),
+    state: "open", labels: [], user: { id: 101267861, login: "haideearus", type: "User" } };
+  let issue = initial;
+  let issueReads = 0;
+  let tested = { ok: true, ciRunId: receipt.runId };
+  t.mock.method(require("../factory/feature-run.cjs"), "verifyWeeklyTestedMain",
+    async (_api, sha) => sha === base ? tested : { ok: false });
   const snapshot = { ref: base, legacy: false, state: { sources: {}, mutations: {}, activeTickets: {}, stopped: false } };
   const store = { read: async () => snapshot, now: () => now };
   const api = { request: async (method, path) => {
     assert.equal(method, "GET");
+    if (path.endsWith("/issues/418")) { issueReads++; return issue; }
     if (path.includes("/contents/" + q.sourceFile + "?ref=" + base))
       return { type: "file", path: q.sourceFile, sha: "3a4e727376db25a94cfedf2a303b8491bfcc4d72" };
     const source = path.endsWith("?ref=" + base);
@@ -359,6 +377,26 @@ test("protected registry verifies one exact append against fresh hosted evidence
   assert.equal(await verify({ context: { snapshot, store } }), true);
   assert.equal(await verify({ context: { snapshot, store, registryCost: { ...cost, costPolicyDigest: c.hash("stale") } } }), false);
   assert.equal(await verify({ files: [{ filename: file, status: "modified", sha: base }] }), false);
+  const inJob = kind => verify({ context: { snapshot, store, hostedCheck: kind } });
+  for (const diff of [{ state: "closed" }, { labels: ["factory-ready"] }, { labels: "" }, { body: "edited" },
+    { user: { ...initial.user, id: 19 } }, { user: { ...initial.user, login: "other" } }, { pull_request: {} }]) {
+    issue = { ...initial, ...diff };
+    assert.equal(await verify(), false, "owner rechecks the approved issue");
+    assert.equal(await inJob("review"), false);
+    assert.equal(await verify({ context: { snapshot, store, registryCost: cost, hostedCheck: "verify" } }), false);
+  }
+  issue = initial;
+  const before = issueReads;
+  assert.equal(await inJob("verify"), true);
+  assert.equal(issueReads, before, "the restricted verify token has no issue access");
+  const good = tested;
+  for (const bad of [{ ok: false }, { ok: true, ciRunId: "999" }]) {
+    tested = bad;
+    assert.equal(await verify(), false);
+    assert.equal(await inJob("review"), false);
+    assert.equal(await inJob("verify"), false);
+  }
+  tested = good;
   const frozen = structuredClone(registry.records);
   for (const change of [
     rows => rows[0].digest = c.hash("changed"), rows => rows.push(record),

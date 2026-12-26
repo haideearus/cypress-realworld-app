@@ -38,6 +38,12 @@ the sources. Restrict changes to `scripts/factory/runtime-capabilities.json`
 on the two registry branches. A changed controller or SDK invalidates the
 match. Keep credentials, private policy data and raw model output off the PR.
 
+Reservation, both owner approvals, hosted review and the final merge check
+each read the issue again. Leave it open, unchanged and unlabeled throughout
+the permit PR. The hosted verify job has no issue permission. It still checks
+the current green main run and the exact report. Regular activation also
+requires the latest release attempt to be the original settled green run.
+
 ## Running the single exercise
 
 1. Confirm current protected main, named manual production approval,
@@ -47,6 +53,16 @@ match. Keep credentials, private policy data and raw model output off the PR.
    runner-time accounting, a concurrency limit of one, the deployment
    hold and a funded supervision window. Only enable the supervisor
    with the exact exercise selector and reviewed permit in place.
+   The hosted scheduler skips numerical selectors. From the trusted operator
+   host, check the permit head against protected main. Call
+   `ensureStageTag(sponsor, head)` from `hosted-supervision-github.cjs` with
+   the existing repository supervision App. Require the exact protected tag.
+   Use `runSponsorTick` from `supervision-funding.cjs` with the same App,
+   owner configuration reader, ledger, current window and private cost
+   controls. Pass `expectedControllerSha: head`. Omit `manualPilotIssue`,
+   which belongs to the spent #373 trial. Set `recoverOnly: true` to
+   reconcile without requesting another window. If a tag or environment
+   check fails, keep the selector scoped and investigate the hold.
 2. Apply `factory-ready` only after verifying the issue text and source.
    Use the protected supervised path for triage and coding. The first
    session has one turn to write only the regression test. Its expected
@@ -63,7 +79,11 @@ match. Keep credentials, private policy data and raw model output off the PR.
    Retain every original grant, including failed attempts. Use included
    Pro only. Never fund extra usage or drive the provider to exhaustion.
 4. Verify the actual patch and focused regression, CI result, independent
-   read-only review and required review check on the same head. For a
+   read-only review and required review check on the same head. In disposable
+   checkouts replay the unchanged regression alone against the protected
+   pre-fix revision and the candidate. Keep the two SHAs, test digest,
+   command and failed then passed results. A missing test or a broken test
+   environment does not count as reproducing the cent error. For a
    passing candidate only, the separate scoped merge window allows the
    supervisor to claim the merge with automatic merging set to true.
    The window denies all model starts. Keep broad pickup off. Allow only

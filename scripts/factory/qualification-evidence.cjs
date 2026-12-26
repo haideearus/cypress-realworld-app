@@ -51,12 +51,23 @@ async function setupFor(store, snapshot, key) {
   return { target: plan.target, receipt };
 }
 
-async function measuredPermit({ api, store, snapshot, head, runId, cost, verifiedAt }) {
+async function measuredPermit({ api, store, snapshot, head, runId, cost, verifiedAt, restrictedVerify = false }) {
   if (!idle(snapshot) || !ix.numericId(runId) || !c.stringMatch(c.SHA, head) ||
       snapshot.state.sources["issue:" + q.issue] || snapshot.state.mutations["ordinary-admit:" + c.hash("issue:" + q.issue)])
     return null;
   const setup = await setupFor(store, snapshot, owner.QUALIFICATION_LANE);
   if (!setup || setup.target.base !== owner.QUALIFICATION_BASE) return null;
+  // Only the in-run verify token lacks issues:read. Reservation, both
+  // approvals, hosted review and final merge must all recheck the issue.
+  const [issue, tested] = await Promise.all([
+    restrictedVerify ? null : get(api, "/issues/" + q.issue),
+    require("./feature-run.cjs").verifyWeeklyTestedMain(api, head),
+  ]);
+  if (!tested.ok || String(tested.ciRunId) !== runId) return null;
+  if (!restrictedVerify && (issue?.number !== q.issue || issue.state !== "open" || issue.pull_request ||
+      issue.user?.id !== 101267861 || issue.user.login !== "haideearus" || issue.user.type !== "User" ||
+      !Array.isArray(issue.labels) || issue.labels.length !== 0 ||
+      require("./controller.cjs").criteriaHash(issue) !== q.criteriaHash)) return null;
   const [receipt, file] = await Promise.all([
     require("./owner-main-ci.cjs").readOwnerMainCIReceipt({ api, store, snapshot, head, runId }),
     get(api, "/contents/" + q.sourceFile + "?ref=" + head),
@@ -75,12 +86,6 @@ async function preparePermit({ api, store, head, runId, env }) {
   const cost = require("./pr-protection-host.cjs").ordinaryCostAuthorization(env, store.now());
   if (!cost || !idle(snapshot) || store.now() + owner.specs.verify.runnerMs + owner.specs.review.runnerMs >=
       Date.parse(cost.costPolicyExpiresAt)) return null;
-  const [issue, tested] = await Promise.all([
-    get(api, "/issues/" + q.issue), require("./feature-run.cjs").verifyWeeklyTestedMain(api, head),
-  ]);
-  if (!tested.ok || String(tested.ciRunId) !== runId || issue?.number !== q.issue || issue?.state !== "open" ||
-      issue.pull_request || issue.user?.id !== 101267861 || issue.user.type !== "User" || issue.labels?.length !== 0 ||
-      require("./controller.cjs").criteriaHash(issue) !== q.criteriaHash) return null;
   const record = await measuredPermit({ api, store, snapshot, head, runId, cost,
     verifiedAt: JSON.parse(env.FACTORY_ZERO_COST_POLICY).verifiedAt });
   return (await store.read()).ref === snapshot.ref ? record : null;
@@ -121,7 +126,8 @@ async function verifyCandidate({ api, subject, files, context, activation }) {
       const cost = { costPolicyDigest: pilot.pilotCostDigest(proof), costPolicyExpiresAt: proof.scope.expiresAt };
       if (registryCost !== undefined && !same(cost, registryCost)) return false;
       expected = await measuredPermit({ api, store, snapshot, head: subject.base, runId: proof.hostedEvidence.runId,
-        cost, verifiedAt: proof.scope.renewal?.verifiedAt });
+        cost, verifiedAt: proof.scope.renewal?.verifiedAt,
+        restrictedVerify: registryCost === undefined && context.hostedCheck === "verify" });
     }
     return Boolean(expected && same(record, expected) && (await store.read()).ref === snapshot.ref);
   } catch {
@@ -344,17 +350,17 @@ async function activationRecord({ api, store, snapshot, head, permit }) {
     const mergedProof = archivedPull(await get(api, "/pulls/" + number), item, number, roles);
     if (!mergedProof) return null;
     const ci = require("./ci-admission.cjs");
-    const reread = (lifecycle, route, key) => ci.readHistoricalSettledCI({
-      api, store, snapshot, lifecycle, route, key, runId: route.attempts[1].runId, runAttempt: 1,
-      ...(lifecycle.id === q.lifecycleId ? { mergedProof } : {}),
-    });
     const ctx = { api, store, snapshot, lifecycle };
     const [branch, check, after, gate] = await Promise.all([
-      get(api, "/branches/main"), reread(lifecycle, route, key), reread(release, main, releaseKey),
+      get(api, "/branches/main"),
+      ci.readHistoricalSettledCI({ ...ctx, route, key, runId: route.attempts[1].runId, runAttempt: 1, mergedProof }),
+      ci.readLatestSettledCI({ api, store, snapshot, lifecycle: release, route: main, key: releaseKey,
+        requireSuccess: true }),
       require("./initial-review-check.cjs").readPassedCheck({ ...ctx, key, route, mergedProof }),
     ]);
     if (branch?.protected !== true || branch.commit?.sha !== head ||
         !check?.ok || check.terminalDigest !== roles.ci.terminalDigest || !after?.ok ||
+        after.run.runId !== main.attempts[1].runId || after.run.runAttempt !== 1 ||
         !gate || gate.runId !== roles.gate.run.runId) return null;
     const id = "stage-release:" + c.hash(lifecycle.normalReviewGrantId);
     const receipt = await mutation(store, snapshot, id);
