@@ -13,6 +13,7 @@ const {
   REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB,
   HANDOFF_CI_WORKFLOW_BLOB,
   QUALIFICATION_CI_WORKFLOW_BLOB,
+  RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB,
   CHECKPOINT_CI_WORKFLOW_BLOB,
   PILOT_RENEWAL_CI_WORKFLOW_BLOB,
   CI_WORKFLOW,
@@ -27,6 +28,7 @@ const {
   REGISTRY_REQUALIFICATION_REVIEW_WORKFLOW_BLOB,
   HANDOFF_REVIEW_WORKFLOW_BLOB,
   QUALIFICATION_REVIEW_WORKFLOW_BLOB,
+  RECOVERY_QUALIFICATION_REVIEW_WORKFLOW_BLOB,
   CHECKPOINT_REVIEW_WORKFLOW_BLOB,
   PILOT_RENEWAL_REVIEW_WORKFLOW_BLOB,
 } = require("./initial-review-check.cjs");
@@ -96,6 +98,15 @@ const qualificationWorkflowBlobs = Object.freeze({
   verify: QUALIFICATION_CI_WORKFLOW_BLOB,
   review: QUALIFICATION_REVIEW_WORKFLOW_BLOB,
 });
+const recoveryWorkflowBlobs = Object.freeze({
+  verify: RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB,
+  review: RECOVERY_QUALIFICATION_REVIEW_WORKFLOW_BLOB,
+});
+const RECOVERY_SETUP_LANE = "checkpoint-recovery-417";
+const RECOVERY_PERMIT_LANE = "recovery-permit-418";
+const RECOVERY_SETUP_BRANCH = "codex/v3-417-checkpoint-recovery";
+const RECOVERY_PERMIT_BRANCH = "codex/v3-418-recovery-permit";
+const RECOVERY_SETUP_BASE = "a460dbf29ca56b45b6a8225b161781431041a36d";
 const QUALIFICATION_LANE = "qualification-417";
 const QUALIFICATION_BRANCH = "codex/v3-417-funded-qualification";
 const EXERCISE_PERMIT_LANE = "exercise-permit-418";
@@ -103,7 +114,8 @@ const EXERCISE_PERMIT_BRANCH = "codex/v3-418-qualification-permit";
 const REGULAR_ROLES_LANE = "regular-roles-417";
 const REGULAR_ROLES_BRANCH = "codex/v3-417-regular-roles";
 const QUALIFICATION_BASE = "4fa4f99badfbbe4a9d7af4d8cfb406167043a1a5";
-const registryExercise = (key) => key === EXERCISE_PERMIT_LANE || key === REGULAR_ROLES_LANE;
+const registryExercise = (key) =>
+  [EXERCISE_PERMIT_LANE, RECOVERY_PERMIT_LANE, REGULAR_ROLES_LANE].includes(key);
 const checkpointWorkflowBlobs = Object.freeze({
   verify: CHECKPOINT_CI_WORKFLOW_BLOB,
   review: CHECKPOINT_REVIEW_WORKFLOW_BLOB,
@@ -150,11 +162,13 @@ const registryCandidateKey = (key) => key === REGISTRY_BOOTSTRAP_KEY || key === 
 const policyBoundBootstrapKey = (key) => registryCandidateKey(key) ||
   key === REGISTRY_RECOVERY_BOOTSTRAP_KEY || key === REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY ||
   key === PILOT_RENEWAL_LANE || key === HANDOFF_LANE || key === CHECKPOINT_LANE ||
-  key === QUALIFICATION_LANE || registryExercise(key);
+  key === QUALIFICATION_LANE || key === RECOVERY_SETUP_LANE || registryExercise(key);
 const pinnedBootstrapWorkflows = {
   [QUALIFICATION_LANE]: qualificationWorkflowBlobs,
   [EXERCISE_PERMIT_LANE]: qualificationWorkflowBlobs,
-  [REGULAR_ROLES_LANE]: qualificationWorkflowBlobs,
+  [RECOVERY_SETUP_LANE]: recoveryWorkflowBlobs,
+  [RECOVERY_PERMIT_LANE]: recoveryWorkflowBlobs,
+  [REGULAR_ROLES_LANE]: recoveryWorkflowBlobs,
   [CHECKPOINT_LANE]: checkpointWorkflowBlobs,
   [HANDOFF_LANE]: handoffWorkflowBlobs,
   [PILOT_RENEWAL_LANE]: pilotRenewalWorkflowBlobs,
@@ -184,6 +198,9 @@ function bootstrapKeyFor(target) {
   if (bootstrapScope(target)) return "initial";
   if (trialBootstrapScope(target)) return TRIAL_BOOTSTRAP_KEY;
   if (!positive(target?.pull) || target.pull <= BOOTSTRAP_PULL || !sha(target.base)) return null;
+  if (target.branch === RECOVERY_SETUP_BRANCH)
+    return target.pull > 420 && target.base === RECOVERY_SETUP_BASE ? RECOVERY_SETUP_LANE : null;
+  if (target.branch === RECOVERY_PERMIT_BRANCH) return target.pull > 421 ? RECOVERY_PERMIT_LANE : null;
   if (target.branch === QUALIFICATION_BRANCH)
     return target.pull > 418 && target.base === QUALIFICATION_BASE ? QUALIFICATION_LANE : null;
   // GitHub assigns the squash SHA. The receipt for the exact preceding
@@ -250,6 +267,14 @@ const qualificationPaths = new Set([
   "scripts/tests/factory-runtime-first-pass-stage.test.cjs",
   "scripts/tests/factory-stage-pickup.test.cjs",
   "scripts/tests/helpers/qualification-exercise.cjs",
+]);
+const recoveryPaths = new Set([
+  ...qualificationPaths,
+  "scripts/factory/sdk-checkpoint-exit.cjs",
+  "scripts/factory/qualification-recovery.cjs",
+  "scripts/tests/factory-checkpoint-exit.test.cjs",
+  "scripts/tests/factory-checkpoint-recovery.test.cjs",
+  "scripts/tests/helpers/qualification-hold.cjs",
 ]);
 const checkpointPaths = new Set([
   ".github/workflows/factory-ci.yml",
@@ -503,7 +528,7 @@ const knownWorkflows = (blobs) =>
   validWorkflowBlobs(blobs) &&
   [workflowBlobs, bootstrapWorkflowBlobs, manualTrialWorkflowBlobs, registryRecoveryWorkflowBlobs,
     registryRequalificationWorkflowBlobs, pilotRenewalWorkflowBlobs, handoffWorkflowBlobs, checkpointWorkflowBlobs,
-    qualificationWorkflowBlobs]
+    qualificationWorkflowBlobs, recoveryWorkflowBlobs]
     .some(expected => same(blobs, expected));
 const isOwner = (user) => user?.id === OWNER_ID && user.login === OWNER && user.type === "User";
 const isRepository = (repo) =>
@@ -596,6 +621,7 @@ function permittedFile(file, bootstrapKey) {
     !["added", "modified"].includes(file.status)
   )
     return false;
+  if (bootstrapKey === RECOVERY_SETUP_LANE) return recoveryPaths.has(path);
   if (bootstrapKey === QUALIFICATION_LANE) return qualificationPaths.has(path);
   if (registryExercise(bootstrapKey)) return path === registryPath && file.status === "modified";
   if (bootstrapKey === CHECKPOINT_LANE) return checkpointPaths.has(path);
@@ -797,6 +823,15 @@ async function reviewedByBootstrapApp(api, subject, tree, reviewId) {
   };
 }
 
+async function settledExercise(context) {
+  if (!context?.store || !context.snapshot) return false;
+  const { plan, receipt } = await require("./owner-pr-bootstrap-state.cjs")
+    .readBootstrap(context.store, context.snapshot, EXERCISE_PERMIT_LANE);
+  return plan?.target.pull === 420 && plan.target.head === "8191abce98f80d5a09ee78f1086b05ee2df54312" &&
+    receipt?.overrun === false && c.hash(receipt) === "7accaccd5f13a399fdda253f548be75cd41c6c5acc480da6adc9545c37d162ab" &&
+    Boolean(await require("./qualification-recovery.cjs").readHold(context.store, context.snapshot));
+}
+
 async function settledCheckpoint(context) {
   if (!context?.store || !context.snapshot) return false;
   const { readBootstrap } = require("./owner-pr-bootstrap-state.cjs");
@@ -992,6 +1027,7 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
       const expectedBase = bootstrapKey === "initial" ? workflowBlobs[kind]
         : bootstrapKey === TRIAL_BOOTSTRAP_KEY ? bootstrapWorkflowBlobs[kind]
         : bootstrapKey === REGISTRY_RECOVERY_BOOTSTRAP_KEY ? manualTrialWorkflowBlobs[kind]
+        : bootstrapKey === RECOVERY_SETUP_LANE ? qualificationWorkflowBlobs[kind]
         : bootstrapKey === QUALIFICATION_LANE ? checkpointWorkflowBlobs[kind]
         : bootstrapKey === CHECKPOINT_LANE ? handoffWorkflowBlobs[kind]
         : bootstrapKey === HANDOFF_LANE ? pilotRenewalWorkflowBlobs[kind]
@@ -1000,15 +1036,17 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
       return headBlob !== mergeBlob || baseBlob !== expectedBase ||
         ([TRIAL_BOOTSTRAP_KEY, REGISTRY_RECOVERY_BOOTSTRAP_KEY, REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY,
           PILOT_RENEWAL_LANE, HANDOFF_LANE, CHECKPOINT_LANE, QUALIFICATION_LANE,
-          EXERCISE_PERMIT_LANE, REGULAR_ROLES_LANE].includes(bootstrapKey) && !directory?.tree?.some(entry =>
+          RECOVERY_SETUP_LANE, RECOVERY_PERMIT_LANE, EXERCISE_PERMIT_LANE, REGULAR_ROLES_LANE].includes(bootstrapKey) && !directory?.tree?.some(entry =>
           entry.path === specs[kind].workflow && entry.type === "blob" &&
           entry.mode === "100644" && entry.sha === headBlob));
     }) ||
     !diffMatches(files, comparison, directory, subject, tree, bootstrapKey) ||
     !review ||
+    (bootstrapKey === RECOVERY_SETUP_LANE && !(await settledExercise(context))) ||
     (bootstrapKey === QUALIFICATION_LANE && !(await settledCheckpoint(context))) ||
     (registryExercise(bootstrapKey) && !(await require("./qualification-evidence.cjs").verifyCandidate({
       api, subject, files, context, activation: bootstrapKey === REGULAR_ROLES_LANE,
+      recovery: bootstrapKey === RECOVERY_PERMIT_LANE,
     }))) ||
     (bootstrapKey === CHECKPOINT_LANE && !(await settledHandoff(context))) ||
     (bootstrapKey === HANDOFF_LANE && !(await settledPilotRenewal(context))) ||
@@ -1314,7 +1352,9 @@ module.exports = {
   REGISTRY_BOOTSTRAP_BRANCH,
   REGISTRY_RECOVERY_BOOTSTRAP_KEY,
   QUALIFICATION_LANE, EXERCISE_PERMIT_LANE, REGULAR_ROLES_LANE,
+  RECOVERY_SETUP_LANE, RECOVERY_PERMIT_LANE,
   QUALIFICATION_BASE, QUALIFICATION_BRANCH, EXERCISE_PERMIT_BRANCH, REGULAR_ROLES_BRANCH,
+  RECOVERY_SETUP_BASE, RECOVERY_SETUP_BRANCH, RECOVERY_PERMIT_BRANCH,
   CHECKPOINT_LANE,
   CHECKPOINT_BASE,
   CHECKPOINT_BRANCH,

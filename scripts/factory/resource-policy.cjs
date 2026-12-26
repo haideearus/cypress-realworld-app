@@ -699,7 +699,7 @@ function manualPilotCIBounds(lifecycle, workflowBlob) {
 function combinedCIBounds(lifecycle, workflowBlob) {
   const ix = require("./native-ci-index.cjs");
   if (ix.isManualTrialCI(workflowBlob)) return manualPilotCIBounds(lifecycle, workflowBlob);
-  if (workflowBlob !== ix.QUALIFICATION_CI_WORKFLOW_BLOB || !lifecycle?.runnerBudget ||
+  if (!ix.isQualificationCI(workflowBlob) || !lifecycle?.runnerBudget ||
       lifecycle.legacy !== null || lifecycle.dependencyOrigin || lifecycle.observationTrial) return null;
   const { kind, sourceKey, runnerBudget, policyId } = lifecycle;
   const ticket = kind === "ticket" && ix.positive(lifecycle.issue) && sourceKey === "issue:" + lifecycle.issue &&

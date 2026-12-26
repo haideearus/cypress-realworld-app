@@ -311,6 +311,30 @@ test("live receipt totals require one interruption, a clean independent session 
   const review = { outcome: "passed", receipts: [event("third", 300000)] };
   const observed = { code, review, permit, lifecycle: completeExercise() };
   assert.equal(evidence.exerciseUsage(observed), 500000);
+  const resumed = structuredClone(observed);
+  const retried = { ...input, recovery: true, receipt: { ...receipt, pull: 421, base: owner.RECOVERY_SETUP_BASE,
+    workflowBlob: ix.RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB } };
+  resumed.permit = evidence.permitRecord(retried);
+  assert.equal(resumed.permit?.proof?.scope.exercise, "one-turn-checkpoint-recovery");
+  assert.equal(evidence.permitRecord({ ...retried, recovery: false }), null);
+  assert.equal(evidence.permitRecord({ ...input, recovery: true }), null);
+  assert.equal(evidence.exerciseUsage(resumed), null);
+  const grants = resumed.lifecycle.runnerBudget.grants;
+  Object.assign(grants, require("./helpers/qualification-hold.cjs")().runnerBudget.grants);
+  grants.code.claudeUsageMicroUsd = 1178220;
+  grants.review.claudeUsageMicroUsd = 1278220;
+  resumed.code.progress = { firstLimitMicroUsd: 883665, remainingMicroUsd: 1078220 };
+  assert.equal(evidence.exerciseUsage(resumed), 521780);
+  for (const change of [
+    x => x.permit = permit, x => x.lifecycle.runnerBudget.grants.review.claudeUsageMicroUsd++,
+    x => delete x.lifecycle.runnerBudget.grants[q.priorGrant],
+    x => x.lifecycle.runnerBudget.grants[q.priorGrant].terminalDigest = c.hash("other"),
+    x => x.lifecycle.runnerBudget.grants.another = grants.code, x => x.code.progress.firstLimitMicroUsd++,
+  ]) {
+    const changed = structuredClone(resumed);
+    change(changed);
+    assert.equal(evidence.exerciseUsage(changed), null, String(change));
+  }
   for (const change of [
     x => delete x.code.includedWindow, x => delete x.code.exercise, x => delete x.code.progress,
     x => x.code.includedWindow.sessionId = c.hash("third"), x => x.code.progress.remainingMicroUsd++,
@@ -419,4 +443,65 @@ test("protected registry verifies one exact append against fresh hosted evidence
   delete snapshot.state.sources["issue:418"];
   snapshot.state.stopped = true;
   assert.equal(await verify(), false);
+});
+
+test("recovery appends once after the exact consumed permit and the same labeled ticket", async t => {
+  const prior = require("../factory/runtime-capabilities.json").records.find(row => row.digest === q.previousPermit);
+  assert.equal(c.hash(prior.proof), q.previousPermit);
+  const resumed = { ...receipt, base: owner.RECOVERY_SETUP_BASE, pull: 421,
+    workflowBlob: ix.RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB };
+  const expected = evidence.permitRecord({ ...input, recovery: true, receipt: resumed });
+  const held = require("./helpers/qualification-hold.cjs");
+  const { snapshot, receipt: released } = held.metadata();
+  const ticket = held();
+  const store = {
+    read: async () => snapshot, now: () => now, load: async () => ({ lifecycle: ticket }),
+    readJson: async () => released,
+  };
+  const file = "scripts/factory/runtime-capabilities.json";
+  const issue = { ...require("./helpers/qualification-exercise.cjs"),
+    state: "open", labels: [{ name: "factory-ready" }], user: { id: 101267861, login: "haideearus", type: "User" } };
+  const initial = [prior];
+  const next = [prior, expected];
+  const api = { request: async (method, url) => {
+    assert.equal(method, "GET");
+    if (url.endsWith("/issues/418")) return issue;
+    if (url.includes("/contents/" + q.sourceFile + "?ref=" + base))
+      return { type: "file", path: q.sourceFile, sha: "3a4e727376db25a94cfedf2a303b8491bfcc4d72" };
+    const source = url.endsWith("?ref=" + base);
+    if (!url.includes("/contents/" + file + "?ref=")) throw Error("unexpected request");
+    return { type: "file", path: file, sha: source ? base : head, encoding: "base64",
+      content: Buffer.from(JSON.stringify({ version: 1, records: source ? initial : next })).toString("base64") };
+  }};
+  t.mock.method(require("../factory/feature-run.cjs"), "verifyWeeklyTestedMain",
+    async (_api, sha) => ({ ok: sha === base, ciRunId: receipt.runId }));
+  const setup = { plan: { target: { pull: 421, base: owner.RECOVERY_SETUP_BASE } },
+    receipt: { planDigest: receipt.planDigest, overrun: false,
+      checks: { verify: { conclusion: "success" }, review: { conclusion: "success" } } } };
+  t.mock.method(require("../factory/owner-pr-bootstrap-state.cjs"), "readBootstrap",
+    async (_store, _s, key) => key === owner.RECOVERY_SETUP_LANE ? setup : {});
+  t.mock.method(require("../factory/owner-main-ci.cjs"), "readOwnerMainCIReceipt",
+    async args => args.head === base && args.runId === receipt.runId ? resumed : null);
+  const hosted = require("../factory/manual-v3-pilot-proof.cjs");
+  t.mock.method(hosted, "readManualPilotJobLog", async (_api, id) => id === receipt.jobId ? "probe" : "");
+  t.mock.method(hosted, "verifyManualPilotReport", log => log === "probe" ? report : null);
+  const verify = (options = {}) => evidence.verifyCandidate({ api, subject: { base, head, pull: 422 },
+    files: [{ filename: file, status: "modified", sha: head }], context: { snapshot, store, registryCost: cost },
+    recovery: true, activation: false, ...options });
+  assert.equal(await verify(), true);
+  assert.equal(await verify({ recovery: false }), false);
+  assert.equal(await verify({ activation: true }), false);
+  next.unshift(prior);
+  initial.unshift(prior);
+  assert.equal(await verify(), false, "more than one prior permit");
+  next.shift();
+  initial.shift();
+  issue.labels = [];
+  assert.equal(await verify(), false);
+  assert.equal(await verify({ context: { snapshot, store, hostedCheck: "verify" } }), true);
+  issue.labels = [{ name: "factory-ready" }];
+  assert.equal(await verify(), true);
+  ticket.consumed.runnerMs--;
+  assert.equal(await verify(), false);
+  assert.equal(await verify({ context: { snapshot, store, hostedCheck: "verify" } }), false);
 });

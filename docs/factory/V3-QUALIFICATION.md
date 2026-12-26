@@ -12,7 +12,54 @@ coding and review attempts stay charged. The regular queue skips the spent
 manual trial and the separate exercise. Neither issue gains a fresh budget
 by being relabeled.
 
-## Three protected maintenance changes
+## Recovery after a held attempt
+
+The first exercise on [#418](https://github.com/haideearus/cypress-realworld-app/issues/418)
+ended with [a held checkpoint](https://github.com/haideearus/cypress-realworld-app/actions/runs/51971443582).
+The observer authenticated one session and its usage. It did not receive
+a publishable patch or a restored test. The original hold did not identify
+which condition prevented restoration. Never present it as a successful
+recovery. The first grant and its 21,780 micro-USD of API-equivalent usage
+stay charged. This meter limits usage of included Claude Pro. Paid usage
+must stay off.
+
+The SDK can take more than the old one second to stop. Its iterator may also
+finish while the CLI is still running. In addition to the SDK shutdown, the
+controller now checks the actual CLI close event, within at most 7.5 seconds
+of remaining work time. A stop request, unknown exit or late process cannot
+authorize a second session. On a new hold, the observer can retain a short
+reason for failure without printing model text, a file, or an exception.
+
+1. Review the `recover` setup on the original protected
+   [#420 squash](https://github.com/haideearus/cypress-realworld-app/commit/a460dbf29ca56b45b6a8225b161781431041a36d).
+   Both checks must see the settled permit and the same released hold.
+   Its protected main job measures the new controller without inference.
+2. On that exact tested main, use `preparePermit` with `recovery: true`
+   and the current private cost authorization. Append its returned record in
+   `recover-permit`. Keep the old record. The original issue must remain
+   open with exactly `factory-ready`. The updated record must be independently
+   reviewed, protected, merged and tested before any launch.
+3. With the new permit on green protected main, select ticket 418 only.
+   Leave automation, ordinary pickup, merging, event pickup and discovery off.
+   Keep the deployment hold, one ticket, the stop switch and both checks.
+   Pass the same trusted API and store, exact main head and private policy
+   environment to `qualification-recovery.cjs` → `prepareRecovery`. Commit
+   its opaque proof once through `store.recordQualificationRecovery`.
+   Confirm the same four original grants and original budget before arming.
+   Only the head and the held status and reason change. A second attempt
+   to consume this proof is invalid.
+4. Proceed with the scoped exercise below, starting at coding. The failed
+   runner left no authenticated files to reuse. The new grant has **1,178,220**
+   micro-USD available for coding, of which the first session can use at most
+   **883,665**. A successful scanned restore subtracts that session's actual
+   use. At least **300,000** remains reserved for a fresh independent review.
+   Another failed checkpoint must hold. There is no automatic new permit.
+5. The regular record still requires authentic observer receipts, the scanned
+   restore, a provider reset window, independent approval and the protected
+   release checks. Its usage total includes the held attempt. Production stays
+   behind manual approval throughout.
+
+## Original protected maintenance changes
 
 Each change requires a separate independent verdict on its exact head.
 Use the normal checkout of that head and the owner bootstrap CLI in
@@ -73,8 +120,9 @@ requires the latest release attempt to be the original settled green run.
    allowance must still match. This demonstrates an interrupted session
    within one job. A lost runner alone provides no proof of restoration.
 3. The ticket has 1,500,000 micro-USD of API-equivalent usage as a meter.
-   The coding grant has 1,200,000, including at most 900,000 for the
-   first session. Restoration subtracts actual reported usage. The
+   The original coding grant had 1,200,000, including at most 900,000 for the
+   first session. The recovery uses the lower figures above. Restoration
+   subtracts actual reported usage. The
    independent reviewer gets the ticket remainder, at least 300,000.
    Retain every original grant, including failed attempts. Use included
    Pro only. Never fund extra usage or drive the provider to exhaustion.

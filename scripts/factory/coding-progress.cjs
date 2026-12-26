@@ -71,6 +71,9 @@ async function restoreBudgetProgress({
       !path.isAbsolute(source) || signal?.aborted || localGit(source, ["rev-parse", "HEAD"]) !== base)
     throw Error("CHECKPOINT_UNTRUSTED");
   const patch = collectCodeChanges({ cwd: source, head: base });
+  const trial = require("./qualification-exercise.cjs");
+  if (grant.lifecycleId === trial.lifecycleId && !trial.validTest(patch))
+    throw Object.assign(Error("CHECKPOINT_UNTRUSTED"), { code: "INVALID_EXERCISE_TEST" });
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "factory-restore-"));
   const cwd = path.join(root, "checkout");
   const dispose = () => fs.rmSync(root, { recursive: true, force: true, maxRetries: 2 });
@@ -118,7 +121,6 @@ async function restoreBudgetProgress({
         c.json(collectCodeChanges({ cwd, head: base })) !== c.json(patch))
       throw Error("CHECKPOINT_UNTRUSTED");
     const restored = { cwd, ref, dispose };
-    const trial = require("./qualification-exercise.cjs");
     if (grant.lifecycleId === trial.lifecycleId && trial.validTest(patch)) {
       restored.testDigest = c.hash(patch);
       restoredCheckouts.set(restored, {

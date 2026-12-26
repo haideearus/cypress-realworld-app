@@ -330,14 +330,15 @@ test("the registry bootstrap accepts only one new #373 record bound to successfu
   assert.equal(await inspect(), null);
 });
 
-for (const renewal of [false, true, "pilot", "handoff", "checkpoint", "qualification"]) {
+for (const renewal of [false, true, "pilot", "handoff", "checkpoint", "qualification", "resume"]) {
+const resume = renewal === "resume";
 const qualification = renewal === "qualification";
 const checkpoint = renewal === "checkpoint";
 const pilot = renewal === "pilot";
 const handoff = renewal === "handoff";
-test((qualification ? "funded qualification" : checkpoint ? "capped checkpoint" : handoff ? "handoff" : pilot ? "pilot setup" : renewal ? "requalification" : "recovery") + " requires its history, scoped files and both pinned workflows", async (t) => {
+test((resume ? "recovery setup" : qualification ? "funded qualification" : checkpoint ? "capped checkpoint" : handoff ? "handoff" : pilot ? "pilot setup" : renewal ? "requalification" : "recovery") + " requires its history, scoped files and both pinned workflows", async (t) => {
   const { readBootstrapPR, validBootstrapTarget, REGISTRY_RECOVERY_BOOTSTRAP_KEY,
-    QUALIFICATION_LANE, CHECKPOINT_LANE, HANDOFF_LANE, PILOT_RENEWAL_LANE, REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY, REGISTRY_RETRY_BOOTSTRAP_KEY } =
+    RECOVERY_SETUP_LANE, EXERCISE_PERMIT_LANE, QUALIFICATION_LANE, CHECKPOINT_LANE, HANDOFF_LANE, PILOT_RENEWAL_LANE, REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY, REGISTRY_RETRY_BOOTSTRAP_KEY } =
     require("../factory/owner-pr-evidence.cjs");
   const { failure, history } = registryFixture(t, true, renewal);
   history.delete("registry-requalification-408");
@@ -424,13 +425,49 @@ test((qualification ? "funded qualification" : checkpoint ? "capped checkpoint" 
       },
     });
   }
-  const key = qualification ? QUALIFICATION_LANE : checkpoint ? CHECKPOINT_LANE : handoff ? HANDOFF_LANE : pilot ? PILOT_RENEWAL_LANE : renewal ? REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY : REGISTRY_RECOVERY_BOOTSTRAP_KEY;
+  if (resume) {
+    history.set(EXERCISE_PERMIT_LANE, { plan: { target: {
+      pull: 420, head: "8191abce98f80d5a09ee78f1086b05ee2df54312",
+    } }, receipt: {
+      "actualRunnerMs": 867998,
+      "checks": {
+        "review": {
+          "action": "ready_for_review",
+          "checkSuiteId": 140472930315,
+          "conclusion": "success",
+          "head": "8191abce98f80d5a09ee78f1086b05ee2df54312",
+          "jobId": 160663974660,
+          "kind": "review",
+          "runId": "51964163003",
+          "runnerMs": 20999,
+          "status": "completed"
+        },
+        "verify": {
+          "checkSuiteId": 140471898926,
+          "conclusion": "success",
+          "head": "8191abce98f80d5a09ee78f1086b05ee2df54312",
+          "jobId": 160662874745,
+          "kind": "verify",
+          "runId": "51963809422",
+          "runnerMs": 846999,
+          "status": "completed"
+        }
+      },
+      "overrun": false,
+      "planDigest": "dacda12a5140d92f1b582d25663b6e672c2826bb74b751734ac9523e4936632f",
+      "version": 1
+    } });
+  }
+  const key = resume ? RECOVERY_SETUP_LANE : qualification ? QUALIFICATION_LANE : checkpoint ? CHECKPOINT_LANE : handoff ? HANDOFF_LANE : pilot ? PILOT_RENEWAL_LANE : renewal ? REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY : REGISTRY_RECOVERY_BOOTSTRAP_KEY;
   const f = trialFixture();
-  const pull = qualification ? 419 : checkpoint ? 416 : handoff ? 415 : pilot ? 411 : renewal ? 410 : 409;
-  const base = qualification ? "4fa4f99badfbbe4a9d7af4d8cfb406167043a1a5" : checkpoint ? "731e679d82712374b9bb9a22f13f9eca073681ce" : handoff ? "5a3babd90bf82323a4e35178f631838762829d68" : pilot ? "54a079eb7be5326ee87337727a147629d70ee0d2" : renewal ? requalificationBase : failure.plan.target.base;
+  const pull = resume ? 421 : qualification ? 419 : checkpoint ? 416 : handoff ? 415 : pilot ? 411 : renewal ? 410 : 409;
+  const base = resume ? "a460dbf29ca56b45b6a8225b161781431041a36d" : qualification ? "4fa4f99badfbbe4a9d7af4d8cfb406167043a1a5" : checkpoint ? "731e679d82712374b9bb9a22f13f9eca073681ce" : handoff ? "5a3babd90bf82323a4e35178f631838762829d68" : pilot ? "54a079eb7be5326ee87337727a147629d70ee0d2" : renewal ? requalificationBase : failure.plan.target.base;
   const ci = require("../factory/native-ci-index.cjs");
   const gate = require("../factory/initial-review-check.cjs");
-  const blobs = qualification ? {
+  const blobs = resume ? {
+    verify: [ci.QUALIFICATION_CI_WORKFLOW_BLOB, ci.RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB],
+    review: [gate.QUALIFICATION_REVIEW_WORKFLOW_BLOB, gate.RECOVERY_QUALIFICATION_REVIEW_WORKFLOW_BLOB],
+  } : qualification ? {
     verify: [ci.CHECKPOINT_CI_WORKFLOW_BLOB, ci.QUALIFICATION_CI_WORKFLOW_BLOB],
     review: [gate.CHECKPOINT_REVIEW_WORKFLOW_BLOB, gate.QUALIFICATION_REVIEW_WORKFLOW_BLOB],
   } : checkpoint ? {
@@ -451,14 +488,14 @@ test((qualification ? "funded qualification" : checkpoint ? "capped checkpoint" 
   };
   f.pull.number = pull;
   f.pull.base.sha = base;
-  f.pull.head.ref = qualification ? "codex/v3-417-funded-qualification" : checkpoint ? "codex/v3-339-capped-checkpoint-recovery" : handoff ? "codex/v3-342-consistent-handoffs" : pilot ? "codex/v3-pilot-renewal" : renewal ? "codex/v3-408-protected-requalification" : "codex/v3-408-registry-recovery";
+  f.pull.head.ref = resume ? "codex/v3-417-checkpoint-recovery" : qualification ? "codex/v3-417-funded-qualification" : checkpoint ? "codex/v3-339-capped-checkpoint-recovery" : handoff ? "codex/v3-342-consistent-handoffs" : pilot ? "codex/v3-pilot-renewal" : renewal ? "codex/v3-408-protected-requalification" : "codex/v3-408-registry-recovery";
   f.reads.get("/branches/main").commit.sha = base;
   f.reads.get("/git/commits/" + merge).parents[0].sha = base;
   f.compare.merge_base_commit.sha = base;
   f.reads.set("/pulls/" + pull, f.pull);
   f.reads.set("/compare/" + base + "..." + head, f.compare);
   const files = f.pages.get("/pulls/404/files?per_page=100");
-  if (qualification) {
+  if (qualification || resume) {
     files[0].filename = f.compare.files[0].filename = f.directory.tree[0].path =
       "docs/factory/V3-QUALIFICATION.md";
   }
@@ -472,8 +509,13 @@ test((qualification ? "funded qualification" : checkpoint ? "capped checkpoint" 
   }
   f.check.external_id = "factory-recovery:" + hash({ pull, base, head, tree: f.target.tree });
   f.syncCheck();
-  const inspect = () => readBootstrapPR(f.api, checkId, "codex-check", key,
-    pull, { store: {}, snapshot: {} });
+  const ledger = require("./helpers/qualification-hold.cjs").metadata();
+  const context = resume ? {
+    snapshot: ledger.snapshot,
+    store: { load: async () => ({ lifecycle: require("./helpers/qualification-hold.cjs")() }),
+      readJson: async () => ledger.receipt },
+  } : { store: {}, snapshot: {} };
+  const inspect = () => readBootstrapPR(f.api, checkId, "codex-check", key, pull, context);
   assert.equal(validBootstrapTarget(await inspect()), true);
   for (const path of Object.values(workflowPaths)) {
     const prior = f.reads.get("/contents/" + path + "?ref=" + base);
@@ -488,6 +530,26 @@ test((qualification ? "funded qualification" : checkpoint ? "capped checkpoint" 
   changePath("scripts/factory/runtime-capabilities.json");
   assert.equal(await inspect(), null);
   changePath("scripts/tests/factory-discovery-action.test.cjs");
+  if (resume) {
+    assert.equal(await inspect(), null, "unrelated test");
+    for (const path of ["scripts/factory/resource-profiles.json", "scripts/factory/role-policy.cjs",
+      "scripts/factory/stop.cjs", ".github/workflows/factory-lifecycle-stage.yml", "src/utils/transactionUtils.ts"]) {
+      changePath(path);
+      assert.equal(await inspect(), null);
+    }
+    for (const path of ["scripts/factory/qualification-recovery.cjs", "scripts/factory/sdk-checkpoint-exit.cjs"]) {
+      changePath(path);
+      assert.equal(validBootstrapTarget(await inspect()), true);
+    }
+    ledger.snapshot.state.stopped = true;
+    assert.equal(await inspect(), null);
+    ledger.snapshot.state.stopped = false;
+    history.get(EXERCISE_PERMIT_LANE).receipt.actualRunnerMs++;
+    assert.equal(await inspect(), null, "changed #420 settlement");
+    history.delete(EXERCISE_PERMIT_LANE);
+    assert.equal(await inspect(), null, "missing #420 settlement");
+    return;
+  }
   if (qualification) {
     assert.equal(await inspect(), null, "unrelated test");
     for (const path of ["scripts/factory/resource-profiles.json", "scripts/factory/role-policy.cjs",

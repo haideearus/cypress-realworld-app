@@ -325,15 +325,18 @@ function createPilotStageScope({
       const exercise = require("./qualification-exercise.cjs");
       if (exercise.pinned(env) || exercise.selected(capability?.scope)) {
         if (!exercise.controls(env) || !exercise.selected(capability?.scope) ||
+            !exercise.recoveryMatches(state, lifecycle, capability.scope) ||
             !exercise.canClaim(lifecycle, checkpoint === "preview" ? undefined : key) ||
             !Number.isSafeInteger(grant.claudeUsageMicroUsd) ||
-            (phase === "code" ? grant.claudeUsageMicroUsd !== exercise.codingLimit :
+            (phase === "code" ? grant.claudeUsageMicroUsd !== exercise.allowance(capability.scope) :
               grant.claudeUsageMicroUsd < 300000 || grant.claudeUsageMicroUsd > 1500000))
           return null;
       }
       if (manualPilot && capability?.scope?.codeContinuation) return null;
       if (!capability || phase === "review") return capability || null;
       const permit = capability.scope?.codeContinuation;
+      if (capability.scope?.exercise === exercise.recovery)
+        return previousPhase && lifecycle.reason !== heldCodeQueuedReason ? capability : null;
       if (!permit) return previousPhase || lifecycle.reason === heldCodeQueuedReason ? null : capability;
       if (watchdogCodeContinuation(permit) && (!c.isCanonicalDate(lifecycle.nextEligibleAt) ||
           now < Date.parse(lifecycle.nextEligibleAt))) return null;

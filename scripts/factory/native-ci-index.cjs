@@ -18,14 +18,17 @@ const REGISTRY_RECOVERY_CI_WORKFLOW_BLOB = "2c072f20dc19468e0d8cc6ef1e2a3f78438b
 const REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB = "1e20979c04199e16b9cfb864707ad71d1399bc82";
 const PILOT_RENEWAL_CI_WORKFLOW_BLOB = "9d860a30d22b383f24669b3467d69ea826ea2cb7";
 const HANDOFF_CI_WORKFLOW_BLOB = "67bb416792cbbfce1480e745464c9f4e1e5fd88b";
+const RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB = "0d7870fe04eed482aa35585a92c1152e9223df1b";
 const QUALIFICATION_CI_WORKFLOW_BLOB = "f9ff04d4933b5afeefacfacb109299c8e3eb9068";
 const CHECKPOINT_CI_WORKFLOW_BLOB = "c46003783786a32e82ff311615956159d5ef373c";
 const isManualTrialCI = (blob) =>
   blob === MANUAL_TRIAL_CI_WORKFLOW_BLOB || blob === REGISTRY_RECOVERY_CI_WORKFLOW_BLOB ||
   blob === REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB || blob === PILOT_RENEWAL_CI_WORKFLOW_BLOB ||
   blob === HANDOFF_CI_WORKFLOW_BLOB || blob === CHECKPOINT_CI_WORKFLOW_BLOB;
-const projectedCI = blob => isManualTrialCI(blob) || blob === QUALIFICATION_CI_WORKFLOW_BLOB;
-const ticketCI = blob => blob === CI_WORKFLOW_BLOB || blob === QUALIFICATION_CI_WORKFLOW_BLOB;
+const isQualificationCI = blob => blob === QUALIFICATION_CI_WORKFLOW_BLOB ||
+  blob === RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB;
+const projectedCI = blob => isManualTrialCI(blob) || isQualificationCI(blob);
+const ticketCI = blob => blob === CI_WORKFLOW_BLOB || isQualificationCI(blob);
 // GitHub enforces cancellation five minutes after it starts. Include timestamp precision.
 const CI_CLEANUP_MS = 300000 + 999;
 const CI_TIMEOUTS = Object.freeze({ admission: 2, app: 30, discovery_image: 25, verify: 2 });
@@ -495,6 +498,8 @@ module.exports = {
   PILOT_RENEWAL_CI_WORKFLOW_BLOB,
   HANDOFF_CI_WORKFLOW_BLOB,
   QUALIFICATION_CI_WORKFLOW_BLOB,
+  RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB,
+  isQualificationCI,
   CHECKPOINT_CI_WORKFLOW_BLOB,
   isManualTrialCI,
   projectedCI,

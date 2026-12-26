@@ -189,6 +189,42 @@ test("the single checkpoint exercise selects only its bounded stage and never a 
   assert.equal(lookup(fixture("code", "bound")), null);
 });
 
+test("the #418 recovery needs the rebase receipt, charged predecessor and the remaining budget at every boundary", () => {
+  const q = from("qualification-exercise");
+  const cap = { scope: { issue: q.issue, exercise: q.recovery, criteriaHash: q.criteriaHash, policyId: q.policyId } };
+  const lookup = make(() => cap);
+  for (const phase of ["code", "review"]) {
+    for (const point of ["preview", "armed", "bound"]) {
+      const exercise = exerciseInput(phase, point);
+      const grants = exercise.lifecycle.runnerBudget.grants;
+      exercise.state.mutations[q.rebaseId] = {
+        operation: "update", lifecycleId: q.lifecycleId, path: "mutations/" + c.hash(q.rebaseId) + ".json",
+        digest: c.hash("original replay"),
+      };
+      Object.assign(grants, require("./helpers/qualification-hold.cjs")().runnerBudget.grants);
+      if (phase === "code") exercise.grant.claudeUsageMicroUsd = 1178220;
+      else grants.prior.claudeUsageMicroUsd = 1178220;
+      assert.equal(lookup(exercise), cap, phase + " " + point);
+      for (const change of [
+        x => delete x.state.mutations[q.rebaseId],
+        x => x.state.mutations[q.rebaseId].lifecycleId = "other",
+        x => x.state.mutations[q.rebaseId].path += ".old",
+        x => x.env.FACTORY_ORDINARY_PICKUP_ENABLED = "true",
+        x => x.state.stopped = true,
+        x => delete x.lifecycle.runnerBudget.grants[q.priorGrant],
+        x => x.lifecycle.runnerBudget.grants[q.priorGrant].status = "overrun",
+        x => x.lifecycle.runnerBudget.grants.duplicate = { phase: "code", status: "settled" },
+        x => x.grant.claudeUsageMicroUsd = phase === "code" ? 1200000 : 299999,
+      ]) {
+        const input = structuredClone(exercise);
+        change(input);
+        assert.equal(lookup(input), null, String(change));
+      }
+      assert.equal(make(() => ({ scope: { ...cap.scope, exercise: q.exercise } }))(exercise), null);
+    }
+  }
+});
+
 test("checkpoint pickup is bound to the exact protected selector, tick and ticket", async () => {
   const q = from("qualification-exercise");
   const { env, lifecycle } = exerciseInput("code", "preview");

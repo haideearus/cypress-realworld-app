@@ -83,7 +83,7 @@ async function observeFirstMainCI({ read, store, found, runId, spec, checkCost, 
   const { head, policyId, runnerBudget } = lifecycle;
   const { target } = route;
   const timeouts = ix.ciTimeouts(target.workflowBlob);
-  const combined = target.workflowBlob === ix.QUALIFICATION_CI_WORKFLOW_BLOB;
+  const combined = ix.isQualificationCI(target.workflowBlob);
   if (combined && route.replacement) return null;
   const job = (combined ? combinedCIBounds(lifecycle, target.workflowBlob) : runnerBudget?.profile?.jobs?.ci)
     ?.find(({ key }) => key === spec.job);

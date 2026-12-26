@@ -413,7 +413,7 @@ async function reserveExpectedCI({
         })
       : ciReservation;
     if (!reserved.decision.ok) return reserved.decision;
-    if (target.workflowBlob === index.QUALIFICATION_CI_WORKFLOW_BLOB) {
+    if (index.isQualificationCI(target.workflowBlob)) {
       if (target.event === "push") {
         if (!mergeClaim?.item?.mergeGrantId) return hold("HOLD_CI_MERGE_OWNER");
       } else if (!publishing || !require("./factory-pr-identity.cjs").normalReviewPublicationMatches(
@@ -1111,7 +1111,7 @@ async function settleNativeCIOnce({ store, api, runId, runAttempt, cancelledVeri
     if (!route.attempts[runAttempt]) return await recoverMissedAdmission({ store, api, found });
     if (c.json(route.attempts[runAttempt]) !== c.json(binding)) return hold("HOLD_CI_ATTEMPT");
     const scopedCI = index.projectedCI(route.target.workflowBlob);
-    if (route.target.workflowBlob === index.QUALIFICATION_CI_WORKFLOW_BLOB) {
+    if (index.isQualificationCI(route.target.workflowBlob)) {
       if (route.target.event === "pull_request") {
         if (!require("./factory-pr-identity.cjs").normalReviewPublicationMatches(lifecycle, route, snapshot.state))
           return hold("HOLD_CI_PUBLICATION");

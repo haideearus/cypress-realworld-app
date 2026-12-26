@@ -66,6 +66,8 @@ test("both required workflows select only the named paused bootstrap scopes", ()
     for (const [branch, floor, base] of [
       ["codex/v3-417-funded-qualification", 418, "4fa4f99badfbbe4a9d7af4d8cfb406167043a1a5"],
       ["codex/v3-418-qualification-permit", 419, "b".repeat(40)],
+      ["codex/v3-417-checkpoint-recovery", 420, "a460dbf29ca56b45b6a8225b161781431041a36d"],
+      ["codex/v3-418-recovery-permit", 421, "b".repeat(40)],
       ["codex/v3-417-regular-roles", 420, "b".repeat(40)],
     ]) {
       const probe = structuredClone(github);
@@ -79,7 +81,7 @@ test("both required workflows select only the named paused bootstrap scopes", ()
       assert.equal(admits({ ...probe, actor: "other" }), false);
       for (const disabled of ["AUTOMATION", "AUTOMERGE", "DISCOVERY", "EVENT_PICKUP", "ORDINARY_PICKUP"])
         assert.equal(admits(probe, { ...vars, ["FACTORY_" + disabled + "_ENABLED"]: "true" }), false);
-      if (floor === 418) {
+      if (floor === 418 || branch === "codex/v3-417-checkpoint-recovery") {
         probe.event.pull_request.base.sha = "a".repeat(40);
         assert.equal(admits(probe), false);
       }
