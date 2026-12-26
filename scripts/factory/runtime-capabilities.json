@@ -650,6 +650,51 @@
         }
       },
       "digest": "14de9dbe9ec15e9acbaa27db991069c8df45f2d3a0773baae38bdf0fc1076ef1"
+    },
+    {
+      "proof": {
+        "version": 3,
+        "kind": "ordinary-first-pass-pilot",
+        "runtime": "factory-supervisor-sdk@0.3.322",
+        "verified": true,
+        "helperCoverage": "unknown",
+        "cleanupReserveMs": 300999,
+        "controllerVersion": "407bfc8143dc19e85b947cc2cfd265c8531f4a045af80299ce459ea62672fccc",
+        "sdkLockDigest": "adcb4a8512f74eef2066e1cd036dde112e36057af8126392ada6a9f3556ccf29",
+        "roles": [
+          "code",
+          "review"
+        ],
+        "scope": {
+          "issue": 418,
+          "criteriaHash": "35ccd8b0fdddb2279d2350cdf6a86e400d4401c823cd5807aeb777f36c779500",
+          "policyId": "bf323cd2965fe13b72ebb3060c2c1f82a78f1b24e092f5f9b0b26627181f7721",
+          "exercise": "test-submission-checkpoint",
+          "expiresAt": "2026-12-27T01:37:10.000Z",
+          "renewal": {
+            "verifiedAt": "2026-12-26T21:38:44.206Z",
+            "priorExpiresAt": "2026-12-27T00:19:28.000Z",
+            "costPolicyDigest": "5728b58a003d4dd986cc2f8ae732fb335bc30c653f5a39002faf4bbffd3b8277"
+          }
+        },
+        "hostedEvidence": {
+          "repositoryId": "1453935262",
+          "workflowId": "414781558",
+          "runId": "52009753051",
+          "jobId": "160809100943",
+          "environmentId": "29289083488",
+          "protectionRuleId": "74884439",
+          "runAttempt": 1,
+          "checkout": "7a289ae6a902d1c85d4f940ef004863cb1c164f3",
+          "workflowBlob": "0ce04313ec097957b1eed0ce1b7290290d30205d",
+          "observedAt": "2026-12-26T21:35:22.000Z",
+          "terminalDigest": "16538d0f57f8d0e8c78472c63c8006e367a560acbc54da06633681a16cc7bf33",
+          "costPolicyDigest": "11e3148f1c05a176c290986d0ea7bd61d423202b5af2930dab237630d28ccc21",
+          "normalCloseMs": 27,
+          "abortProcessExitMs": 15
+        }
+      },
+      "digest": "aa781ff3c467965317b3e33a140e8dba07cc5e8a57064daa90716891fac55571"
     }
   ]
 }
