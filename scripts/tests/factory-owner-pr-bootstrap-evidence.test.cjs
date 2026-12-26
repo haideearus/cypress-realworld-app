@@ -330,11 +330,12 @@ test("the registry bootstrap accepts only one new #373 record bound to successfu
   assert.equal(await inspect(), null);
 });
 
-for (const renewal of [false, true, "pilot"]) {
+for (const renewal of [false, true, "pilot", "handoff"]) {
 const pilot = renewal === "pilot";
-test((pilot ? "pilot setup" : renewal ? "requalification" : "recovery") + " requires its history, scoped files and both pinned workflows", async (t) => {
+const handoff = renewal === "handoff";
+test((handoff ? "handoff" : pilot ? "pilot setup" : renewal ? "requalification" : "recovery") + " requires its history, scoped files and both pinned workflows", async (t) => {
   const { readBootstrapPR, validBootstrapTarget, REGISTRY_RECOVERY_BOOTSTRAP_KEY,
-    PILOT_RENEWAL_LANE, REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY, REGISTRY_RETRY_BOOTSTRAP_KEY } =
+    HANDOFF_LANE, PILOT_RENEWAL_LANE, REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY, REGISTRY_RETRY_BOOTSTRAP_KEY } =
     require("../factory/owner-pr-evidence.cjs");
   const { failure, history } = registryFixture(t, true, renewal);
   history.delete("registry-requalification-408");
@@ -355,13 +356,32 @@ test((pilot ? "pilot setup" : renewal ? "requalification" : "recovery") + " requ
       },
     });
   }
-  const key = pilot ? PILOT_RENEWAL_LANE : renewal ? REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY : REGISTRY_RECOVERY_BOOTSTRAP_KEY;
+  if (handoff) {
+    const priorHead = "d6f2b7a90cb0be431fbf01bdc16a4ca77d5e5244";
+    history.set(PILOT_RENEWAL_LANE, {
+      plan: { target: { pull: 413, base: "54a079eb7be5326ee87337727a147629d70ee0d2", head: priorHead } },
+      receipt: {
+        actualRunnerMs: 1167998, overrun: false, version: 1,
+        planDigest: "0b6b56882cda2af1b69d981f162262a54b133888b56af0f3bdeaa1018ca3e786",
+        checks: {
+          review: { action: "ready_for_review", checkSuiteId: 140066475717, conclusion: "success",
+            head: priorHead, jobId: 160211546123, kind: "review", runId: "51822203205", runnerMs: 14999, status: "completed" },
+          verify: { checkSuiteId: 140054106788, conclusion: "success", head: priorHead, jobId: 160197655369,
+            kind: "verify", runId: "51817855977", runnerMs: 1152999, status: "completed" },
+        },
+      },
+    });
+  }
+  const key = handoff ? HANDOFF_LANE : pilot ? PILOT_RENEWAL_LANE : renewal ? REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY : REGISTRY_RECOVERY_BOOTSTRAP_KEY;
   const f = trialFixture();
-  const pull = pilot ? 411 : renewal ? 410 : 409;
-  const base = pilot ? "54a079eb7be5326ee87337727a147629d70ee0d2" : renewal ? requalificationBase : failure.plan.target.base;
+  const pull = handoff ? 415 : pilot ? 411 : renewal ? 410 : 409;
+  const base = handoff ? "5a3babd90bf82323a4e35178f631838762829d68" : pilot ? "54a079eb7be5326ee87337727a147629d70ee0d2" : renewal ? requalificationBase : failure.plan.target.base;
   const ci = require("../factory/native-ci-index.cjs");
   const gate = require("../factory/initial-review-check.cjs");
-  const blobs = pilot ? {
+  const blobs = handoff ? {
+    verify: [ci.PILOT_RENEWAL_CI_WORKFLOW_BLOB, ci.HANDOFF_CI_WORKFLOW_BLOB],
+    review: [gate.PILOT_RENEWAL_REVIEW_WORKFLOW_BLOB, gate.HANDOFF_REVIEW_WORKFLOW_BLOB],
+  } : pilot ? {
     verify: [ci.REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB, ci.PILOT_RENEWAL_CI_WORKFLOW_BLOB],
     review: [gate.REGISTRY_REQUALIFICATION_REVIEW_WORKFLOW_BLOB, gate.PILOT_RENEWAL_REVIEW_WORKFLOW_BLOB],
   } : renewal ? {
@@ -373,7 +393,7 @@ test((pilot ? "pilot setup" : renewal ? "requalification" : "recovery") + " requ
   };
   f.pull.number = pull;
   f.pull.base.sha = base;
-  f.pull.head.ref = pilot ? "codex/v3-pilot-renewal" : renewal ? "codex/v3-408-protected-requalification" : "codex/v3-408-registry-recovery";
+  f.pull.head.ref = handoff ? "codex/v3-342-consistent-handoffs" : pilot ? "codex/v3-pilot-renewal" : renewal ? "codex/v3-408-protected-requalification" : "codex/v3-408-registry-recovery";
   f.reads.get("/branches/main").commit.sha = base;
   f.reads.get("/git/commits/" + merge).parents[0].sha = base;
   f.compare.merge_base_commit.sha = base;
@@ -406,6 +426,21 @@ test((pilot ? "pilot setup" : renewal ? "requalification" : "recovery") + " requ
   changePath("scripts/factory/runtime-capabilities.json");
   assert.equal(await inspect(), null);
   changePath("scripts/tests/factory-discovery-action.test.cjs");
+  if (handoff) {
+    assert.equal(await inspect(), null, "unrelated test");
+    changePath("scripts/factory/stage-transport.cjs");
+    assert.equal(validBootstrapTarget(await inspect()), true);
+    changePath("scripts/factory/read-after-write.cjs");
+    assert.equal(validBootstrapTarget(await inspect()), true);
+    changePath("scripts/factory/resource-policy.cjs");
+    assert.equal(await inspect(), null, "budgets are outside the handoff patch");
+    changePath("scripts/factory/ci-admission.cjs");
+    history.get(PILOT_RENEWAL_LANE).receipt.actualRunnerMs++;
+    assert.equal(await inspect(), null, "changed #413 settlement");
+    history.delete(PILOT_RENEWAL_LANE);
+    assert.equal(await inspect(), null, "missing #413 settlement");
+    return;
+  }
   if (pilot) {
     assert.equal(await inspect(), null, "unrelated test");
     changePath("scripts/factory/manual-pilot-renewal.cjs");

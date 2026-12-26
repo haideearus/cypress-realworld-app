@@ -11,6 +11,7 @@ const {
   MANUAL_TRIAL_CI_WORKFLOW_BLOB,
   REGISTRY_RECOVERY_CI_WORKFLOW_BLOB,
   REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB,
+  HANDOFF_CI_WORKFLOW_BLOB,
   PILOT_RENEWAL_CI_WORKFLOW_BLOB,
   CI_WORKFLOW,
   numericId,
@@ -22,6 +23,7 @@ const {
   MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB,
   REGISTRY_RECOVERY_REVIEW_WORKFLOW_BLOB,
   REGISTRY_REQUALIFICATION_REVIEW_WORKFLOW_BLOB,
+  HANDOFF_REVIEW_WORKFLOW_BLOB,
   PILOT_RENEWAL_REVIEW_WORKFLOW_BLOB,
 } = require("./initial-review-check.cjs");
 const { measureTerminalJob } = require("./resource-policy.cjs");
@@ -86,6 +88,13 @@ const pilotRenewalWorkflowBlobs = Object.freeze({
   verify: PILOT_RENEWAL_CI_WORKFLOW_BLOB,
   review: PILOT_RENEWAL_REVIEW_WORKFLOW_BLOB,
 });
+const handoffWorkflowBlobs = Object.freeze({
+  verify: HANDOFF_CI_WORKFLOW_BLOB,
+  review: HANDOFF_REVIEW_WORKFLOW_BLOB,
+});
+const HANDOFF_LANE = "consistent-handoffs-342";
+const HANDOFF_BASE = "5a3babd90bf82323a4e35178f631838762829d68";
+const HANDOFF_BRANCH = "codex/v3-342-consistent-handoffs";
 const PILOT_RENEWAL_LANE = "pilot-renewal-373";
 const PILOT_RENEWAL_BASE = "54a079eb7be5326ee87337727a147629d70ee0d2";
 const PILOT_RENEWAL_BRANCH = "codex/v3-pilot-renewal";
@@ -117,8 +126,9 @@ const failedRegistry = Object.freeze({
 const registryCandidateKey = (key) => key === REGISTRY_BOOTSTRAP_KEY || key === REGISTRY_RETRY_BOOTSTRAP_KEY;
 const policyBoundBootstrapKey = (key) => registryCandidateKey(key) ||
   key === REGISTRY_RECOVERY_BOOTSTRAP_KEY || key === REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY ||
-  key === PILOT_RENEWAL_LANE;
+  key === PILOT_RENEWAL_LANE || key === HANDOFF_LANE;
 const pinnedBootstrapWorkflows = {
+  [HANDOFF_LANE]: handoffWorkflowBlobs,
   [PILOT_RENEWAL_LANE]: pilotRenewalWorkflowBlobs,
   initial: bootstrapWorkflowBlobs,
   [REGISTRY_BOOTSTRAP_KEY]: manualTrialWorkflowBlobs,
@@ -146,6 +156,8 @@ function bootstrapKeyFor(target) {
   if (bootstrapScope(target)) return "initial";
   if (trialBootstrapScope(target)) return TRIAL_BOOTSTRAP_KEY;
   if (!positive(target?.pull) || target.pull <= BOOTSTRAP_PULL || !sha(target.base)) return null;
+  if (target.branch === HANDOFF_BRANCH)
+    return target.pull > 414 && target.base === HANDOFF_BASE ? HANDOFF_LANE : null;
   if (target.branch === PILOT_RENEWAL_BRANCH)
     return target.pull > 410 && target.base === PILOT_RENEWAL_BASE ? PILOT_RENEWAL_LANE : null;
   if (target.branch === REGISTRY_REQUALIFICATION_BRANCH)
@@ -158,6 +170,26 @@ function bootstrapKeyFor(target) {
   return target.pull === failedRegistry.pull && target.base !== failedRegistry.base
     ? REGISTRY_RETRY_BOOTSTRAP_KEY : REGISTRY_BOOTSTRAP_KEY;
 }
+const handoffPaths = new Set([
+  ".github/workflows/factory-ci.yml",
+  ".github/workflows/factory-review-status.yml",
+  "docs/factory/OPERATIONS.md",
+  "scripts/factory/ci-admission.cjs",
+  "scripts/factory/initial-review-check.cjs",
+  "scripts/factory/metered-completion.cjs",
+  "scripts/factory/native-ci-index.cjs",
+  "scripts/factory/owner-pr-bootstrap-cli.cjs",
+  "scripts/factory/owner-pr-bootstrap-state.cjs",
+  "scripts/factory/owner-pr-evidence.cjs",
+  "scripts/factory/read-after-write.cjs",
+  "scripts/factory/stage-transport.cjs",
+  "scripts/tests/factory-gate-status.test.cjs",
+  "scripts/tests/factory-metered-completion.test.cjs",
+  "scripts/tests/factory-native-ci-gate.test.cjs",
+  "scripts/tests/factory-owner-pr-bootstrap-evidence.test.cjs",
+  "scripts/tests/factory-owner-pr-bootstrap-workflows.test.cjs",
+  "scripts/tests/factory-stage-transport.test.cjs",
+]);
 const pilotRenewalPaths = new Set([
   ".github/workflows/factory-ci.yml",
   ".github/workflows/factory-review-status.yml",
@@ -364,7 +396,7 @@ const validWorkflowBlobs = (blobs) =>
 const knownWorkflows = (blobs) =>
   validWorkflowBlobs(blobs) &&
   [workflowBlobs, bootstrapWorkflowBlobs, manualTrialWorkflowBlobs, registryRecoveryWorkflowBlobs,
-    registryRequalificationWorkflowBlobs, pilotRenewalWorkflowBlobs]
+    registryRequalificationWorkflowBlobs, pilotRenewalWorkflowBlobs, handoffWorkflowBlobs]
     .some(expected => same(blobs, expected));
 const isOwner = (user) => user?.id === OWNER_ID && user.login === OWNER && user.type === "User";
 const isRepository = (repo) =>
@@ -457,6 +489,7 @@ function permittedFile(file, bootstrapKey) {
     !["added", "modified"].includes(file.status)
   )
     return false;
+  if (bootstrapKey === HANDOFF_LANE) return handoffPaths.has(path);
   if (bootstrapKey === PILOT_RENEWAL_LANE) return pilotRenewalPaths.has(path);
   if (bootstrapKey === "initial") return bootstrapPaths.has(path);
   if (bootstrapKey === TRIAL_BOOTSTRAP_KEY) return trialBootstrapPaths.has(path);
@@ -654,6 +687,15 @@ async function reviewedByBootstrapApp(api, subject, tree, reviewId) {
   };
 }
 
+async function settledPilotRenewal(context) {
+  if (!context?.store || !context.snapshot) return false;
+  const { readBootstrap } = require("./owner-pr-bootstrap-state.cjs");
+  const { plan, receipt } = await readBootstrap(context.store, context.snapshot, PILOT_RENEWAL_LANE);
+  return plan?.target.pull === 413 && plan.target.base === PILOT_RENEWAL_BASE &&
+    plan.target.head === "d6f2b7a90cb0be431fbf01bdc16a4ca77d5e5244" && receipt?.overrun === false &&
+    c.hash(receipt) === "851c3959494ed513c3f4df75e8ff9e7f33dc8dddbe6d6e2943881ceb3a3b7d22";
+}
+
 async function settledRuntimeProof(context) {
   if (!context?.store || !context.snapshot) return false;
   const { readBootstrap } = require("./owner-pr-bootstrap-state.cjs");
@@ -822,16 +864,18 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
       const expectedBase = bootstrapKey === "initial" ? workflowBlobs[kind]
         : bootstrapKey === TRIAL_BOOTSTRAP_KEY ? bootstrapWorkflowBlobs[kind]
         : bootstrapKey === REGISTRY_RECOVERY_BOOTSTRAP_KEY ? manualTrialWorkflowBlobs[kind]
+        : bootstrapKey === HANDOFF_LANE ? pilotRenewalWorkflowBlobs[kind]
         : bootstrapKey === PILOT_RENEWAL_LANE ? registryRequalificationWorkflowBlobs[kind]
         : bootstrapKey === REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY ? registryRecoveryWorkflowBlobs[kind] : headBlob;
       return headBlob !== mergeBlob || baseBlob !== expectedBase ||
         ([TRIAL_BOOTSTRAP_KEY, REGISTRY_RECOVERY_BOOTSTRAP_KEY, REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY,
-          PILOT_RENEWAL_LANE].includes(bootstrapKey) && !directory?.tree?.some(entry =>
+          PILOT_RENEWAL_LANE, HANDOFF_LANE].includes(bootstrapKey) && !directory?.tree?.some(entry =>
           entry.path === specs[kind].workflow && entry.type === "blob" &&
           entry.mode === "100644" && entry.sha === headBlob));
     }) ||
     !diffMatches(files, comparison, directory, subject, tree, bootstrapKey) ||
     !review ||
+    (bootstrapKey === HANDOFF_LANE && !(await settledPilotRenewal(context))) ||
     (bootstrapKey === PILOT_RENEWAL_LANE && !(await settledRuntimeProof(context))) ||
     (bootstrapKey === REGISTRY_RECOVERY_BOOTSTRAP_KEY && !(await settledRegistryFailure(context))) ||
     (bootstrapKey === REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY && !(await settledRegistryRecovery(context, true))) ||
@@ -1133,6 +1177,9 @@ module.exports = {
   REGISTRY_BOOTSTRAP_KEY,
   REGISTRY_BOOTSTRAP_BRANCH,
   REGISTRY_RECOVERY_BOOTSTRAP_KEY,
+  HANDOFF_LANE,
+  HANDOFF_BASE,
+  HANDOFF_BRANCH,
   PILOT_RENEWAL_LANE,
   PILOT_RENEWAL_BASE,
   PILOT_RENEWAL_BRANCH,

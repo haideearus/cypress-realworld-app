@@ -4,6 +4,7 @@ const { REPOSITORY } = require("./policy.cjs");
 const resource = require("./resource-policy.cjs");
 const { readAttemptJobs } = require("./runner-terminal.cjs");
 const index = require("./native-ci-index.cjs");
+const { readAfterWrite } = require("./read-after-write.cjs");
 
 const WORKFLOW = index.CI_WORKFLOW;
 const idPattern = /^[1-9]\d*$/;
@@ -433,7 +434,14 @@ async function reserveExpectedCI({
           : {}),
       })
     );
-    const fresh = await store.read();
+    // Reread only the pre-write reference. A stop, a conflicting writer, or
+    // a replay must never grant permission to publish the candidate.
+    const fresh = publishing && !mutation.replayed && mutation.ref !== snapshot.ref
+      ? await readAfterWrite(
+          () => store.read(),
+          (view) => !view.legacy && !view.state.stopped && view.ref === snapshot.ref
+        )
+      : await store.read();
     return !fresh.legacy &&
       !fresh.state.stopped &&
       fresh.state.nativeCI?.[key]?.lifecycleId === lifecycleId &&

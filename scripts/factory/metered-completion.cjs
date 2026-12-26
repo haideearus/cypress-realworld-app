@@ -1,4 +1,5 @@
 const { randomBytes } = require("node:crypto");
+const { readAfterWrite, runPending } = require("./read-after-write.cjs");
 const c = require("./lifecycle-contract.cjs");
 const { ROOT } = require("./github.cjs");
 const { REPOSITORY } = require("./policy.cjs");
@@ -602,7 +603,15 @@ async function superviseCompletion({
       { retryQuota: false }
     );
     const runId = String(raw?.workflow_run_id);
-    if (!numericId(runId) || !matchesRun(await exactAttempt(readApi, runId), runId, grant, mark))
+    if (!numericId(runId)) return hold("HOLD_COMPLETION_DISPATCH_UNCONFIRMED");
+    const observed = await readAfterWrite(
+      () => exactAttempt(readApi, runId),
+      (row) => runPending(row, {
+        runId, mark, sha: grant.identity.workflowSha, title: runName(mark.nonce),
+        workflowName: "Factory metered completion", workflowPath: WORKFLOW,
+      })
+    );
+    if (!matchesRun(observed, runId, grant, mark))
       return hold("HOLD_COMPLETION_DISPATCH_UNCONFIRMED");
     return await authorizeTransition(store, fresh, "bind", {
       run: { ...grant.identity, runId, runAttempt: 1 },

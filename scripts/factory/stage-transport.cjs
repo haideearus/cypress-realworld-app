@@ -1,4 +1,5 @@
 const { randomBytes } = require("node:crypto");
+const { readAfterWrite, runPending } = require("./read-after-write.cjs");
 const c = require("./lifecycle-contract.cjs");
 const { ROOT } = require("./github.cjs");
 const { assertObservationStageCost } = require("./observation-trial-cost.cjs");
@@ -467,7 +468,7 @@ async function withdrawArmedIntent({ store, snapshot, intent, lifecycleDigest, r
 }
 
 function createStageTransport({ lookupWorker = installedWorker, now = Date.now } = {}) {
-  async function inspectPending({ store, api, grantId, runId }) {
+  async function inspectPending({ store, api, grantId, runId }, newlySent = false) {
     if (!numericId(runId)) return hold("HOLD_STAGE_RUN_PROVENANCE");
     try {
       const pending = await pendingGrant(store, grantId, true);
@@ -475,7 +476,13 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       const { lifecycle, intent, grant } = pending;
       if (!validDispatch(intent.dispatch)) return hold("HOLD_STAGE_DISPATCH_UNCONFIRMED");
       const run = { ...grant.identity, runId, runAttempt: 1 };
-      const metadata = await read(api, attemptPath(runId));
+      const readAttempt = () => read(api, attemptPath(runId));
+      const metadata = newlySent
+        ? await readAfterWrite(readAttempt, (raw) => runPending(raw, {
+            runId, mark: intent.dispatch, sha: run.workflowSha, title: runTitle(intent.dispatch.nonce),
+            workflowName: "Factory lifecycle stage", workflowPath: STAGE_WORKFLOW,
+          }))
+        : await readAttempt();
       if (!matchesStageRun(metadata, run, intent.dispatch))
         return hold("HOLD_STAGE_RUN_PROVENANCE");
       const lifecycleDigest = c.hash(lifecycle);
@@ -540,9 +547,9 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
     }
   }
 
-  async function reconcile(input) {
+  async function reconcile(input, newlySent = false) {
     try {
-      const inspected = await inspectPending(input);
+      const inspected = await inspectPending(input, newlySent);
       if (!inspected.ok) return inspected;
       if (inspected.stopped) return hold("FACTORY_STOPPED");
       if (input.canBind?.() === false) return hold("HOLD_OBSERVATION_TRIAL");
@@ -1031,7 +1038,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       );
       if (!Number.isSafeInteger(response?.workflow_run_id) || response.workflow_run_id < 1)
         return hold("HOLD_STAGE_DISPATCH_UNCONFIRMED");
-      return reconcile({ store, api, grantId, runId: String(response.workflow_run_id) });
+      return reconcile({ store, api, grantId, runId: String(response.workflow_run_id) }, true);
     } catch (error) {
       if (recoverableArm && !postStarted) {
         try {
