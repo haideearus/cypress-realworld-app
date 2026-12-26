@@ -13,6 +13,24 @@ const { secretLike } = require("./artifacts.cjs"),
   { normalizeUsage, identity } = require("./usage-receipts.cjs");
 const RUNTIME = "factory-supervisor-sdk@0.3.322";
 const providerWaits = new WeakMap();
+const exercise = require("./qualification-exercise.cjs");
+// A receipt printed in a job log cannot grant a second launch. The exact
+// stopped query and the object from the restore must both still exist here.
+const interruptions = new WeakMap();
+function redeemInterruption(resume, cap, grant, root, deadline, injected) {
+  const prior = interruptions.get(resume?.outcome);
+  interruptions.delete(resume?.outcome);
+  if (!prior || prior.injected !== injected || prior.deadline !== deadline ||
+      prior.policy !== c.hash(cap) || !resume.outcome.continuationReady ||
+      prior.grant.claudeUsageMicroUsd !== exercise.firstLimit ||
+      prior.charged < 1 || prior.charged > exercise.firstLimit ||
+      c.json(grant) !== c.json({
+        ...prior.grant,
+        toolPolicyDigest: c.hash(exercise.role(true)),
+        claudeUsageMicroUsd: exercise.codingLimit - prior.charged,
+      })) return false;
+  return require("./coding-progress.cjs").takeExerciseCheckout(resume.restored, prior.grant, root);
+}
 const { setTimeout: delay } = require("node:timers/promises");
 
 function readProviderWait(outcome) {
@@ -137,13 +155,15 @@ function verifyPilotLaunch(original, capability, role, grant, env, cost, now) {
   if (!installed || c.json(installed) !== c.json(capability))
     c.fail("HOLD_RUNTIME_CAPABILITY", "HOLD_RUNTIME_CAPABILITY");
 }
-function reservePilotLaunchWitness(env, grant) {
+function reservePilotLaunchWitness(env, grant, resumed) {
   try {
     const root = env.RUNNER_TEMP || "";
     if (!path.isAbsolute(root) || !fs.lstatSync(root).isDirectory()) return false;
     const { runId, runAttempt, jobId, workflowSha } = grant.identity;
     const key = c.hash([grant.lifecycleId, grant.id, runId, runAttempt, jobId, workflowSha]);
-    fs.writeFileSync(path.join(root, "factory-first-pass-launch-" + key), "", {
+    const marker = path.join(root, "factory-first-pass-launch-" + key);
+    if (resumed && !fs.lstatSync(marker).isFile()) return false;
+    fs.writeFileSync(resumed ? marker + ".checkpoint" : marker, "", {
       flag: "wx",
       mode: 0o600,
     });
@@ -306,6 +326,8 @@ function createRuntime({
       initialEnv,
       initialServices,
       firstPass,
+      exerciseCode,
+      turnCharge,
       role,
       prompt,
       planWeek,
@@ -322,6 +344,11 @@ function createRuntime({
       toolPolicy = structuredClone(request.toolPolicy);
       cap = structuredClone(capability);
       firstPass = cap?.version === 3;
+      exerciseCode = firstPass && role === "code" && exercise.selected(cap.scope);
+      if (request.exerciseResume !== undefined && !exerciseCode) return held("CHECKPOINT_UNTRUSTED");
+      if (exerciseCode && (c.json(toolPolicy) !== c.json(exercise.role(Boolean(request.exerciseResume))) ||
+          (!request.exerciseResume && grant.claudeUsageMicroUsd !== exercise.firstLimit)))
+        return held("HOLD_RUNTIME_CAPABILITY");
       if (firstPass && (request.checkpoint != null || codeRecovery !== undefined))
         return held("CHECKPOINT_UNTRUSTED");
       initialEnv = Object.freeze({ ...env });
@@ -407,7 +434,8 @@ function createRuntime({
         usageComplete: false,
         reservedRetained: true,
       };
-      if (request.confirmBudgetCleanup && reason === "CLAUDE_RUN_BUDGET_EXHAUSTED") budgetOutcome = result;
+      if (request.confirmBudgetCleanup && (reason === "CLAUDE_RUN_BUDGET_EXHAUSTED" ||
+          reason === "QUALIFICATION_TURN_LIMIT")) budgetOutcome = result;
       return result;
     };
     const workWindowMs = grant.reserved.runnerMs - cap.cleanupReserveMs;
@@ -529,7 +557,10 @@ function createRuntime({
       checkTime();
       if (stopReason) return outcome(stopReason);
       if (firstPass) {
-        const witness = reservePilotLaunchWitness(launchEnv, grant);
+        if (exerciseCode && request.exerciseResume &&
+            !redeemInterruption(request.exerciseResume, cap, grant, root, runnerDeadlineAt, Boolean(query)))
+          return held("CHECKPOINT_UNTRUSTED");
+        const witness = reservePilotLaunchWitness(launchEnv, grant, exerciseCode && Boolean(request.exerciseResume));
         if (witness !== true)
           return held(
             witness === "used"
@@ -548,6 +579,7 @@ function createRuntime({
         checkpoint: null,
         options: {
           model: "claude-sonnet-5",
+          ...(exerciseCode && !request.exerciseResume ? { maxTurns: 1 } : {}),
           ...(grant.claudeUsageMicroUsd === undefined ? {} : {
             // The SDK evaluates the threshold after receiving a response.
             maxBudgetUsd: (grant.claudeUsageMicroUsd * 9) / 10000000,
@@ -694,6 +726,13 @@ function createRuntime({
           (event.subtype === "error_max_budget_usd" ||
             (hasEstimate && estimatedUsageMicroUsd > grant.claudeUsageMicroUsd))) {
           stop("CLAUDE_RUN_BUDGET_EXHAUSTED");
+        } else if (exerciseCode && !request.exerciseResume && terminal &&
+            event.subtype === exercise.interruption && typeof event.is_error === "boolean" &&
+            // Some SDK builds count the blocked next turn when reporting a one-turn ceiling.
+            [1, 2].includes(event.num_turns) && hasEstimate && receipt.reportedComplete &&
+            request.confirmBudgetCleanup) {
+          turnCharge = estimatedUsageMicroUsd;
+          stop("QUALIFICATION_TURN_LIMIT");
         } else if (terminal && event.is_error) stop("MODEL_STAGE_FAILED");
         await wait(
           onReceipt({
@@ -775,6 +814,11 @@ function createRuntime({
           )
             c.fail("Unsafe runtime cleanup target");
           fs.rmSync(target, { recursive: true, force: true });
+        }
+        if (exerciseCode && budgetOutcome?.continuationReady && turnCharge &&
+            budgetOutcome.reason === "QUALIFICATION_TURN_LIMIT") {
+          interruptions.set(budgetOutcome, { grant, policy: c.hash(cap), charged: turnCharge,
+            deadline: runnerDeadlineAt, injected: Boolean(query) });
         }
       } catch {
         return held("HOLD_RUNTIME_CLEANUP");

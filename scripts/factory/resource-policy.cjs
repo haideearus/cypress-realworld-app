@@ -688,9 +688,33 @@ function recordTokenReceipts({ lifecycle, grantId, receipts }) {
   return c.validateLifecycle(next);
 }
 function manualPilotCIBounds(lifecycle, workflowBlob) {
-  const { isManualTrialCI, CI_TIMEOUTS, CI_CLEANUP_MS, ciTimeouts } = require("./native-ci-index.cjs");
+  const { isManualTrialCI } = require("./native-ci-index.cjs");
   if (!isManualTrialCI(workflowBlob) ||
       !require("./manual-v3-pilot.cjs").manualPilotLifecycle(lifecycle)) return null;
+  return projectVerification(lifecycle, workflowBlob);
+}
+
+// The combined job is only a projection of the already reserved CI allocation.
+// It never rewrites a ticket's profile, history or first-main reservation.
+function combinedCIBounds(lifecycle, workflowBlob) {
+  const ix = require("./native-ci-index.cjs");
+  if (ix.isManualTrialCI(workflowBlob)) return manualPilotCIBounds(lifecycle, workflowBlob);
+  if (workflowBlob !== ix.QUALIFICATION_CI_WORKFLOW_BLOB || !lifecycle?.runnerBudget ||
+      lifecycle.legacy !== null || lifecycle.dependencyOrigin || lifecycle.observationTrial) return null;
+  const { kind, sourceKey, runnerBudget, policyId } = lifecycle;
+  const ticket = kind === "ticket" && ix.positive(lifecycle.issue) && sourceKey === "issue:" + lifecycle.issue &&
+    runnerBudget.claudeUsageCapMicroUsd === 1500000 && ix.positive(runnerBudget.profile?.firstMainReserveMs);
+  const release = kind === "release" && c.stringMatch(c.SHA, lifecycle.head) &&
+    sourceKey === "release:" + lifecycle.head;
+  if (!ticket && !release) return null;
+  const selected = selectProfile(kind);
+  if (!selected.ok || policyId !== selected.digest || !runnerBudget.profile ||
+      c.hash(runnerBudget.profile) !== selected.digest) return null;
+  return projectVerification(lifecycle, workflowBlob);
+}
+
+function projectVerification(lifecycle, workflowBlob) {
+  const { CI_TIMEOUTS, CI_CLEANUP_MS, ciTimeouts } = require("./native-ci-index.cjs");
   const jobs = lifecycle.runnerBudget?.profile.jobs.ci;
   if (jobs?.length !== Object.keys(CI_TIMEOUTS).length ||
       jobs.some((job) => !Object.hasOwn(CI_TIMEOUTS, job.key) || job.recordsTokens ||
@@ -716,7 +740,9 @@ function settleGrant({ lifecycle, grantId, terminalEvidence }) {
     return held();
   const jobBounds = scopedCI
     ? grant.phase === "ci" && grant.run.runAttempt === 1 &&
-      grant.runnerMs === stageRunnerMs(lifecycle, "ci") && manualPilotCIBounds(lifecycle, terminalEvidence.ciWorkflowBlob)
+      grant.runnerMs === stageRunnerMs(lifecycle, "ci") && grant.run.head === lifecycle.head &&
+      (lifecycle.kind !== "release" || grant.run.workflowSha === lifecycle.head) &&
+      combinedCIBounds(lifecycle, terminalEvidence.ciWorkflowBlob)
     : lifecycle.runnerBudget.profile.jobs[grant.phase];
   if (!jobBounds) return held();
   const jobs = terminalEvidence.jobs;
@@ -866,6 +892,7 @@ module.exports = {
   bindRunnerGrant,
   settleGrant,
   manualPilotCIBounds,
+  combinedCIBounds,
   measureTerminalJob,
   assertTokenReceipt,
   recordTokenReceipts,

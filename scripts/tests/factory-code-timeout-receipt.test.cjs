@@ -17,7 +17,48 @@ const runtime = require("./helpers/runtime-fixture.cjs");
 
 const dispatchNonce = "b".repeat(64);
 
-function fixture(t, { observerJobId = 61, reason, claudeUsageMicroUsd, sparse = false } = {}) {
+const filterExercise = require("./helpers/qualification-exercise.cjs");
+
+function exerciseConfiguration(t, { head, env, services, lifecycle, at, run }) {
+  const temp = mkdtempSync(join(tmpdir(), "factory-scope-observation-"));
+  t.after(() => rmSync(temp, { force: true, recursive: true }));
+  Object.assign(env, {
+    GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_RUN_ID: run.runId, GITHUB_RUN_ATTEMPT: "1",
+    GITHUB_ACTOR_ID: "356310548", GITHUB_WORKFLOW_SHA: head, GITHUB_REF: "refs/tags/factory-stage-" + head,
+    GITHUB_WORKFLOW_REF: "haideearus/cypress-realworld-app/" + run.workflowPath + "@refs/tags/factory-stage-" + head,
+    FACTORY_LIFECYCLE_MODE: "runner-time", FACTORY_ORDINARY_PILOT_ISSUE: "418",
+    FACTORY_ENABLED: "true", FACTORY_AUTOMATION_ENABLED: "true", FACTORY_ORDINARY_PICKUP_ENABLED: "false",
+    FACTORY_AUTOMERGE_ENABLED: "false", FACTORY_DEPLOYMENT_HOLD: "true",
+    FACTORY_EVENT_PICKUP_ENABLED: "false", FACTORY_DISCOVERY_ENABLED: "false",
+    FACTORY_MAX_CONCURRENT_TICKETS: "1", RUNNER_TEMP: temp,
+  });
+  const authority = require("../factory/runtime-authority.cjs");
+  const { policyDigest } = require("../factory/cost-guard.cjs").assertZeroCostConfig({
+    env, services, requiresModel: false, now: at,
+  });
+  const capability = {
+    version: 3, kind: "ordinary-first-pass-pilot", runtime: runtime.runtime,
+    verified: true, helperCoverage: "unknown", cleanupReserveMs: 2000,
+    controllerVersion: authority.controllerVersion(), sdkLockDigest: authority.sdkLockDigest(),
+    roles: ["code", "review"],
+    scope: {
+      issue: 418, criteriaHash: lifecycle.criteriaHash, policyId: lifecycle.policyId,
+      exercise: "one-turn-checkpoint", expiresAt: services.validUntil,
+    },
+    hostedEvidence: {
+      repositoryId: "1453935262", workflowId: "450", runId: "501", jobId: "502", environmentId: "503",
+      protectionRuleId: "504", runAttempt: 1, checkout: "c".repeat(40), workflowBlob: require("../factory/native-ci-index.cjs").QUALIFICATION_CI_WORKFLOW_BLOB,
+      observedAt: new Date(at - 1000).toISOString(), terminalDigest: c.hash("no inference fixture"),
+      costPolicyDigest: policyDigest, normalCloseMs: 25, abortProcessExitMs: 40,
+    },
+  };
+  t.mock.method(authority, "installedPilotCapability", () => structuredClone(capability));
+  t.mock.method(require("../factory/pilot-stage.cjs"), "authorizedFirstPassStage", async () =>
+    structuredClone(capability));
+  return capability;
+}
+
+function fixture(t, { observerJobId = 61, reason, claudeUsageMicroUsd, sparse = false, exercise = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "factory-code-timeout-fixture-"));
   t.after(() => rmSync(root, { force: true, recursive: true }));
   let cwd = root;
@@ -71,6 +112,7 @@ function fixture(t, { observerJobId = 61, reason, claudeUsageMicroUsd, sparse = 
     user: { login: "haideearus", type: "User" },
     title: "Synthetic arithmetic contract",
     body: "The result must be one.",
+    ...(exercise ? { number: filterExercise.number, body: filterExercise.body, title: filterExercise.title } : {}),
     labels: [{ name: "factory-ready" }],
   };
   const run = {
@@ -86,16 +128,16 @@ function fixture(t, { observerJobId = 61, reason, claudeUsageMicroUsd, sparse = 
     ...(claudeUsageMicroUsd === undefined ? {} : { claudeUsageMicroUsd }),
   };
   const lifecycle = {
-    id: "lc-" + "c".repeat(64),
+    id: "lc-" + (exercise ? c.hash("issue:418") : "c".repeat(64)),
     kind: "ticket",
     phase: "code",
     status: "running",
     reason,
-    sourceKey: "issue:44",
-    issue: 44,
+    sourceKey: "issue:" + issue.number,
+    issue: issue.number,
     criteriaHash: criteriaHash(issue),
     head,
-    policyId: c.hash("fixture budget"),
+    policyId: exercise ? filterExercise.policyId : c.hash("fixture budget"),
     runnerBudget: { grants: { "code-f44": grant } },
   };
   const snapshot = {
@@ -114,6 +156,7 @@ function fixture(t, { observerJobId = 61, reason, claudeUsageMicroUsd, sparse = 
     services,
   } = runtime.cost();
   const env = { ...baseEnv, GITHUB_WORKSPACE: cwd };
+  const exerciseProof = exercise && exerciseConfiguration(t, { head, env, services, lifecycle, at, run });
   let time = at + 1000;
   let observing = false;
   let abortRuntime;
@@ -139,7 +182,7 @@ function fixture(t, { observerJobId = 61, reason, claudeUsageMicroUsd, sparse = 
     api: {
       async request(method, name) {
         assert.equal(method, "GET");
-        if (name.endsWith("/issues/44")) return issue;
+        if (name.endsWith("/issues/" + issue.number)) return issue;
         if (name.endsWith("/git/ref/heads/main")) return { object: { sha: head } };
         assert.match(name, /actions\/runs\/50\/attempts\/1\/jobs\?/);
         const roster = [job("stage", 60, 0, observing ? completedAt : null)];
@@ -172,6 +215,7 @@ function fixture(t, { observerJobId = 61, reason, claudeUsageMicroUsd, sparse = 
       claudeBudgetStop = false,
       continueAfterBudgetStop = false,
       onCodeSession = () => {},
+      exerciseQuery,
       scanCheckpoint,
       observeWindow = false,
       continuationWithoutUsage = false,
@@ -189,14 +233,15 @@ function fixture(t, { observerJobId = 61, reason, claudeUsageMicroUsd, sparse = 
         env: { ...env, GITHUB_JOB: "stage", CLAUDE_CODE_OAUTH_TOKEN },
         signal: ownerStop.signal,
         runtimeOptions: {
-          capability: runtime.capability({ helperCoverage: "unknown" }),
+          capability: exerciseProof || runtime.capability({ helperCoverage: "unknown" }),
           sessionIdFactory: () => queryCount === 0 ? runtime.sessionId : "22222222-2222-4222-8222-222222222222",
           deadlineTimer(callback) {
             abortRuntime = callback;
             return () => {};
           },
-          async *query({ options }) {
+          async *query({ options, prompt }) {
             queryCount++;
+            if (exerciseQuery) return yield* exerciseQuery({ options, prompt }, queryCount);
             if (observeWindow && queryCount === 1) yield {
               type: "rate_limit_event", session_id: options.sessionId,
               uuid: "99111111-1111-4111-8111-111111111111",
@@ -849,4 +894,95 @@ test("held coding recovery requires its scoped permit even when a general runtim
   const s = fixture(t, { reason: heldCodeQueuedReason });
   assert.deepEqual(await s.launch(), { ok: false, reason: "HOLD_RUNTIME_CAPABILITY" });
   assert.equal(s.queryCount(), 0);
+});
+
+const exerciseTest = "src/utils/__tests__/amountRangePrecision.test.ts";
+const exerciseSource = "src/utils/transactionUtils.ts";
+
+function interruptedFilterTrial(events, parameters = {}) {
+  return async function* ({ options, prompt }, index) {
+    events.push({ cwd: options.cwd, session: options.sessionId, options: {
+      maxBudgetUsd: options.maxBudgetUsd, maxTurns: options.maxTurns, rules: options.allowedTools,
+    }, prompt });
+    if (index === 1) {
+      yield {
+        type: "rate_limit_event", session_id: options.sessionId, uuid: runtime.sessionId,
+        rate_limit_info: { status: "allowed", rateLimitType: "five_hour", resetsAt: 1795928400 },
+      };
+      mkdirSync(join(options.cwd, "src/utils/__tests__"), { recursive: true });
+      const testPath = parameters.foreign ? "src/other.ts" : exerciseTest;
+      writeFileSync(join(options.cwd, testPath), "// frozen regression test\n");
+      try {
+        yield runtime.result(17, {
+          subtype: parameters.event || "error_max_turns", is_error: true,
+          total_cost_usd: parameters.cost ?? 0.125, num_turns: parameters.turns ?? 1,
+        });
+      } finally {
+        if (parameters.rejectCleanup) throw Error("process did not close");
+      }
+      return;
+    }
+    assert.equal(index, 2);
+    assert.equal(readFileSync(join(options.cwd, exerciseTest), "utf8"), "// frozen regression test\n");
+    if (parameters.changeTest) writeFileSync(join(options.cwd, exerciseTest), "// edited\n");
+    writeFileSync(join(options.cwd, exerciseSource), "export const precision = 1;\n");
+    writeFileSync(join(options.cwd, ".factory-output", "evidence.md"), "Scoped change under test.");
+    yield runtime.result(15, { session_id: options.sessionId, total_cost_usd: 0.225 });
+  };
+}
+
+test("the selected qualification stops after one turn, restores the exact regression and binds both sessions", async t => {
+  const events = [];
+  const s = fixture(t, { exercise: true, claudeUsageMicroUsd: 1200000, sparse: true });
+  const result = await s.launch({ exerciseQuery: interruptedFilterTrial(events) });
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(events.length, 2);
+  assert.equal(events[0].options.maxTurns, 1);
+  assert.equal(events[0].options.maxBudgetUsd, 0.81);
+  assert.equal(events[1].options.maxTurns, undefined);
+  assert.equal(events[1].options.maxBudgetUsd, 0.9675);
+  assert.notEqual(events[0].cwd, events[1].cwd);
+  assert.notEqual(events[0].session, events[1].session);
+  assert.equal(require("node:fs").existsSync(events[1].cwd), false);
+  assert.deepEqual(events[0].options.rules.filter(s => s.startsWith("Write(")), ["Write(/" + exerciseTest + ")"]);
+  assert.deepEqual(events[1].options.rules.filter(s => s.startsWith("Write(")),
+    ["Write(/" + exerciseSource + ")", "Write(/.factory-output/evidence.md)"]);
+  assert.match(events[0].prompt, /amountRangePrecision/);
+  const observed = await s.observe(result.packet);
+  assert.ok(observed.ok, observed.reason);
+  const packet = s.read(observed.receipt);
+  assert.equal(packet.progress.ref.grantId, packet.grantId);
+  assert.equal(packet.progress.remainingMicroUsd, 1075000);
+  assert.equal(packet.exercise.interruption, "error_max_turns");
+  assert.equal(packet.includedWindow.scope, "five_hour");
+  assert.deepEqual(packet.receipts.filter(r => r.kind === "final").map(r => r.estimatedUsageMicroUsd),
+    [125000, 225000]);
+  for (const tamper of [
+    p => { p.exercise.interruption = "simulation"; }, p => { p.exercise.testDigest = "0".repeat(64); },
+    p => { p.bundle.files[0].content += " altered"; }, p => { delete p.progress; }, p => { delete p.exercise; }
+  ]) {
+    const changed = structuredClone(result.packet);
+    tamper(changed);
+    assert.equal((await s.observe(changed)).ok, false);
+  }
+});
+
+test("incomplete or out-of-scope interruptions never start a second pilot query", async t => {
+  for (const parameters of [{ rejectCleanup: true }, { event: "error_during_execution" }, { foreign: true },
+    { cost: 0 }, { cost: 1.26 }, { turns: 0 }, { turns: 3 }]) {
+    const events = [];
+    const s = fixture(t, { exercise: true, claudeUsageMicroUsd: 1200000 });
+    const result = await s.launch({ exerciseQuery: interruptedFilterTrial(events, parameters) });
+    assert.equal(events.length, 1, JSON.stringify(parameters));
+    assert.equal(result.packet?.bundle, undefined);
+    t.mock.restoreAll();
+  }
+});
+
+test("a resumed query cannot publish a modified checkpoint test", async t => {
+  const events = [];
+  const s = fixture(t, { exercise: true, claudeUsageMicroUsd: 1200000 });
+  const result = await s.launch({ exerciseQuery: interruptedFilterTrial(events, { changeTest: true }) });
+  assert.equal(events.length, 2);
+  assert.equal(result.packet?.bundle, undefined);
 });

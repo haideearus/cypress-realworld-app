@@ -515,6 +515,12 @@ class LifecycleStore {
       intentDigest: extras.intentDigest,
       lifecycle,
       amendmentRequired: extras.amendmentRequired || false,
+      // Retain only the dispatch correlation fields needed to re-read the
+      // protected observer jobs after the one-ticket exercise has settled.
+      ...(extras.stageIntent?.dispatch && ["code", "review"].includes(extras.stageIntent.phase) &&
+          lifecycle.id === require("./qualification-exercise.cjs").lifecycleId &&
+          mutationId === "stage-dispatch:" + c.hash(extras.stageIntent.grantId)
+        ? { exerciseDispatch: extras.stageIntent.dispatch } : {}),
       ...(extras.manualDeferral ? { manualDeferral: extras.manualDeferral } : {}),
       ...(extras.completion ? { completion: extras.completion } : {}),
       ...(extras.interruption ? { interruption: extras.interruption } : {}),
@@ -3550,11 +3556,15 @@ class LifecycleStore {
     const qualifying = functional.qualificationLifecycle(before);
     const manual = require("./manual-v3-pilot.cjs");
     const manualStage = change.stageIntent && !pending && manual.manualPilotRebased(snapshot.state, before);
-    if (stagedPickup !== undefined || (qualifying && change.stageIntent && !pending) || manualStage) {
+    const exercise = require("./qualification-exercise.cjs");
+    const exerciseStage = change.stageIntent && !pending && before.id === exercise.lifecycleId;
+    if (stagedPickup !== undefined || (qualifying && change.stageIntent && !pending) || manualStage || exerciseStage) {
       const { stagedPickupCurrent, readPickupSource } = require("./stage-pickup.cjs");
       const { proof, api, env, services } = stagedPickup ?? {};
       const scope = readPickupSource(proof, this, api);
-      const matchesScope = qualifying
+      const matchesScope = exerciseStage
+        ? scope?.exercise && scope.funded && exercise.claimInMode(env, before)
+        : qualifying
         ? scope?.qualification?.sourceKey === before.sourceKey
         : manualStage
           ? scope?.manualPilot && manual.manualPilotPhaseAvailable(before, change.stageIntent.phase)
@@ -3564,7 +3574,7 @@ class LifecycleStore {
       checkStagedPickup = async () => {
         if (!(await stagedPickupCurrent({ proof, store: this, api, env, snapshot })))
           c.fail("Funded pickup scope changed before the reservation", "HOLD_SCOPE_WITNESS");
-        if (manualStage && this.now() >= require("./manual-pilot-renewal.cjs").manualStartDeadline(
+        if ((manualStage || exerciseStage) && this.now() >= require("./manual-pilot-renewal.cjs").manualStartDeadline(
           before, services?.validUntil
         )) c.fail("Insufficient time before the pilot policy expires", "HOLD_SUPERVISION_WINDOW");
         if (qualifying && !functional.qualificationRunway(

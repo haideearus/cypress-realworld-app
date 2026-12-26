@@ -140,10 +140,12 @@ async function eligibleOrdinary({ reader, store, view, env, head, now, signal, s
     for (const issue of rows) {
       if ((staged && (issue.number !== staged.predecessor || criteriaHash(issue) !== staged.predecessorCriteriaHash)) ||
           !ownerIssue(issue, Number(env.FACTORY_ACTIVITY_ISSUE_NUMBER))) continue;
+      if (issue.number === require("./qualification-exercise.cjs").issue) continue;
       const id = view.state.sources["issue:" + issue.number];
       if (id) {
         if (!Object.hasOwn(view.state.lifecycleIndex, id)) continue;
         const { lifecycle } = await store.load(id, view);
+        if (require("./manual-v3-pilot.cjs").manualPilotRebased(view.state, lifecycle)) continue;
         const selection = selectNextStage({ state: view.state, now: new Date(now()).toISOString(), queue: [lifecycle] });
         if (lifecycle.criteriaHash === criteriaHash(issue) && selection.ok &&
             (!staged || eligiblePhase(lifecycle, selection.phase, now()))) return true;

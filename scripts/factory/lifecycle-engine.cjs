@@ -166,6 +166,7 @@ async function claimStage({
   const stageIntent = { lifecycleId: lifecycle.id, grantId, phase: lifecycle.phase };
   const functional = require("./functional-stage.cjs");
   const stagedPickup = require("./manual-v3-pilot.cjs").manualPilotMode(env) ||
+    require("./qualification-exercise.cjs").pinned(env) ||
     (env && require("./ordinary-handoff.cjs").readHandoff(env)) ||
     functional.qualificationLifecycle(lifecycle)
     ? { proof: pickupProof, api, env, services } : undefined;

@@ -53,6 +53,16 @@ function applyPatch(cwd, patch, policy) {
   }
 }
 
+// Only the checkout returned by both scans can consume this one-use resume.
+const restoredCheckouts = new WeakMap();
+function takeExerciseCheckout(restored, original, cwd) {
+  const binding = restoredCheckouts.get(restored);
+  restoredCheckouts.delete(restored);
+  return Boolean(binding && binding.grant === c.hash(original) && binding.cwd === cwd &&
+    restored.cwd === cwd && c.hash(restored.ref) === binding.ref &&
+    c.hash(collectCodeChanges({ cwd, head: original.head })) === binding.test);
+}
+
 async function restoreBudgetProgress({
   source, grant, reservation, policy, scan, authorize, prepare, signal,
 }) {
@@ -107,7 +117,15 @@ async function restoreBudgetProgress({
         localGit(cwd, ["rev-parse", "HEAD"]) !== base ||
         c.json(collectCodeChanges({ cwd, head: base })) !== c.json(patch))
       throw Error("CHECKPOINT_UNTRUSTED");
-    return { cwd, ref, dispose };
+    const restored = { cwd, ref, dispose };
+    const trial = require("./qualification-exercise.cjs");
+    if (grant.lifecycleId === trial.lifecycleId && trial.validTest(patch)) {
+      restored.testDigest = c.hash(patch);
+      restoredCheckouts.set(restored, {
+        grant: c.hash(grant), ref: c.hash(ref), cwd, test: restored.testDigest,
+      });
+    }
+    return restored;
   } catch (error) {
     dispose();
     throw error;
@@ -131,4 +149,4 @@ function validBudgetProgress(progress, identity, finals, allowance, policy) {
     remainingMicroUsd >= reserve / 2 && finals[1].estimatedUsageMicroUsd <= remainingMicroUsd;
 }
 
-module.exports = { restoreBudgetProgress, validBudgetProgress };
+module.exports = { restoreBudgetProgress, validBudgetProgress, takeExerciseCheckout };

@@ -322,6 +322,15 @@ function createPilotStageScope({
         policyId: lifecycle.policyId,
         now,
       });
+      const exercise = require("./qualification-exercise.cjs");
+      if (exercise.pinned(env) || exercise.selected(capability?.scope)) {
+        if (!exercise.controls(env) || !exercise.selected(capability?.scope) ||
+            !exercise.canClaim(lifecycle, checkpoint === "preview" ? undefined : key) ||
+            !Number.isSafeInteger(grant.claudeUsageMicroUsd) ||
+            (phase === "code" ? grant.claudeUsageMicroUsd !== exercise.codingLimit :
+              grant.claudeUsageMicroUsd < 300000 || grant.claudeUsageMicroUsd > 1500000))
+          return null;
+      }
       if (manualPilot && capability?.scope?.codeContinuation) return null;
       if (!capability || phase === "review") return capability || null;
       const permit = capability.scope?.codeContinuation;

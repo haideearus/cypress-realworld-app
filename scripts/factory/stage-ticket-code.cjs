@@ -22,6 +22,8 @@ const { heldCodeQueuedReason } = require("./pilot-runtime-scope.cjs");
 const seed = require("./seeded-ticket-code.cjs");
 
 const hold = (reason) => ({ ok: false, reason });
+const exercise = require("./qualification-exercise.cjs");
+const exerciseHold = "HOLD_QUALIFICATION_CHECKPOINT";
 const marker = "Factory ordinary coding receipt ";
 const maxPacketBytes = 96000;
 // JSON can expand each byte of bundle text and each path code unit to six bytes.
@@ -32,7 +34,7 @@ const gzipHeader = Buffer.from("1f8b08000000000000", "hex");
 const packetLimit = "HOLD_ORDINARY_CODE_PACKET_LIMIT";
 const claudeBudgetExhausted = "CLAUDE_RUN_BUDGET_EXHAUSTED";
 const isCodePublicationHold = (reason) =>
-  [packetLimit, seed.seedHold, claudeBudgetExhausted].includes(reason);
+  [packetLimit, seed.seedHold, claudeBudgetExhausted, exerciseHold].includes(reason);
 const chunkBytes = 3000;
 const maxChunks = Math.ceil((maxPacketBytes * 4) / (3 * chunkBytes));
 const maxObserverJobId = String(Number.MAX_SAFE_INTEGER);
@@ -100,6 +102,9 @@ function validatePacket(packet, identity, run, start, end, policyDigest, maxByte
   const fields = [...Object.keys(identity), kind, "receipts"];
   const progress = kind === "bundle" && Object.hasOwn(packet, "progress");
   if (progress) fields.push("progress");
+  const qualifies = kind === "bundle" && identity.lifecycleId === exercise.lifecycleId &&
+    identity.criteriaHash === exercise.criteriaHash;
+  if (qualifies) fields.push("exercise");
   const window = kind === "bundle" && Object.hasOwn(packet, "includedWindow");
   if (window) fields.push("includedWindow");
   if (truncated) fields.push("receiptsTruncated");
@@ -145,6 +150,8 @@ function validatePacket(packet, identity, run, start, end, policyDigest, maxByte
   }
   if (kind === "publicationHold") {
     return maxBytes === maxDecodedCodeBytes && isCodePublicationHold(packet.publicationHold) &&
+      (packet.publicationHold !== exerciseHold || (identity.lifecycleId === exercise.lifecycleId &&
+        identity.criteriaHash === exercise.criteriaHash && allowance === exercise.codingLimit)) &&
       verifyCodeUsage(packet.receipts, identity, run, start, end, {
         policyDigest,
         partial: packet.publicationHold === claudeBudgetExhausted && packet.receipts.at(-1)?.kind !== "final",
@@ -155,7 +162,9 @@ function validatePacket(packet, identity, run, start, end, policyDigest, maxByte
   const finals = packet.receipts.filter(row => row?.kind === "final");
   return (
     c.exact(bundle, ["kind", "grantId", "base", "files", "evidence"]) &&
-    (!progress || validBudgetProgress(packet.progress, identity, finals, allowance, toolPolicy)) &&
+    (!qualifies || exercise.verifyExercise(packet, identity, allowance)) &&
+    (!progress || validBudgetProgress(packet.progress, identity, finals, allowance,
+      qualifies ? exercise.role(false) : toolPolicy)) &&
     (!window || (allowance && validIncludedWindow(packet.includedWindow, finals, start, end))) &&
     bundle.kind === "code" &&
     bundle.grantId === identity.grantId &&
@@ -528,7 +537,7 @@ async function runTicketCode({
       return hold("HOLD_ORDINARY_CODE_SOURCE");
     let cwd = env.GITHUB_WORKSPACE;
     writeIssueInput(cwd, lifecycle.head, ready.issue);
-    const { toolPolicy, prompt } = seeded
+    const { toolPolicy: ordinaryPolicy, prompt } = seeded
       ? seed.seedRole(lifecycle.head, seed.applySeed(cwd, lifecycle.head))
       : runtimeRoleFor({ phase: "code", head: lifecycle.head });
     const { workflowPath, workflowSha, runId, runAttempt, head } = run;
@@ -537,7 +546,12 @@ async function runTicketCode({
     let droppedReceipts = false;
     let seedVerdict;
     const allowance = grant.claudeUsageMicroUsd;
-    const recoveryReserve = !seeded && capability.version === 2 && allowance >= 600000
+    const qualifies = capability.version === 3 && exercise.selected(capability.scope);
+    if (qualifies && (seeded || !exercise.controls(env) || allowance !== exercise.codingLimit ||
+        lifecycle.id !== exercise.lifecycleId || lifecycle.criteriaHash !== exercise.criteriaHash))
+      return hold("HOLD_RUNTIME_CAPABILITY");
+    let toolPolicy = qualifies ? exercise.role(false) : ordinaryPolicy;
+    const recoveryReserve = !seeded && (capability.version === 2 || qualifies) && allowance >= 600000
       ? Math.floor(allowance / 4) : 0;
     const grantFor = estimate => ({
       id: run.requestKey,
@@ -552,12 +566,13 @@ async function runTicketCode({
       toolPolicyDigest: c.hash(toolPolicy),
       ...(estimate === undefined ? {} : { claudeUsageMicroUsd: estimate }),
     });
-    const runCode = (codePrompt, estimate, confirmBudgetCleanup = false) => runIncludedStage(
+    const runCode = (codePrompt, estimate, confirmBudgetCleanup = false, resume) => runIncludedStage(
       {
         role: "code",
         prompt: codePrompt,
         toolPolicy,
         confirmBudgetCleanup,
+        ...(resume ? { exerciseResume: resume } : {}),
         runnerDeadlineAt,
         signal,
         grant: grantFor(estimate),
@@ -584,12 +599,14 @@ async function runTicketCode({
         },
       }
     );
-    let result = await runCode(prompt, recoveryReserve ? allowance - recoveryReserve : allowance,
+    let result = await runCode(qualifies ? exercise.openingPrompt(cwd) : prompt,
+      recoveryReserve ? allowance - recoveryReserve : allowance,
       recoveryReserve > 0);
     const firstFinal = receipts.at(-1);
     const firstWindow = result.includedWindow;
     let continuationUnreported = false;
-    if (recoveryReserve && result.continuationReady && !droppedReceipts &&
+    if (recoveryReserve && (!qualifies || result.reason === "QUALIFICATION_TURN_LIMIT") &&
+        result.continuationReady && !droppedReceipts &&
         firstFinal?.reportedComplete && firstFinal.estimatedUsageMicroUsd > 0) {
       const remainder = allowance - firstFinal.estimatedUsageMicroUsd;
       if (remainder >= recoveryReserve / 2 && !signal?.aborted) {
@@ -608,10 +625,16 @@ async function runTicketCode({
           // Settle the interrupted query without publishing or retrying unscreened progress.
         }
       }
-      if (restored && (await refresh()).ok) {
+      if (restored && (!qualifies || restored.testDigest) && (await refresh()).ok) {
         cwd = restored.cwd;
-        result = await runCode(prompt + "\nInspect the existing uncommitted changes first. " +
-          "Keep valid progress and finish the smallest remaining part of the same ticket.", remainder);
+        if (qualifies) toolPolicy = exercise.role(true);
+        const instruction = qualifies
+          ? "The accepted regression test at " + exercise.testFile + " was restored and is read-only. " +
+            "Read it and implement only the conversion fix in " + exercise.sourceFile +
+            ". Keep real upward rounding. Write the required evidence file."
+          : "Inspect the existing uncommitted changes first. Keep valid progress and finish the smallest remaining part of the same ticket.";
+        result = await runCode(prompt + "\n" + instruction, remainder, false,
+          qualifies ? { outcome: result, restored } : undefined);
         if (signal?.aborted || ["STOPPED", "FACTORY_STOPPED"].includes(result.reason))
           return hold(result.reason || "STOPPED");
         // If the second session never reports, the first receipt cannot settle the whole grant.
@@ -632,7 +655,10 @@ async function runTicketCode({
       result.reason === "RUNNER_RESOURCES_EXHAUSTED" &&
       result.usageComplete === false &&
       result.reservedRetained === true;
-    const claudeBudgetHold = result.reason === claudeBudgetExhausted;
+    const incompleteExercise = qualifies && !observed && !runnerTimeout &&
+      (result.reason === "QUALIFICATION_TURN_LIMIT" ||
+        (result.status === "completed" && !restored?.testDigest));
+    const claudeBudgetHold = result.reason === claudeBudgetExhausted || incompleteExercise;
     const seedResult = seeded && !observed && !runnerTimeout && !claudeBudgetHold;
     const invalidSeedOutput = seedResult && result.reason === "HOLD_OUTPUT_EVIDENCE";
     if (result.status !== "completed" && !observed && !runnerTimeout && !invalidSeedOutput && !claudeBudgetHold)
@@ -659,7 +685,7 @@ async function runTicketCode({
       packet = { ...identity, providerWait: { scope, source, observedAt, resetAt }, receipts,
         ...(continuationUnreported ? { continuationUnreported: true } : {}) };
     } else if (claudeBudgetHold) {
-      packet = { ...identity, publicationHold: claudeBudgetExhausted, receipts };
+      packet = { ...identity, publicationHold: incompleteExercise ? exerciseHold : claudeBudgetExhausted, receipts };
     } else if (seedResult && !seedBundle) {
       packet = { ...identity, publicationHold: seed.seedHold, receipts };
     } else {
@@ -672,6 +698,15 @@ async function runTicketCode({
         firstLimitMicroUsd: allowance - recoveryReserve,
         remainingMicroUsd: allowance - firstFinal.estimatedUsageMicroUsd,
       };
+      if (qualifies) {
+        packet.exercise = {
+          interruption: exercise.interruption,
+          testDigest: restored.testDigest,
+          filesDigest: c.hash(bundle.files),
+        };
+        if (!exercise.verifyExercise(packet, identity, allowance))
+          packet = { ...identity, publicationHold: exerciseHold, receipts };
+      }
     }
     const pack = isCodePublicationHold(packet.publicationHold) ||
       (losslessCodePacket(packet) && observedPacketBytes(packet) > maxPacketBytes);

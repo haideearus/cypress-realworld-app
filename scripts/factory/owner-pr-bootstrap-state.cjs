@@ -2,6 +2,7 @@ const c = require("./lifecycle-contract.cjs");
 const { numericId, positive } = require("./native-ci-index.cjs");
 const {
   BOOTSTRAP_PULL, TRIAL_BOOTSTRAP_KEY, REGISTRY_BOOTSTRAP_KEY,
+  QUALIFICATION_LANE, EXERCISE_PERMIT_LANE, REGULAR_ROLES_LANE,
   CHECKPOINT_LANE,
   HANDOFF_LANE,
   PILOT_RENEWAL_LANE,
@@ -22,6 +23,9 @@ const bootstrapPaths = Object.freeze({
   [REGISTRY_BOOTSTRAP_KEY]: "owner-pr-bootstrap/runtime-proof-373",
   [REGISTRY_RECOVERY_BOOTSTRAP_KEY]: "owner-pr-bootstrap/registry-recovery-408",
   [REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY]: "owner-pr-bootstrap/registry-requalification-408",
+  [QUALIFICATION_LANE]: "owner-pr-bootstrap/qualification-417",
+  [EXERCISE_PERMIT_LANE]: "owner-pr-bootstrap/exercise-permit-418",
+  [REGULAR_ROLES_LANE]: "owner-pr-bootstrap/regular-roles-417",
   [CHECKPOINT_LANE]: "owner-pr-bootstrap/capped-checkpoints-339",
   [HANDOFF_LANE]: "owner-pr-bootstrap/consistent-handoffs-342",
   [PILOT_RENEWAL_LANE]: "owner-pr-bootstrap/pilot-renewal-373",

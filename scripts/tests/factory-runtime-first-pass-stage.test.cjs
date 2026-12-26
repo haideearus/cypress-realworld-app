@@ -9,7 +9,7 @@ const stage = from("stage-dispatch-contract").STAGE_WORKFLOW;
 const proof = Object.freeze({ testFixture: true });
 const controller = "a".repeat(40),
   candidate = "b".repeat(40);
-const make = () =>
+const make = (lookup) =>
   from("pilot-stage").createPilotStageScope({
     contract: c,
     resources: r,
@@ -17,8 +17,8 @@ const make = () =>
     ordinary,
     stageWorkflow: stage,
     ordinaryWorker: from("stage-ticket-code").ordinaryWorker,
-    installedPilotCapability: (role, scope) =>
-      ["code", "review"].includes(role) && [123, 373].includes(scope.issue) ? proof : null,
+    installedPilotCapability: lookup ?? ((role, scope) =>
+      ["code", "review"].includes(role) && [123, 373].includes(scope.issue) ? proof : null),
   });
 function fixture(phase, checkpoint, issue = 123) {
   const profile = r.selectProfile("ticket").profile;
@@ -137,6 +137,84 @@ test("the store deletes a released companion index before the next stage preview
   const input = fixture("review", "preview");
   delete input.state.meteredCompletion;
   assert.equal(make()(input), proof);
+});
+
+function exerciseInput(phase, point) {
+  const x = fixture(phase, point, 418);
+  x.env = {
+    "FACTORY_ORDINARY_PILOT_ISSUE": "418",
+    "FACTORY_ORDINARY_PICKUP_ENABLED": "false",
+    "FACTORY_LIFECYCLE_MODE": "runner-time",
+    "FACTORY_ENABLED": "true",
+    "FACTORY_AUTOMATION_ENABLED": "true",
+    "FACTORY_AUTOMERGE_ENABLED": "false",
+    "FACTORY_EVENT_PICKUP_ENABLED": "false",
+    "FACTORY_DISCOVERY_ENABLED": "false",
+    "FACTORY_DEPLOYMENT_HOLD": "true",
+    "FACTORY_MAX_CONCURRENT_TICKETS": "1"
+  };
+  x.lifecycle.criteriaHash = from("qualification-exercise").criteriaHash;
+  x.lifecycle.runnerBudget.claudeUsageCapMicroUsd = 1500000;
+  x.grant.claudeUsageMicroUsd = phase === "code" ? 1200000 : 610000;
+  if (phase === "review")
+    x.lifecycle.runnerBudget.grants.prior = { phase: "code", status: "settled", claudeUsageMicroUsd: 1200000 };
+  return x;
+}
+
+test("the single checkpoint exercise selects only its bounded stage and never a successor", () => {
+  const q = from("qualification-exercise");
+  const cap = { scope: { issue: q.issue, exercise: q.exercise, criteriaHash: q.criteriaHash, policyId: q.policyId } };
+  const lookup = make(() => cap);
+  for (const phase of ["code", "review"]) {
+    for (const point of ["preview", "armed", "bound"]) {
+      const exercise = exerciseInput(phase, point);
+      assert.equal(lookup(exercise), cap, phase + " " + point);
+      for (const change of [
+        x => x.env.FACTORY_AUTOMERGE_ENABLED = "true",
+        x => x.env.FACTORY_DISCOVERY_ENABLED = "true",
+        x => x.env.FACTORY_MAX_CONCURRENT_TICKETS = "2",
+        x => x.env.FACTORY_DEPLOYMENT_HOLD = "false",
+        x => x.lifecycle.runnerBudget.claudeUsageCapMicroUsd++,
+        x => x.lifecycle.criteriaHash = "2".repeat(64),
+        x => x.grant.claudeUsageMicroUsd = phase === "code" ? 1199999 : 299999,
+        x => x.lifecycle.runnerBudget.grants.reused = { phase, status: "settled" },
+      ]) {
+        const input = structuredClone(exercise);
+        change(input);
+        assert.equal(lookup(input), null, String(change));
+      }
+      assert.equal(make(() => proof)(exercise), null);
+    }
+  }
+  assert.equal(lookup(fixture("code", "bound")), null);
+});
+
+test("checkpoint pickup is bound to the exact protected selector, tick and ticket", async () => {
+  const q = from("qualification-exercise");
+  const { env, lifecycle } = exerciseInput("code", "preview");
+  const tick = Date.parse("2026-01-03T00:00:00.000Z");
+  const witness = q.witness(env, tick, tick + 10);
+  assert.match(witness.selectorDigest, c.DIGEST);
+  assert.equal(q.witness(env, tick, Date.parse(witness.expiresAt)), null);
+  const read = async key => env[key] ?? "";
+  assert.ok(q.controls(await q.readControls(read)));
+  for (const [k,v] of Object.entries(env)) {
+    const changed = { ...env, [k]: v === "true" ? "false" : "true" };
+    assert.equal(q.witness(changed, tick, tick + 10), null);
+    assert.equal(q.controls(await q.readControls(async key => changed[key] ?? "")), false);
+  }
+  for (const key of ["FACTORY_FUNCTIONAL_DISCOVERY_QUALIFICATION", "FACTORY_FUNCTIONAL_DISCOVERY_ENABLED",
+    "FACTORY_OBSERVATION_TRIAL_POLICY", "FACTORY_EXTERNAL_PICKUP_ENABLED"]) {
+    assert.equal(q.controls({ ...env, [key]: "true" }), false);
+  }
+  assert.equal(q.canClaim(lifecycle), true);
+  assert.equal(q.canClaim({ ...lifecycle, phase: "merge" }), false);
+  assert.equal(q.canClaim({ ...lifecycle, issue: 373 }), false);
+  assert.equal(q.canClaim({ ...lifecycle, policyId: "c".repeat(64) }), false);
+  assert.equal(q.canClaim({ ...lifecycle, phase: "review" }), false);
+  const armed = exerciseInput("code", "armed");
+  assert.equal(q.canClaim(armed.lifecycle), false);
+  assert.equal(q.canClaim(armed.lifecycle, armed.grant.identity.requestKey), true);
 });
 
 function manualFixture(phase, point) {

@@ -586,6 +586,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
         ["code", "review"].includes(grant.phase) &&
         require("./stage-ticket-code.cjs").ordinaryWorker(lifecycle) &&
         (require("./manual-v3-pilot.cjs").manualPilotMode(env) || scopedCode ||
+          require("./qualification-exercise.cjs").pinned(env) ||
           !require("./runtime-authority.cjs").installedRoleCapability(grant.phase)) &&
         !(await require("./pilot-stage.cjs").authorizedFirstPassStage({
           store, snapshot, services,
@@ -661,6 +662,12 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       const { snapshot, intent, lifecycle, grant } = pending;
       if (intent.dispatch) return hold("HOLD_STAGE_DISPATCH_UNCONFIRMED");
       const manual = require("./manual-v3-pilot.cjs").manualPilotRebased(snapshot.state, lifecycle);
+      const exercise = require("./qualification-exercise.cjs");
+      const checking = lifecycle.id === exercise.lifecycleId;
+      if ((checking || exercise.pinned(env)) &&
+          (!checking || !exercise.claimInMode(env, lifecycle, grantId) ||
+           !await require("./stage-pickup.cjs").stagedPickupCurrent({ proof: pickupProof, store, api, env, snapshot })))
+        return hold("HOLD_QUALIFICATION_SCOPE");
       const observationRepair = require("./observation-repair.cjs");
       if (!observationRepair.trialParentAllows(lifecycle, env, now()))
         return lifecycle.observationTrial
@@ -700,7 +707,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
           return reconcileUnsentStage({ store, snapshot, reason: "SOURCE_EVIDENCE_CHANGED" });
         if (matches !== true) return hold("HOLD_WEEKLY_PLAN_HEAD");
       }
-      if (!checked.ok && manual) return checked;
+      if (!checked.ok && (manual || checking)) return checked;
       if (!checked.ok)
         return dependency || observation || checked.reason === "HOLD_COMPLETION_WORKFLOW_AUTHORITY"
           ? reconcileUnsentStage({ store, snapshot, reason: "SOURCE_EVIDENCE_UNAVAILABLE" })
@@ -760,7 +767,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       const { readHandoff, handoffTriageRunway } = require("./ordinary-handoff.cjs");
       const handoff = readHandoff(env);
       const qualifying = qualificationLifecycle(lifecycle);
-      const hasRunway = () => manual
+      const hasRunway = () => manual || checking
         ? now() < require("./manual-pilot-renewal.cjs").manualStartDeadline(lifecycle, services?.validUntil)
         : qualifying
         ? qualificationRunway(readQualification(env), lifecycle.runnerBudget.profile, now(), Date.parse(services?.validUntil))
@@ -780,7 +787,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       const lifecycleDigest = c.hash(lifecycle);
       // The ledger update may succeed without a response. Only a readback
       // matching this sender's nonce can recover it before the workflow POST.
-      if (dependency || observation || qualifying || manual)
+      if (dependency || observation || qualifying || manual || checking)
         recoverableArm = { intent: stageIntent, lifecycleDigest };
       let claim, unsent;
       try {
@@ -936,11 +943,11 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
           lateReason = "SOURCE_EVIDENCE_UNAVAILABLE";
         }
       }
-      if (manual && (!sameMain || !sameTag || !sameRepo || env.FACTORY_LIFECYCLE_MODE !== "runner-time" ||
+      if ((manual || checking) && (!sameMain || !sameTag || !sameRepo || env.FACTORY_LIFECYCLE_MODE !== "runner-time" ||
           c.providerPauseReason(fresh.state, grant.phase, now(), lifecycle)))
         lateReason = "SOURCE_EVIDENCE_UNAVAILABLE";
       if (
-        (weekly || functional || scopedRepair || dependency || manual) &&
+        (weekly || functional || scopedRepair || dependency || manual || checking) &&
         (lateReason || fresh.state.stopped) &&
         matchesPendingStage(fresh, stageIntent, lifecycleDigest)
       ) {
@@ -1016,7 +1023,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
           assertObservationStageCost({ env, services, lifecycle, now: dispatchTime });
         }
       }
-      if (handoff || qualifying || manual) {
+      if (handoff || qualifying || manual || checking) {
         const latest = await store.read();
         if (!matchesPendingStage(latest, stageIntent, lifecycleDigest))
           return hold("HOLD_STAGE_DISPATCH_UNCONFIRMED");
@@ -1865,6 +1872,8 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
   };
 }
 module.exports = {
+  readTerminalAttempt,
+  readWorkerBlob,
   createStageTransport,
   stoppedStageEvidence,
   installedWorker,

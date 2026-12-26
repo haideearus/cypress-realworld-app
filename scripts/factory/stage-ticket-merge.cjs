@@ -7,7 +7,7 @@ const {
 } = require("./factory-pr-identity.cjs");
 const { ROOT } = require("./github.cjs");
 const { AutomaticMerger } = require("./merge.cjs");
-const { CI_WORKFLOW_BLOB, positive, routeKey, runnerGrantId } = require("./native-ci-index.cjs");
+const { ticketCI, positive, routeKey, runnerGrantId } = require("./native-ci-index.cjs");
 const { mainHead, verifiedSquash } = require("./native-ci-effects.cjs");
 const { STAGE_WORKFLOW, boundStageFingerprint } = require("./stage-dispatch-contract.cjs");
 const { createStageTransport } = require("./stage-transport.cjs");
@@ -72,7 +72,7 @@ async function readScope({ store, env, inputs, permission }) {
   const pullRequest = route?.attempts?.[1]?.pullRequest;
   const repositoryId = owner.dispatch.repositoryId;
   if (
-    !normalReviewPublicationMatches(lifecycle, route) ||
+    !normalReviewPublicationMatches(lifecycle, route, snapshot.state) ||
     !positive(pullRequest) ||
     route.target.repositoryId !== repositoryId ||
     route.target.workflowSha !== inputs.controller_sha ||
@@ -107,7 +107,7 @@ async function observeMerge({ api, store, scope }) {
     route.target.actorId !== actorId ||
     route.target.repositoryId !== repositoryId ||
     route.target.workflowSha !== head ||
-    route.target.workflowBlob !== CI_WORKFLOW_BLOB
+    !ticketCI(route.target.workflowBlob)
   )
     return false;
   const { lifecycle: release } = await store.load(releaseId, snapshot);
@@ -123,7 +123,8 @@ async function observeMerge({ api, store, scope }) {
   const pull = await api.request("GET", ROOT + "/pulls/" + pullRequest);
   if (
     !isFactoryPullForIssue(pull, lifecycle.issue) ||
-    !(await verifiedSquash({ api, ticket: lifecycle, pullRequest, item: claim, head, pull })) ||
+    !(await verifiedSquash({ api, ticket: lifecycle, pullRequest, item: claim, head, pull,
+      workflowBlob: route.target.workflowBlob })) ||
     (await mainHead(api)) !== head
   )
     return false;

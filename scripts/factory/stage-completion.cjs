@@ -5,7 +5,7 @@ const { createStageTransport } = require("./stage-transport.cjs");
 const { publicRepository } = require("./stage-dispatch-contract.cjs");
 const { ROOT } = require("./github.cjs");
 const { REPOSITORY } = require("./policy.cjs");
-const { routeKey, runnerGrantId, CI_WORKFLOW_BLOB } = require("./native-ci-index.cjs");
+const { routeKey, runnerGrantId, ticketCI } = require("./native-ci-index.cjs");
 const { drillIssueReason } = require("./controller.cjs");
 const { acceptedTicketIssue } = require("./feature-origin.cjs");
 const { matchesPublishedPullAuthor } = require("./factory-pr-identity.cjs");
@@ -274,8 +274,12 @@ async function verifyMerge({ api, store, snapshot, lifecycle, owner, observed })
       if (result.reason === "HOLD_CI_RELEASE_SUPERSEDED") return result;
       return hold(reason);
     }
+    const key = routeKey({ event: "push", headBranch: "main", head: releaseSha });
+    const route = state.nativeCI?.[key];
     if (
+      !ticketCI(route?.target.workflowBlob) ||
       !(await effects.verifiedSquash({
+        workflowBlob: route.target.workflowBlob,
         api,
         ticket: lifecycle,
         pullRequest,
@@ -287,16 +291,13 @@ async function verifyMerge({ api, store, snapshot, lifecycle, owner, observed })
     )
       return hold(reason);
 
-    const key = routeKey({ event: "push", headBranch: "main", head: releaseSha });
-    const route = state.nativeCI?.[key];
     const releaseId = state.sources["release:" + releaseSha];
     if (
       !releaseId ||
       route?.lifecycleId !== releaseId ||
       route.target.actorId !== intent.actorId ||
       route.target.repositoryId !== intent.repositoryId ||
-      route.target.workflowSha !== releaseSha ||
-      route.target.workflowBlob !== CI_WORKFLOW_BLOB
+      route.target.workflowSha !== releaseSha
     )
       return hold(reason);
     const { lifecycle: release } = await store.load(releaseId, snapshot);

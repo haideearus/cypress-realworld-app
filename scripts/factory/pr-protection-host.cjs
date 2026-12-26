@@ -171,6 +171,17 @@ function ordinarySupervisionGate({ api, env, store }) {
             }))) return false;
         return functional.qualificationWitness(plan, config, funded.tick, now);
       }
+      const exercise = require("./qualification-exercise.cjs");
+      if (pin === String(exercise.issue)) {
+        const config = await exercise.readControls(readVariable);
+        const snapshot = await store.read();
+        if (snapshot.legacy || snapshot.state.stopped ||
+            Object.keys(snapshot.state.activeTickets).some(id => id !== exercise.lifecycleId) ||
+            [snapshot.state.stageIntent, snapshot.state.meteredCompletion]
+              .some(item => item && item.lifecycleId !== exercise.lifecycleId) ||
+            !exercise.permitAt(now, ordinaryCostAuthorization(env, now))) return false;
+        return exercise.pickupWitness(config, funded.tick, now);
+      }
       const selector = { FACTORY_ORDINARY_PILOT_ISSUE: pin, FACTORY_ORDINARY_PICKUP_ENABLED: broad };
       if (enabled !== "true" || automatic !== "true" || scoped !== "" ||
           require("./ordinary-admission.cjs").ordinaryScope(selector) === null) return false;
