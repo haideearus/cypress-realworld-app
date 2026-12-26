@@ -1061,9 +1061,24 @@ function proposedTest(t, parameters = {}) {
           if (parameters.other) writeFileSync(join(options.cwd, "extra.file"), "unrelated");
           if (!parameters.none) {
             const input = parameters.input || { source: proposalSource };
-            const call = await tool.run(input);
-            assert.equal(!!call.isError, !!parameters.input);
-            if (parameters.repeat) assert.ok((await tool.run(input)).isError);
+            // The installed SDK strips unknown keys and rejects invalid strings
+            // before the handler sees the call. Witness the original tool use.
+            const calls = parameters.calls || (parameters.repeat ? [input, input] : [input]);
+            const blocks = calls.map((item, index) => ({
+              type: "tool_use", id: "toolu_" + index, name: "mcp__exercise__submit_regression", input: item,
+            }));
+            if (!parameters.unwitnessed) {
+              for (const [index, group] of (parameters.split ? blocks.map(b => [b]) : [blocks]).entries()) {
+                const event = runtime.assistant("test-proposal-" + index, 2);
+                event.message.content = group;
+                yield event;
+              }
+            }
+            for (const item of calls) {
+              const source = item.source;
+              if (typeof source !== "string" || !source.length || source.length > 8192) continue;
+              await tool.run({ source: parameters.replace || source });
+            }
           }
           yield { type: "rate_limit_event", session_id: options.sessionId, uuid: runtime.sessionId,
             rate_limit_info: { status: "allowed", rateLimitType: "five_hour", resetsAt: 1795928400 } };
@@ -1111,6 +1126,10 @@ test("#418 rejects an empty, ambiguous, unscanned or out-of-scope proposal and k
     [{ input: { source: " " } }, "submission-invalid"],
     [{ input: { source: "a".repeat(8193) } }, "submission-invalid"],
     [{ input: { source: proposalSource, path: "other.ts" } }, "submission-invalid"],
+    [{ unwitnessed: true }, "submission-invalid"],
+    [{ replace: proposalSource + "// changed" }, "submission-invalid"],
+    [{ calls: [{ source: "" }, { source: proposalSource }] }, "submission-invalid"],
+    [{ calls: [{ source: proposalSource }, { source: "" }], split: true }, "submission-invalid"],
     [{ other: true }, "source-changed"], [{ rejectScan: true }, "checkpoint-screening"],
   ]) {
     const { events, packet } = await proposedTest(t, parameters)();

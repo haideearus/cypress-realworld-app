@@ -725,6 +725,7 @@ function createRuntime({
           continue;
         }
         if (!["assistant", "result"].includes(event.type)) continue;
+        submission?.observe(event);
         const receipt = normalizeUsage({
           event,
           scope: { ...grant, sessionId, usageEpoch: epoch, helperCoverage: cap.helperCoverage },

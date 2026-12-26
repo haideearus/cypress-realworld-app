@@ -14,6 +14,13 @@ async function loadSdk() {
   return { createSdkMcpServer, tool, source: z.string().min(1).max(8192) };
 }
 
+function validSource(input) {
+  const source = input?.source;
+  return c.exact(input, ["source"]) && typeof source === "string" &&
+    source.trim().length > 0 && !source.includes("\0") &&
+    Buffer.byteLength(source) <= 8192 && source.isWellFormed();
+}
+
 async function createSubmission(grant, signal) {
   if (grant.role !== "code" || grant.lifecycleId !== q.lifecycleId ||
       grant.policyId !== q.policyId || grant.acceptanceDigest !== q.criteriaHash ||
@@ -21,17 +28,14 @@ async function createSubmission(grant, signal) {
       grant.claudeUsageMicroUsd !== q.firstAllocation({ exercise: q.submission }))
     throw Error("CHECKPOINT_UNTRUSTED");
   const sdk = await module.exports.loadSdk();
-  let called = false, patch, closed = false;
+  let called = false, patch, closed = false, witnessed = false, original;
   const collect = async input => {
-    const source = input?.source;
-    if (closed || signal.aborted || called || !c.exact(input, ["source"]) ||
-        typeof source !== "string" || !source.trim() || source.includes("\0") ||
-        Buffer.byteLength(source) > 8192 || !source.isWellFormed()) {
+    if (closed || signal.aborted || called || !validSource(input)) {
       if (!closed) { called = true; patch = undefined; }
       return { isError: true, content: [{ type: "text", text: "Submission rejected." }] };
     }
     called = true;
-    patch = [{ path: q.testFile, mode: "100644", content: source }];
+    patch = [{ path: q.testFile, mode: "100644", content: input.source }];
     return { content: [{ type: "text", text: "Test received for screening." }] };
   };
   const submit = sdk.tool(action, "Submit a single Vitest regression file as source.",
@@ -39,10 +43,25 @@ async function createSubmission(grant, signal) {
   const server = sdk.createSdkMcpServer({ name: "exercise", tools: [submit] });
   return {
     server,
+    // Inspect the session's tool_use blocks as well as the SDK handler.
+    // SDK schema parsing can hide an extra key or reject a second call
+    // without invoking collect. Either order must produce the same result.
+    observe(event) {
+      if (closed) throw Error("CHECKPOINT_UNTRUSTED");
+      if (event.type !== "assistant" || !Array.isArray(event.message?.content)) return;
+      for (const block of event.message.content) {
+        if (block?.type !== "tool_use") continue;
+        original = !witnessed && block.name === name && validSource(block.input)
+          ? block.input.source : undefined;
+        witnessed = true;
+      }
+    },
     seal(outcome) {
       if (closed) throw Error("CHECKPOINT_UNTRUSTED");
       closed = true;
-      submissions.set(outcome, { digest: c.hash(grant), called, patch });
+      if (!witnessed || !original || original !== patch?.[0]?.content) patch = undefined;
+      submissions.set(outcome, { digest: c.hash(grant), called: called || witnessed, patch });
+      original = undefined;
       patch = undefined;
     },
   };
