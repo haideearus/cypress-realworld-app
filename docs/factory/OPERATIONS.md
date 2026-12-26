@@ -427,17 +427,18 @@ described in the [runtime metering guide](RUNTIME-METERING.md#remaining-activati
 A workflow dispatch can return a run number while GitHub is still filling in the
 first attempt. For a newly sent stage or completion the controller can reread
 that exact attempt three times after the first read. Delays total four seconds.
-A missing title or triggering actor can prompt another read. A contradictory
-actor, head or attempt fails verification. Only the original full identity check
-can bind the job. No retry sends a second dispatch.
+A missing title, actor, status or a 404 for the exact run can prompt another
+read. Gateway retries stay with the HTTP client. A contradictory actor, head
+or attempt fails verification. Only a recognized status and the full identity
+check can bind the job. No retry sends a second dispatch.
 
 After reserving CI and review for a new code publication, the controller can
 also reread the ledger when it still sees the exact pre-write revision. It
 requires the committed revision and the matching route before publication.
-A stop, competing write, replay or persistent lag holds publication. If the
-hold persists, keep the first grant and check the matching workflow run and
-ledger revision during supervised recovery. Do not retry the model to recover
-a GitHub handoff.
+A stop, unreadable revision, competing write, replay or persistent lag holds
+publication. If the hold persists, keep the first grant and check the matching
+workflow run and ledger revision during supervised recovery. Do not retry the
+model to recover a GitHub handoff.
 
 #### Install the #342 handoff fix
 

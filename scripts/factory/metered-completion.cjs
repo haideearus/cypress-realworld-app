@@ -1,5 +1,5 @@
 const { randomBytes } = require("node:crypto");
-const { readAfterWrite, runPending } = require("./read-after-write.cjs");
+const { readDispatchedRun, knownRunStatus } = require("./read-after-write.cjs");
 const c = require("./lifecycle-contract.cjs");
 const { ROOT } = require("./github.cjs");
 const { REPOSITORY } = require("./policy.cjs");
@@ -196,6 +196,7 @@ function matchesRun(raw, runId, grant, dispatch) {
     numericId(runId) &&
     raw?.id === Number(runId) &&
     raw.run_attempt === 1 &&
+    knownRunStatus(raw.status) &&
     raw.workflow_id === Number(dispatch.workflowId) &&
     [WORKFLOW, WORKFLOW + "@refs/tags/" + tag].includes(raw.path) &&
     raw.event === "workflow_dispatch" &&
@@ -424,8 +425,7 @@ async function reconcileTrialCompletion({ store, api, trial, transport = createS
     const runId = grant.run?.runId ?? await findRun(readApi, grant, entry.dispatch);
     if (!runId) return hold("HOLD_COMPLETION_DISPATCH_UNCONFIRMED");
     const raw = await exactAttempt(readApi, runId);
-    if (!matchesRun(raw, runId, grant, entry.dispatch) ||
-        !["queued", "in_progress", "waiting", "pending", "requested", "completed"].includes(raw.status))
+    if (!matchesRun(raw, runId, grant, entry.dispatch))
       return hold("HOLD_COMPLETION_RUN_PROVENANCE");
     // Historical settlement reads the exact provider attempt and the workflow
     // at its recorded commit. A ruleset change can bar new work without losing
@@ -604,12 +604,12 @@ async function superviseCompletion({
     );
     const runId = String(raw?.workflow_run_id);
     if (!numericId(runId)) return hold("HOLD_COMPLETION_DISPATCH_UNCONFIRMED");
-    const observed = await readAfterWrite(
+    const observed = await readDispatchedRun(
       () => exactAttempt(readApi, runId),
-      (row) => runPending(row, {
+      {
         runId, mark, sha: grant.identity.workflowSha, title: runName(mark.nonce),
         workflowName: "Factory metered completion", workflowPath: WORKFLOW,
-      })
+      }
     );
     if (!matchesRun(observed, runId, grant, mark))
       return hold("HOLD_COMPLETION_DISPATCH_UNCONFIRMED");

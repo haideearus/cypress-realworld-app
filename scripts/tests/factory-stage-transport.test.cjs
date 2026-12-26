@@ -2369,7 +2369,7 @@ test("a durable owner stop racing provider clearance wins the ledger CAS", async
   assert.equal((await s.store.read()).ref, after.ref);
 });
 
-for (const stateAfterWrite of ["stale", "changed", "stop", "never visible"]) {
+for (const stateAfterWrite of ["stale", "changed", "stop", "never visible", "unreadable stop"]) {
   test(
     "read-after-reservation checks the CI grant once even if the ledger is " + stateAfterWrite,
     async () => {
@@ -2388,14 +2388,37 @@ for (const stateAfterWrite of ["stale", "changed", "stop", "never visible"]) {
       const read = s.store.read.bind(s.store);
       let mutations = 0;
       let laterReads = 0;
+      let grantView, stoppedView;
       s.store.mutateLifecycle = async (...args) => {
         const outcome = await mutate(...args);
+        if (stateAfterWrite === "unreadable stop") {
+          grantView = await read();
+          await s.store.save({ ...grantView.state, stopped: true }, {}, grantView.ref);
+          stoppedView = await read();
+          assert.notEqual(stoppedView.ref, grantView.ref);
+          assert.equal(stoppedView.state.stopped, true);
+        }
         mutations++;
         return outcome;
       };
       s.store.read = async (...args) => {
         if (!mutations) return read(...args);
         laterReads++;
+        if (stateAfterWrite === "unreadable stop") {
+          // A second read from a lagging replica could hide the new Stop revision.
+          if (laterReads > 1) return grantView;
+          const json = s.store.readJson.bind(s.store);
+          try {
+            s.store.readJson = async (path, ref) => {
+              assert.equal(path, "state.json");
+              assert.equal(ref, stoppedView.ref);
+              throw Object.assign(Error("new revision not visible"), { status: 404 });
+            };
+            return await read(...args);
+          } finally {
+            s.store.readJson = json;
+          }
+        }
         if (stateAfterWrite === "never visible") return prior;
         if (stateAfterWrite === "changed" && laterReads === 1)
           return { ...prior, ref: "f".repeat(40) };
@@ -2420,6 +2443,8 @@ for (const stateAfterWrite of ["stale", "changed", "stop", "never visible"]) {
         },
       });
       if (stateAfterWrite === "stale") assert.equal(claimed.ok, true, claimed.reason);
+      else if (stateAfterWrite === "unreadable stop")
+        assert.equal(claimed.reason, "HOLD_CI_EVIDENCE_UNAVAILABLE");
       else assert.equal(claimed.reason, "HOLD_CI_LEDGER");
       assert.equal(mutations, 1);
       assert.equal(

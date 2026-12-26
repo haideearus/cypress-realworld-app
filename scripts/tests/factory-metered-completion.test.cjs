@@ -356,6 +356,46 @@ test("read-after-dispatch waits for the completion title on the same first attem
   assert.equal(lifecycle.runnerBudget.grants[marker.grantId].run.runId, String(s.view.receiverId));
 });
 
+test("read-after-dispatch refuses an incomplete or unknown receiver status without binding on recovery", async () => {
+  for (const [status, expectedReads] of [[null, 4], ["unrecognized", 1]]) {
+    const s = await dispatched();
+    let reads = 0;
+    const request = s.api.request.bind(s.api);
+    s.api.request = async (method, path, ...args) => {
+      const row = await request(method, path, ...args);
+      if (method === "GET" && path === `${ROOT}/actions/runs/${s.view.receiverId}/attempts/1`) {
+        reads++;
+        return { ...row, status };
+      }
+      return row;
+    };
+    assert.equal((await s.supervise()).ok, false);
+    assert.equal(reads, expectedReads);
+    assert.equal((await s.supervise()).ok, false);
+    assert.equal(s.view.posts, 1);
+    const marker = (await s.store.read()).state.meteredCompletion;
+    assert.ok(marker.dispatch);
+    const { lifecycle } = await s.store.load(s.ticket.id);
+    assert.equal(lifecycle.runnerBudget.grants[marker.grantId].run, null);
+  }
+});
+
+test("read-after-dispatch leaves gateway retries to the GitHub client", async () => {
+  const s = await dispatched();
+  let reads = 0;
+  const request = s.api.request.bind(s.api);
+  s.api.request = async (method, path, ...args) => {
+    if (method === "GET" && path === `${ROOT}/actions/runs/${s.view.receiverId}/attempts/1`) {
+      reads++;
+      throw Object.assign(Error("gateway retries exhausted"), { status: 503 });
+    }
+    return request(method, path, ...args);
+  };
+  assert.equal((await s.supervise()).ok, false);
+  assert.equal(reads, 1);
+  assert.equal(s.view.posts, 1);
+});
+
 test("read-after-dispatch does not retry bad attempts, foreign titles or quota denials", async () => {
   for (const override of [
     { run_attempt: 2 },

@@ -1,5 +1,5 @@
 const { randomBytes } = require("node:crypto");
-const { readAfterWrite, runPending } = require("./read-after-write.cjs");
+const { readDispatchedRun } = require("./read-after-write.cjs");
 const c = require("./lifecycle-contract.cjs");
 const { ROOT } = require("./github.cjs");
 const { assertObservationStageCost } = require("./observation-trial-cost.cjs");
@@ -478,10 +478,10 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       const run = { ...grant.identity, runId, runAttempt: 1 };
       const readAttempt = () => read(api, attemptPath(runId));
       const metadata = newlySent
-        ? await readAfterWrite(readAttempt, (raw) => runPending(raw, {
+        ? await readDispatchedRun(readAttempt, {
             runId, mark: intent.dispatch, sha: run.workflowSha, title: runTitle(intent.dispatch.nonce),
             workflowName: "Factory lifecycle stage", workflowPath: STAGE_WORKFLOW,
-          }))
+          })
         : await readAttempt();
       if (!matchesStageRun(metadata, run, intent.dispatch))
         return hold("HOLD_STAGE_RUN_PROVENANCE");
