@@ -422,6 +422,52 @@ The scoped record is used only for the #373 pilot. Regular coding and review
 continue to require the separate live evidence and regular capabilities
 described in the [runtime metering guide](RUNTIME-METERING.md#remaining-activation-evidence).
 
+### Recovering a recently dispatched stage or completion
+
+A workflow dispatch can return a run number while GitHub is still filling in the
+first attempt. For a newly sent stage or completion the controller can reread
+that exact attempt three times after the first read. Delays total four seconds.
+A missing title, actor, status or a 404 for the exact run can prompt another
+read. Gateway retries stay with the HTTP client. A contradictory actor, head
+or attempt fails verification. Only a recognized status and the full identity
+check can bind the job. No retry sends a second dispatch.
+
+After reserving CI and review for a new code publication, the controller can
+also reread the ledger when it still sees the exact pre-write revision. It
+requires the committed revision and the matching route before publication.
+A stop, unreadable revision, competing write, replay or persistent lag holds
+publication. If the hold persists, keep the first grant and check the matching
+workflow run and ledger revision during supervised recovery. Do not retry the
+model to recover a GitHub handoff.
+
+#### Install the #342 handoff fix
+
+The owner preparation uses branch `codex/v3-342-consistent-handoffs` on
+protected parent `5a3babd90bf82323a4e35178f631838762829d68`. It checks the
+settled #413 receipt, limits the changed paths and pins both workflow blobs.
+Use the same paused controls, zero-cost evidence, clean reviewed checkout
+and independent Bootstrap Review App check as the previous pilot setup.
+The trial must have released its slot and settled its grants first.
+
+From the trusted operator checkout, substitute the reviewed commit and the
+first-attempt run IDs for this PR. Require a passing inspection before each
+approval and a successful verify job before approving review.
+
+```sh
+node scripts/factory/owner-pr-bootstrap-cli.cjs reserve-handoff-app PULL HEAD CHECK_RUN_ID VERIFY_RUN_ID REVIEW_RUN_ID
+node scripts/factory/owner-pr-bootstrap-cli.cjs inspect-handoff verify HEAD
+node scripts/factory/owner-pr-bootstrap-cli.cjs approve-handoff verify HEAD
+node scripts/factory/owner-pr-bootstrap-cli.cjs inspect-handoff review HEAD
+node scripts/factory/owner-pr-bootstrap-cli.cjs approve-handoff review HEAD
+node scripts/factory/owner-pr-bootstrap-cli.cjs settle-handoff
+node scripts/factory/owner-pr-bootstrap-cli.cjs check-merge-handoff HEAD
+```
+
+Merge only through both required checks. After merge, the protected owner-main
+job measures the SDK again because the trusted controller has changed.
+It makes no model calls. This procedure grants no additional coding attempt,
+regular runtime capability or approval to deploy.
+
 ### Reserving native checks for an owner maintenance PR
 
 The V3 owner-PR lane pairs independent GitHub review with the native `verify` and

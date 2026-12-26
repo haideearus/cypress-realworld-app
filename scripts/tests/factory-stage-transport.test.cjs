@@ -1014,6 +1014,86 @@ test("two protected senders of one durable claim produce exactly one dispatch", 
   assert.equal(view.state.stageIntent, null);
 });
 
+test("read-after-dispatch accepts the exact stage once its title and actor are visible", async () => {
+  const s = await setup();
+  let reads = 0;
+  s.state.onAttempt = async () => {
+    reads++;
+    s.state.runOverrides = reads === 1 ? { display_title: null, triggering_actor: null } : {};
+  };
+  const result = await s.create().dispatch(s.inputs);
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(s.state.posts, 1);
+  assert.equal(reads, 2);
+  assert.equal((await s.store.read()).state.activeTickets[s.ticket.id].runId, "45");
+});
+
+test("read-after-dispatch never adopts a different actor or sends a second request", async () => {
+  const s = await setup();
+  let reads = 0;
+  s.state.onAttempt = async () => {
+    s.state.runOverrides = ++reads === 1 ? { actor: { id: 602 }, triggering_actor: null } : {};
+  };
+  const result = await s.create().dispatch(s.inputs);
+  assert.equal(result.reason, "HOLD_STAGE_RUN_PROVENANCE");
+  assert.equal(reads, 1);
+  assert.equal(s.state.posts, 1);
+  assert.ok((await s.store.read()).state.stageIntent.dispatch);
+});
+
+test("read-after-dispatch honors Stop arriving between two exact attempt reads", async () => {
+  const s = await setup();
+  let reads = 0;
+  s.state.onAttempt = async () => {
+    if (++reads === 1) throw Object.assign(Error("not visible"), { status: 404 });
+    const saved = await s.store.read();
+    await s.store.save({ ...saved.state, stopped: true }, {}, saved.ref);
+  };
+  const result = await s.create().dispatch(s.inputs);
+  assert.equal(result.reason, "FACTORY_STOPPED");
+  assert.equal(s.state.posts, 1);
+  assert.equal(reads, 2);
+  const view = await s.store.read();
+  assert.ok(view.state.stageIntent.dispatch);
+  assert.deepEqual(view.state.activeTickets, {});
+});
+
+test("read-after-dispatch gives up on an incomplete first attempt without losing the claim", async () => {
+  const s = await setup();
+  let reads = 0;
+  s.state.onAttempt = async () => {
+    reads++;
+    s.state.runOverrides = { display_title: "Factory lifecycle stage" };
+  };
+  const result = await s.create().dispatch(s.inputs);
+  assert.equal(result.reason, "HOLD_STAGE_RUN_PROVENANCE");
+  assert.equal(reads, 4);
+  assert.equal(s.state.posts, 1);
+  const view = await s.store.read();
+  assert.ok(view.state.stageIntent.dispatch);
+  assert.deepEqual(view.state.activeTickets, {});
+});
+
+test("read-after-dispatch never waits through contradictory branch, path, time or repository evidence", async () => {
+  for (const bad of [
+    { head_branch: "main" },
+    { path: "other.yml" },
+    { created_at: "2020-01-01T00:00:00.000Z" },
+    { repository: { ...repo, private: true } },
+  ]) {
+    const s = await setup();
+    let reads = 0;
+    s.state.onAttempt = async () => {
+      s.state.runOverrides = ++reads === 1 ? { ...bad, display_title: null } : {};
+    };
+    const result = await s.create().dispatch(s.inputs);
+    assert.equal(result.reason, "HOLD_STAGE_RUN_PROVENANCE");
+    assert.equal(reads, 1);
+    assert.equal(s.state.posts, 1);
+    assert.ok((await s.store.read()).state.stageIntent.dispatch);
+  }
+});
+
 test("a delayed scoped triage holds before arming when the remaining window cannot cover the grant", async () => {
   const s = await setup({ phase: "triage", witnessed: true, head: hostHead });
   const env = { ...s.inputs.env, FACTORY_ORDINARY_PICKUP_ENABLED: "false", FACTORY_ORDINARY_PILOT_ISSUE: JSON.stringify({
@@ -2288,6 +2368,100 @@ test("a durable owner stop racing provider clearance wins the ledger CAS", async
   assert.equal((await ownerQuotaCommand(s).run(args)).reason, "FACTORY_STOPPED");
   assert.equal((await s.store.read()).ref, after.ref);
 });
+
+for (const stateAfterWrite of ["stale", "changed", "stop", "never visible", "unreadable stop"]) {
+  test(
+    "read-after-reservation checks the CI grant once even if the ledger is " + stateAfterWrite,
+    async () => {
+      const s = await setup({ witnessed: true, publication: true });
+      const worker = s.create();
+      const { owner } = await worker.dispatch(s.inputs);
+      s.state.terminal = true;
+      const pending = await require("../factory/stage-completion.cjs").completeOwnedStage({
+        ...s.inputs,
+        owner,
+        transport: worker,
+      });
+      assert.equal(pending.reason, "HOLD_STAGE_PUBLICATION_EVIDENCE");
+      const prior = await s.store.read();
+      const mutate = s.store.mutateLifecycle.bind(s.store);
+      const read = s.store.read.bind(s.store);
+      let mutations = 0;
+      let laterReads = 0;
+      let grantView, stoppedView;
+      s.store.mutateLifecycle = async (...args) => {
+        const outcome = await mutate(...args);
+        if (stateAfterWrite === "unreadable stop") {
+          grantView = await read();
+          await s.store.save({ ...grantView.state, stopped: true }, {}, grantView.ref);
+          stoppedView = await read();
+          assert.notEqual(stoppedView.ref, grantView.ref);
+          assert.equal(stoppedView.state.stopped, true);
+        }
+        mutations++;
+        return outcome;
+      };
+      s.store.read = async (...args) => {
+        if (!mutations) return read(...args);
+        laterReads++;
+        if (stateAfterWrite === "unreadable stop") {
+          // A second read from a lagging replica could hide the new Stop revision.
+          if (laterReads > 1) return grantView;
+          const json = s.store.readJson.bind(s.store);
+          try {
+            s.store.readJson = async (path, ref) => {
+              assert.equal(path, "state.json");
+              assert.equal(ref, stoppedView.ref);
+              throw Object.assign(Error("new revision not visible"), { status: 404 });
+            };
+            return await read(...args);
+          } finally {
+            s.store.readJson = json;
+          }
+        }
+        if (stateAfterWrite === "never visible") return prior;
+        if (stateAfterWrite === "changed" && laterReads === 1)
+          return { ...prior, ref: "f".repeat(40) };
+        if (stateAfterWrite === "stop" && laterReads === 1)
+          return { ...prior, state: { ...prior.state, stopped: true } };
+        return laterReads === 1 ? prior : read(...args);
+      };
+      const claimed = await require("../factory/native-ci-effects.cjs").claimPublicationCI({
+        ...s.inputs,
+        lifecycleId: s.ticket.id,
+        expectedHead: s.ticket.head,
+        owner,
+        target: {
+          event: "pull_request",
+          head: "e".repeat(40),
+          headBranch: "agent/factory-10",
+          pullRequest: 33,
+          repositoryId: String(repo.id),
+          actorId: String(actor.id),
+          workflowSha: hostHead,
+          workflowBlob: native.CI_WORKFLOW_BLOB,
+        },
+      });
+      if (stateAfterWrite === "stale") assert.equal(claimed.ok, true, claimed.reason);
+      else if (stateAfterWrite === "unreadable stop")
+        assert.equal(claimed.reason, "HOLD_CI_EVIDENCE_UNAVAILABLE");
+      else assert.equal(claimed.reason, "HOLD_CI_LEDGER");
+      assert.equal(mutations, 1);
+      assert.equal(
+        laterReads,
+        stateAfterWrite === "never visible" ? 4 : stateAfterWrite === "stale" ? 2 : 1
+      );
+      const snapshot = await read();
+      const { lifecycle } = await s.store.load(s.ticket.id, snapshot);
+      const grants = Object.values(lifecycle.runnerBudget.grants);
+      assert.equal(grants.filter((g) => g.phase === "ci" && g.status === "reserved").length, 1);
+      assert.equal(
+        grants.filter((g) => g.phase === "review-check" && g.status === "reserved").length,
+        1
+      );
+    }
+  );
+}
 
 test("verified publication advances a tightly bound code stage to CI on the same runner budget", async () => {
   const s = await setup({ witnessed: true, publication: true });

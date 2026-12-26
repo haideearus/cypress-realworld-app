@@ -336,6 +336,94 @@ async function dispatched(totalRunnerMs) {
   return { ...s, view, supervise, execute, api };
 }
 
+test("read-after-dispatch waits for the completion title on the same first attempt", async () => {
+  const s = await dispatched();
+  let reads = 0;
+  const request = s.api.request.bind(s.api);
+  s.api.request = async (method, path, ...args) => {
+    const raw = await request(method, path, ...args);
+    if (method === "GET" && path === `${ROOT}/actions/runs/${s.view.receiverId}/attempts/1`) {
+      if (++reads === 1) return { ...raw, display_title: "Factory completion" };
+    }
+    return raw;
+  };
+  const result = await s.supervise();
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(s.view.posts, 1);
+  assert.equal(reads, 2);
+  const marker = (await s.store.read()).state.meteredCompletion;
+  const { lifecycle } = await s.store.load(s.ticket.id);
+  assert.equal(lifecycle.runnerBudget.grants[marker.grantId].run.runId, String(s.view.receiverId));
+});
+
+test("read-after-dispatch refuses an incomplete or unknown receiver status without binding on recovery", async () => {
+  for (const [status, expectedReads] of [[null, 4], ["unrecognized", 1]]) {
+    const s = await dispatched();
+    let reads = 0;
+    const request = s.api.request.bind(s.api);
+    s.api.request = async (method, path, ...args) => {
+      const row = await request(method, path, ...args);
+      if (method === "GET" && path === `${ROOT}/actions/runs/${s.view.receiverId}/attempts/1`) {
+        reads++;
+        return { ...row, status };
+      }
+      return row;
+    };
+    assert.equal((await s.supervise()).ok, false);
+    assert.equal(reads, expectedReads);
+    assert.equal((await s.supervise()).ok, false);
+    assert.equal(s.view.posts, 1);
+    const marker = (await s.store.read()).state.meteredCompletion;
+    assert.ok(marker.dispatch);
+    const { lifecycle } = await s.store.load(s.ticket.id);
+    assert.equal(lifecycle.runnerBudget.grants[marker.grantId].run, null);
+  }
+});
+
+test("read-after-dispatch leaves gateway retries to the GitHub client", async () => {
+  const s = await dispatched();
+  let reads = 0;
+  const request = s.api.request.bind(s.api);
+  s.api.request = async (method, path, ...args) => {
+    if (method === "GET" && path === `${ROOT}/actions/runs/${s.view.receiverId}/attempts/1`) {
+      reads++;
+      throw Object.assign(Error("gateway retries exhausted"), { status: 503 });
+    }
+    return request(method, path, ...args);
+  };
+  assert.equal((await s.supervise()).ok, false);
+  assert.equal(reads, 1);
+  assert.equal(s.view.posts, 1);
+});
+
+test("read-after-dispatch does not retry bad attempts, foreign titles or quota denials", async () => {
+  for (const override of [
+    { run_attempt: 2 },
+    { display_title: "Factory completion " + "e".repeat(64) },
+    { denied: true },
+  ]) {
+    const s = await dispatched();
+    let reads = 0;
+    const request = s.api.request.bind(s.api);
+    s.api.request = async (method, path, ...args) => {
+      const row = await request(method, path, ...args);
+      if (method === "GET" && path === `${ROOT}/actions/runs/${s.view.receiverId}/attempts/1`) {
+        reads++;
+        if (override.denied) throw Object.assign(Error("throttled"), { status: 429 });
+        return { ...row, ...override };
+      }
+      return row;
+    };
+    assert.equal((await s.supervise()).ok, false);
+    assert.equal(s.view.posts, 1);
+    assert.equal(reads, 1);
+    const marker = (await s.store.read()).state.meteredCompletion;
+    assert.ok(marker.dispatch);
+    const { lifecycle } = await s.store.load(s.ticket.id);
+    assert.equal(lifecycle.runnerBudget.grants[marker.grantId].run, null);
+  }
+});
+
 test("dispatch ambiguity is recovered once and exact terminal receiver time settles on the ticket", async () => {
   const s = await dispatched();
   s.view.lostResponse = true;
