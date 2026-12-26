@@ -24,6 +24,7 @@ const functionalFinding = require("./functional-finding.cjs");
 const functionalStage = require("./functional-stage.cjs");
 const observationRepair = require("./observation-repair.cjs");
 const ordinary = require("./ordinary-admission.cjs");
+const exercise = require("./qualification-exercise.cjs");
 const {
   MANUAL_PILOT_ISSUE, manualPilotMode, manualPilotLifecycle, manualPilotPhaseAvailable, manualPilotRebased,
 } = require("./manual-v3-pilot.cjs");
@@ -105,11 +106,26 @@ async function verifiedManualPilot({ store, snapshot, head, runId, tick, env }) 
   });
 }
 
+async function verifiedExercise({ store, snapshot, head, runId, tick, env }) {
+  if ((!exercise.controls(env) && !exercise.mergeMode(env)) || !exercise.permitAt(store.now()) ||
+      Object.keys(snapshot.state.activeTickets).some(id => id !== exercise.lifecycleId) ||
+      [snapshot.state.stageIntent, snapshot.state.meteredCompletion].some(
+        item => item && item.lifecycleId !== exercise.lifecycleId)) return false;
+  return require("./ordinary-handoff.cjs").readPickupScopeWitness({
+    store, snapshot, head, runId, tick, witness: () => exercise.pickupWitness(env, tick, store.now()),
+  });
+}
+
 async function stagedPickupCurrent({ proof, store, api, env, snapshot }) {
   const { readHandoff, readPredecessor, readPickupWitness, readPickupScopeWitness } = require("./ordinary-handoff.cjs");
   const plan = readHandoff(env);
   const source = readPickupSource(proof, store, api);
   const qualification = functionalStage.readQualification(env);
+  if (exercise.pinned(env) || source?.exercise) {
+    return Boolean(source?.exercise && source.funded && await verifiedExercise({
+      store, snapshot, env, head: source.workflowSha, runId: source.runId, tick: source.window,
+    }));
+  }
   if (source?.manualPilot) {
     return Boolean(await verifiedManualPilot({
       store, snapshot, env, head: source.workflowSha, runId: source.runId, tick: source.window,
@@ -226,7 +242,11 @@ async function verifyPickupSource({ store, api, env, inputs, trigger, event }) {
   if (qualification === null || (qualification &&
     (!funded || !functionalStage.qualificationMatches(qualification, raw.head_sha, now)))) return null;
   const manualPilot = funded && manualPilotMode(env);
-  const snapshot = staged || qualification || manualPilot ? await store.read() : null;
+  const checking = exercise.pinned(env);
+  const snapshot = staged || qualification || manualPilot || checking ? await store.read() : null;
+  if (checking && (!funded || !await verifiedExercise({
+    store, snapshot, env, head: raw.head_sha, runId, tick: window,
+  }))) return null;
   if (manualPilot && !(await verifiedManualPilot({
     store, snapshot, head: raw.head_sha, runId, tick: window, env,
   }))) return null;
@@ -255,6 +275,7 @@ async function verifyPickupSource({ store, api, env, inputs, trigger, event }) {
       source: trigger === "workflow_run" ? "completion" : funded ? "timer" : trigger,
       ...(funded ? { funded: true } : {}),
       ...(manualPilot ? { manualPilot: true } : {}),
+      ...(checking ? { exercise: true } : {}),
       ...(qualification ? { qualification: functionalStage.qualificationSource(qualification) } : {}),
       ...(staged ? { staged, pickupVariables, ...(handoff ? { handoff } : {}) } : {}),
       ...(ordinaryScope
@@ -729,6 +750,9 @@ async function pickup({
     return hold("HOLD_FUNCTIONAL_SOURCE");
   const handoff = pickupSource?.handoff;
   const pilotIssue = pinnedPilot ? handoff?.successor ?? ordinary.ordinaryScope(env) : null;
+  const checking = exercise.pinned(env);
+  if (checking && (!pickupSource?.exercise || !pickupSource.funded || (!exercise.controls(env) && !exercise.mergeMode(env))))
+    return hold("HOLD_QUALIFICATION_SCOPE");
   if (
     pinnedPilot &&
     (!Number.isSafeInteger(pilotIssue) ||
@@ -745,6 +769,12 @@ async function pickup({
     if (trigger === "issues" && !eventSource?.issue) return hold("HOLD_STAGE_PICKUP_PROVENANCE");
     if (snapshot.state.stageIntent) {
       if (eventSource) return hold("WORKER_BUSY");
+      if (checking) {
+        const { lifecycleId, grantId } = snapshot.state.stageIntent;
+        if (lifecycleId !== exercise.lifecycleId || !await stagedPickupCurrent({ proof, store, api, env, snapshot }) ||
+            !exercise.claimInMode(env, (await store.load(lifecycleId, snapshot)).lifecycle, grantId))
+          return hold("HOLD_QUALIFICATION_SCOPE");
+      }
       if (manualPilot) {
         const { lifecycle } = await store.load(snapshot.state.stageIntent.lifecycleId, snapshot);
         if (!manualPilotRebased(snapshot.state, lifecycle) || !["code", "review"].includes(lifecycle.phase) ||
@@ -779,6 +809,9 @@ async function pickup({
     let unavailableWorker = false;
     let providerPause = null;
     const claim = async (lifecycle, view, admit) => {
+      if ((!checking && lifecycle.id === exercise.lifecycleId) ||
+          (!manualPilot && manualPilotRebased(view.state, lifecycle))) return null;
+      if (checking && !exercise.claimInMode(env, lifecycle)) return hold("HOLD_QUALIFICATION_SCOPE");
       if (handoff && (lifecycle.issue !== handoff.successor || lifecycle.phase !== "triage" ||
           lifecycle.criteriaHash !== handoff.successorCriteriaHash || now() >= Date.parse(handoff.expiresAt)))
         return hold("HOLD_ORDINARY_ADMISSION");
@@ -984,6 +1017,7 @@ async function pickup({
       const eligible = rows.filter((issue) => eligibleOwnerIssue(issue, activity)).sort(order);
       for (const issue of eligible) {
         if (pinnedPilot && issue.number !== pilotIssue) continue;
+        if (!checking && issue.number === exercise.issue) continue;
         const id = snapshot.state.sources["issue:" + issue.number];
         if (!id) {
           if (pickupSource?.staged && !handoff) continue;
@@ -1280,6 +1314,9 @@ function pickupCompletionAllowed(snapshot, { staged, qualification }) {
 async function supervisePickup(input) {
   const { store, env, services, trigger } = input;
   const manualRequested = trigger === "funded" && manualPilotMode(env);
+  const checking = exercise.pinned(env);
+  if (checking && (trigger !== "funded" || (!exercise.controls(env) && !exercise.mergeMode(env)) || env.FACTORY_METERED_COMPLETION !== "reserved"))
+    return hold("HOLD_QUALIFICATION_SCOPE");
   const ordinaryPick = env?.FACTORY_ENABLED === "true" && env.FACTORY_AUTOMATION_ENABLED === "true";
   const metered =
     env?.FACTORY_METERED_COMPLETION === "reserved" &&
@@ -1325,9 +1362,9 @@ async function supervisePickup(input) {
   const manualPilot = source?.manualPilot === true;
   const pick = ordinaryPick || manualPilot;
   const qualification = functionalStage.readQualification(env);
-  const scopedView = staged || qualification || manualPilot ? await store.read() : null;
+  const scopedView = staged || qualification || manualPilot || checking ? await store.read() : null;
   const { scopedLifecycles } = require("./ordinary-handoff.cjs");
-  const lifecycleIds = manualPilot
+  const lifecycleIds = checking ? new Set([exercise.lifecycleId]) : manualPilot
     ? new Set([scopedView.state.sources["issue:" + MANUAL_PILOT_ISSUE]].filter(Boolean))
     : staged ? scopedLifecycles(scopedView, staged, false) : undefined;
   const completionAllowed = pickupCompletionAllowed(scopedView, { staged, qualification });
@@ -1343,7 +1380,7 @@ async function supervisePickup(input) {
         expectedActorId: env.FACTORY_METERED_COMPLETION_ACTOR_ID,
         env,
         services,
-        lifecycleIds: manualPilot ? lifecycleIds : qualificationIds,
+        lifecycleIds: manualPilot || checking ? lifecycleIds : qualificationIds,
         ...(scopedTrial ? { trial } : {}),
       })
     : null;
@@ -1361,7 +1398,7 @@ async function supervisePickup(input) {
         api: input.api,
         env,
         services,
-        allowRequests: ordinaryPick && trial === undefined,
+        allowRequests: ordinaryPick && !checking && trial === undefined,
         lifecycleIds,
       })
     : null;
@@ -1370,8 +1407,8 @@ async function supervisePickup(input) {
       ? await require("./ci-admission.cjs").reconcileNativeCI({
           store,
           api: input.api,
-          lifecycleIds,
-          bindWaiting: manualPilot,
+          lifecycleIds: checking ? exercise.ciScope(scopedView.state) : lifecycleIds,
+          bindWaiting: manualPilot || checking,
         })
       : null;
   const nativeCIResult =

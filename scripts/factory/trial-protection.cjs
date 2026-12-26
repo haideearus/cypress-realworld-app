@@ -230,7 +230,13 @@ async function approveTrialJob({
       const manualEnv = automatic === "false" && pin === String(MANUAL_PILOT_ISSUE)
         ? await readManualPilotMode(api)
         : null;
-      if (manualEnv) {
+      const exercise = require("./qualification-exercise.cjs");
+      if (exercise.pinned(ordinaryScopeEnv)) {
+        ordinaryScopeEnv = await exercise.readControls(variable);
+        const cost = ordinaryCostAuthorization?.(store.now());
+        if (!exercise.claimInMode(ordinaryScopeEnv, lifecycle, owner.grantId) ||
+            !cost || !exercise.permitAt(store.now(), cost)) return null;
+      } else if (manualEnv) {
         if (!manualPilotRebased(snapshot.state, lifecycle) || !["code", "review"].includes(lifecycle.phase) ||
             Object.values(lifecycle.runnerBudget.grants).filter(({ phase }) => phase === lifecycle.phase).length !== 1)
           return null;
@@ -373,8 +379,9 @@ async function approveTrialJob({
         now: store.now(),
       });
       if (!pilot) return null;
-      if (manualPilot || scopedCode) {
-        const deadline = manualPilot
+      const checkpointExercise = require("./qualification-exercise.cjs").pinned(ordinaryScopeEnv);
+      if (manualPilot || scopedCode || checkpointExercise) {
+        const deadline = manualPilot || checkpointExercise
           ? require("./manual-pilot-renewal.cjs").manualStartDeadline(lifecycle, pilot.scope.expiresAt)
           : Date.parse(pilot.scope?.expiresAt);
         if (!Number.isSafeInteger(deadline) || store.now() >= deadline) return null;

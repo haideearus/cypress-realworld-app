@@ -22,12 +22,13 @@ const REGISTRY_RECOVERY_REVIEW_WORKFLOW_BLOB = "5966fe96def6483f723115d4ca9a77ae
 const REGISTRY_REQUALIFICATION_REVIEW_WORKFLOW_BLOB = "a03e3795ef9ce80959c3720fe4c6d34c779e9a90";
 const PILOT_RENEWAL_REVIEW_WORKFLOW_BLOB = "3a579dd796caa1e9e1aa6f30c0634002eea84ef6";
 const HANDOFF_REVIEW_WORKFLOW_BLOB = "86fb5053b4e3ca7f8016d2ed04fe69249ca3d23e";
+const QUALIFICATION_REVIEW_WORKFLOW_BLOB = "29f1a01c9d6ab4490122dd94498b5529dcc07c51";
 const CHECKPOINT_REVIEW_WORKFLOW_BLOB = "d862f6177accb95c6d597deda7cc3f86d5376b9a";
 const isManualTrialReview = (blob) =>
   blob === MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB || blob === REGISTRY_RECOVERY_REVIEW_WORKFLOW_BLOB ||
   blob === REGISTRY_REQUALIFICATION_REVIEW_WORKFLOW_BLOB || blob === PILOT_RENEWAL_REVIEW_WORKFLOW_BLOB ||
   blob === HANDOFF_REVIEW_WORKFLOW_BLOB || blob === CHECKPOINT_REVIEW_WORKFLOW_BLOB;
-const protectedWorkflow = (blob) => isManualTrialReview(blob) || [WORKFLOW_BLOB, PREVIOUS_RECOVERY_WORKFLOW_BLOB,
+const protectedWorkflow = (blob) => isManualTrialReview(blob) || [QUALIFICATION_REVIEW_WORKFLOW_BLOB, WORKFLOW_BLOB, PREVIOUS_RECOVERY_WORKFLOW_BLOB,
   RECOVERY_WORKFLOW_BLOB, DURABLE_RECOVERY_WORKFLOW_BLOB, PICKUP_RECOVERY_WORKFLOW_BLOB,
   SUCCESSOR_RECOVERY_WORKFLOW_BLOB, TRIAGE_RECOVERY_REVIEW_WORKFLOW_BLOB, DURABLE_APPROVAL_REVIEW_WORKFLOW_BLOB,
   BUDGET_RELEASE_REVIEW_WORKFLOW_BLOB, OWNER_PR_BOOTSTRAP_REVIEW_WORKFLOW_BLOB].includes(blob);
@@ -79,7 +80,10 @@ function matchingPull(route, number) {
   );
 }
 
-async function exactInitialRun(api, route, key) {
+async function exactInitialRun(api, route, key, mergedProof) {
+  const associatedNumber = run => (mergedProof && run?.pull_requests?.length === 0)
+    ? require("./qualification-evidence.cjs").mergedAssociation(run, mergedProof, "gate")?.number
+    : run?.pull_requests?.[0]?.number;
   const { target, initialReview } = route;
   const [workflow, listing, baseBlob, headBlob] = await Promise.all([
     read(api, "/actions/workflows/factory-review-status.yml"),
@@ -106,14 +110,14 @@ async function exactInitialRun(api, route, key) {
     (run) =>
       run?.head_sha === target.head &&
       run.head_branch === target.headBranch &&
-      matchingPull(route, run.pull_requests?.[0]?.number) &&
-      run.display_title === displayTitle(run.pull_requests[0].number) &&
+      matchingPull(route, associatedNumber(run)) &&
+      run.display_title === displayTitle(associatedNumber(run)) &&
       index.positive(run.id)
   );
   if (candidates.length !== 1) return null;
   const runId = String(candidates[0].id);
   const raw = await read(api, `/actions/runs/${runId}/attempts/1`);
-  const number = raw?.pull_requests?.[0]?.number;
+  const number = associatedNumber(raw);
   if (!matchingPull(route, number) || !index.positive(raw.check_suite_id)) return null;
   const scope = {
     pullRequest: number,
@@ -130,7 +134,7 @@ async function exactInitialRun(api, route, key) {
     workflowId: String(workflow.id),
     checkSuiteId: String(raw.check_suite_id),
   };
-  return raw.display_title === displayTitle(number) && matchesRun(raw, scope, identity)
+  return raw.display_title === displayTitle(number) && matchesRun(raw, scope, identity, mergedProof)
     ? { raw, scope, identity, action }
     : null;
 }
@@ -210,7 +214,7 @@ async function matchesClaim({ store, snapshot, route, lifecycle, exact, job }) {
   }
 }
 
-async function readPassedCheck({ api, store, snapshot, key, route, lifecycle }) {
+async function readPassedCheck({ api, store, snapshot, key, route, lifecycle, mergedProof }) {
   const { grantId, workflowBlob } = route.initialReview;
   const grant = lifecycle.runnerBudget?.grants[grantId];
   if (
@@ -221,20 +225,20 @@ async function readPassedCheck({ api, store, snapshot, key, route, lifecycle }) 
     !same(grant.identity, identityFor(route.target, key))
   )
     return null;
-  const exact = await exactInitialRun(api, route, key);
+  const exact = await exactInitialRun(api, route, key, mergedProof);
   if (
     exact?.identity.runId !== grant.run.runId ||
     exact.raw.status !== "completed" ||
     exact.raw.conclusion !== "success"
   )
     return null;
-  const job = await reviewJob(api, exact.scope, exact.identity, "success");
+  const job = await reviewJob(api, exact.scope, exact.identity, "success", { mergedProof });
   if (!job || !(await matchesClaim({ store, snapshot, route, lifecycle, exact, job }))) return null;
   const verified = resource.settleGrant({ lifecycle, grantId, terminalEvidence: job.evidence });
   const current = await read(api, `/actions/runs/${grant.run.runId}`);
   return verified.settled &&
     verified.replayed &&
-    matchesRun(current, exact.scope, exact.identity) &&
+    matchesRun(current, exact.scope, exact.identity, mergedProof) &&
     current.status === "completed" &&
     current.conclusion === "success"
     ? {
@@ -288,6 +292,7 @@ module.exports = {
   REGISTRY_REQUALIFICATION_REVIEW_WORKFLOW_BLOB,
   PILOT_RENEWAL_REVIEW_WORKFLOW_BLOB,
   HANDOFF_REVIEW_WORKFLOW_BLOB,
+  QUALIFICATION_REVIEW_WORKFLOW_BLOB,
   CHECKPOINT_REVIEW_WORKFLOW_BLOB,
   isManualTrialReview,
   PREVIOUS_RECOVERY_WORKFLOW_BLOB,

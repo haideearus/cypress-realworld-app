@@ -1,6 +1,7 @@
 const { FACTORY_APP, FACTORY_APP_ID } = require("./discovery-contract.cjs");
 const { OWNER_ID } = require("./wake-contract.cjs");
-const { CI_WORKFLOW_BLOB, isManualTrialCI, numericId, positive } = require("./native-ci-index.cjs");
+const c = require("./lifecycle-contract.cjs");
+const { CI_WORKFLOW_BLOB, QUALIFICATION_CI_WORKFLOW_BLOB, isManualTrialCI, numericId, positive } = require("./native-ci-index.cjs");
 const { publicRepository } = require("./stage-dispatch-contract.cjs");
 
 function isFactoryPullForIssue(pr, issue) {
@@ -13,10 +14,26 @@ function isFactoryPullForIssue(pr, issue) {
   );
 }
 
+function admittedTicket(lifecycle, state) {
+  return Boolean(lifecycle?.kind === "ticket" && lifecycle.legacy === null &&
+    !lifecycle.dependencyOrigin && !lifecycle.observationTrial &&
+    positive(lifecycle.issue) && lifecycle.sourceKey === "issue:" + lifecycle.issue &&
+    state?.sources?.[lifecycle.sourceKey] === lifecycle.id &&
+    state?.mutations?.["ordinary-admit:" + c.hash(lifecycle.sourceKey)]?.lifecycleId === lifecycle.id);
+}
+
 function normalReviewPublicationMatches(lifecycle, route, state) {
   const publication = route?.publication;
   const code = lifecycle.runnerBudget?.grants?.[publication?.grantId];
   const target = route?.target;
+  const qualified = target?.workflowBlob === QUALIFICATION_CI_WORKFLOW_BLOB &&
+    route.initialReview?.workflowBlob === require("./initial-review-check.cjs").QUALIFICATION_REVIEW_WORKFLOW_BLOB &&
+    !route.reviewRetry && target.actorId === String(FACTORY_APP_ID) && target.repositoryId === "1453935262" &&
+    target.event === "pull_request" && target.headBranch === "agent/factory-" + lifecycle.issue &&
+    target.head === lifecycle.head && publication?.base === target.workflowSha &&
+    code?.identity?.workflowSha === target.workflowSha && code.run?.runAttempt === 1 &&
+    code.run.requestKey === publication.grantId && code.run.workflowSha === target.workflowSha &&
+    code.run.head === publication.base && admittedTicket(lifecycle, state);
   const manual = isManualTrialCI(target?.workflowBlob) &&
     !route.reviewRetry && target.actorId === String(FACTORY_APP_ID) &&
     target.event === "pull_request" && target.headBranch === "agent/factory-" + lifecycle.issue &&
@@ -24,7 +41,7 @@ function normalReviewPublicationMatches(lifecycle, route, state) {
     require("./manual-v3-pilot.cjs").manualPilotRebased(state, lifecycle);
   return (
     route?.lifecycleId === lifecycle.id &&
-    (target?.workflowBlob === CI_WORKFLOW_BLOB || manual) &&
+    (target?.workflowBlob === CI_WORKFLOW_BLOB || manual || qualified) &&
     Boolean(
       publication &&
         code?.phase === "code" &&
@@ -67,4 +84,4 @@ function matchesPublishedPullAuthor(pr, route, lifecycle, state) {
   );
 }
 
-module.exports = { isFactoryPullForIssue, matchesPublishedPullAuthor, normalReviewPublicationMatches };
+module.exports = { admittedTicket, isFactoryPullForIssue, matchesPublishedPullAuthor, normalReviewPublicationMatches };

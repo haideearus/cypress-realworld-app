@@ -63,6 +63,30 @@ test("both required workflows select only the named paused bootstrap scopes", ()
         })
       );
     assert.equal(admits(), true);
+    for (const [branch, floor, base] of [
+      ["codex/v3-417-funded-qualification", 418, "4fa4f99badfbbe4a9d7af4d8cfb406167043a1a5"],
+      ["codex/v3-418-qualification-permit", 419, "b".repeat(40)],
+      ["codex/v3-417-regular-roles", 420, "b".repeat(40)],
+    ]) {
+      const probe = structuredClone(github);
+      probe.ref = "refs/pull/" + (floor + 1) + "/merge";
+      probe.head_ref = branch;
+      probe.event.pull_request.number = floor + 1;
+      probe.event.pull_request.base.sha = base;
+      assert.equal(admits(probe), true, branch);
+      assert.equal(admits({ ...probe, ref: "refs/pull/" + floor + "/merge" }), false);
+      assert.equal(admits({ ...probe, run_attempt: 2 }), false);
+      assert.equal(admits({ ...probe, actor: "other" }), false);
+      for (const disabled of ["AUTOMATION", "AUTOMERGE", "DISCOVERY", "EVENT_PICKUP", "ORDINARY_PICKUP"])
+        assert.equal(admits(probe, { ...vars, ["FACTORY_" + disabled + "_ENABLED"]: "true" }), false);
+      if (floor === 418) {
+        probe.event.pull_request.base.sha = "a".repeat(40);
+        assert.equal(admits(probe), false);
+      }
+      probe.ref = "refs/pull/" + floor + "/merge";
+      probe.event.pull_request.number = floor;
+      assert.equal(admits(probe), false);
+    }
     const checkpoint = structuredClone(github);
     checkpoint.ref = "refs/pull/416/merge";
     checkpoint.head_ref = "codex/v3-339-capped-checkpoint-recovery";
@@ -238,6 +262,12 @@ test("owner-main SDK qualification remains confined to admitted setup and recove
   assert.equal(qualifies(registryRecoveryBase), true);
   const requalificationBase = "c1710e2e01196c15cbda475ecf43a2ea4c10848b";
   const checkpointBase = "731e679d82712374b9bb9a22f13f9eca073681ce";
+  const qualificationBase = "4fa4f99badfbbe4a9d7af4d8cfb406167043a1a5";
+  assert.equal(qualifies(qualificationBase), true);
+  assert.equal(qualifies(qualificationBase, "false"), false);
+  assert.equal(qualifies(qualificationBase, "true", "false"), false);
+  assert.equal(qualifies(qualificationBase, "true", "true", "18"), false);
+  assert.equal(qualifies(qualificationBase, "true", "true", "17", "2"), false);
   assert.equal(qualifies(checkpointBase), true);
   assert.equal(qualifies(checkpointBase, "false"), false);
   assert.equal(qualifies(checkpointBase, "true", "false"), false);

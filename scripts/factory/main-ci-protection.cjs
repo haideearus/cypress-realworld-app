@@ -1,7 +1,7 @@
 const c = require("./lifecycle-contract.cjs");
 const { ROOT } = require("./github.cjs");
 const { REPOSITORY } = require("./policy.cjs");
-const { selectProfile } = require("./resource-policy.cjs");
+const { selectProfile, combinedCIBounds } = require("./resource-policy.cjs");
 const ix = require("./native-ci-index.cjs");
 const witness = require("./trial-provider-witness.json");
 
@@ -83,7 +83,10 @@ async function observeFirstMainCI({ read, store, found, runId, spec, checkCost, 
   const { head, policyId, runnerBudget } = lifecycle;
   const { target } = route;
   const timeouts = ix.ciTimeouts(target.workflowBlob);
-  const job = runnerBudget?.profile?.jobs?.ci?.find(({ key }) => key === spec.job);
+  const combined = target.workflowBlob === ix.QUALIFICATION_CI_WORKFLOW_BLOB;
+  if (combined && route.replacement) return null;
+  const job = (combined ? combinedCIBounds(lifecycle, target.workflowBlob) : runnerBudget?.profile?.jobs?.ci)
+    ?.find(({ key }) => key === spec.job);
   const grant = runnerBudget?.grants?.[grantId];
   if (
     snapshot.legacy || snapshot.state.stopped || lifecycle.kind !== "release" || lifecycle.phase !== "ci" ||
@@ -140,7 +143,8 @@ async function observeFirstMainCI({ read, store, found, runId, spec, checkCost, 
     !c.stringMatch(c.MUTATION, merge.mergeGrantId)
   ) return null;
   const { lifecycle: ticket } = await store.load(merge.ticketId, snapshot);
-  if (!ix.protectedFirstMainReserve(ticket, merge) || !ix.protectedMergeOrigin(ticket, merge))
+  if (!ix.protectedFirstMainReserve(ticket, merge) || !ix.protectedMergeOrigin(ticket, merge) ||
+      (combined && !require("./factory-pr-identity.cjs").admittedTicket(ticket, snapshot.state)))
     return null;
   const pull = Number(number);
   const runPath = ROOT + "/actions/runs/" + runId;
@@ -180,7 +184,7 @@ async function observeFirstMainCI({ read, store, found, runId, spec, checkCost, 
       runId, runAttempt: 1, checkSuiteId: raw.check_suite_id,
       environment: spec.environment, environmentId: spec.id,
       ...(stagedDeadline === undefined ? {} : { stagedDeadline }),
-      runnerMs: job.timeoutMinutes * 60000 + job.cleanupMs,
+      runnerMs: combined ? grant.runnerMs : job.timeoutMinutes * 60000 + job.cleanupMs,
     },
     scope: { ...scope, isPr: false },
   };

@@ -501,7 +501,7 @@ class Controller {
     actorId,
     codeProof,
   }) {
-    const { CI_WORKFLOW_BLOB, isManualTrialCI, numericId, positive } = require("./native-ci-index.cjs");
+    const { CI_WORKFLOW_BLOB, isManualTrialCI, ticketCI, numericId, positive } = require("./native-ci-index.cjs");
     const effects = require("./native-ci-effects.cjs");
     const v3 = codeProof && require("./stage-transport.cjs").readCodeProof(codeProof, store);
     const { FACTORY_APP, FACTORY_APP_ID } = require("./discovery-contract.cjs");
@@ -612,10 +612,14 @@ class Controller {
     }
     const base = await effects.mainHead(this.api);
     if (v3 && base !== lifecycle.head) return { ok: false, reason: "HOLD_ORDINARY_CODE_SOURCE" };
-    const workflowBlob = manual
+    const workflowBlob = v3
       ? await require("./ci-admission.cjs").workflowAt(this.api, base)
       : CI_WORKFLOW_BLOB;
-    if (manual && !isManualTrialCI(workflowBlob)) return { ok: false, reason: "HOLD_CI_PROVENANCE" };
+    if (manual ? !isManualTrialCI(workflowBlob) : !ticketCI(workflowBlob))
+      return { ok: false, reason: "HOLD_CI_PROVENANCE" };
+    if (workflowBlob !== CI_WORKFLOW_BLOB && !manual &&
+        !require("./factory-pr-identity.cjs").admittedTicket(lifecycle, snapshot.state))
+      return { ok: false, reason: "HOLD_CI_PUBLICATION" };
     const candidate = await createCandidateCommit(
       this.api,
       lifecycle.head,

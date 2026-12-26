@@ -82,7 +82,7 @@ function approvedProvenance(provenance, run) {
   );
 }
 
-function matchesNativeRun(raw, run, proof, statuses = ["completed"]) {
+function matchesNativeRun(raw, run, proof, statuses = ["completed"], mergedProof) {
   if (
     !matchesId(raw?.id, run.runId) ||
     raw.run_attempt !== run.runAttempt ||
@@ -99,6 +99,8 @@ function matchesNativeRun(raw, run, proof, statuses = ["completed"]) {
   )
     return false;
   if (proof.event === "push") return raw.head_branch === "main" && raw.pull_requests.length === 0;
+  if (mergedProof && raw.pull_requests.length === 0)
+    return require("./qualification-evidence.cjs").mergedAssociation(raw, mergedProof, "ci")?.number === proof.pullRequest;
   // GitHub can return the current PR head in this association on a historical attempt.
   // The attempt and job head_sha fields carry the pinned execution identity.
   const pr = raw.pull_requests[0];
@@ -136,7 +138,7 @@ async function reconcileCancelledVerify({ api, actual, roster, run, proof, verif
 // run payload does not attest that SHA. This reader can settle an existing grant.
 async function readTerminalCI({
   api, lifecycle, grantId, provenance, requireSuccess = false, workflowBlob, verifyJobId,
-  cancelledVerifyJobId,
+  cancelledVerifyJobId, mergedProof,
 }) {
   c.validateLifecycle(lifecycle);
   const budget = lifecycle.runnerBudget;
@@ -149,9 +151,10 @@ async function readTerminalCI({
       (!index.numericId(cancelledVerifyJobId) || proof.event !== "push" || run.runAttempt !== 1 ||
         lifecycle.kind !== "release" || run.workflowSha !== run.head || !hasCIJobBounds(lifecycle)))
     return hold("HOLD_FIRST_MAIN_CANCELLATION");
-  const scopedCI = index.isManualTrialCI(workflowBlob);
-  const bounds = scopedCI ? resource.manualPilotCIBounds(lifecycle, workflowBlob) : budget.profile.jobs.ci;
-  if (!bounds || (scopedCI && (proof.event !== "pull_request" || run.runAttempt !== 1)))
+  const scopedCI = index.projectedCI(workflowBlob);
+  const bounds = scopedCI ? resource.combinedCIBounds(lifecycle, workflowBlob) : budget.profile.jobs.ci;
+  if (!bounds || (scopedCI && (proof.event !== (lifecycle.kind === "release" ? "push" : "pull_request") ||
+      run.runAttempt !== 1)))
     return hold("HOLD_CI_JOB_BOUNDS");
   const keys = new Set(bounds.map(({ key }) => key));
   const path = ROOT + "/actions/runs/" + run.runId + "/attempts/" + run.runAttempt;
@@ -159,7 +162,7 @@ async function readTerminalCI({
   try {
     const actual = await api.request("GET", path);
     if (
-      !matchesNativeRun(actual, run, proof) ||
+      !matchesNativeRun(actual, run, proof, ["completed"], mergedProof) ||
       (requireSuccess && actual.conclusion !== "success") ||
       (cancelledVerifyJobId !== undefined && actual.conclusion !== "cancelled")
     )
@@ -281,8 +284,8 @@ async function deniedAdmission({ api, run, proof, raw }) {
 }
 
 function hasCIJobBounds(root, workflowBlob = index.CI_WORKFLOW_BLOB) {
-  if (index.isManualTrialCI(workflowBlob))
-    return Boolean(resource.manualPilotCIBounds(root, workflowBlob));
+  if (index.projectedCI(workflowBlob))
+    return Boolean(resource.combinedCIBounds(root, workflowBlob));
   const timeouts = index.ciTimeouts(workflowBlob);
   if (!timeouts) return false;
   const jobs = root.runnerBudget?.profile.jobs.ci;
@@ -410,6 +413,14 @@ async function reserveExpectedCI({
         })
       : ciReservation;
     if (!reserved.decision.ok) return reserved.decision;
+    if (target.workflowBlob === index.QUALIFICATION_CI_WORKFLOW_BLOB) {
+      if (target.event === "push") {
+        if (!mergeClaim?.item?.mergeGrantId) return hold("HOLD_CI_MERGE_OWNER");
+      } else if (!publishing || !require("./factory-pr-identity.cjs").normalReviewPublicationMatches(
+        reserved.lifecycle, { lifecycleId, target, publication: { grantId: owner.grantId, base: expectedHead },
+          initialReview: reserved.initialReview }, snapshot.state
+      )) return hold("HOLD_CI_PUBLICATION");
+    }
     const mutation = await store.mutateLifecycle(
       { expectedRef: snapshot.ref, id: lifecycleId, mutationId: "reserve-" + grantId },
       ({ state }) => ({
@@ -1099,8 +1110,25 @@ async function settleNativeCIOnce({ store, api, runId, runAttempt, cancelledVeri
     const { snapshot, route, binding, lifecycle, proof, grantId } = found;
     if (!route.attempts[runAttempt]) return await recoverMissedAdmission({ store, api, found });
     if (c.json(route.attempts[runAttempt]) !== c.json(binding)) return hold("HOLD_CI_ATTEMPT");
-    const scopedCI = index.isManualTrialCI(route.target.workflowBlob);
-    if (scopedCI && !require("./manual-v3-pilot.cjs").manualPilotRebased(snapshot.state, lifecycle))
+    const scopedCI = index.projectedCI(route.target.workflowBlob);
+    if (route.target.workflowBlob === index.QUALIFICATION_CI_WORKFLOW_BLOB) {
+      if (route.target.event === "pull_request") {
+        if (!require("./factory-pr-identity.cjs").normalReviewPublicationMatches(lifecycle, route, snapshot.state))
+          return hold("HOLD_CI_PUBLICATION");
+      } else {
+        const matches = Object.values(snapshot.state.nativeMerges ?? {}).filter(row => row.releaseSha === lifecycle.head);
+        if (matches.length !== 1 || !matches[0].mergeGrantId ||
+            matches[0].profileId !== lifecycle.policyId ||
+            matches[0].runnerMs !== lifecycle.runnerBudget?.grants?.[grantId]?.runnerMs)
+          return hold("HOLD_CI_MERGE_OWNER");
+        const { lifecycle: origin } = await store.load(matches[0].ticketId, snapshot);
+        if (!index.protectedFirstMainReserve(origin, matches[0]) || !index.protectedMergeOrigin(origin, matches[0]) ||
+            !require("./factory-pr-identity.cjs").admittedTicket(origin, snapshot.state))
+          return hold("HOLD_CI_MERGE_OWNER");
+      }
+    }
+    if (index.isManualTrialCI(route.target.workflowBlob) &&
+        !require("./manual-v3-pilot.cjs").manualPilotRebased(snapshot.state, lifecycle))
       return hold("HOLD_MANUAL_V3_PILOT");
     const requireSuccess = scopedCI && found.raw.conclusion === "success";
     const claim = requireSuccess && await readCombinedClaim({ store, snapshot, route, lifecycle, grantId, binding });
@@ -1409,7 +1437,7 @@ async function checkRecoveredMergeCI({ store, api, head }) {
     !route ||
     route.lifecycleId !== snapshot.state.sources["release:" + head] ||
     route.target.workflowSha !== head ||
-    route.target.workflowBlob !== index.CI_WORKFLOW_BLOB ||
+    !index.ticketCI(route.target.workflowBlob) ||
     (await workflowAt(api, head)) !== route.target.workflowBlob
   )
     return hold(reason);
@@ -1478,10 +1506,17 @@ async function readLatestSettledCI({ api, lifecycle, route, key, store, snapshot
   return readSettledCIRun({ api, lifecycle, route, key, store, snapshot, raw, requireSuccess });
 }
 
-async function readHistoricalSettledCI({ api, lifecycle, route, key, store, snapshot, runId, runAttempt }) {
+async function readHistoricalSettledCI({ api, lifecycle, route, key, store, snapshot, runId, runAttempt, mergedProof }) {
   const raw = await read(api, "/actions/runs/" + runId + "/attempts/" + runAttempt);
   if (!matchesId(raw?.id, runId) || raw.run_attempt !== runAttempt) return hold("HOLD_CI_ATTEMPT");
-  return readSettledCIRun({ api, lifecycle, route, key, store, snapshot, raw, requireSuccess: true });
+  if (mergedProof) {
+    const current = await read(api, "/actions/runs/" + runId);
+    if (!matchesId(current?.id, runId) || current.run_attempt !== 1 || current.check_suite_id !== raw.check_suite_id ||
+        current.head_sha !== raw.head_sha || current.status !== "completed" || current.conclusion !== "success" ||
+        !Array.isArray(current.pull_requests) || c.json(current.pull_requests) !== c.json(raw.pull_requests))
+      return hold("HOLD_CI_ATTEMPT");
+  }
+  return readSettledCIRun({ api, lifecycle, route, key, store, snapshot, raw, requireSuccess: true, mergedProof });
 }
 
 async function readFailedMainAdmissionJob({ api, runId, head, jobId }) {
@@ -1590,7 +1625,7 @@ async function readCancelledFirstMainCI({ api, lifecycle, route, key, runId, ver
   }
 }
 
-async function readSettledCIRun({ api, lifecycle, route, key, store, snapshot, raw, requireSuccess }) {
+async function readSettledCIRun({ api, lifecycle, route, key, store, snapshot, raw, requireSuccess, mergedProof }) {
   if (
     !index.positive(raw?.run_attempt) ||
     raw.status !== "completed" ||
@@ -1599,17 +1634,23 @@ async function readSettledCIRun({ api, lifecycle, route, key, store, snapshot, r
     return hold("HOLD_CI_PENDING");
 
   const binding = route.attempts[raw.run_attempt];
+  const observed = runBinding(raw);
+  if (mergedProof && raw.pull_requests?.length === 0) {
+    const pull = require("./qualification-evidence.cjs").mergedAssociation(raw, mergedProof, "ci");
+    if (!pull) return hold("HOLD_CI_PROVENANCE");
+    observed.pullRequest = pull.number;
+  }
   const grantId = index.runnerGrantId(key, raw.run_attempt);
   const grant = lifecycle.runnerBudget?.grants[grantId];
   if (
     !binding ||
-    c.json(binding) !== c.json(runBinding(raw)) ||
+    c.json(binding) !== c.json(observed) ||
     grant?.status !== "settled" ||
     Object.values(lifecycle.runnerBudget.grants).some(({ status }) => status === "overrun")
   )
     return hold("HOLD_CI_ATTEMPT");
   const provenance = terminalProvenance(route.target, binding, raw.path);
-  if (!matchesNativeRun(raw, grant.run, provenance)) return hold("HOLD_CI_PROVENANCE");
+  if (!matchesNativeRun(raw, grant.run, provenance, ["completed"], mergedProof)) return hold("HOLD_CI_PROVENANCE");
   const workflowBlob = route.target.workflowBlob;
   const combined = index.isCombinedCI(workflowBlob);
   const claim = combined &&
@@ -1617,7 +1658,7 @@ async function readSettledCIRun({ api, lifecycle, route, key, store, snapshot, r
   if (combined && !claim) return hold("HOLD_CI_EVIDENCE");
   const terminal = await readTerminalCI({
     api, lifecycle, grantId, provenance, workflowBlob, verifyJobId: claim?.jobId,
-    requireSuccess: requireSuccess || combined,
+    requireSuccess: requireSuccess || combined, mergedProof,
   });
   if (!terminal.ok || terminal.evidence.jobs.some(({ conclusion }) => conclusion !== "success"))
     return hold("HOLD_CI_EVIDENCE");
@@ -1705,6 +1746,7 @@ async function currentPullCI({ store, api, lifecycleId, head, branch, pullReques
 module.exports = {
   readTerminalCI,
   readHistoricalSettledCI,
+  readLatestSettledCI,
   readFailedMainAdmissionJob,
   readFailedFirstMainCI,
   readCancelledFirstMainCI,

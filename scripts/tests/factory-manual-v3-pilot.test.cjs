@@ -337,7 +337,7 @@ async function renewalFixture(t) {
   const { cost } = require("./helpers/runtime-fixture.cjs");
   const { services } = cost();
   const runId = "51700000100";
-  const issueScope = require("../factory/runtime-capabilities.json").records.find(r => r.proof.scope.issue === 373).proof.scope;
+  const issueScope = require("../factory/runtime-capabilities.json").records.find(r => r.proof.scope?.issue === 373).proof.scope;
   const selected = require("../factory/resource-policy.cjs").selectProfile("ticket");
   lifecycle.runnerBudget.profile = selected.profile;
   lifecycle.approved.runnerMs = selected.profile.totalRunnerMs;
@@ -690,6 +690,7 @@ test("only the original bound renewal reaches a fake transport, with a second co
   const f = await renewalFixture(t);
   const helpers = require("./helpers/runtime-fixture.cjs");
   const runtime = require("../factory/model-runtime.cjs");
+  const regularBefore = runtime.capabilityStatus();
   const { authorizedFirstPassStage } = require("../factory/pilot-stage.cjs");
   const fs = require("node:fs"), path = require("node:path"), os = require("node:os");
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "factory-manual-authorization-"));
@@ -740,8 +741,9 @@ test("only the original bound renewal reaches a fake transport, with a second co
     request.grant.identity.jobId = "55557";
     assert.equal((await invoke(capability, approve)).reason, "HOLD_RUNTIME_CAPABILITY");
     assert.equal(called, 1);
+    assert.equal(runtime.capabilityStatus(() => capability).verified, false);
   }
-  assert.equal(runtime.capabilityStatus().verified, false);
+  assert.deepEqual(runtime.capabilityStatus(), regularBefore);
 });
 
 test("ledger writes cannot replace the original observation or detach the current policy from its predecessor", async t => {

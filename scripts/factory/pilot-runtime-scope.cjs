@@ -2,6 +2,7 @@ const c = require("./lifecycle-contract.cjs");
 const { REPOSITORY } = require("./policy.cjs");
 const { STAGE_WORKFLOW, numericId } = require("./stage-dispatch-contract.cjs");
 
+const exercise = require("./qualification-exercise.cjs");
 const kind = "ordinary-first-pass-pilot";
 const runtime = "factory-supervisor-sdk@0.3.322";
 const sha = (value) => c.stringMatch(c.SHA, value);
@@ -70,8 +71,11 @@ function validRenewal(scope, hosted, now) {
   if (!Object.hasOwn(scope, "renewal")) return true;
   const renewal = scope.renewal;
   const { REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB, PILOT_RENEWAL_CI_WORKFLOW_BLOB } = require("./native-ci-index.cjs");
-  return scope.issue === 373 && !Object.hasOwn(scope, "codeContinuation") &&
-    [REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB, PILOT_RENEWAL_CI_WORKFLOW_BLOB].includes(hosted.workflowBlob) &&
+  const exerciseReceipt = exercise.selected(scope) &&
+    hosted.workflowBlob === require("./native-ci-index.cjs").QUALIFICATION_CI_WORKFLOW_BLOB;
+  const manual = scope.issue === 373 && !Object.hasOwn(scope, "codeContinuation") &&
+    [REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB, PILOT_RENEWAL_CI_WORKFLOW_BLOB].includes(hosted.workflowBlob);
+  return (manual || exerciseReceipt) &&
     c.exact(renewal, ["costPolicyDigest", "priorExpiresAt", "verifiedAt"]) &&
     digest(renewal.costPolicyDigest) && renewal.costPolicyDigest !== hosted.costPolicyDigest &&
     utc(renewal.verifiedAt) && utc(renewal.priorExpiresAt) &&
@@ -121,7 +125,9 @@ function exactPilot(proof, role, { issue, criteriaHash, policyId, now }) {
       "expiresAt",
       ...(Object.hasOwn(scope ?? {}, "renewal") ? ["renewal"] : []),
       ...(Object.hasOwn(scope ?? {}, "codeContinuation") ? ["codeContinuation"] : []),
+      ...(Object.hasOwn(scope ?? {}, "exercise") ? ["exercise"] : []),
     ]) &&
+    (!Object.hasOwn(scope, "exercise") || exercise.selected(scope)) &&
     (!Object.hasOwn(scope, "codeContinuation") || validCodeContinuation(scope.codeContinuation)) &&
     scope.issue === issue &&
     digest(criteriaHash) &&
@@ -156,6 +162,8 @@ function exactPilot(proof, role, { issue, criteriaHash, policyId, now }) {
     ].every(numericId) &&
     sha(hosted.checkout) &&
     sha(hosted.workflowBlob) &&
+    (scope.issue !== exercise.issue || (exercise.selected(scope) &&
+      hosted.workflowBlob === require("./native-ci-index.cjs").QUALIFICATION_CI_WORKFLOW_BLOB)) &&
     digest(hosted.terminalDigest) &&
     digest(hosted.costPolicyDigest) &&
     utc(hosted.observedAt) &&
@@ -180,6 +188,7 @@ function pilotGrantMatches(proof, role, grant, env, policyDigest, now) {
       now,
     }) &&
     pilotCostDigest(proof) === policyDigest &&
+    (!exercise.selected(proof.scope) || exercise.controls(env)) &&
     grant.lifecycleId === `lc-${c.hash("issue:" + issue)}` &&
     grant.role === role &&
     (role !== "code" || grant.head === workflowSha) &&

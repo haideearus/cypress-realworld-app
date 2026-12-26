@@ -49,7 +49,14 @@ function matchesAssociation(pr, scope) {
   );
 }
 
-function matchesRun(run, scope, { runId, runAttempt, workflowId, checkSuiteId }) {
+function associated(row, scope, kind, mergedProof) {
+  if (row.pull_requests?.length === 1) return matchesAssociation(row.pull_requests[0], scope);
+  return Boolean(mergedProof && matchesAssociation(
+    require("./qualification-evidence.cjs").mergedAssociation(row, mergedProof, kind), scope
+  ));
+}
+
+function matchesRun(run, scope, { runId, runAttempt, workflowId, checkSuiteId }, mergedProof) {
   return (
     run?.id === Number(runId) &&
     run.run_attempt === runAttempt &&
@@ -63,8 +70,7 @@ function matchesRun(run, scope, { runId, runAttempt, workflowId, checkSuiteId })
     run.triggering_actor?.id === Number(scope.publisherId) &&
     publicRepository(run.repository, scope.repositoryId) &&
     publicRepository(run.head_repository, scope.repositoryId) &&
-    run.pull_requests?.length === 1 &&
-    matchesAssociation(run.pull_requests[0], scope)
+    associated(run, scope, "gate", mergedProof)
   );
 }
 
@@ -84,7 +90,7 @@ function reviewTerminalEvidence(run, roster, allowSkipped = false) {
   return jobs ? { run, jobs, evidenceDigest: c.hash({ run, jobs }) } : null;
 }
 
-async function reviewJob(api, scope, identity, outcome, { requireDenial = false, allowSkipped = false } = {}) {
+async function reviewJob(api, scope, identity, outcome, { requireDenial = false, allowSkipped = false, mergedProof } = {}) {
   const { runId, runAttempt } = identity;
   const roster = await read(api, `/actions/runs/${runId}/attempts/${runAttempt}/jobs?per_page=100`);
   const run = {
@@ -121,8 +127,7 @@ async function reviewJob(api, scope, identity, outcome, { requireDenial = false,
     check.status !== "completed" ||
     check.conclusion !== jobOutcome ||
     check.details_url !== `https://github.com/${REPOSITORY}/actions/runs/${runId}/job/${job.id}` ||
-    check.pull_requests?.length !== 1 ||
-    !matchesAssociation(check.pull_requests[0], scope)
+    !associated(check, scope, "check", mergedProof)
   )
     return null;
   return { jobId: String(job.id), checkId, evidence };
