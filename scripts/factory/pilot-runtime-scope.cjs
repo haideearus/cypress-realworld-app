@@ -69,6 +69,7 @@ function pilotCostDigest(proof) {
 
 function exerciseWorkflow(scope) {
   const index = require("./native-ci-index.cjs");
+  if (scope.exercise === exercise.submission) return index.DURABLE_CI_WORKFLOW_BLOB;
   return scope.exercise === exercise.recovery ? index.RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB :
     index.QUALIFICATION_CI_WORKFLOW_BLOB;
 }

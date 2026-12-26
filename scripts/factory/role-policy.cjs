@@ -3,6 +3,12 @@ const fs = require("node:fs"),
 const c = require("./lifecycle-contract.cjs");
 const FILE_TOOLS = Object.freeze(["Read", "Glob", "Grep", "Edit", "Write"]);
 function validateToolPolicy(role, value) {
+  if (role === "code" && value?.testSubmission === true) {
+    const exercise = require("./qualification-exercise.cjs");
+    if (c.json(value) !== c.json(exercise.role(false, exercise.submissionAllowance)))
+      c.fail("HOLD_TOOL_POLICY", "HOLD_TOOL_POLICY");
+    return value;
+  }
   if (
     !c.record(value) ||
     Object.keys(value).some(

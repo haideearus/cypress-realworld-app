@@ -2408,11 +2408,11 @@ class LifecycleStore {
     const { expectedRef, lifecycle, intentDigest, check } = accepted;
     const snapshot = await this.read();
     this.checkRef(snapshot, expectedRef);
-    const before = await recovery.readHold(this, snapshot);
+    const before = await recovery.readHold(this, snapshot, accepted.submission);
     const expected = before && q.requeue(before, lifecycle.head);
     if (!expected || c.json(expected) !== c.json(lifecycle)) return hold;
     require("./resource-policy.cjs").assertBudgetTransition(before, expected);
-    const saved = await this.#persist(snapshot, expected, q.rebaseId, "update", {
+    const saved = await this.#persist(snapshot, expected, accepted.mutationId, "update", {
       intentDigest, checkPilotCodeRebase: check,
     });
     return { ok: true, ref: saved.ref };

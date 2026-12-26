@@ -27,8 +27,8 @@ function validIndex(entry, lifecycleIndex) {
   );
 }
 
-function receiverIdentity(identity) {
-  return { ...identity, workflowPath: WORKFLOW, requestKey: companionId(identity.requestKey) };
+function receiverIdentity(identity, attempt = 1) {
+  return { ...identity, workflowPath: WORKFLOW, requestKey: companionId(identity.requestKey, attempt) };
 }
 
 function trialGrantsMatch(grants) {

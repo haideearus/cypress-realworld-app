@@ -684,3 +684,75 @@ test("the watcher reads only the trial's bound run ids and prevents approvals af
   });
   assert.equal(blocked.code, "FACTORY_STOPPED");
 });
+
+// #418. The first job was cancelled before a runner started. Only the new
+// accounting reservation can be approved. The coding owner does not change.
+function completionRetry(attempt = 2, scoped = false) {
+  const f = scoped ? fixture("trial-complete") : makeOrdinary("trial-complete");
+  const { grants } = f.lifecycle.runnerBudget;
+  const entry = f.snapshot.state.meteredCompletion;
+  const current = structuredClone(grants[completionId]);
+  for (let n = 1; n < attempt; ++n) {
+    const key = companionId(grantId, n);
+    const identity = { ...current.identity, requestKey: key };
+    grants[key] = {
+      ...current, identity, status: "settled", terminalDigest: c.hash(["terminal", n]),
+      run: { ...identity, runId: String(800 + n), runAttempt: 1 },
+      actualRunnerMs: 0, terminalModelJobIds: [], tokenCoverage: "not-applicable",
+    };
+  }
+  entry.attempt = attempt;
+  entry.grantId = companionId(grantId, attempt);
+  current.run.requestKey = current.identity.requestKey = entry.grantId;
+  grants[entry.grantId] = current;
+  return { ...f, current, entry, grants, first: grants[completionId] };
+}
+
+test("#418 approves just the bound completion retry after a cancelled receiver", async () => {
+  for (const n of [2, 3]) {
+    const f = completionRetry(n);
+    const prior = c.hash(f.lifecycle);
+    assert.equal((await approveTrialJob(f.input)).code, "APPROVED");
+    assert.equal(f.posts.length, 1);
+    assert.equal(c.hash(f.lifecycle), prior);
+    const claim = [...f.claimed].find(([name]) => !name.endsWith("-delivery.json"));
+    assert.equal(JSON.parse(claim[1]).grantId, f.entry.grantId);
+    assert.notEqual((await approveTrialJob(f.input)).code, "APPROVED");
+    assert.equal(f.posts.length, 1);
+  }
+});
+
+test("#418 rejects missing or mismatched completion history and unauthorized retry approval", async () => {
+  for (const change of [
+    f => { delete f.grants[completionId]; },
+    f => { f.first.status = "reserved"; },
+    f => { f.first.status = "overrun"; },
+    f => { f.first.terminalDigest = null; },
+    f => { f.first.run.runAttempt = 2; },
+    f => { f.first.run.runId = f.current.run.runId; },
+    f => { f.first.identity.requestKey = f.entry.grantId; },
+    f => { f.first.run.workflowSha = "0".repeat(40); },
+    f => { f.current.identity.requestKey = completionId; },
+    f => { f.entry.attempt = 3; },
+    f => { f.entry.attempt = Number.MAX_SAFE_INTEGER; },
+    f => { f.entry.attempt = null; },
+    f => { f.behavior.terminal = false; },
+    f => { f.snapshot.state.stopped = true; },
+    f => { f.behavior.now = costDeadline; },
+  ]) {
+    const f = completionRetry();
+    change(f);
+    assert.notEqual((await approveTrialJob(f.input)).code, "APPROVED", change.toString());
+    assert.equal(f.posts.length, 0);
+  }
+  const f = completionRetry(2, true);
+  assert.notEqual((await approveTrialJob(f.input)).code, "APPROVED");
+  assert.equal(f.posts.length, 0);
+});
+
+test("only the accounting companion gets a larger operator read window", () => {
+  const { operatorTimeout } = require("../factory/pr-protection-host.cjs");
+  assert.equal(operatorTimeout("trial-complete"), 300000);
+  for (const role of ["trial-stage", "trial-observe", "ci-verify", "review-status", undefined])
+    assert.equal(operatorTimeout(role), 120000);
+});

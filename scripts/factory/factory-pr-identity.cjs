@@ -1,7 +1,7 @@
 const { FACTORY_APP, FACTORY_APP_ID } = require("./discovery-contract.cjs");
 const { OWNER_ID } = require("./wake-contract.cjs");
 const c = require("./lifecycle-contract.cjs");
-const { CI_WORKFLOW_BLOB, QUALIFICATION_CI_WORKFLOW_BLOB, RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB, isManualTrialCI, numericId, positive } = require("./native-ci-index.cjs");
+const { CI_WORKFLOW_BLOB, QUALIFICATION_CI_WORKFLOW_BLOB, RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB, DURABLE_CI_WORKFLOW_BLOB, isManualTrialCI, numericId, positive } = require("./native-ci-index.cjs");
 const { publicRepository } = require("./stage-dispatch-contract.cjs");
 
 function isFactoryPullForIssue(pr, issue) {
@@ -30,7 +30,9 @@ function normalReviewPublicationMatches(lifecycle, route, state) {
   const pair = (target?.workflowBlob === QUALIFICATION_CI_WORKFLOW_BLOB &&
       route.initialReview?.workflowBlob === gate.QUALIFICATION_REVIEW_WORKFLOW_BLOB) ||
     (target?.workflowBlob === RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB &&
-      route.initialReview?.workflowBlob === gate.RECOVERY_QUALIFICATION_REVIEW_WORKFLOW_BLOB);
+      route.initialReview?.workflowBlob === gate.RECOVERY_QUALIFICATION_REVIEW_WORKFLOW_BLOB) ||
+    (target?.workflowBlob === DURABLE_CI_WORKFLOW_BLOB &&
+      route.initialReview?.workflowBlob === gate.DURABLE_REVIEW_WORKFLOW_BLOB);
   const qualified = pair &&
     !route.reviewRetry && target.actorId === String(FACTORY_APP_ID) && target.repositoryId === "1453935262" &&
     target.event === "pull_request" && target.headBranch === "agent/factory-" + lifecycle.issue &&

@@ -325,6 +325,19 @@ test("live receipt totals require one interruption, a clean independent session 
   grants.review.claudeUsageMicroUsd = 1278220;
   resumed.code.progress = { firstLimitMicroUsd: 883665, remainingMicroUsd: 1078220 };
   assert.equal(evidence.exerciseUsage(resumed), 521780);
+  const submitted = structuredClone(resumed);
+  submitted.permit = evidence.permitRecord({ ...input, recovery: true, submission: true, receipt: {
+    ...receipt, base: q.secondHead, pull: 423, workflowBlob: ix.DURABLE_CI_WORKFLOW_BLOB,
+  } });
+  assert.equal(submitted.permit?.proof?.scope.exercise, "test-submission-checkpoint");
+  const latest = submitted.lifecycle.runnerBudget.grants;
+  Object.assign(latest, require("./helpers/qualification-retry.cjs")().ticket.runnerBudget.grants);
+  latest.code.claudeUsageMicroUsd = 1156474;
+  latest.review.claudeUsageMicroUsd = 1256474;
+  submitted.code.progress = { firstLimitMicroUsd: 867356, remainingMicroUsd: 1056474 };
+  assert.equal(evidence.exerciseUsage(submitted), 543526);
+  latest.review.claudeUsageMicroUsd++;
+  assert.equal(evidence.exerciseUsage(submitted), null);
   for (const change of [
     x => x.permit = permit, x => x.lifecycle.runnerBudget.grants.review.claudeUsageMicroUsd++,
     x => delete x.lifecycle.runnerBudget.grants[q.priorGrant],
@@ -445,24 +458,28 @@ test("protected registry verifies one exact append against fresh hosted evidence
   assert.equal(await verify(), false);
 });
 
-test("recovery appends once after the exact consumed permit and the same labeled ticket", async t => {
+for (const submission of [false, true])
+test("recovery requires the exact preceding permits and labeled ticket, submission=" + submission, async t => {
   const prior = require("../factory/runtime-capabilities.json").records.find(row => row.digest === q.previousPermit);
   assert.equal(c.hash(prior.proof), q.previousPermit);
-  const resumed = { ...receipt, base: owner.RECOVERY_SETUP_BASE, pull: 421,
+  const resumed = submission ? { ...receipt, base: q.secondHead, pull: 423, workflowBlob: ix.DURABLE_CI_WORKFLOW_BLOB }
+    : { ...receipt, base: owner.RECOVERY_SETUP_BASE, pull: 421,
     workflowBlob: ix.RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB };
-  const expected = evidence.permitRecord({ ...input, recovery: true, receipt: resumed });
+  const expected = evidence.permitRecord({ ...input, recovery: true, submission, receipt: resumed });
   const held = require("./helpers/qualification-hold.cjs");
-  const { snapshot, receipt: released } = held.metadata();
-  const ticket = held();
-  const store = {
+  const fresh = require("./helpers/qualification-retry.cjs")();
+  const { snapshot, receipt: released } = submission ? fresh : held.metadata();
+  const ticket = submission ? fresh.ticket : held();
+  const store = submission ? { ...fresh.store, now: () => now } : {
     read: async () => snapshot, now: () => now, load: async () => ({ lifecycle: ticket }),
     readJson: async () => released,
   };
   const file = "scripts/factory/runtime-capabilities.json";
   const issue = { ...require("./helpers/qualification-exercise.cjs"),
     state: "open", labels: [{ name: "factory-ready" }], user: { id: 101267861, login: "haideearus", type: "User" } };
-  const initial = [prior];
-  const next = [prior, expected];
+  const prior2 = require("../factory/runtime-capabilities.json").records.find(row => row.digest === q.secondPermit);
+  const initial = submission ? [prior, prior2] : [prior];
+  const next = [...initial, expected];
   const api = { request: async (method, url) => {
     assert.equal(method, "GET");
     if (url.endsWith("/issues/418")) return issue;
@@ -475,22 +492,30 @@ test("recovery appends once after the exact consumed permit and the same labeled
   }};
   t.mock.method(require("../factory/feature-run.cjs"), "verifyWeeklyTestedMain",
     async (_api, sha) => ({ ok: sha === base, ciRunId: receipt.runId }));
-  const setup = { plan: { target: { pull: 421, base: owner.RECOVERY_SETUP_BASE } },
+  const setup = { plan: { target: { pull: resumed.pull, base: resumed.base } },
     receipt: { planDigest: receipt.planDigest, overrun: false,
       checks: { verify: { conclusion: "success" }, review: { conclusion: "success" } } } };
   t.mock.method(require("../factory/owner-pr-bootstrap-state.cjs"), "readBootstrap",
-    async (_store, _s, key) => key === owner.RECOVERY_SETUP_LANE ? setup : {});
+    async (_store, _s, key) => key === (submission ? owner.DURABLE_SETUP_LANE : owner.RECOVERY_SETUP_LANE) ? setup : {});
   t.mock.method(require("../factory/owner-main-ci.cjs"), "readOwnerMainCIReceipt",
     async args => args.head === base && args.runId === receipt.runId ? resumed : null);
   const hosted = require("../factory/manual-v3-pilot-proof.cjs");
   t.mock.method(hosted, "readManualPilotJobLog", async (_api, id) => id === receipt.jobId ? "probe" : "");
   t.mock.method(hosted, "verifyManualPilotReport", log => log === "probe" ? report : null);
-  const verify = (options = {}) => evidence.verifyCandidate({ api, subject: { base, head, pull: 422 },
+  const verify = (options = {}) => evidence.verifyCandidate({ api, subject: { base, head, pull: resumed.pull + 1 },
     files: [{ filename: file, status: "modified", sha: head }], context: { snapshot, store, registryCost: cost },
-    recovery: true, activation: false, ...options });
+    recovery: true, submission, activation: false, ...options });
   assert.equal(await verify(), true);
   assert.equal(await verify({ recovery: false }), false);
   assert.equal(await verify({ activation: true }), false);
+  if (submission) {
+    assert.equal(await verify({ submission: false }), false);
+    initial.reverse();
+    next.splice(0, 2, ...initial);
+    assert.equal(await verify(), false);
+    initial.reverse();
+    next.splice(0, 2, ...initial);
+  }
   next.unshift(prior);
   initial.unshift(prior);
   assert.equal(await verify(), false, "more than one prior permit");

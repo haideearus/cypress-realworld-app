@@ -12,7 +12,59 @@ coding and review attempts stay charged. The regular queue skips the spent
 manual trial and the separate exercise. Neither issue gains a fresh budget
 by being relabeled.
 
-## Recovery after a held attempt
+## Current exercise after two holds
+
+[The second coding attempt](https://github.com/haideearus/cypress-realworld-app/actions/runs/51993481046)
+ended with `restore-failed`. That tells us which stage failed. It does
+not tell us whether the SDK produced an eligible file. We have no trusted
+patch to reuse. [The observer's release](https://github.com/haideearus/cypress-realworld-app/blob/15e81d08763529db9c507e8f5701f36f029a3399/mutations/4426069ff444043273d76666e6a287a59dfb7a3093ac7323578002f78b9373a2.json)
+and the accounting record preserve the second 21,746 micro-USD. The two
+attempts together used 43,526 of the original 1,500,000 allowance. These
+are usage estimates for the included plan. No paid overages are permitted.
+
+1. Review the `durable` setup on [the protected #422 squash](https://github.com/haideearus/cypress-realworld-app/commit/b7109d44e4369f7ea7b036af89667c714fcba428).
+   It checks the exact #422 receipt, both released holds and the intervening
+   rebase. Protected main CI must measure the new controller without inference.
+2. On that exact tested main, pass `recovery: true` and `submission: true`
+   to `preparePermit` with the current private cost authorization. Append
+   one record through the separate `durable-permit` PR with both prior
+   permits intact. Require independent review, both protected checks,
+   merge and passing main CI. Do not copy any private policy into Git.
+3. Select only #418. Keep all other pickup, discovery and merging off.
+   Call `prepareRecovery` on that main with the original issue, then
+   `store.recordQualificationRecovery` once. The mutation changes only
+   head, status and reason. Verify all seven grants and the unchanged cap.
+4. Proceed at coding under the controls in [Running the single exercise](#running-the-single-exercise).
+   The first one-turn session can only submit a test string to the
+   controller. It has no shell, path parameter or file tool. The controller
+   rejects missing, duplicate or invalid input. It consumes a submission
+   only after the interrupt and shutdown, scans the fixed-path test,
+   restores it in a fresh checkout, then checks the exact bytes and scans
+   again. No second session starts if authority, budget or time changed.
+5. The remaining code allowance is **1,156,474**. The first session can
+   use at most **867,356**. A verified restore deducts the actual usage
+   before continuing. Reserve at least **300,000** for independent review.
+   A failed restore holds the ticket. A new hold requires fresh evidence.
+6. If the accounting companion was interrupted, its later receiver must
+   match the current reserved attempt and all earlier terminal receipts.
+   A longer local operator read window applies only to that companion.
+   It cannot extend the protected start, job or cost deadlines. The stop
+   command still has 55 seconds total, including the ledger read.
+
+### Reproducing the browser prerequisite
+
+Before the image sees application code, [the installer](../../scripts/factory/discovery/browser-packages.cjs)
+checks the pinned amd64 base package inventory and the [locked transaction](../../scripts/factory/discovery/browser-packages.lock.json).
+Its 109 archive rows use the signed Debian Bookworm indexes for 25 December
+2026. Each row gives the package, exact version, architecture, length,
+SHA-256 and path. Both download sources must supply the same reviewed
+bytes. APT receives local archives only. The build verifies every installed
+version before continuing. To update the lock, resolve the eight direct
+packages against the new signed indexes on the pinned base, record the
+complete transaction and digest, verify the install and run browser CI.
+Any change to this trusted controller requires a new measurement.
+
+## Historical recovery after the first hold
 
 The first exercise on [#418](https://github.com/haideearus/cypress-realworld-app/issues/418)
 ended with [a held checkpoint](https://github.com/haideearus/cypress-realworld-app/actions/runs/51971443582).
@@ -121,7 +173,7 @@ requires the latest release attempt to be the original settled green run.
    within one job. A lost runner alone provides no proof of restoration.
 3. The ticket has 1,500,000 micro-USD of API-equivalent usage as a meter.
    The original coding grant had 1,200,000, including at most 900,000 for the
-   first session. The recovery uses the lower figures above. Restoration
+   first session. Use the limits in the current exercise above. Restoration
    subtracts actual reported usage. The
    independent reviewer gets the ticket remainder, at least 300,000.
    Retain every original grant, including failed attempts. Use included

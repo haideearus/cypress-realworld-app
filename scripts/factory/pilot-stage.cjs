@@ -335,7 +335,7 @@ function createPilotStageScope({
       if (manualPilot && capability?.scope?.codeContinuation) return null;
       if (!capability || phase === "review") return capability || null;
       const permit = capability.scope?.codeContinuation;
-      if (capability.scope?.exercise === exercise.recovery)
+      if ([exercise.recovery, exercise.submission].includes(capability.scope?.exercise))
         return previousPhase && lifecycle.reason !== heldCodeQueuedReason ? capability : null;
       if (!permit) return previousPhase || lifecycle.reason === heldCodeQueuedReason ? null : capability;
       if (watchdogCodeContinuation(permit) && (!c.isCanonicalDate(lifecycle.nextEligibleAt) ||

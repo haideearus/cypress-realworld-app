@@ -19,7 +19,7 @@ const dispatchNonce = "b".repeat(64);
 
 const filterExercise = require("./helpers/qualification-exercise.cjs");
 
-function exerciseConfiguration(t, { head, env, services, lifecycle, at, run, recovery }) {
+function exerciseConfiguration(t, { head, env, services, lifecycle, at, run, recovery, submission }) {
   const temp = mkdtempSync(join(tmpdir(), "factory-scope-observation-"));
   t.after(() => rmSync(temp, { force: true, recursive: true }));
   Object.assign(env, {
@@ -43,12 +43,12 @@ function exerciseConfiguration(t, { head, env, services, lifecycle, at, run, rec
     roles: ["code", "review"],
     scope: {
       issue: 418, criteriaHash: lifecycle.criteriaHash, policyId: lifecycle.policyId,
-      exercise: recovery ? "one-turn-checkpoint-recovery" : "one-turn-checkpoint", expiresAt: services.validUntil,
+      exercise: submission ? "test-submission-checkpoint" : recovery ? "one-turn-checkpoint-recovery" : "one-turn-checkpoint", expiresAt: services.validUntil,
     },
     hostedEvidence: {
       repositoryId: "1453935262", workflowId: "450", runId: "501", jobId: "502", environmentId: "503",
       protectionRuleId: "504", runAttempt: 1, checkout: "c".repeat(40),
-      workflowBlob: recovery ? require("../factory/native-ci-index.cjs").RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB
+      workflowBlob: submission ? require("../factory/native-ci-index.cjs").DURABLE_CI_WORKFLOW_BLOB : recovery ? require("../factory/native-ci-index.cjs").RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB
         : require("../factory/native-ci-index.cjs").QUALIFICATION_CI_WORKFLOW_BLOB,
       observedAt: new Date(at - 1000).toISOString(), terminalDigest: c.hash("no inference fixture"),
       costPolicyDigest: policyDigest, normalCloseMs: 25, abortProcessExitMs: 40,
@@ -159,7 +159,7 @@ function fixture(t, { observerJobId = 61, reason, claudeUsageMicroUsd, sparse = 
   } = runtime.cost();
   const env = { ...baseEnv, GITHUB_WORKSPACE: cwd };
   const exerciseProof = exercise && exerciseConfiguration(t,
-    { head, env, services, lifecycle, at, run, recovery: exercise === "recovery" });
+    { head, env, services, lifecycle, at, run, recovery: exercise === "recovery", submission: exercise === "submission" });
   let time = at + 1000;
   let observing = false;
   let abortRuntime;
@@ -1032,4 +1032,113 @@ test("a resumed query cannot publish a modified checkpoint test", async t => {
   const result = await s.launch({ exerciseQuery: interruptedFilterTrial(events, { changeTest: true }) });
   assert.equal(events.length, 2);
   assert.equal(result.packet?.bundle, undefined);
+});
+
+const proposalSource = "import { test, expect } from 'vitest';\nimport { amountRangeValueText } from '../transactionUtils';\n" +
+  "test('keeps cents', () => expect(amountRangeValueText(2.007)).toBe('$20.07'));\n";
+
+function proposedTest(t, parameters = {}) {
+  const events = [];
+  const s = fixture(t, { exercise: "submission", claudeUsageMicroUsd: 1156474, sparse: true });
+  const launch = async () => {
+    const mock = {
+      tool: (name, description, schema, run) => ({ name, run }),
+      createSdkMcpServer: obj => obj,
+      source: {},
+    };
+    t.mock.method(require("../factory/checkpoint-submission.cjs"), "loadSdk", async () => mock);
+    const result = await s.launch({
+      scanCheckpoint: async files => {
+        if (parameters.rejectScan && files.some(row => row.path === exerciseTest)) return { clean: false };
+        return { clean: true };
+      },
+      async *exerciseQuery({ options, prompt }, index) {
+        events.push({ cwd: options.cwd, prompt, turns: options.maxTurns, tools: options.tools,
+          allowed: options.allowedTools, servers: Object.keys(options.mcpServers), budget: options.maxBudgetUsd });
+        if (index === 1) {
+          const tool = options.mcpServers.exercise.tools[0];
+          assert.equal(tool.name, "submit_regression");
+          if (parameters.other) writeFileSync(join(options.cwd, "extra.file"), "unrelated");
+          if (!parameters.none) {
+            const input = parameters.input || { source: proposalSource };
+            // The installed SDK strips unknown keys and rejects invalid strings
+            // before the handler sees the call. Witness the original tool use.
+            const calls = parameters.calls || (parameters.repeat ? [input, input] : [input]);
+            const blocks = calls.map((item, index) => ({
+              type: "tool_use", id: "toolu_" + index, name: "mcp__exercise__submit_regression", input: item,
+            }));
+            if (!parameters.unwitnessed) {
+              for (const [index, group] of (parameters.split ? blocks.map(b => [b]) : [blocks]).entries()) {
+                const event = runtime.assistant("test-proposal-" + index, 2);
+                event.message.content = group;
+                yield event;
+              }
+            }
+            for (const item of calls) {
+              const source = item.source;
+              if (typeof source !== "string" || !source.length || source.length > 8192) continue;
+              await tool.run({ source: parameters.replace || source });
+            }
+          }
+          yield { type: "rate_limit_event", session_id: options.sessionId, uuid: runtime.sessionId,
+            rate_limit_info: { status: "allowed", rateLimitType: "five_hour", resetsAt: 1795928400 } };
+          yield runtime.result(17, { subtype: "error_max_turns", is_error: true, num_turns: 2, total_cost_usd: 0.125 });
+          return;
+        }
+        assert.equal(index, 2);
+        assert.equal(readFileSync(join(options.cwd, exerciseTest), "utf8"), proposalSource);
+        writeFileSync(join(options.cwd, exerciseSource), "export const precision = 1;\n");
+        writeFileSync(join(options.cwd, ".factory-output", "evidence.md"), "Scoped change under test.");
+        yield runtime.result(15, { session_id: options.sessionId, total_cost_usd: 0.225 });
+      },
+    });
+    assert.ok(result.ok, result.reason);
+    const observed = await s.observe(result.packet);
+    assert.ok(observed.ok, observed.reason);
+    return { events, packet: s.read(observed.receipt) };
+  };
+  return launch;
+}
+
+test("#418 accepts exactly one in-memory submission, then binds the restored test to the interrupted session", async t => {
+  const { events, packet } = await proposedTest(t)();
+  assert.equal(events.length, 2);
+  assert.deepEqual(events[0].tools, []);
+  assert.deepEqual(events[0].allowed, ["mcp__exercise__submit_regression"]);
+  assert.deepEqual(events[0].servers, ["exercise"]);
+  assert.match(events[0].prompt, /submit_regression/);
+  assert.equal(events[0].turns, 1);
+  assert.equal(events[0].budget, 0.7806204);
+  assert.equal(events[1].budget, 0.9283266);
+  assert.deepEqual(events[1].servers, []);
+  assert.notEqual(events[0].cwd, events[1].cwd);
+  assert.ok(!require("node:fs").existsSync(join(events[0].cwd, exerciseTest)));
+  assert.equal(packet.progress.firstLimitMicroUsd, 867356);
+  assert.equal(packet.progress.remainingMicroUsd, 1031474);
+  assert.equal(packet.bundle.files.find(row => row.path === exerciseTest).content, proposalSource);
+  assert.equal(packet.exercise.interruption, "error_max_turns");
+  assert.equal(packet.includedWindow.scope, "five_hour");
+});
+
+test("#418 rejects an empty, ambiguous, unscanned or out-of-scope proposal and keeps its usage", async t => {
+  for (const [parameters, reason] of [
+    [{ none: true }, "submission-missing"], [{ repeat: true }, "submission-invalid"],
+    [{ input: { source: " " } }, "submission-invalid"],
+    [{ input: { source: "a".repeat(8193) } }, "submission-invalid"],
+    [{ input: { source: proposalSource, path: "other.ts" } }, "submission-invalid"],
+    [{ unwitnessed: true }, "submission-invalid"],
+    [{ replace: proposalSource + "// changed" }, "submission-invalid"],
+    [{ calls: [{ source: "" }, { source: proposalSource }] }, "submission-invalid"],
+    [{ calls: [{ source: proposalSource }, { source: "" }], split: true }, "submission-invalid"],
+    [{ other: true }, "source-changed"], [{ rejectScan: true }, "checkpoint-screening"],
+  ]) {
+    const { events, packet } = await proposedTest(t, parameters)();
+    assert.equal(events.length, 1);
+    assert.equal(packet.publicationHold, "HOLD_QUALIFICATION_CHECKPOINT");
+    assert.equal(packet.checkpointReason, reason);
+    assert.equal(packet.receipts.at(-1).estimatedUsageMicroUsd, 125000);
+    assert.ok(!JSON.stringify(packet).includes(proposalSource.slice(0, 20)));
+    assert.ok(!packet.bundle);
+    t.mock.restoreAll();
+  }
 });

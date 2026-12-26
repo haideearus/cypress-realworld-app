@@ -96,6 +96,28 @@ function qualification(store, lifecycle) {
     !Object.values(lifecycle.runnerBudget.grants).some(({ status }) => status === "overrun");
 }
 
+// The accounting job may have ended without a runner or before settlement.
+// A retry has a fresh job identity, but the stage, head and all earlier
+// terminal receipts must be the same. Never authorize a model job this way.
+function terminalCompanions(entry, grants, stage, runId) {
+  const count = entry.attempt;
+  if (!Number.isSafeInteger(count) || count < 2 || count >= Object.keys(grants).length)
+    return false;
+  const seen = new Set([stage.run.runId, runId]);
+  for (let n = 1; n < count; ++n) {
+    const expected = receiverIdentity(stage.identity, n);
+    const prior = grants[expected.requestKey];
+    const id = prior?.run?.runId;
+    if (prior?.phase !== "completion" || prior.status !== "settled" ||
+        !c.stringMatch(c.DIGEST, prior.terminalDigest) || !numericId(id) || seen.has(id) ||
+        !same(prior.identity, expected) ||
+        !same(prior.run, { ...expected, runId: id, runAttempt: 1 }))
+      return false;
+    seen.add(id);
+  }
+  return true;
+}
+
 async function trialCandidates(store, snapshot, lifecycleIds) {
   const candidates = [];
   if (snapshot.state.stopped) return candidates;
@@ -291,7 +313,7 @@ async function approveTrialJob({
     const companion =
       entry?.lifecycleId === lifecycle.id &&
       entry.stageGrantId === owner.grantId &&
-      entry.grantId === companionId(owner.grantId) &&
+      entry.grantId === companionId(owner.grantId, entry.attempt) &&
       grants[entry.grantId];
     if (
       stage?.status !== "reserved" ||
@@ -305,7 +327,9 @@ async function approveTrialJob({
       !companion ||
       companion.status !== "reserved" ||
       companion.phase !== "completion" ||
-      !same(companion.identity, receiverIdentity(stage.identity)) ||
+      !same(companion.identity, receiverIdentity(stage.identity, entry.attempt)) ||
+      (Object.hasOwn(entry, "attempt") &&
+        (!completing || scopedTrial || !terminalCompanions(entry, grants, stage, runId))) ||
       companion.runnerMs !== stageRunnerMs(lifecycle, "completion") ||
       stage.runnerMs !== stageRunnerMs(lifecycle, lifecycle.phase)
     )

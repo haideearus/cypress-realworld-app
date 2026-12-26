@@ -378,6 +378,15 @@ async function ownerControl({
     activeWorkflows: AGENT_WORKFLOWS,
   });
 }
+// Fetching the full, signed-off ledger index may take longer than a single
+// status check. Its allowance still comes out of the same end-to-end budget.
+function stopRequestTimeout(url, method, elapsed) {
+  const remaining = Math.floor(55000 - elapsed);
+  if (!Number.isFinite(remaining) || remaining < 1) throw new Error("Stop command deadline reached");
+  const index = method === "GET" && new URL(url).pathname === ROOT + "/contents/state.json";
+  return Math.min(index ? 10000 : 5000, remaining);
+}
+
 async function main(env = process.env, args = process.argv.slice(2)) {
   const started = monotonic();
   if (
@@ -391,11 +400,10 @@ async function main(env = process.env, args = process.argv.slice(2)) {
   const api = new GitHub({
     token,
     fetch: (url, options) => {
-      const remaining = 55000 - (monotonic() - started);
-      if (remaining <= 0) throw new Error("Stop command deadline reached");
+      const deadline = AbortSignal.timeout(stopRequestTimeout(url, options.method, monotonic() - started));
       return fetch(url, {
         ...options,
-        signal: AbortSignal.timeout(Math.max(1, Math.min(5000, Math.floor(remaining)))),
+        signal: options.signal ? AbortSignal.any([options.signal, deadline]) : deadline,
       });
     },
   });
@@ -419,6 +427,7 @@ if (require.main === module)
     process.exitCode = 1;
   });
 module.exports = {
+  stopRequestTimeout,
   AGENT_WORKFLOWS,
   stopFactory,
   resumeFactory,

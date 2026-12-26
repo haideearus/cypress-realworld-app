@@ -401,3 +401,14 @@ test("an ambiguous squash is reported and fences owner resume until reconciled",
   assert.equal(resume.resumed, true);
   assert.equal(resume.unresolvedSquash, 0);
 });
+
+test("the larger state read gets extra latency tolerance without extending any stop or write deadline", () => {
+  const { stopRequestTimeout } = require("../factory/stop.cjs");
+  const url = new URL("https://api.github.com" + ROOT + "/contents/state.json?ref=" + "a".repeat(40));
+  assert.equal(stopRequestTimeout(url, "GET", 0), 10000);
+  assert.equal(stopRequestTimeout(url, "GET", 53123.8), 1876);
+  assert.equal(stopRequestTimeout(url, "POST", 10), 5000);
+  assert.equal(stopRequestTimeout(new URL("https://api.github.com" + ROOT + "/actions/runs"), "GET", 10), 5000);
+  assert.throws(() => stopRequestTimeout(url, "GET", 55000), /deadline/);
+  assert.throws(() => stopRequestTimeout(url, "GET", NaN), /deadline/);
+});

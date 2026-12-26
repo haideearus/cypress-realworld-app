@@ -64,27 +64,54 @@ function takeExerciseCheckout(restored, original, cwd) {
 }
 
 async function restoreBudgetProgress({
-  source, grant, reservation, policy, scan, authorize, prepare, signal,
+  source, grant, reservation, policy, scan, authorize, prepare, signal, interruption,
 }) {
   const base = grant.head;
   if (!withinAllocation(grant, reservation) || !c.stringMatch(c.SHA, base) ||
       !path.isAbsolute(source) || signal?.aborted || localGit(source, ["rev-parse", "HEAD"]) !== base)
     throw Error("CHECKPOINT_UNTRUSTED");
-  const patch = collectCodeChanges({ cwd: source, head: base });
   const trial = require("./qualification-exercise.cjs");
+  let patch;
+  if (policy.testSubmission) {
+    patch = require("./checkpoint-submission.cjs").take(interruption, grant);
+    // This turn received no editor. Refuse even a valid submission if
+    // anything else wrote files, or if the test would replace a base file.
+    if (fs.lstatSync(path.join(source, trial.testFile), { throwIfNoEntry: false }) ||
+        localGit(source, ["status", "--porcelain", "--untracked-files=normal", "--", ".",
+          ":(exclude).factory-input", ":(exclude).factory-output"]))
+      throw Object.assign(Error("CHECKPOINT_UNTRUSTED"), { code: "SOURCE_CHANGED" });
+  } else {
+    if (grant.lifecycleId === trial.lifecycleId &&
+        !fs.lstatSync(path.join(source, trial.testFile), { throwIfNoEntry: false }))
+      throw Object.assign(Error("CHECKPOINT_UNTRUSTED"), { code: "INVALID_EXERCISE_TEST" });
+    patch = collectCodeChanges({ cwd: source, head: base });
+  }
   if (grant.lifecycleId === trial.lifecycleId && !trial.validTest(patch))
     throw Object.assign(Error("CHECKPOINT_UNTRUSTED"), { code: "INVALID_EXERCISE_TEST" });
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "factory-restore-"));
   const cwd = path.join(root, "checkout");
   const dispose = () => fs.rmSync(root, { recursive: true, force: true, maxRetries: 2 });
+  let phase = "CHECKPOINT_SAVE";
+  let rejected = false;
   try {
     const directory = path.join(root, "saved");
     fs.mkdirSync(directory, { mode: 0o700 });
-    const options = { directory, toolPolicy: policy, scan };
+    const options = { directory, toolPolicy: policy, scan: async files => {
+      try {
+        const result = await scan(files);
+        if (result?.clean !== true) rejected = true;
+        return result;
+      } catch {
+        rejected = true;
+        throw Error("CHECKPOINT_UNTRUSTED");
+      }
+    } };
     const ref = await createCheckpointStore(options).saveCheckpoint({
       grant, base, head: base, patch, testEvidence: [], results: { status: "incomplete" },
     });
+    phase = "CHECKPOINT_AUTHORITY";
     if (signal?.aborted || !(await authorize()).ok) throw Error("CHECKPOINT_UNTRUSTED");
+    phase = "CHECKPOINT_CHECKOUT";
     fs.mkdirSync(cwd, { mode: 0o700 });
     localGit(cwd, ["init", "--quiet", "--template="]);
     localGit(cwd, ["config", "--local", "core.autocrlf", "false"]);
@@ -101,6 +128,7 @@ async function restoreBudgetProgress({
     localGit(cwd, ["sparse-checkout", "set", "--cone", "--", "scripts/factory", "scripts/tests",
       "src", "backend", "cypress/tests", ".github/actions/factory-app-token"]);
     localGit(cwd, ["checkout", "--quiet", "--no-recurse-submodules", "--detach", base]);
+    phase = "CHECKPOINT_RESTORE";
     const result = await createCheckpointStore(options).restoreCheckpoint({
       ref,
       expected: { ...ref },
@@ -110,12 +138,15 @@ async function restoreBudgetProgress({
           return !signal?.aborted && localGit(cwd, ["status", "--porcelain", "--untracked-files=all"]) === "";
         },
         async apply(files) {
+          phase = "CHECKPOINT_AUTHORITY";
           if (signal?.aborted || !(await authorize()).ok) throw Error("CHECKPOINT_UNTRUSTED");
+          phase = "CHECKPOINT_APPLY";
           prepare(cwd);
           applyPatch(cwd, files, policy);
         },
       },
     });
+    if (result.ok) phase = "CHECKPOINT_COMPARE";
     if (!result.ok || result.digest !== ref.digest || signal?.aborted ||
         localGit(cwd, ["rev-parse", "HEAD"]) !== base ||
         c.json(collectCodeChanges({ cwd, head: base })) !== c.json(patch))
@@ -130,6 +161,8 @@ async function restoreBudgetProgress({
     return restored;
   } catch (error) {
     dispose();
+    if (grant.lifecycleId === trial.lifecycleId)
+      throw Object.assign(Error("CHECKPOINT_UNTRUSTED"), { code: rejected ? "CHECKPOINT_SCREENING" : phase });
     throw error;
   }
 }

@@ -18,12 +18,29 @@ const idle = snapshot => !snapshot.legacy && snapshot.state.stopped === false &&
   !snapshot.state.stageIntent && !snapshot.state.meteredCompletion &&
   !Object.keys(snapshot.state.activeTickets).length;
 
-function permitRecord({ receipt, report, cost, verifiedAt, now, recovery = false }) {
-  const base = recovery ? owner.RECOVERY_SETUP_BASE : owner.QUALIFICATION_BASE;
-  const workflow = recovery ? ix.RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB : ix.QUALIFICATION_CI_WORKFLOW_BLOB;
+// A later exercise never widens the profile or changes an earlier grant.
+// Each path requires its own setup, policy-bound check pair and consecutive history.
+function profile(recovery, submission) {
+  if (submission) return {
+    exercise: q.submission, base: owner.DURABLE_SETUP_BASE, after: 422, workflow: ix.DURABLE_CI_WORKFLOW_BLOB,
+    setup: owner.DURABLE_SETUP_LANE, permit: owner.DURABLE_PERMIT_LANE, history: [q.previousPermit, q.secondPermit],
+  };
+  if (recovery) return {
+    exercise: q.recovery, base: owner.RECOVERY_SETUP_BASE, after: 420, workflow: ix.RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB,
+    setup: owner.RECOVERY_SETUP_LANE, permit: owner.RECOVERY_PERMIT_LANE, history: [q.previousPermit],
+  };
+  return {
+    exercise: q.exercise, base: owner.QUALIFICATION_BASE, after: q.issue, workflow: ix.QUALIFICATION_CI_WORKFLOW_BLOB,
+    setup: owner.QUALIFICATION_LANE, permit: owner.EXERCISE_PERMIT_LANE, history: [],
+  };
+}
+
+function permitRecord({ receipt, report, cost, verifiedAt, now, recovery = false, submission = false }) {
+  if (submission && !recovery) return null;
+  const { base, workflow, after, exercise } = profile(recovery, submission);
   const cleanupReserveMs = probe.manualPilotCleanupReserve(q.policyId);
   if (!cleanupReserveMs || !receipt?.qualification || receipt.base !== base ||
-      !ix.positive(receipt.pull) || receipt.pull <= (recovery ? 420 : q.issue) || receipt.runAttempt !== 1 ||
+      !ix.positive(receipt.pull) || receipt.pull <= after || receipt.runAttempt !== 1 ||
       receipt.workflowBlob !== workflow ||
       receipt.environmentId !== owner.specs.verify.id || receipt.protectionRuleId !== owner.specs.verify.ruleId ||
       !report || report.modelCalls !== 0 || report.run?.id !== receipt.runId || report.run.attempt !== 1 ||
@@ -33,7 +50,7 @@ function permitRecord({ receipt, report, cost, verifiedAt, now, recovery = false
   const renewed = cost.costPolicyDigest !== receipt.costPolicyDigest;
   if (!renewed && receipt.costPolicyExpiresAt !== cost.costPolicyExpiresAt) return null;
   const scope = {
-    issue: q.issue, criteriaHash: q.criteriaHash, policyId: q.policyId, exercise: recovery ? q.recovery : q.exercise,
+    issue: q.issue, criteriaHash: q.criteriaHash, policyId: q.policyId, exercise,
     expiresAt: cost.costPolicyExpiresAt,
     ...(renewed ? { renewal: { verifiedAt, priorExpiresAt: receipt.costPolicyExpiresAt,
       costPolicyDigest: cost.costPolicyDigest } } : {}),
@@ -54,14 +71,15 @@ async function setupFor(store, snapshot, key) {
 }
 
 async function measuredPermit({ api, store, snapshot, head, runId, cost, verifiedAt, restrictedVerify = false,
-  recovery = false }) {
-  if (!idle(snapshot) || !ix.numericId(runId) || !c.stringMatch(c.SHA, head)) return null;
+  recovery = false, submission = false }) {
+  if ((submission && !recovery) || !idle(snapshot) || !ix.numericId(runId) || !c.stringMatch(c.SHA, head)) return null;
+  const target = profile(recovery, submission);
   if (recovery) {
-    if (!await require("./qualification-recovery.cjs").readHold(store, snapshot)) return null;
+    if (!await require("./qualification-recovery.cjs").readHold(store, snapshot, submission)) return null;
   } else if (snapshot.state.sources["issue:" + q.issue] ||
       snapshot.state.mutations["ordinary-admit:" + c.hash("issue:" + q.issue)]) return null;
-  const setup = await setupFor(store, snapshot, recovery ? owner.RECOVERY_SETUP_LANE : owner.QUALIFICATION_LANE);
-  if (!setup || setup.target.base !== (recovery ? owner.RECOVERY_SETUP_BASE : owner.QUALIFICATION_BASE))
+  const setup = await setupFor(store, snapshot, target.setup);
+  if (!setup || setup.target.base !== target.base)
     return null;
   // Only the in-run verify token lacks issues:read. Reservation, both
   // approvals, hosted review and final merge must all recheck the issue.
@@ -85,15 +103,15 @@ async function measuredPermit({ api, store, snapshot, head, runId, cost, verifie
   const report = probe.verifyManualPilotReport(await probe.readManualPilotJobLog(api, receipt.jobId), {
     commit: head, runId, controllerDigest: authority.controllerVersion(), sdkLockDigest: authority.sdkLockDigest(),
   });
-  return permitRecord({ receipt, report, cost, verifiedAt, recovery, now: store.now() });
+  return permitRecord({ receipt, report, cost, verifiedAt, recovery, submission, now: store.now() });
 }
 
-async function preparePermit({ api, store, head, runId, env, recovery = false }) {
+async function preparePermit({ api, store, head, runId, env, recovery = false, submission = false }) {
   const snapshot = await store.read();
   const cost = require("./pr-protection-host.cjs").ordinaryCostAuthorization(env, store.now());
   if (!cost || !idle(snapshot) || store.now() + owner.specs.verify.runnerMs + owner.specs.review.runnerMs >=
       Date.parse(cost.costPolicyExpiresAt)) return null;
-  const record = await measuredPermit({ api, store, snapshot, head, runId, cost, recovery,
+  const record = await measuredPermit({ api, store, snapshot, head, runId, cost, recovery, submission,
     verifiedAt: JSON.parse(env.FACTORY_ZERO_COST_POLICY).verifiedAt });
   return (await store.read()).ref === snapshot.ref ? record : null;
 }
@@ -109,7 +127,7 @@ async function registryAt(api, ref) {
   return { sha: row.sha, records: registry.records };
 }
 
-async function verifyCandidate({ api, subject, files, context, activation, recovery = false }) {
+async function verifyCandidate({ api, subject, files, context, activation, recovery = false, submission = false }) {
   try {
     if (!context?.store || !context.snapshot || !idle(context.snapshot) ||
         files.length !== 1 || files[0].filename !== registryPath || files[0].status !== "modified") return false;
@@ -129,14 +147,15 @@ async function verifyCandidate({ api, subject, files, context, activation, recov
       expected = await activationRecord({ api, store, snapshot, head: subject.base, permit: base.records.at(-1) });
     } else {
       const prior = base.records.filter(row => row?.proof?.scope?.issue === q.issue);
-      if (proof.version !== 3 || !q.selected(proof.scope) ||
-          proof.scope.exercise !== (recovery ? q.recovery : q.exercise) ||
-          (recovery ? prior.length !== 1 || prior[0].digest !== q.previousPermit ||
-            c.hash(prior[0].proof) !== q.previousPermit || base.records.at(-1) !== prior[0] : prior.length)) return false;
+      const target = profile(recovery, submission);
+      if ((submission && !recovery) || proof.version !== 3 || !q.selected(proof.scope) ||
+          proof.scope.exercise !== target.exercise || prior.length !== target.history.length ||
+          target.history.some((digest, i) => prior[i].digest !== digest || c.hash(prior[i].proof) !== digest) ||
+          (recovery && base.records.at(-1) !== prior.at(-1))) return false;
       const cost = { costPolicyDigest: pilot.pilotCostDigest(proof), costPolicyExpiresAt: proof.scope.expiresAt };
       if (registryCost !== undefined && !same(cost, registryCost)) return false;
       expected = await measuredPermit({ api, store, snapshot, head: subject.base, runId: proof.hostedEvidence.runId,
-        cost, verifiedAt: proof.scope.renewal?.verifiedAt, recovery,
+        cost, verifiedAt: proof.scope.renewal?.verifiedAt, recovery, submission,
         restrictedVerify: registryCost === undefined && context.hostedCheck === "verify" });
     }
     return Boolean(expected && same(record, expected) && (await store.read()).ref === snapshot.ref);
@@ -171,7 +190,7 @@ function exerciseUsage({ code, review, lifecycle, permit }) {
   const spent = first + coding[1].estimatedUsageMicroUsd;
   const reviewed = checking[0].estimatedUsageMicroUsd;
   const consumed = q.debit(lifecycle);
-  if (consumed !== (scope.exercise === q.recovery ? q.priorCharge : 0) ||
+  if (consumed !== q.codingLimit - q.allowance(scope) ||
       first > q.firstAllocation(scope) || code.progress.remainingMicroUsd !== q.allowance(scope) - first ||
       spent > q.allowance(scope) || roles.review.claudeUsageMicroUsd !==
         lifecycle.runnerBudget.claudeUsageCapMicroUsd - consumed - spent ||
@@ -330,7 +349,9 @@ async function activationRecord({ api, store, snapshot, head, permit }) {
         permit.proof.sdkLockDigest !== authority.sdkLockDigest() ||
         permit.proof.cleanupReserveMs !== probe.manualPilotCleanupReserve(q.policyId)) return null;
     const { lifecycle } = await store.load(q.lifecycleId, snapshot);
-    const recovery = permit.proof.scope.exercise === q.recovery;
+    const submission = permit.proof.scope.exercise === q.submission;
+    const recovery = submission || permit.proof.scope.exercise === q.recovery;
+    const target = profile(recovery, submission);
     if (!q.recoveryMatches(state, lifecycle, permit.proof.scope)) return null;
     const roles = q.settledRoles(lifecycle);
     if (!roles || lifecycle.phase !== "deployment" || lifecycle.status !== "awaiting-production-approval")
@@ -340,7 +361,7 @@ async function activationRecord({ api, store, snapshot, head, permit }) {
     const number = route?.attempts?.[1]?.pullRequest;
     const item = state.nativeMerges?.[number];
     if (!ix.positive(number) || item?.releaseSha !== head || item.resolution !== null ||
-        route.target.workflowBlob !== (recovery ? ix.RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB : ix.QUALIFICATION_CI_WORKFLOW_BLOB) ||
+        route.target.workflowBlob !== target.workflow ||
         !require("./factory-pr-identity.cjs").normalReviewPublicationMatches(lifecycle, route, state) ||
         route.publication.grantId !== roles.code.run.requestKey || route.publication.base !== item.base ||
         item.actorId !== route.target.actorId || item.repositoryId !== route.target.repositoryId ||
@@ -348,9 +369,9 @@ async function activationRecord({ api, store, snapshot, head, permit }) {
         roles.review.run.requestKey !== lifecycle.normalReviewGrantId ||
         !ix.protectedMergeOrigin(lifecycle, item) || !ix.protectedFirstMainReserve(lifecycle, item) ||
         lifecycle.runnerBudget.grants[item.mergeGrantId]?.status !== "settled") return null;
-    const setup = await setupFor(store, snapshot, recovery ? owner.RECOVERY_PERMIT_LANE : owner.EXERCISE_PERMIT_LANE);
+    const setup = await setupFor(store, snapshot, target.permit);
     if (recovery) {
-      const queued = await mutation(store, snapshot, q.rebaseId);
+      const queued = await mutation(store, snapshot, submission ? q.submissionRebaseId : q.rebaseId);
       if (!queued || !await require("./qualification-recovery.cjs").validResumption(
         { store, snapshot, head: item.base, permit, queued })) return null;
     }
@@ -397,6 +418,8 @@ async function activationRecord({ api, store, snapshot, head, permit }) {
     const evidenceDigest = c.hash({
       ...(recovery ? { priorGrant: q.priorGrant, priorPermit: q.previousPermit, priorCharge: q.priorCharge,
         rebase: state.mutations[q.rebaseId].digest } : {}),
+      ...(submission ? { secondGrant: q.secondGrant, secondPermit: q.secondPermit, secondCharge: q.secondCharge,
+        submissionRebase: state.mutations[q.submissionRebaseId].digest } : {}),
       permit: permit.digest, permitChecks: c.hash(setup.receipt), pull: number, base: item.base,
       head: item.head, merged: head, code: c.hash(code), review: c.hash(review), usage,
       verify: check.terminalDigest, gate: roles.gate.terminalDigest, main: after.terminalDigest,

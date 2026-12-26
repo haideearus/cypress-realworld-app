@@ -189,9 +189,10 @@ test("the single checkpoint exercise selects only its bounded stage and never a 
   assert.equal(lookup(fixture("code", "bound")), null);
 });
 
-test("the #418 recovery needs the rebase receipt, charged predecessor and the remaining budget at every boundary", () => {
+for (const submission of [false, true])
+test("#418 recovery checks charged predecessors and cap at every boundary, submission=" + submission, () => {
   const q = from("qualification-exercise");
-  const cap = { scope: { issue: q.issue, exercise: q.recovery, criteriaHash: q.criteriaHash, policyId: q.policyId } };
+  const cap = { scope: { issue: q.issue, exercise: submission ? q.submission : q.recovery, criteriaHash: q.criteriaHash, policyId: q.policyId } };
   const lookup = make(() => cap);
   for (const phase of ["code", "review"]) {
     for (const point of ["preview", "armed", "bound"]) {
@@ -201,11 +202,23 @@ test("the #418 recovery needs the rebase receipt, charged predecessor and the re
         operation: "update", lifecycleId: q.lifecycleId, path: "mutations/" + c.hash(q.rebaseId) + ".json",
         digest: c.hash("original replay"),
       };
-      Object.assign(grants, require("./helpers/qualification-hold.cjs")().runnerBudget.grants);
-      if (phase === "code") exercise.grant.claudeUsageMicroUsd = 1178220;
-      else grants.prior.claudeUsageMicroUsd = 1178220;
+      if (submission) {
+        const { ticket, snapshot } = require("./helpers/qualification-retry.cjs")();
+        Object.assign(exercise.state.mutations, snapshot.state.mutations);
+        exercise.state.mutations[q.submissionRebaseId] = {
+          operation: "update", lifecycleId: q.lifecycleId, path: "mutations/" + c.hash(q.submissionRebaseId) + ".json",
+          digest: c.hash("latest replay"),
+        };
+        Object.assign(grants, ticket.runnerBudget.grants);
+      } else Object.assign(grants, require("./helpers/qualification-hold.cjs")().runnerBudget.grants);
+      (phase === "code" ? exercise.grant : grants.prior).claudeUsageMicroUsd = submission ? 1156474 : 1178220;
       assert.equal(lookup(exercise), cap, phase + " " + point);
       for (const change of [
+        ...(submission ? [
+          x => delete x.state.mutations[q.submissionRebaseId],
+          x => delete x.lifecycle.runnerBudget.grants[q.secondGrant],
+          x => x.state.mutations[q.rebaseId].digest = c.hash("wrong"),
+        ] : []),
         x => delete x.state.mutations[q.rebaseId],
         x => x.state.mutations[q.rebaseId].lifecycleId = "other",
         x => x.state.mutations[q.rebaseId].path += ".old",

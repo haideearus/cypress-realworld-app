@@ -1,6 +1,7 @@
 # Official node manifest-list digest resolved 2026-11-17. Dependencies follow yarn.lock.
 FROM node:22.20.0-bookworm@sha256:915acd9e9b885ead0c620e27e37c81b74c226e0e1c8177f37a60217b6eabb0d7
-RUN apt-get update && apt-get install -y --no-install-recommends libgtk-3-0 libgbm1 libnss3 libasound2 libxss1 libxtst6 xauth xvfb && rm -rf /var/lib/apt/lists/*
+COPY browser-packages.cjs browser-packages.lock.json /pins/
+RUN node /pins/browser-packages.cjs
 WORKDIR /source
 COPY source/ /source/
 COPY trusted/ /trusted/
