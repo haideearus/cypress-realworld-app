@@ -10,7 +10,7 @@ const q = require("../factory/qualification-exercise.cjs");
 const { lifecycle: ticket } = require("./helpers/lifecycle-fixture.cjs");
 const { normalReviewPublicationMatches } = require("../factory/factory-pr-identity.cjs");
 
-const current = ix.RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB;
+const current = ix.DURABLE_CI_WORKFLOW_BLOB;
 const head = "b".repeat(40);
 const base = "a".repeat(40);
 const grantId = "ci-qualification-fixture";
@@ -54,7 +54,7 @@ test("the pinned combined job fits fresh ordinary tickets and their reserved fir
   }
   assert.equal(ix.isCombinedCI(current), true);
   assert.equal(ix.isManualTrialCI(current), false);
-  assert.equal(initial.isManualTrialReview(initial.RECOVERY_QUALIFICATION_REVIEW_WORKFLOW_BLOB), false);
+  assert.equal(initial.isManualTrialReview(initial.DURABLE_REVIEW_WORKFLOW_BLOB), false);
   assert.equal(ci.hasCIJobBounds({ ...root(418), dependencyOrigin: {} }, current), false);
   assert.equal(ci.hasCIJobBounds({ ...root(418), policyId: "a".repeat(64) }, current), false);
   assert.equal(ci.hasCIJobBounds(root(418), "a".repeat(40)), false);
@@ -76,7 +76,7 @@ test("qualified app publication binds its own grant, issue, source and workflow 
   const route = {
     lifecycleId: lifecycle.id,
     publication: { grantId, base },
-    initialReview: { workflowBlob: initial.RECOVERY_QUALIFICATION_REVIEW_WORKFLOW_BLOB },
+    initialReview: { workflowBlob: initial.DURABLE_REVIEW_WORKFLOW_BLOB },
     target: { workflowSha: base, actorId: "356310548", repositoryId: "1453935262", event: "pull_request",
       headBranch: "agent/factory-418", head, workflowBlob: current },
   };
@@ -89,6 +89,10 @@ test("qualified app publication binds its own grant, issue, source and workflow 
     assert.equal(matches(), false, field);
     route.target[field] = old;
   }
+  route.initialReview.workflowBlob = initial.RECOVERY_QUALIFICATION_REVIEW_WORKFLOW_BLOB;
+  assert.equal(matches(), false, "refuse outdated review");
+  route.target.workflowBlob = ix.RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB;
+  assert.equal(matches(), true, "retain the recovery pair");
   route.initialReview.workflowBlob = initial.QUALIFICATION_REVIEW_WORKFLOW_BLOB;
   assert.equal(matches(), false, "cross-generation pair");
   route.target.workflowBlob = ix.QUALIFICATION_CI_WORKFLOW_BLOB;
@@ -97,7 +101,7 @@ test("qualified app publication binds its own grant, issue, source and workflow 
   assert.equal(matches(), false);
   route.initialReview.workflowBlob = initial.CHECKPOINT_REVIEW_WORKFLOW_BLOB;
   assert.equal(matches(), false);
-  route.initialReview.workflowBlob = initial.RECOVERY_QUALIFICATION_REVIEW_WORKFLOW_BLOB;
+  route.initialReview.workflowBlob = initial.DURABLE_REVIEW_WORKFLOW_BLOB;
   state.mutations = {};
   assert.equal(matches(), false);
 });

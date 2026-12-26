@@ -40,3 +40,46 @@ test("workflow previews by default and confines OAuth to one reserved step; repl
     "${{ fromJSON(vars.FACTORY_RUN_TIMEOUT_MINUTES || '15') }}"
   );
 });
+
+test("browser image installs the reviewed amd64 transaction before it sees the app", () => {
+  const { readManifest } = require("../factory/discovery/browser-packages.cjs");
+  const file = fs.readFileSync("scripts/factory/discovery/Dockerfile", "utf8");
+  const lock = readManifest();
+  assert.equal(lock.base, "node:22.20.0-bookworm@sha256:915acd9e9b885ead0c620e27e37c81b74c226e0e1c8177f37a60217b6eabb0d7");
+  assert.equal(lock.packages.length, 109);
+  assert.equal(lock.packages.reduce((sum, pkg) => sum + pkg[3], 0), 71084912);
+  assert.deepEqual(lock.direct, ["libgtk-3-0=3.24.38-2~deb12u3","libgbm1=22.3.6-1+deb12u2","libnss3=2:3.87.1-1+deb12u4","libasound2=1.2.8-1+b1","libxss1=1:1.2.3-1","libxtst6=2:1.2.3-1.1","xauth=1:1.1.2-1","xvfb=2:21.1.7-3+deb12u13"]);
+  assert.equal(file.split(/\r?\n/).find(line => line.startsWith("FROM ")), "FROM " + lock.base);
+  assert.doesNotMatch(file, /apt-get update/);
+  const position = file.indexOf("RUN node /pins/browser-packages.cjs");
+  const copy = file.indexOf("COPY browser-packages.cjs browser-packages.lock.json /pins/");
+  assert.ok(copy > 0 && position > copy);
+  assert.ok(position > 0 && position < file.indexOf("COPY source/"));
+});
+
+test("incomplete or altered package locks, changed base, corrupt bytes and unexpected installed versions fail closed", () => {
+  const pins = require("../factory/discovery/browser-packages.cjs");
+  const lock = pins.readManifest();
+  pins.checkBase(lock, "amd64", lock.status);
+  assert.throws(() => pins.checkBase(lock, "arm64", lock.status));
+  assert.throws(() => pins.checkBase(lock, "amd64", "0".repeat(64)));
+  for (const change of [
+    p => p.packages.pop(), p => p.packages.push(p.packages[0]),
+    p => p.direct[0] += "9", p => p.packages[0][5] = "../other.deb",
+    p => p.packages[0][4] = "0".repeat(64), p => p.snapshot = "latest",
+  ]) {
+    const edited = structuredClone(lock);
+    change(edited);
+    assert.throws(() => pins.readManifest(Buffer.from(JSON.stringify(edited))));
+  }
+  const bytes = Buffer.from("abc");
+  const pkg = ["abc", "1.0", "amd64", 3, require("node:crypto").createHash("sha256").update(bytes).digest("hex")];
+  pins.checkBytes(pkg, bytes);
+  assert.throws(() => pins.checkBytes(pkg, Buffer.from("bad")));
+  assert.throws(() => pins.checkBytes(pkg, Buffer.from("abcd")));
+  const installed = lock.packages.map(([name, version, arch]) => [name, version, arch, "installed"].join("\t"));
+  pins.checkInstalled(lock, installed.join("\n"));
+  assert.throws(() => pins.checkInstalled(lock, installed.slice(1).join("\n")));
+  assert.throws(() => pins.checkInstalled(lock, installed.join("\n").replace("installed", "unpacked")));
+  assert.throws(() => pins.checkInstalled(lock, installed.join("\n").replace(lock.packages[0][1], "0.0")));
+});

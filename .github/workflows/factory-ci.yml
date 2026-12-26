@@ -59,6 +59,11 @@ env:
           github.event.pull_request.number > 420 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
          (github.head_ref == 'codex/v3-418-recovery-permit' &&
           github.event.pull_request.number > 421 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
+         (github.head_ref == 'codex/v3-417-durable-checkpoint' &&
+          github.event.pull_request.base.sha == 'b7109d44e4369f7ea7b036af89667c714fcba428' &&
+          github.event.pull_request.number > 422 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
+         (github.head_ref == 'codex/v3-418-durable-permit' &&
+          github.event.pull_request.number > 423 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
          (github.head_ref == 'codex/v3-417-regular-roles' &&
           github.event.pull_request.number > 420 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
          (github.head_ref == 'codex/v3-339-capped-checkpoint-recovery' &&

@@ -109,6 +109,8 @@ async function buildImage(source, contextDir, head) {
     path.join(__dirname, "discovery/Dockerfile"),
     path.join(contextDir, "Dockerfile")
   );
+  for (const name of ["browser-packages.cjs", "browser-packages.lock.json"])
+    fs.copyFileSync(path.join(__dirname, "discovery", name), path.join(contextDir, name));
   const env = { ...s.safeEnv(), HOME: contextDir };
   const result = await s.docker(
     [

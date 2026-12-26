@@ -12,14 +12,26 @@ const interruption = "error_max_turns";
 const codingLimit = 1200000;
 const firstLimit = codingLimit * 3 / 4;
 const recovery = "one-turn-checkpoint-recovery";
+const submission = "test-submission-checkpoint";
+const secondCharge = 21746;
+const validAllowance = value => [codingLimit, codingLimit - priorCharge, submissionAllowance].includes(value);
 const priorGrant = "pickup:560b3bce47ff245e7851f99582284473beb173784516dbf20d3632027dfe7ec5";
 const priorCharge = 21780;
+const submissionAllowance = codingLimit - priorCharge - secondCharge;
 const priorHead = "a460dbf29ca56b45b6a8225b161781431041a36d";
 const heldDigest = "63864238124b22ecfad337f09a68be8057fa56b98f26a11ad27d2f6ce302a4c3";
 const previousPermit = "9d5825c7fbbd95e6d926198081cd7996f827797bfe96239ea6c654b28878a747";
 const rebaseId = "qualification-recovery:418:" + heldDigest;
+const secondHead = "b7109d44e4369f7ea7b036af89667c714fcba428";
+const secondGrant = "pickup:1657d7d4f3a3bbc298655d333d6fce6ae35903484ba8f86b7b5df108688a111e";
+const secondHeldDigest = "4e01b83bab89ea8ea1570de486e11c0947c1fd0bbe3cea1f0c82495da7c23ada";
+const secondPermit = "14de9dbe9ec15e9acbaa27db991069c8df45f2d3a0773baae38bdf0fc1076ef1";
+const submissionRebaseId = "qualification-recovery:418:" + secondHeldDigest;
+const verifiedRebase = "b8f1edb40ac25a738429f76cd9d0aeaa0e0b2742bd275a37c99b943264227b72";
+const historic = id => id === priorGrant || id === secondGrant;
 
 function allowance(scope) {
+  if (scope?.exercise === submission) return submissionAllowance;
   return scope?.exercise === recovery ? codingLimit - priorCharge : codingLimit;
 }
 
@@ -31,31 +43,45 @@ function firstAllocation(scope) {
 // Return null for altered history. Older, never-recovered receipts still
 // validate on their original controller. They cannot consume this permit.
 function debit(lifecycle) {
-  const grant = lifecycle?.runnerBudget?.grants?.[priorGrant];
-  if (!grant) return 0;
-  return c.hash(grant) === "92352d1bcd65dc762bceffe5ed51b8984c4f5fe96a39daf415cad67290081803"
-    ? priorCharge : null;
+  const grants = lifecycle?.runnerBudget?.grants ?? {};
+  if (!Object.hasOwn(grants, priorGrant)) return Object.hasOwn(grants, secondGrant) ? null : 0;
+  if (c.hash(grants[priorGrant]) !== "92352d1bcd65dc762bceffe5ed51b8984c4f5fe96a39daf415cad67290081803")
+    return null;
+  if (!Object.hasOwn(grants, secondGrant)) return priorCharge;
+  return c.hash(grants[secondGrant]) === "ad2d0afbf1705976076b6d0a5d23d0ed56d11d6f7c6cd41ae17b6d3b4d0c2151"
+    ? priorCharge + secondCharge : null;
 }
 
 function requeue(before, head) {
-  if (!matchesTicket(before) || c.hash(before) !== heldDigest || debit(before) !== priorCharge ||
-      !c.stringMatch(c.SHA, head) || head === before.head ||
-      require("./resource-policy.cjs").availableClaudeUsage(before.runnerBudget, "code") !== codingLimit - priorCharge)
+  if (!matchesTicket(before) || !c.stringMatch(c.SHA, head) || head === before.head || head === priorHead)
+    return null;
+  const fresh = c.hash(before) === secondHeldDigest;
+  const available = fresh ? submissionAllowance : codingLimit - priorCharge;
+  if ((!fresh && c.hash(before) !== heldDigest) || debit(before) !== codingLimit - available ||
+      require("./resource-policy.cjs").availableClaudeUsage(before.runnerBudget, "code") !== available)
     return null;
   return { ...before, head, reason: null, status: "queued" };
 }
 
 function recoveryMatches(state, lifecycle, scope) {
-  const mutation = state.mutations?.[rebaseId];
-  if (scope?.exercise !== recovery) return !mutation && debit(lifecycle) === 0;
-  return selected(scope) && matchesTicket(lifecycle) && debit(lifecycle) === priorCharge &&
-    lifecycle.head !== priorHead && state.sources?.["issue:" + issue] === lifecycleId &&
-    mutation?.operation === "update" && mutation.lifecycleId === lifecycleId &&
-    mutation.path === "mutations/" + c.hash(rebaseId) + ".json" && c.stringMatch(c.DIGEST, mutation.digest);
+  const has = id => Object.hasOwn(state.mutations ?? {}, id);
+  const recorded = id => {
+    const row = state.mutations?.[id];
+    return row?.operation === "update" && row.lifecycleId === lifecycleId &&
+      row.path === "mutations/" + c.hash(id) + ".json" && c.stringMatch(c.DIGEST, row.digest);
+  };
+  if (![recovery, submission].includes(scope?.exercise))
+    return !has(rebaseId) && !has(submissionRebaseId) && debit(lifecycle) === 0;
+  if (!selected(scope) || !matchesTicket(lifecycle) || debit(lifecycle) !== codingLimit - allowance(scope) ||
+      lifecycle.head === priorHead || state.sources?.["issue:" + issue] !== lifecycleId || !recorded(rebaseId))
+    return false;
+  return scope.exercise === submission
+    ? lifecycle.head !== secondHead && state.mutations[rebaseId].digest === verifiedRebase && recorded(submissionRebaseId)
+    : !has(submissionRebaseId);
 }
 
 function selected(scope) {
-  return [exercise, recovery].includes(scope?.exercise) && scope.issue === issue && scope.criteriaHash === criteriaHash &&
+  return [exercise, recovery, submission].includes(scope?.exercise) && scope.issue === issue && scope.criteriaHash === criteriaHash &&
     scope.policyId === policyId && !Object.hasOwn(scope, "codeContinuation");
 }
 
@@ -131,7 +157,7 @@ function settledRoles(lifecycle) {
   const grants = lifecycle.runnerBudget.grants;
   const spent = debit(lifecycle);
   if (spent === null) return null;
-  const sessions = Object.entries(grants).filter(([id]) => id !== priorGrant).map(([, grant]) => grant);
+  const sessions = Object.entries(grants).filter(([id]) => !historic(id)).map(([, grant]) => grant);
   const group = phase => sessions.filter(grant => grant.phase === phase);
   const completed = phase => group(phase).length === 1 && group(phase)[0].status === "settled";
   if (!["code", "review", "ci", "review-check"].every(completed) ||
@@ -171,10 +197,11 @@ function canClaim(lifecycle, current) {
     return false;
   const spent = debit(lifecycle);
   if (spent === null || (spent && (lifecycle.head === priorHead || lifecycle.phase === "triage" ||
-      lifecycle.status === "held-evidence" || current === priorGrant ||
+      lifecycle.status === "held-evidence" || historic(current) ||
+      (spent > priorCharge && lifecycle.head === secondHead) ||
       (current && lifecycle.phase === "code" && grants[current].claudeUsageMicroUsd !== codingLimit - spent))))
     return false;
-  const earlier = Object.entries(grants).filter(([id]) => id !== current && id !== priorGrant)
+  const earlier = Object.entries(grants).filter(([id]) => id !== current && !historic(id))
     .map(([, grant]) => grant);
   const code = earlier.filter(grant => grant.phase === "code");
   return !earlier.some(grant => grant.phase === lifecycle.phase || grant.status === "overrun" ||
@@ -183,14 +210,26 @@ function canClaim(lifecycle, current) {
     : code.length === 0);
 }
 
-function role(resuming) {
+function role(resuming, available) {
+  if (!resuming && available === submissionAllowance)
+    return { tools: [], testSubmission: true, editablePaths: [testFile] };
   return {
     tools: [...require("./role-policy.cjs").FILE_TOOLS],
     editablePaths: resuming ? [sourceFile, ".factory-output/evidence.md"] : [testFile],
   };
 }
 
-function openingPrompt(root) {
+function openingPrompt(root, available) {
+  if (available === submissionAllowance) return [
+    "You have one turn. Call submit_regression once with only the source string for a complete Vitest test file.",
+    "Use the tool immediately. Do not write a file yourself, propose application changes or include markdown.",
+    "Import test and expect from vitest and the three named functions from ../transactionUtils.",
+    "padAmountWithZeros(amountToSliderValue(cents)) must equal cents for every integer from 0 to 100000.",
+    "Use a simple loop and one assertion on failures. In particular 2007 must stay 2007.",
+    "Also assert amountRangeValueText(amountToSliderValue(2007)) is '$20.07', padAmountWithZeros(1) is 1000",
+    "and padAmountWithZeros(1.0001) is 1001. Keep test source under 8192 UTF-8 bytes.",
+    "Your submitted test is scanned and read-only for a separate coding session.",
+  ].join(" ");
   return [
     "You are writing the failing regression test for the reviewed scope of ticket 418 in a synthetic demo.",
     "This first session has one turn. Use Write as your first and only tool call.",
@@ -214,7 +253,7 @@ function verifyExercise(packet, identity, allowance) {
   const marker = packet.exercise;
   const files = packet.bundle?.files;
   if (identity.lifecycleId !== lifecycleId || identity.criteriaHash !== criteriaHash ||
-      !packet.progress || ![codingLimit, codingLimit - priorCharge].includes(allowance) || !Array.isArray(files) || files.length !== 2 ||
+      !packet.progress || !validAllowance(allowance) || !Array.isArray(files) || files.length !== 2 ||
       !c.exact(marker, ["interruption", "testDigest", "filesDigest"]) ||
       marker.interruption !== interruption || marker.filesDigest !== c.hash(files)) return false;
   const test = files.filter(row => row?.path === testFile);
@@ -224,7 +263,8 @@ function verifyExercise(packet, identity, allowance) {
 }
 module.exports = {
   issue, criteriaHash, policyId, lifecycleId, exercise, testFile, sourceFile, interruption,
-  recovery, priorGrant, priorCharge, priorHead, previousPermit, heldDigest, rebaseId,
+  recovery, submission, submissionAllowance, validAllowance, secondCharge, priorGrant, priorCharge, priorHead, previousPermit, heldDigest, rebaseId,
+  secondHead, secondGrant, secondHeldDigest, secondPermit, submissionRebaseId, verifiedRebase,
   debit, allowance, firstAllocation, requeue, recoveryMatches,
   codingLimit, firstLimit, selected, controls, pinned, readControls, canClaim, witness, permitAt,
   role, openingPrompt, validTest, verifyExercise,

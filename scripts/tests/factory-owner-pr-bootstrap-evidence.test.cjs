@@ -330,15 +330,16 @@ test("the registry bootstrap accepts only one new #373 record bound to successfu
   assert.equal(await inspect(), null);
 });
 
-for (const renewal of [false, true, "pilot", "handoff", "checkpoint", "qualification", "resume"]) {
-const resume = renewal === "resume";
+for (const renewal of [false, true, "pilot", "handoff", "checkpoint", "qualification", "resume", "submission"]) {
+const submission = renewal === "submission";
+const resume = renewal === "resume" || submission;
 const qualification = renewal === "qualification";
 const checkpoint = renewal === "checkpoint";
 const pilot = renewal === "pilot";
 const handoff = renewal === "handoff";
-test((resume ? "recovery setup" : qualification ? "funded qualification" : checkpoint ? "capped checkpoint" : handoff ? "handoff" : pilot ? "pilot setup" : renewal ? "requalification" : "recovery") + " requires its history, scoped files and both pinned workflows", async (t) => {
+test((submission ? "submission setup" : resume ? "recovery setup" : qualification ? "funded qualification" : checkpoint ? "capped checkpoint" : handoff ? "handoff" : pilot ? "pilot setup" : renewal ? "requalification" : "recovery") + " requires its history, scoped files and both pinned workflows", async (t) => {
   const { readBootstrapPR, validBootstrapTarget, REGISTRY_RECOVERY_BOOTSTRAP_KEY,
-    RECOVERY_SETUP_LANE, EXERCISE_PERMIT_LANE, QUALIFICATION_LANE, CHECKPOINT_LANE, HANDOFF_LANE, PILOT_RENEWAL_LANE, REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY, REGISTRY_RETRY_BOOTSTRAP_KEY } =
+    DURABLE_SETUP_LANE, RECOVERY_PERMIT_LANE, RECOVERY_SETUP_LANE, EXERCISE_PERMIT_LANE, QUALIFICATION_LANE, CHECKPOINT_LANE, HANDOFF_LANE, PILOT_RENEWAL_LANE, REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY, REGISTRY_RETRY_BOOTSTRAP_KEY } =
     require("../factory/owner-pr-evidence.cjs");
   const { failure, history } = registryFixture(t, true, renewal);
   history.delete("registry-requalification-408");
@@ -458,13 +459,49 @@ test((resume ? "recovery setup" : qualification ? "funded qualification" : check
       "version": 1
     } });
   }
-  const key = resume ? RECOVERY_SETUP_LANE : qualification ? QUALIFICATION_LANE : checkpoint ? CHECKPOINT_LANE : handoff ? HANDOFF_LANE : pilot ? PILOT_RENEWAL_LANE : renewal ? REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY : REGISTRY_RECOVERY_BOOTSTRAP_KEY;
+  if (submission) {
+    history.set(RECOVERY_PERMIT_LANE, { plan: { target: {
+      pull: 422, head: "ce641256d2c06d1094d79f89ede460b7dd169724",
+    } }, receipt: {
+      "actualRunnerMs": 1027998,
+      "checks": {
+        "review": {
+          "action": "ready_for_review",
+          "checkSuiteId": 140534794152,
+          "conclusion": "success",
+          "head": "ce641256d2c06d1094d79f89ede460b7dd169724",
+          "jobId": 160731878943,
+          "kind": "review",
+          "runId": "51985616674",
+          "runnerMs": 20999,
+          "status": "completed"
+        },
+        "verify": {
+          "checkSuiteId": 140533338402,
+          "conclusion": "success",
+          "head": "ce641256d2c06d1094d79f89ede460b7dd169724",
+          "jobId": 160730269941,
+          "kind": "verify",
+          "runId": "51985108920",
+          "runnerMs": 1006999,
+          "status": "completed"
+        }
+      },
+      "overrun": false,
+      "planDigest": "ef49f80bac37e054877024ac3fc5147c82a167b8556cdb3fda567e9131dffb75",
+      "version": 1
+    } });
+  }
+  const key = submission ? DURABLE_SETUP_LANE : resume ? RECOVERY_SETUP_LANE : qualification ? QUALIFICATION_LANE : checkpoint ? CHECKPOINT_LANE : handoff ? HANDOFF_LANE : pilot ? PILOT_RENEWAL_LANE : renewal ? REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY : REGISTRY_RECOVERY_BOOTSTRAP_KEY;
   const f = trialFixture();
-  const pull = resume ? 421 : qualification ? 419 : checkpoint ? 416 : handoff ? 415 : pilot ? 411 : renewal ? 410 : 409;
-  const base = resume ? "a460dbf29ca56b45b6a8225b161781431041a36d" : qualification ? "4fa4f99badfbbe4a9d7af4d8cfb406167043a1a5" : checkpoint ? "731e679d82712374b9bb9a22f13f9eca073681ce" : handoff ? "5a3babd90bf82323a4e35178f631838762829d68" : pilot ? "54a079eb7be5326ee87337727a147629d70ee0d2" : renewal ? requalificationBase : failure.plan.target.base;
+  const pull = submission ? 423 : resume ? 421 : qualification ? 419 : checkpoint ? 416 : handoff ? 415 : pilot ? 411 : renewal ? 410 : 409;
+  const base = submission ? "b7109d44e4369f7ea7b036af89667c714fcba428" : resume ? "a460dbf29ca56b45b6a8225b161781431041a36d" : qualification ? "4fa4f99badfbbe4a9d7af4d8cfb406167043a1a5" : checkpoint ? "731e679d82712374b9bb9a22f13f9eca073681ce" : handoff ? "5a3babd90bf82323a4e35178f631838762829d68" : pilot ? "54a079eb7be5326ee87337727a147629d70ee0d2" : renewal ? requalificationBase : failure.plan.target.base;
   const ci = require("../factory/native-ci-index.cjs");
   const gate = require("../factory/initial-review-check.cjs");
-  const blobs = resume ? {
+  const blobs = submission ? {
+    verify: [ci.RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB, ci.DURABLE_CI_WORKFLOW_BLOB],
+    review: [gate.RECOVERY_QUALIFICATION_REVIEW_WORKFLOW_BLOB, gate.DURABLE_REVIEW_WORKFLOW_BLOB],
+  } : resume ? {
     verify: [ci.QUALIFICATION_CI_WORKFLOW_BLOB, ci.RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB],
     review: [gate.QUALIFICATION_REVIEW_WORKFLOW_BLOB, gate.RECOVERY_QUALIFICATION_REVIEW_WORKFLOW_BLOB],
   } : qualification ? {
@@ -488,7 +525,7 @@ test((resume ? "recovery setup" : qualification ? "funded qualification" : check
   };
   f.pull.number = pull;
   f.pull.base.sha = base;
-  f.pull.head.ref = resume ? "codex/v3-417-checkpoint-recovery" : qualification ? "codex/v3-417-funded-qualification" : checkpoint ? "codex/v3-339-capped-checkpoint-recovery" : handoff ? "codex/v3-342-consistent-handoffs" : pilot ? "codex/v3-pilot-renewal" : renewal ? "codex/v3-408-protected-requalification" : "codex/v3-408-registry-recovery";
+  f.pull.head.ref = submission ? "codex/v3-417-durable-checkpoint" : resume ? "codex/v3-417-checkpoint-recovery" : qualification ? "codex/v3-417-funded-qualification" : checkpoint ? "codex/v3-339-capped-checkpoint-recovery" : handoff ? "codex/v3-342-consistent-handoffs" : pilot ? "codex/v3-pilot-renewal" : renewal ? "codex/v3-408-protected-requalification" : "codex/v3-408-registry-recovery";
   f.reads.get("/branches/main").commit.sha = base;
   f.reads.get("/git/commits/" + merge).parents[0].sha = base;
   f.compare.merge_base_commit.sha = base;
@@ -509,8 +546,9 @@ test((resume ? "recovery setup" : qualification ? "funded qualification" : check
   }
   f.check.external_id = "factory-recovery:" + hash({ pull, base, head, tree: f.target.tree });
   f.syncCheck();
-  const ledger = require("./helpers/qualification-hold.cjs").metadata();
-  const context = resume ? {
+  const ledger = submission ? require("./helpers/qualification-retry.cjs")()
+    : require("./helpers/qualification-hold.cjs").metadata();
+  const context = submission ? ledger : resume ? {
     snapshot: ledger.snapshot,
     store: { load: async () => ({ lifecycle: require("./helpers/qualification-hold.cjs")() }),
       readJson: async () => ledger.receipt },
@@ -532,18 +570,28 @@ test((resume ? "recovery setup" : qualification ? "funded qualification" : check
   changePath("scripts/tests/factory-discovery-action.test.cjs");
   if (resume) {
     assert.equal(await inspect(), null, "unrelated test");
-    for (const path of ["scripts/factory/resource-profiles.json", "scripts/factory/role-policy.cjs",
-      "scripts/factory/stop.cjs", ".github/workflows/factory-lifecycle-stage.yml", "src/utils/transactionUtils.ts"]) {
+    for (const path of ["scripts/factory/resource-profiles.json",
+      ...(submission ? [] : ["scripts/factory/role-policy.cjs", "scripts/factory/stop.cjs"]),
+      ".github/workflows/factory-lifecycle-stage.yml", "src/utils/transactionUtils.ts"]) {
       changePath(path);
       assert.equal(await inspect(), null);
     }
-    for (const path of ["scripts/factory/qualification-recovery.cjs", "scripts/factory/sdk-checkpoint-exit.cjs"]) {
+    for (const path of ["scripts/factory/qualification-recovery.cjs", "scripts/factory/sdk-checkpoint-exit.cjs",
+      ...(submission ? ["scripts/factory/role-policy.cjs", "scripts/factory/trial-protection.cjs",
+        "scripts/factory/checkpoint-submission.cjs"] : [])]) {
       changePath(path);
       assert.equal(validBootstrapTarget(await inspect()), true);
     }
     ledger.snapshot.state.stopped = true;
     assert.equal(await inspect(), null);
     ledger.snapshot.state.stopped = false;
+    if (submission) {
+      history.get(RECOVERY_PERMIT_LANE).receipt.actualRunnerMs++;
+      assert.equal(await inspect(), null, "changed #422 settlement");
+      history.delete(RECOVERY_PERMIT_LANE);
+      assert.equal(await inspect(), null, "missing #422 settlement");
+      return;
+    }
     history.get(EXERCISE_PERMIT_LANE).receipt.actualRunnerMs++;
     assert.equal(await inspect(), null, "changed #420 settlement");
     history.delete(EXERCISE_PERMIT_LANE);

@@ -306,6 +306,9 @@ async function decideProtection({
   });
 }
 
+// The non-inference completion companion re-reads each observer receipt.
+// Allow time for those reads. Start, approval and cost deadlines still apply.
+const operatorTimeout = role => role === "trial-complete" ? 300000 : 120000;
 async function main(argv, env = process.env) {
   const [mode, target, role] = argv;
   const scanning = ["scan-once", "watch"].includes(target) && argv.length === 2;
@@ -318,7 +321,7 @@ async function main(argv, env = process.env) {
     throw Error("Invalid operator invocation");
   const lifetime = new AbortController();
   const stop = () => lifetime.abort();
-  const signal = target === "watch" ? lifetime.signal : AbortSignal.timeout(120000);
+  const signal = target === "watch" ? lifetime.signal : AbortSignal.timeout(operatorTimeout(role));
   const transport = (url, options) =>
     fetch(url, {
       ...options,
@@ -394,4 +397,4 @@ if (require.main === module)
       process.exitCode = 2;
     }
   );
-module.exports = { decideProtection, ledgerApi, ordinaryCostAuthorization, ordinaryCostDeadline };
+module.exports = { operatorTimeout, decideProtection, ledgerApi, ordinaryCostAuthorization, ordinaryCostDeadline };

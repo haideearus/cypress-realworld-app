@@ -327,6 +327,7 @@ function createRuntime({
       initialServices,
       firstPass,
       exerciseCode,
+      submission,
       turnCharge,
       role,
       prompt,
@@ -346,7 +347,9 @@ function createRuntime({
       firstPass = cap?.version === 3;
       exerciseCode = firstPass && role === "code" && exercise.selected(cap.scope);
       if (request.exerciseResume !== undefined && !exerciseCode) return held("CHECKPOINT_UNTRUSTED");
-      if (exerciseCode && (c.json(toolPolicy) !== c.json(exercise.role(Boolean(request.exerciseResume))) ||
+      if (toolPolicy?.testSubmission && (!exerciseCode || cap.scope.exercise !== exercise.submission ||
+          request.exerciseResume)) return held("HOLD_TOOL_POLICY");
+      if (exerciseCode && (c.json(toolPolicy) !== c.json(exercise.role(Boolean(request.exerciseResume), exercise.allowance(cap.scope))) ||
           (!request.exerciseResume && grant.claudeUsageMicroUsd !== exercise.firstAllocation(cap.scope))))
         return held("HOLD_RUNTIME_CAPABILITY");
       if (firstPass && (request.checkpoint != null || codeRecovery !== undefined))
@@ -489,6 +492,14 @@ function createRuntime({
           .query;
       checkTime();
       if (stopReason) return outcome(stopReason);
+      if (toolPolicy.testSubmission) {
+        const channel = require("./checkpoint-submission.cjs");
+        submission = await wait(channel.createSubmission(grant, execution.signal));
+        mcpServers = { exercise: submission.server };
+        mcpTools = [channel.name];
+        checkTime();
+        if (stopReason) return outcome(stopReason);
+      }
       if (role === "code" && codeRecovery !== undefined) {
         if (typeof codeRecovery !== "function") return held("CHECKPOINT_UNTRUSTED");
         const prepared = await wait(codeRecovery(structuredClone(grant), execution.signal));
@@ -813,6 +824,7 @@ function createRuntime({
         }
         if (exerciseCode && budgetOutcome?.continuationReady && turnCharge &&
             budgetOutcome.reason === "QUALIFICATION_TURN_LIMIT") {
+          submission?.seal(budgetOutcome);
           interruptions.set(budgetOutcome, { grant, policy: c.hash(cap), charged: turnCharge,
             deadline: runnerDeadlineAt, injected: Boolean(query) });
         }

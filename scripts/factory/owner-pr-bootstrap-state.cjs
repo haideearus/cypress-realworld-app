@@ -3,7 +3,7 @@ const { numericId, positive } = require("./native-ci-index.cjs");
 const {
   BOOTSTRAP_PULL, TRIAL_BOOTSTRAP_KEY, REGISTRY_BOOTSTRAP_KEY,
   QUALIFICATION_LANE, EXERCISE_PERMIT_LANE, REGULAR_ROLES_LANE,
-  RECOVERY_SETUP_LANE, RECOVERY_PERMIT_LANE,
+  RECOVERY_SETUP_LANE, RECOVERY_PERMIT_LANE, DURABLE_SETUP_LANE, DURABLE_PERMIT_LANE,
   CHECKPOINT_LANE,
   HANDOFF_LANE,
   PILOT_RENEWAL_LANE,
@@ -28,6 +28,8 @@ const bootstrapPaths = Object.freeze({
   [EXERCISE_PERMIT_LANE]: "owner-pr-bootstrap/exercise-permit-418",
   [RECOVERY_SETUP_LANE]: "owner-pr-bootstrap/checkpoint-recovery-417",
   [RECOVERY_PERMIT_LANE]: "owner-pr-bootstrap/recovery-permit-418",
+  [DURABLE_SETUP_LANE]: "owner-pr-bootstrap/durable-checkpoint-417",
+  [DURABLE_PERMIT_LANE]: "owner-pr-bootstrap/durable-permit-418",
   [REGULAR_ROLES_LANE]: "owner-pr-bootstrap/regular-roles-417",
   [CHECKPOINT_LANE]: "owner-pr-bootstrap/capped-checkpoints-339",
   [HANDOFF_LANE]: "owner-pr-bootstrap/consistent-handoffs-342",

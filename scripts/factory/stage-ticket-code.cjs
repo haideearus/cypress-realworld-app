@@ -24,7 +24,21 @@ const seed = require("./seeded-ticket-code.cjs");
 const hold = (reason) => ({ ok: false, reason });
 const exercise = require("./qualification-exercise.cjs");
 const exerciseHold = "HOLD_QUALIFICATION_CHECKPOINT";
+const checkpointErrors = Object.freeze({
+  INVALID_EXERCISE_TEST: "test-not-accepted",
+  SUBMISSION_MISSING: "submission-missing",
+  SUBMISSION_INVALID: "submission-invalid",
+  SOURCE_CHANGED: "source-changed",
+  CHECKPOINT_SCREENING: "checkpoint-screening",
+  CHECKPOINT_SAVE: "checkpoint-save",
+  CHECKPOINT_AUTHORITY: "authority-changed",
+  CHECKPOINT_CHECKOUT: "checkout-failed",
+  CHECKPOINT_RESTORE: "restore-failed",
+  CHECKPOINT_APPLY: "apply-failed",
+  CHECKPOINT_COMPARE: "comparison-failed",
+});
 const checkpointReasons = new Set([
+  ...Object.values(checkpointErrors),
   "turn-not-observed", "exit-not-confirmed", "test-not-accepted",
   "restore-failed", "authority-changed", "incomplete-usage", "invalid-bundle",
 ]);
@@ -160,7 +174,7 @@ function validatePacket(packet, identity, run, start, end, policyDigest, maxByte
   if (kind === "publicationHold") {
     return maxBytes === maxDecodedCodeBytes && isCodePublicationHold(packet.publicationHold) &&
       (packet.publicationHold !== exerciseHold || (identity.lifecycleId === exercise.lifecycleId &&
-        identity.criteriaHash === exercise.criteriaHash && [exercise.codingLimit, exercise.codingLimit - exercise.priorCharge].includes(allowance))) &&
+        identity.criteriaHash === exercise.criteriaHash && exercise.validAllowance(allowance))) &&
       verifyCodeUsage(packet.receipts, identity, run, start, end, {
         policyDigest,
         partial: packet.publicationHold === claudeBudgetExhausted && packet.receipts.at(-1)?.kind !== "final",
@@ -173,7 +187,7 @@ function validatePacket(packet, identity, run, start, end, policyDigest, maxByte
     c.exact(bundle, ["kind", "grantId", "base", "files", "evidence"]) &&
     (!qualifies || exercise.verifyExercise(packet, identity, allowance)) &&
     (!progress || validBudgetProgress(packet.progress, identity, finals, allowance,
-      qualifies ? exercise.role(false) : toolPolicy)) &&
+      qualifies ? exercise.role(false, allowance) : toolPolicy)) &&
     (!window || (allowance && validIncludedWindow(packet.includedWindow, finals, start, end))) &&
     bundle.kind === "code" &&
     bundle.grantId === identity.grantId &&
@@ -559,7 +573,7 @@ async function runTicketCode({
     if (qualifies && (seeded || !exercise.controls(env) || allowance !== exercise.allowance(capability.scope) ||
         lifecycle.id !== exercise.lifecycleId || lifecycle.criteriaHash !== exercise.criteriaHash))
       return hold("HOLD_RUNTIME_CAPABILITY");
-    let toolPolicy = qualifies ? exercise.role(false) : ordinaryPolicy;
+    let toolPolicy = qualifies ? exercise.role(false, allowance) : ordinaryPolicy;
     const recoveryReserve = !seeded && (capability.version === 2 || qualifies) && allowance >= 600000
       ? Math.floor(allowance / 4) : 0;
     const grantFor = estimate => ({
@@ -608,7 +622,7 @@ async function runTicketCode({
         },
       }
     );
-    let result = await runCode(qualifies ? exercise.openingPrompt(cwd) : prompt,
+    let result = await runCode(qualifies ? exercise.openingPrompt(cwd, allowance) : prompt,
       recoveryReserve ? allowance - recoveryReserve : allowance,
       recoveryReserve > 0);
     const firstFinal = receipts.at(-1);
@@ -624,7 +638,7 @@ async function runTicketCode({
         try {
           checkpointReason = "restore-failed";
           restored = await restoreBudgetProgress({
-            source: cwd,
+            source: cwd, interruption: result,
             grant: grantFor(allowance - recoveryReserve),
             reservation: grant,
             policy: toolPolicy,
@@ -635,7 +649,7 @@ async function runTicketCode({
           });
           checkpointReason = restored?.testDigest ? "authority-changed" : "test-not-accepted";
         } catch (error) {
-          if (error?.code === "INVALID_EXERCISE_TEST") checkpointReason = "test-not-accepted";
+          if (Object.hasOwn(checkpointErrors, error?.code)) checkpointReason = checkpointErrors[error.code];
           // Settle the interrupted query without publishing or retrying unscreened progress.
         }
       }

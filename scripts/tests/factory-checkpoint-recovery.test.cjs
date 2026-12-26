@@ -119,8 +119,8 @@ test("the protected setup and permit use distinct reserved records and only the 
   assert.equal(owner.policyBoundBootstrapKey(owner.RECOVERY_PERMIT_LANE), true);
 });
 
-function preparation(t) {
-  const x = replay();
+function preparation(t, submission = false) {
+  const x = submission ? retried() : replay();
   const config = {
     FACTORY_ORDINARY_PILOT_ISSUE: "418", FACTORY_AUTOMATION_ENABLED: "false",
     FACTORY_LIFECYCLE_MODE: "runner-time", FACTORY_ENABLED: "true",
@@ -137,8 +137,8 @@ function preparation(t) {
   const branch = { name: "main", protected: true, commit: { sha: nextHead } };
   const checks = { strict: true, checks: ["verify", "Factory review gate"].map(context => ({ context, app_id: 15368 })) };
   const current = {
-    scope: { issue: q.issue, criteriaHash: q.criteriaHash, policyId: q.policyId, exercise: q.recovery,
-      expiresAt: "2026-12-26T19:00:00.000Z" },
+    scope: { issue: q.issue, criteriaHash: q.criteriaHash, policyId: q.policyId, exercise: submission ? q.submission : q.recovery,
+      expiresAt: submission ? "2026-12-26T20:00:00.000Z" : "2026-12-26T19:00:00.000Z" },
   };
   const api = { request: async (method, path) => {
     assert.equal(method, "GET");
@@ -150,11 +150,14 @@ function preparation(t) {
     throw Object.assign(Error("absent"), { status: 404 });
   } };
   x.store.api = api;
-  const setup = { target: { branch: owner.RECOVERY_PERMIT_BRANCH, base: "d".repeat(40), pull: 422 },
+  const setup = { target: { branch: submission ? owner.DURABLE_PERMIT_BRANCH : owner.RECOVERY_PERMIT_BRANCH,
+    base: "d".repeat(40), pull: submission ? 424 : 422 },
     receipt: { planDigest: c.hash("setup") } };
   const ci = { head: nextHead, base: setup.target.base, pull: setup.target.pull, planDigest: setup.receipt.planDigest,
-    workflowBlob: ix.RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB, terminalDigest: c.hash("terminal") };
-  t.mock.method(evidence, "setupFor", async (_store, _s, key) => key === owner.RECOVERY_PERMIT_LANE ? setup : null);
+    workflowBlob: submission ? ix.DURABLE_CI_WORKFLOW_BLOB : ix.RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB,
+    terminalDigest: c.hash("terminal") };
+  t.mock.method(evidence, "setupFor", async (_store, _s, key) => key ===
+    (submission ? owner.DURABLE_PERMIT_LANE : owner.RECOVERY_PERMIT_LANE) ? setup : null);
   t.mock.method(evidence, "permitLanded", async (_api, target, head, permit) =>
     target === setup.target && head === nextHead && permit.digest === c.hash(current));
   t.mock.method(require("../factory/feature-run.cjs"), "verifyWeeklyTestedMain",
@@ -202,8 +205,8 @@ test("recovery holds on a changed issue, unverified main, broadened authority or
   }
 });
 
-async function recoveredStore(t) {
-  const x = preparation(t);
+async function recoveredStore(t, submission = false) {
+  const x = preparation(t, submission);
   const { setup } = require("./helpers/lifecycle-fixture.cjs");
   const { store } = await setup({ now: x.store.now });
   const { state, ref } = await store.read();
@@ -218,7 +221,7 @@ async function recoveredStore(t) {
   state.mutations[admission].digest = c.hash(admit);
   await store.save(state, {
     [path]: c.json(x.ticket), [state.mutations[admission].path]: c.json(admit),
-    [state.mutations[x.receipt.mutationId].path]: c.json(x.receipt),
+    ...Object.fromEntries((x.journal ?? [x.receipt]).map(row => [state.mutations[row.mutationId].path, c.json(row)])),
   }, ref);
   const request = store.api.request.bind(store.api);
   store.api.request = (method, url, ...options) =>
@@ -228,8 +231,9 @@ async function recoveredStore(t) {
   return { ...x, store, prepare };
 }
 
-test("the ledger commits exactly one guarded update and the original usage stays addressable", async t => {
-  const x = await recoveredStore(t);
+for (const submission of [false, true])
+test("single guarded update leaves all original usage addressable, submission=" + submission, async t => {
+  const x = await recoveredStore(t, submission);
   const original = await x.store.read();
   const prepared = await x.prepare();
   assert.ok(prepared.ok, prepared.reason);
@@ -243,9 +247,9 @@ test("the ledger commits exactly one guarded update and the original usage stays
   assert.equal(q.canClaim(current), true);
   assert.equal(q.recoveryMatches(after.state, current, x.current.scope), true);
   assert.deepEqual((await x.store.load(q.lifecycleId, original)).lifecycle, x.ticket);
-  const queued = await evidence.mutation(x.store, after, q.rebaseId);
+  const queued = await evidence.mutation(x.store, after, submission ? q.submissionRebaseId : q.rebaseId);
   assert.ok(await recovery.validResumption({ store: x.store, snapshot: after,
-    head: nextHead, permit: { digest: c.hash(x.current) }, queued }));
+    head: nextHead, permit: { proof: x.current, digest: c.hash(x.current) }, queued }));
 });
 
 test("a stop or changed control before ledger publication commits no recovery", async t => {
@@ -256,4 +260,76 @@ test("a stop or changed control before ledger publication commits no recovery", 
   await assert.rejects(() => x.store.recordQualificationRecovery(prepared.proof));
   assert.equal((await x.store.read()).ref, original.ref);
   assert.equal((await x.store.recordQualificationRecovery(prepared.proof)).ok, false);
+});
+
+const retried = require("./helpers/qualification-retry.cjs");
+const second = "pickup:1657d7d4f3a3bbc298655d333d6fce6ae35903484ba8f86b7b5df108688a111e";
+
+test("exact second hold retains every grant and both charges under the original ticket cap", () => {
+  const { snapshot, journal, ticket } = retried();
+  assert.equal(c.hash(ticket), "4e01b83bab89ea8ea1570de486e11c0947c1fd0bbe3cea1f0c82495da7c23ada");
+  for (const receipt of journal)
+    assert.equal(c.hash(receipt), snapshot.state.mutations[receipt.mutationId].digest);
+  assert.equal(q.canClaim(ticket), false);
+  assert.equal(q.debit(ticket), 43526);
+  assert.equal(q.submissionAllowance, 1156474);
+  const queued = q.requeue(ticket, nextHead);
+  assert.deepEqual(queued, { ...ticket, head: nextHead, status: "queued", reason: null });
+  assert.equal(q.canClaim(queued), true);
+  assert.equal(budget.availableClaudeUsage(queued.runnerBudget, "code"), q.submissionAllowance);
+  assert.equal(q.requeue(ticket, ticket.head), null);
+  assert.equal(q.requeue(ticket, q.priorHead), null);
+  assert.equal(q.requeue(queued, "d".repeat(40)), null);
+  const scope = { exercise: q.submission, issue: q.issue, criteriaHash: q.criteriaHash, policyId: q.policyId };
+  const state = snapshot.state;
+  assert.equal(q.recoveryMatches(state, queued, scope), false);
+  const id = q.submissionRebaseId;
+  state.mutations[id] = { operation: "update", lifecycleId: q.lifecycleId,
+    path: "mutations/" + c.hash(id) + ".json", digest: c.hash("new receipt") };
+  assert.equal(q.recoveryMatches(state, queued, scope), true);
+  assert.equal(q.recoveryMatches(state, queued, { ...scope, exercise: q.recovery }), false);
+  for (const grant of [previous, second]) {
+    const changed = structuredClone(queued);
+    changed.runnerBudget.grants[grant].runnerMs--;
+    assert.equal(q.debit(changed), null);
+    assert.equal(q.canClaim(changed), false);
+    delete changed.runnerBudget.grants[grant];
+    assert.equal(q.recoveryMatches(state, changed, scope), false);
+  }
+  state.mutations[q.rebaseId].digest = c.hash("elsewhere");
+  assert.equal(q.recoveryMatches(state, queued, scope), false);
+});
+
+test("submission rebase reconstructs both failed releases and the protected earlier recovery", async () => {
+  const { store, snapshot, ticket, journal } = retried();
+  assert.equal(await recovery.readHold(store, snapshot), null);
+  assert.deepEqual(await recovery.readHold(store, snapshot, true), ticket);
+  const lifecycle = q.requeue(ticket, nextHead);
+  const permit = { proof: { scope: { exercise: q.submission } }, digest: c.hash("submit") };
+  const intentDigest = c.hash({ mutation: q.submissionRebaseId, held: q.secondHeldDigest, head: nextHead,
+    permit: permit.digest, release: c.hash(journal[2]) });
+  const input = { store, snapshot, head: nextHead, permit, queued: { lifecycle, intentDigest } };
+  assert.equal(await recovery.validResumption(input), true);
+  assert.equal(await recovery.validResumption({ ...input, permit: { digest: permit.digest } }), false);
+  for (const entry of journal) {
+    const original = entry.intentDigest;
+    entry.intentDigest = c.hash("wrong intent");
+    assert.equal(await recovery.readHold(store, snapshot, true), null);
+    assert.equal(await recovery.validResumption(input), false);
+    entry.intentDigest = original;
+  }
+  snapshot.state.mutations[q.submissionRebaseId] = {};
+  assert.equal(await recovery.readHold(store, snapshot, true), null);
+});
+
+test("the protected submission setup and permit cannot share or replace the preceding bootstrap", () => {
+  const target = { base: q.secondHead, pull: 423, branch: "codex/v3-417-durable-checkpoint" };
+  assert.equal(owner.bootstrapKeyFor(target), "durable-checkpoint-417");
+  assert.equal(owner.bootstrapKeyFor({ ...target, base: q.priorHead }), null);
+  assert.equal(owner.bootstrapKeyFor({ ...target, pull: 422 }), null);
+  const permit = { branch: "codex/v3-418-durable-permit", base: nextHead, pull: 424 };
+  assert.equal(owner.bootstrapKeyFor(permit), "durable-permit-418");
+  assert.equal(owner.bootstrapKeyFor({ ...permit, pull: 423 }), null);
+  assert.equal(owner.policyBoundBootstrapKey(owner.DURABLE_SETUP_LANE), true);
+  assert.equal(owner.policyBoundBootstrapKey(owner.DURABLE_PERMIT_LANE), true);
 });
