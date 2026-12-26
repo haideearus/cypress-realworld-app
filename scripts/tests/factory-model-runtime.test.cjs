@@ -172,6 +172,62 @@ test("review_never_receives_coder_session or checkpoint", async () => {
   assert.equal(s.last().options.resume, undefined);
   assert.equal(s.last().options.forkSession, undefined);
 });
+test("an included subscription window is observed without creating a wait, a retry, or usage", async () => {
+  const grant = { ...f.grant(), claudeUsageMicroUsd: 900000 };
+  const resetsAt = Date.parse("2026-11-29T19:00:00Z") / 1000;
+  const sdkWindow = {
+    type: "rate_limit_event",
+    uuid: "99111111-1111-4111-8111-111111111111",
+    session_id: f.sessionId,
+    rate_limit_info: { status: "allowed_warning", rateLimitType: "five_hour", resetsAt,
+      overageEnabled: false, isUsingOverage: false, utilization: 0.8, private: "private account details" },
+  };
+  const s = setup({
+    async *query() {
+      yield sdkWindow;
+      yield sdkWindow;
+      yield f.result(3, { total_cost_usd: 0.12 });
+    },
+  });
+  const result = await s.run({ grant });
+  assert.equal(result.status, "completed");
+  assert.equal(s.receipts.length, 1);
+  assert.equal(require("../factory/model-runtime.cjs").readProviderWait(result), null);
+  const c = require("../factory/lifecycle-contract.cjs");
+  const window = result.includedWindow;
+  assert.equal(window.sessionId, s.receipts[0].sessionId);
+  assert.equal(window.scope, "five_hour");
+  assert.equal(window.status, "allowed_warning");
+  assert.equal(window.resetAt, "2026-11-29T19:00:00.000Z");
+  assert.equal(window.observedAt, "2026-11-29T18:00:00.000Z");
+  assert.match(window.eventDigest, c.DIGEST);
+  assert.doesNotMatch(JSON.stringify(window), /private|utilization|99111111/);
+  assert.equal(result.nextEligibleAt, undefined);
+});
+
+test("inapplicable windows, invalid times and paid buckets never become included reset evidence", async () => {
+  const grant = { ...f.grant(), claudeUsageMicroUsd: 900000 };
+  const resetsAt = Date.parse("2026-11-29T19:00:00Z") / 1000;
+  const s = setup({
+    async *query() {
+      for (const other of [
+        { rateLimitType: "unknown" }, { rateLimitType: "seven_day_opus" },
+        { resetsAt: 0 }, { resetsAt: resetsAt - 3600 }, { resetsAt: resetsAt * 1000 },
+        { resetsAt: "future" }, { status: "unknown" }, { limitScope: "group_pool" },
+        { overageStatus: "allowed" }, { errorCode: "unexpected" },
+      ]) {
+        yield { type: "rate_limit_event", session_id: f.sessionId,
+          uuid: "99111111-1111-4111-8111-111111111111",
+          rate_limit_info: { status: "allowed", resetsAt, rateLimitType: "five_hour", ...other } };
+      }
+      yield f.result(3, { total_cost_usd: 0.12 });
+    },
+  });
+  const reported = await s.run({ grant });
+  assert.equal(reported.status, "completed");
+  assert.equal(reported.includedWindow, undefined);
+});
+
 test("provider rejection retains reservation and uses only an actual trusted reset timestamp", async () => {
   for (const resetsAt of [undefined, 1796068800]) {
     const s = setup({

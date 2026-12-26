@@ -141,6 +141,37 @@ original checks to be current. This sequence uses zero Claude calls. Automatic
 pickup stays paused and the owner merges through GitHub. Post-merge `Factory CI`
 on `main` follows its own protected admission rules.
 
+### Installing capped checkpoint recovery for #339
+
+Use the owner checkout of the independently reviewed
+`codex/v3-339-capped-checkpoint-recovery` branch against protected
+`731e679d82712374b9bb9a22f13f9eca073681ce`. The bootstrap requires the
+settled #415 receipt, a matching review App verdict and the two pinned native
+workflows. Keep automatic pickup, events, discovery and merging off. Keep the
+deployment hold on. A fresh private $0 authorization must cover the job pair.
+
+Run the following on the trusted owner host with the current PR number, exact
+head, review App check ID and first-attempt workflow run IDs. Wait for
+`verify` to succeed before inspecting the review and for both jobs to finish
+before settlement.
+
+```sh
+node scripts/factory/owner-pr-bootstrap-cli.cjs reserve-checkpoint-app PR HEAD CHECK_RUN_ID VERIFY_RUN_ID REVIEW_RUN_ID
+node scripts/factory/owner-pr-bootstrap-cli.cjs inspect-checkpoint verify HEAD
+node scripts/factory/owner-pr-bootstrap-cli.cjs approve-checkpoint verify HEAD
+node scripts/factory/owner-pr-bootstrap-cli.cjs inspect-checkpoint review HEAD
+node scripts/factory/owner-pr-bootstrap-cli.cjs approve-checkpoint review HEAD
+node scripts/factory/owner-pr-bootstrap-cli.cjs settle-checkpoint
+node scripts/factory/owner-pr-bootstrap-cli.cjs check-merge-checkpoint HEAD
+```
+
+Approve only a matching `READY` result. Require the exact green pair and
+`OWNER_PR_BOOTSTRAP_MERGE_READY` before the protected squash. The follow-up
+owner-main job records a model-free SDK measurement. This bootstrap cannot
+change the capability registry or resource policy. See
+[capped coding recovery](RUNTIME-METERING.md#capped-coding-recovery) for the
+separate live evidence requirement.
+
 ### Renewing the paused #373 pilot
 
 Use this route after the renewal setup merges. The [#408 record](https://github.com/haideearus/cypress-realworld-app/pull/408)

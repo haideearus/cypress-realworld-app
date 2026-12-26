@@ -1,0 +1,122 @@
+// A continuation is a fresh, isolated checkout of the exact accepted commit.
+// Never use GitHub credentials, a remote fetch, a model transcript or an old output directory.
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const { execFileSync } = require("node:child_process");
+const c = require("./lifecycle-contract.cjs");
+const { controllerVersion } = require("./runtime-authority.cjs");
+const { editablePath } = require("./role-policy.cjs");
+const { createCheckpointStore, withinAllocation } = require("./checkpoint.cjs");
+const { collectCodeChanges } = require("./worker.cjs");
+
+function localGit(cwd, args) {
+  const env = {
+    PATH: process.env.PATH,
+    SystemRoot: process.env.SystemRoot,
+    GIT_CONFIG_NOSYSTEM: "1",
+    // Git for Windows accepts /dev/null and rejects the Win32 device name.
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_ALLOW_PROTOCOL: "file",
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_ATTR_NOSYSTEM: "1",
+  };
+  return execFileSync("git", ["-c", "core.fsmonitor=false", ...args], {
+    cwd,
+    env,
+    timeout: 15000,
+    stdio: ["ignore", "pipe", "ignore"],
+    maxBuffer: 4096,
+    encoding: "utf8",
+  }).trim();
+}
+
+function applyPatch(cwd, patch, policy) {
+  for (const file of patch) {
+    if (!editablePath(cwd, file.path, policy)) throw Error("CHECKPOINT_UNTRUSTED");
+    const target = path.join(cwd, file.path);
+    // Inspect even dangling links. Never traverse them or write through one.
+    let parent = cwd;
+    for (const part of file.path.split("/").slice(0, -1)) {
+      parent = path.join(parent, part);
+      const dir = fs.lstatSync(parent, { throwIfNoEntry: false });
+      if (dir ? !dir.isDirectory() || dir.isSymbolicLink() : file.deleted)
+        throw Error("CHECKPOINT_UNTRUSTED");
+      if (!dir) fs.mkdirSync(parent);
+    }
+    const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+    if (stat && (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1))
+      throw Error("CHECKPOINT_UNTRUSTED");
+    if (file.deleted) fs.unlinkSync(target);
+    else fs.writeFileSync(target, file.content, { encoding: "utf8", flag: stat ? "w" : "wx" });
+  }
+}
+
+async function restoreBudgetProgress({
+  source, grant, reservation, policy, scan, authorize, prepare, signal,
+}) {
+  const base = grant.head;
+  if (!withinAllocation(grant, reservation) || !c.stringMatch(c.SHA, base) ||
+      !path.isAbsolute(source) || signal?.aborted || localGit(source, ["rev-parse", "HEAD"]) !== base)
+    throw Error("CHECKPOINT_UNTRUSTED");
+  const patch = collectCodeChanges({ cwd: source, head: base });
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "factory-restore-"));
+  const cwd = path.join(root, "checkout");
+  const dispose = () => fs.rmSync(root, { recursive: true, force: true, maxRetries: 2 });
+  try {
+    const directory = path.join(root, "saved");
+    fs.mkdirSync(directory, { mode: 0o700 });
+    const options = { directory, toolPolicy: policy, scan };
+    const ref = await createCheckpointStore(options).saveCheckpoint({
+      grant, base, head: base, patch, testEvidence: [], results: { status: "incomplete" },
+    });
+    if (signal?.aborted || !(await authorize()).ok) throw Error("CHECKPOINT_UNTRUSTED");
+    fs.mkdirSync(cwd, { mode: 0o700 });
+    localGit(cwd, ["init", "--quiet", "--template="]);
+    localGit(cwd, ["config", "--local", "core.autocrlf", "false"]);
+    localGit(cwd, ["fetch", "--quiet", "--depth=1", "--no-tags", "--no-recurse-submodules", "--", source, base]);
+    localGit(cwd, ["checkout", "--quiet", "--no-recurse-submodules", "--detach", base]);
+    const result = await createCheckpointStore(options).restoreCheckpoint({
+      ref,
+      expected: { ...ref },
+      cleanCheckout: {
+        get base() { return localGit(cwd, ["rev-parse", "HEAD"]); },
+        get clean() {
+          return !signal?.aborted && localGit(cwd, ["status", "--porcelain", "--untracked-files=all"]) === "";
+        },
+        async apply(files) {
+          if (signal?.aborted || !(await authorize()).ok) throw Error("CHECKPOINT_UNTRUSTED");
+          prepare(cwd);
+          applyPatch(cwd, files, policy);
+        },
+      },
+    });
+    if (!result.ok || result.digest !== ref.digest || signal?.aborted ||
+        localGit(cwd, ["rev-parse", "HEAD"]) !== base ||
+        c.json(collectCodeChanges({ cwd, head: base })) !== c.json(patch))
+      throw Error("CHECKPOINT_UNTRUSTED");
+    return { cwd, ref, dispose };
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+}
+
+// Only evidence. Neither the saved patch nor this summary can reserve or resume a job.
+function validBudgetProgress(progress, identity, finals, allowance, policy) {
+  if (!c.exact(progress, ["ref", "firstLimitMicroUsd", "remainingMicroUsd"]) ||
+      !Number.isSafeInteger(allowance) || allowance < 600000 || allowance > 1500000 ||
+      finals.length !== 2 || finals[0].sessionId === finals[1].sessionId ||
+      !finals.every(row => row.reportedComplete === true &&
+        Number.isSafeInteger(row.estimatedUsageMicroUsd) && row.estimatedUsageMicroUsd > 0)) return false;
+  const { ref, firstLimitMicroUsd, remainingMicroUsd } = progress;
+  const reserve = Math.floor(allowance / 4);
+  return c.validCheckpointRef(ref) && ref.base === identity.head && ref.head === identity.head &&
+    ref.grantId === identity.grantId && ref.lifecycleId === identity.lifecycleId &&
+    ref.acceptanceDigest === identity.criteriaHash && ref.controllerVersion === controllerVersion() &&
+    ref.toolPolicyDigest === c.hash(policy) && firstLimitMicroUsd === allowance - reserve &&
+    remainingMicroUsd === allowance - finals[0].estimatedUsageMicroUsd &&
+    remainingMicroUsd >= reserve / 2 && finals[1].estimatedUsageMicroUsd <= remainingMicroUsd;
+}
+
+module.exports = { restoreBudgetProgress, validBudgetProgress };

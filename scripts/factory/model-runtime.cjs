@@ -20,6 +20,47 @@ function readProviderWait(outcome) {
   return evidence ? structuredClone(evidence) : null;
 }
 
+// Log only an applicable reset timestamp supplied by the active subscription session.
+// An allowed window is evidence of a signal, never proof of rejection or permission to resume.
+function applicableWindow(scope, status, observed, reset) {
+  const maximum = scope === "five_hour" ? 5 * 3600000 : 7 * 86400000;
+  return c.PROVIDER_SCOPES.includes(scope) && ["allowed", "allowed_warning"].includes(status) &&
+    Number.isSafeInteger(observed) && Number.isSafeInteger(reset) &&
+    reset % 1000 === 0 && reset > observed && reset - observed <= maximum;
+}
+
+function readIncludedWindow(event, observed) {
+  const info = event.rate_limit_info;
+  const reset = Number.isSafeInteger(info?.resetsAt) ? info.resetsAt * 1000 : NaN;
+  if (!c.record(info) ||
+      !applicableWindow(info.rateLimitType, info.status, observed, reset) ||
+      !c.stringMatch(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i, event.uuid) ||
+      info.limitScope !== undefined || info.errorCode !== undefined ||
+      (info.overageStatus !== undefined && info.overageStatus !== "rejected") ||
+      [info.overageEnabled, info.isUsingOverage, info.overageInUse].some(value =>
+        value !== undefined && value !== false)) return;
+  return {
+    scope: info.rateLimitType,
+    status: info.status,
+    observedAt: new Date(observed).toISOString(),
+    resetAt: new Date(reset).toISOString(),
+    sessionId: c.hash(event.session_id),
+    eventDigest: c.hash([event.uuid, event.session_id, info.rateLimitType, info.status, reset]),
+  };
+}
+
+function validIncludedWindow(value, finals, start, end) {
+  if (!c.exact(value, ["scope", "status", "observedAt", "resetAt", "sessionId", "eventDigest"]) ||
+      !c.stringMatch(c.DIGEST, value.eventDigest) || !c.stringMatch(c.DIGEST, value.sessionId) ||
+      !c.isCanonicalDate(value.observedAt) || !c.isCanonicalDate(value.resetAt)) return false;
+  const observed = Date.parse(value.observedAt);
+  const index = finals.findIndex(row => row?.sessionId === value.sessionId);
+  return index >= 0 && finals[index].reportedComplete === true &&
+    observed >= (index ? Date.parse(finals[index - 1].observedAt) : start) &&
+    observed <= Math.min(end, Date.parse(finals[index].observedAt)) &&
+    applicableWindow(value.scope, value.status, observed, Date.parse(value.resetAt));
+}
+
 function providerWaitOutcome({ grant, scope, source, observed, reset }) {
   const result = Object.freeze({
     status: "waiting-provider",
@@ -478,6 +519,7 @@ function createRuntime({
         !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(sessionId)
       )
         return held("HOLD_RUNTIME_CAPABILITY");
+      let includedWindow;
       const seen = new Map(),
         epoch = c.hash(randomUUID());
       if (role === "plan") {
@@ -630,6 +672,8 @@ function createRuntime({
               reset,
             });
           }
+          if (role === "code" && grant.claudeUsageMicroUsd && !includedWindow)
+            includedWindow = readIncludedWindow(event, now());
           continue;
         }
         if (!["assistant", "result"].includes(event.type)) continue;
@@ -684,7 +728,12 @@ function createRuntime({
           checkTime();
           if (stopReason) return outcome(stopReason);
         }
-        return { status: "completed", usageComplete: receipt.complete, reservedRetained: true };
+        return {
+          status: "completed",
+          usageComplete: receipt.complete,
+          reservedRetained: true,
+          ...(includedWindow && receipt.reportedComplete && hasEstimate ? { includedWindow } : {}),
+        };
       }
     } catch {
       return stopReason ? outcome(stopReason) : held("USAGE_INCOMPLETE");
@@ -785,6 +834,8 @@ module.exports = {
   RUNTIME,
   includedEnvironment,
   validateCapability,
+  validateGrant,
+  validIncludedWindow,
   capabilityStatus,
   main,
 };

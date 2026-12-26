@@ -330,12 +330,13 @@ test("the registry bootstrap accepts only one new #373 record bound to successfu
   assert.equal(await inspect(), null);
 });
 
-for (const renewal of [false, true, "pilot", "handoff"]) {
+for (const renewal of [false, true, "pilot", "handoff", "checkpoint"]) {
+const checkpoint = renewal === "checkpoint";
 const pilot = renewal === "pilot";
 const handoff = renewal === "handoff";
-test((handoff ? "handoff" : pilot ? "pilot setup" : renewal ? "requalification" : "recovery") + " requires its history, scoped files and both pinned workflows", async (t) => {
+test((checkpoint ? "capped checkpoint" : handoff ? "handoff" : pilot ? "pilot setup" : renewal ? "requalification" : "recovery") + " requires its history, scoped files and both pinned workflows", async (t) => {
   const { readBootstrapPR, validBootstrapTarget, REGISTRY_RECOVERY_BOOTSTRAP_KEY,
-    HANDOFF_LANE, PILOT_RENEWAL_LANE, REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY, REGISTRY_RETRY_BOOTSTRAP_KEY } =
+    CHECKPOINT_LANE, HANDOFF_LANE, PILOT_RENEWAL_LANE, REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY, REGISTRY_RETRY_BOOTSTRAP_KEY } =
     require("../factory/owner-pr-evidence.cjs");
   const { failure, history } = registryFixture(t, true, renewal);
   history.delete("registry-requalification-408");
@@ -372,13 +373,32 @@ test((handoff ? "handoff" : pilot ? "pilot setup" : renewal ? "requalification" 
       },
     });
   }
-  const key = handoff ? HANDOFF_LANE : pilot ? PILOT_RENEWAL_LANE : renewal ? REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY : REGISTRY_RECOVERY_BOOTSTRAP_KEY;
+  if (checkpoint) {
+    const priorHead = "45a8a4595dce50f997d5297b76d212c451352e85";
+    history.set(HANDOFF_LANE, {
+      plan: { target: { pull: 415, base: "5a3babd90bf82323a4e35178f631838762829d68", head: priorHead } },
+      receipt: {
+        actualRunnerMs: 1051998, overrun: false, version: 1,
+        planDigest: "cd4a540f32cfae79eb650db40d70cc61374ebba2dde5f7998e9f6164987e9d2c",
+        checks: {
+          review: { action: "ready_for_review", checkSuiteId: 140389420500, conclusion: "success",
+            head: priorHead, jobId: 160573239824, kind: "review", runId: "51935263815", runnerMs: 17999, status: "completed" },
+          verify: { checkSuiteId: 140388180919, conclusion: "success", head: priorHead, jobId: 160571896435,
+            kind: "verify", runId: "51934822434", runnerMs: 1033999, status: "completed" },
+        },
+      },
+    });
+  }
+  const key = checkpoint ? CHECKPOINT_LANE : handoff ? HANDOFF_LANE : pilot ? PILOT_RENEWAL_LANE : renewal ? REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY : REGISTRY_RECOVERY_BOOTSTRAP_KEY;
   const f = trialFixture();
-  const pull = handoff ? 415 : pilot ? 411 : renewal ? 410 : 409;
-  const base = handoff ? "5a3babd90bf82323a4e35178f631838762829d68" : pilot ? "54a079eb7be5326ee87337727a147629d70ee0d2" : renewal ? requalificationBase : failure.plan.target.base;
+  const pull = checkpoint ? 416 : handoff ? 415 : pilot ? 411 : renewal ? 410 : 409;
+  const base = checkpoint ? "731e679d82712374b9bb9a22f13f9eca073681ce" : handoff ? "5a3babd90bf82323a4e35178f631838762829d68" : pilot ? "54a079eb7be5326ee87337727a147629d70ee0d2" : renewal ? requalificationBase : failure.plan.target.base;
   const ci = require("../factory/native-ci-index.cjs");
   const gate = require("../factory/initial-review-check.cjs");
-  const blobs = handoff ? {
+  const blobs = checkpoint ? {
+    verify: [ci.HANDOFF_CI_WORKFLOW_BLOB, ci.CHECKPOINT_CI_WORKFLOW_BLOB],
+    review: [gate.HANDOFF_REVIEW_WORKFLOW_BLOB, gate.CHECKPOINT_REVIEW_WORKFLOW_BLOB],
+  } : handoff ? {
     verify: [ci.PILOT_RENEWAL_CI_WORKFLOW_BLOB, ci.HANDOFF_CI_WORKFLOW_BLOB],
     review: [gate.PILOT_RENEWAL_REVIEW_WORKFLOW_BLOB, gate.HANDOFF_REVIEW_WORKFLOW_BLOB],
   } : pilot ? {
@@ -393,7 +413,7 @@ test((handoff ? "handoff" : pilot ? "pilot setup" : renewal ? "requalification" 
   };
   f.pull.number = pull;
   f.pull.base.sha = base;
-  f.pull.head.ref = handoff ? "codex/v3-342-consistent-handoffs" : pilot ? "codex/v3-pilot-renewal" : renewal ? "codex/v3-408-protected-requalification" : "codex/v3-408-registry-recovery";
+  f.pull.head.ref = checkpoint ? "codex/v3-339-capped-checkpoint-recovery" : handoff ? "codex/v3-342-consistent-handoffs" : pilot ? "codex/v3-pilot-renewal" : renewal ? "codex/v3-408-protected-requalification" : "codex/v3-408-registry-recovery";
   f.reads.get("/branches/main").commit.sha = base;
   f.reads.get("/git/commits/" + merge).parents[0].sha = base;
   f.compare.merge_base_commit.sha = base;
@@ -426,6 +446,24 @@ test((handoff ? "handoff" : pilot ? "pilot setup" : renewal ? "requalification" 
   changePath("scripts/factory/runtime-capabilities.json");
   assert.equal(await inspect(), null);
   changePath("scripts/tests/factory-discovery-action.test.cjs");
+  if (checkpoint) {
+    assert.equal(await inspect(), null, "unrelated test");
+    for (const path of ["scripts/factory/coding-progress.cjs", "scripts/factory/stage-ticket-code.cjs"]) {
+      changePath(path);
+      assert.equal(validBootstrapTarget(await inspect()), true);
+    }
+    for (const path of ["scripts/factory/resource-policy.cjs", "scripts/factory/manual-v3-pilot.cjs",
+      "scripts/factory/pilot-runtime-scope.cjs", ".github/workflows/factory-lifecycle-stage.yml"]) {
+      changePath(path);
+      assert.equal(await inspect(), null, "scope must remain narrow");
+    }
+    changePath("scripts/factory/checkpoint.cjs");
+    history.get(HANDOFF_LANE).receipt.actualRunnerMs++;
+    assert.equal(await inspect(), null, "changed #415 settlement");
+    history.delete(HANDOFF_LANE);
+    assert.equal(await inspect(), null, "missing #415 settlement");
+    return;
+  }
   if (handoff) {
     assert.equal(await inspect(), null, "unrelated test");
     changePath("scripts/factory/stage-transport.cjs");

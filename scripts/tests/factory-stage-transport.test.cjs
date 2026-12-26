@@ -1778,7 +1778,7 @@ async function quotaReview(s, owner, resetsAt, alterations = {}, role = "review"
 
 async function codeRecoveryFixture(
   t,
-  { corrupt = false, forged = false, known = true, realCheckout = false, sourceJob = "71" } = {}
+  { corrupt = false, forged = false, known = true, realCheckout = false, sourceJob = "71", sourceCap } = {}
 ) {
   const fs = require("node:fs"),
     os = require("node:os"),
@@ -1833,7 +1833,7 @@ async function codeRecoveryFixture(
   const storage = createCheckpointStore({ directory: origin, toolPolicy: policy, scan });
   const patch = [{ path: "src/recovery.ts", mode: "100644", content: "export const n = 17;\n" }];
   const input = {
-    grant: makeGrant(owner, sourceJob),
+    grant: { ...makeGrant(owner, sourceJob), ...(sourceCap ? { claudeUsageMicroUsd: sourceCap } : {}) },
     base: s.ticket.head,
     head: s.ticket.head,
     patch,
@@ -1996,6 +1996,29 @@ test("a checkpoint saved for a different model job never attaches to the release
   const state = await codeRecoveryFixture(t, { sourceJob: "69" });
   assert.equal(state.receipt.lifecycle.codeCheckpoint, undefined);
   assert.equal((await state.latest()).codeCheckpoint, undefined);
+});
+
+test("a cap absent from the source grant cannot be attached through checkpoint progress", async (t) => {
+  const state = await codeRecoveryFixture(t, { sourceCap: 1200000 });
+  assert.equal(state.receipt.lifecycle.codeCheckpoint, undefined);
+  assert.equal((await state.latest()).codeCheckpoint, undefined);
+});
+
+test("checkpoint restoration rejects a coding allowance absent from the live grant", async (t) => {
+  const state = await codeRecoveryFixture(t);
+  let writes = 0;
+  const { createCodeRecovery } = require("../factory/stage-checkpoint.cjs");
+  const recover = createCodeRecovery({
+    store: state.s.store,
+    checkpointStore: state.checkpointStore,
+    cleanCheckout: {
+      clean: true,
+      base: state.ref.base,
+      apply: () => { writes++; },
+    },
+  });
+  assert.equal((await recover({ ...state.grant, claudeUsageMicroUsd: 1200000 })).ok, false);
+  assert.equal(writes, 0);
 });
 
 test("checkpoint recovery does not replay after a partial application", async (t) => {

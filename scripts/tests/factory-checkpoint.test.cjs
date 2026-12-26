@@ -30,6 +30,54 @@ function input() {
     results: { status: "incomplete" },
   };
 }
+test("the current capped code role saves progress for the same grant without reissuing its allowance", async (t) => {
+  const { store } = setup(t);
+  const source = input();
+  source.head = source.base;
+  source.grant.claudeUsageMicroUsd = 1200000;
+  const before = structuredClone(source);
+  const proof = await store.saveCheckpointEvidence(source);
+  const saved = require("../factory/checkpoint.cjs").readSavedCheckpoint(proof);
+  assert.deepEqual(source, before);
+  assert.equal(saved.claudeUsageMicroUsd, source.grant.claudeUsageMicroUsd);
+  assert.equal(saved.ref.grantId, source.grant.id);
+  assert.equal(saved.ref.lifecycleId, source.grant.lifecycleId);
+  const payload = JSON.parse(fs.readFileSync(store.pathFor(saved.ref.digest), "utf8"));
+  assert.equal(Object.hasOwn(payload, "claudeUsageMicroUsd"), false);
+  let applied;
+  const restored = await store.restoreCheckpoint({
+    ref: saved.ref,
+    expected: saved.ref,
+    cleanCheckout: {
+      base: source.base,
+      clean: true,
+      async apply(patch) {
+        applied = patch;
+      },
+    },
+  });
+  assert.equal(restored.ok, true);
+  assert.deepEqual(applied, source.patch);
+});
+
+test("checkpoint grants reject invalid caps, policy IDs and extra fields before storing any patch", async (t) => {
+  const { dir, store } = setup(t);
+  const source = input();
+  const bad = [0, -1, 1500001, 0.1, true, "300000", Infinity, undefined, null];
+  for (const change of [
+    ...bad.map((claudeUsageMicroUsd) => ({ claudeUsageMicroUsd })),
+    { policyId: "unbound" },
+    { claudeUsageMicroUsd: 300000, resetAllowance: true },
+    { claudeUsageMicroUsd: 300000, role: "review" },
+  ]) {
+    await assert.rejects(
+      store.saveCheckpoint({ ...source, grant: { ...source.grant, ...change } }),
+      /Invalid checkpoint grant authority/
+    );
+  }
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
 test("checkpoint_wrong_base_or_digest_rejected before any patch is applied", async (t) => {
   const { store } = setup(t);
   const source = input(),

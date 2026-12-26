@@ -10,8 +10,9 @@ const { secretLike, validateChanges } = require("./artifacts.cjs");
 const { scanFiles } = require("./secret-scan.cjs");
 const { acceptedTicketIssue } = require("./feature-origin.cjs");
 const { allowsRelative } = require("./role-policy.cjs");
-const { collectCode, collectCodeChanges, runtimeRoleFor } = require("./worker.cjs");
-const { runIncludedStage, readProviderWait } = require("./model-runtime.cjs");
+const { collectCode, runtimeRoleFor } = require("./worker.cjs");
+const { restoreBudgetProgress, validBudgetProgress } = require("./coding-progress.cjs");
+const { runIncludedStage, readProviderWait, validIncludedWindow } = require("./model-runtime.cjs");
 const { installedRoleCapability, controllerVersion } = require("./runtime-authority.cjs");
 const { createStageTransport } = require("./stage-transport.cjs");
 const { boundStageFingerprint, numericId } = require("./stage-dispatch-contract.cjs");
@@ -97,6 +98,10 @@ function validatePacket(packet, identity, run, start, end, policyDigest, maxByte
   const truncated = kind === "runnerTimeout" && Object.hasOwn(packet, "receiptsTruncated");
   const unreported = kind === "providerWait" && Object.hasOwn(packet, "continuationUnreported");
   const fields = [...Object.keys(identity), kind, "receipts"];
+  const progress = kind === "bundle" && Object.hasOwn(packet, "progress");
+  if (progress) fields.push("progress");
+  const window = kind === "bundle" && Object.hasOwn(packet, "includedWindow");
+  if (window) fields.push("includedWindow");
   if (truncated) fields.push("receiptsTruncated");
   if (unreported) fields.push("continuationUnreported");
   if (
@@ -150,6 +155,8 @@ function validatePacket(packet, identity, run, start, end, policyDigest, maxByte
   const finals = packet.receipts.filter(row => row?.kind === "final");
   return (
     c.exact(bundle, ["kind", "grantId", "base", "files", "evidence"]) &&
+    (!progress || validBudgetProgress(packet.progress, identity, finals, allowance, toolPolicy)) &&
+    (!window || (allowance && validIncludedWindow(packet.includedWindow, finals, start, end))) &&
     bundle.kind === "code" &&
     bundle.grantId === identity.grantId &&
     bundle.base === identity.head &&
@@ -363,6 +370,7 @@ async function runTicketCode({
     (!usesModel && env.CLAUDE_CODE_OAUTH_TOKEN)
   )
     return hold("HOLD_ORDINARY_CODE_PROVENANCE");
+  let restored;
   try {
     const authorize = () => transport.authorize({ store, api, inputs, env, services });
     let permission = await authorize();
@@ -518,7 +526,7 @@ async function runTicketCode({
       (await scan([{ path: "coding-input.json", content: input }]))?.clean !== true
     )
       return hold("HOLD_ORDINARY_CODE_SOURCE");
-    const cwd = env.GITHUB_WORKSPACE;
+    let cwd = env.GITHUB_WORKSPACE;
     writeIssueInput(cwd, lifecycle.head, ready.issue);
     const { toolPolicy, prompt } = seeded
       ? seed.seedRole(lifecycle.head, seed.applySeed(cwd, lifecycle.head))
@@ -531,6 +539,19 @@ async function runTicketCode({
     const allowance = grant.claudeUsageMicroUsd;
     const recoveryReserve = !seeded && capability.version === 2 && allowance >= 600000
       ? Math.floor(allowance / 4) : 0;
+    const grantFor = estimate => ({
+      id: run.requestKey,
+      lifecycleId: lifecycle.id,
+      role: "code",
+      head,
+      policyId: lifecycle.policyId,
+      reserved: { ...c.zero(), runnerMs: remaining },
+      identity: { workflowPath, workflowSha, runId, runAttempt, jobId: job.jobId, head },
+      controllerVersion: controllerVersion(),
+      acceptanceDigest: lifecycle.criteriaHash,
+      toolPolicyDigest: c.hash(toolPolicy),
+      ...(estimate === undefined ? {} : { claudeUsageMicroUsd: estimate }),
+    });
     const runCode = (codePrompt, estimate, confirmBudgetCleanup = false) => runIncludedStage(
       {
         role: "code",
@@ -539,19 +560,7 @@ async function runTicketCode({
         confirmBudgetCleanup,
         runnerDeadlineAt,
         signal,
-        grant: {
-          id: run.requestKey,
-          lifecycleId: lifecycle.id,
-          role: "code",
-          head,
-          policyId: lifecycle.policyId,
-          reserved: { ...c.zero(), runnerMs: remaining },
-          identity: { workflowPath, workflowSha, runId, runAttempt, jobId: job.jobId, head },
-          controllerVersion: controllerVersion(),
-          acceptanceDigest: lifecycle.criteriaHash,
-          toolPolicyDigest: c.hash(toolPolicy),
-          ...(estimate === undefined ? {} : { claudeUsageMicroUsd: estimate }),
-        },
+        grant: grantFor(estimate),
         onReceipt(receipt) {
           if (droppedReceipts) return;
           receiptBytes += packetBytes(receipt) + (receipts.length ? 1 : 0);
@@ -562,7 +571,7 @@ async function runTicketCode({
       {
         ...runtimeOptions,
         capability,
-        env,
+        env: restored ? { ...env, GITHUB_WORKSPACE: cwd } : env,
         services,
         now,
         ...(seeded ? { onStructuredOutput(output) { seedVerdict = seed.validateSeedVerdict(output); } } : {}),
@@ -582,24 +591,24 @@ async function runTicketCode({
     if (recoveryReserve && result.continuationReady && !droppedReceipts &&
         firstFinal?.reportedComplete && firstFinal.estimatedUsageMicroUsd > 0) {
       const remainder = allowance - firstFinal.estimatedUsageMicroUsd;
-      let verifiedProgress = false;
       if (remainder >= recoveryReserve / 2 && !signal?.aborted) {
         try {
-          if (checkoutGit(cwd, "rev-parse", "HEAD") !== head) return hold("HOLD_ORDINARY_CODE_SOURCE");
-          const files = collectCodeChanges({ cwd, head });
-          verifiedProgress = files.every(file => allowsRelative(toolPolicy, file.path)) &&
-            (await scan(files.filter(file => !file.deleted)))?.clean === true;
-          if (verifiedProgress) {
-            const output = path.join(cwd, ".factory-output");
-            if (!fs.lstatSync(output).isDirectory()) throw Error("Coding evidence directory changed");
-            fs.rmSync(path.join(output, "evidence.md"), { force: true });
-          }
+          restored = await restoreBudgetProgress({
+            source: cwd,
+            grant: grantFor(allowance - recoveryReserve),
+            reservation: grant,
+            policy: toolPolicy,
+            scan,
+            authorize: refresh,
+            prepare: (clean) => writeIssueInput(clean, head, ready.issue),
+            signal,
+          });
         } catch {
-          verifiedProgress = false;
-          // A stopped attempt without screened progress has nothing suitable to continue.
+          // Settle the interrupted query without publishing or retrying unscreened progress.
         }
       }
-      if (verifiedProgress && (await refresh()).ok) {
+      if (restored && (await refresh()).ok) {
+        cwd = restored.cwd;
         result = await runCode(prompt + "\nInspect the existing uncommitted changes first. " +
           "Keep valid progress and finish the smallest remaining part of the same ticket.", remainder);
         if (signal?.aborted || ["STOPPED", "FACTORY_STOPPED"].includes(result.reason))
@@ -655,6 +664,12 @@ async function runTicketCode({
     } else {
       const bundle = seedBundle ?? collectCode({ cwd, grantId: run.requestKey, head });
       packet = { ...identity, bundle, receipts };
+      if (result.includedWindow) packet.includedWindow = result.includedWindow;
+      if (restored) packet.progress = {
+        ref: restored.ref,
+        firstLimitMicroUsd: allowance - recoveryReserve,
+        remainingMicroUsd: allowance - firstFinal.estimatedUsageMicroUsd,
+      };
     }
     const pack = isCodePublicationHold(packet.publicationHold) ||
       (losslessCodePacket(packet) && observedPacketBytes(packet) > maxPacketBytes);
@@ -681,6 +696,8 @@ async function runTicketCode({
         ? error.code
         : "HOLD_ORDINARY_CODE_EVIDENCE"
     );
+  } finally {
+    restored?.dispose();
   }
 }
 
