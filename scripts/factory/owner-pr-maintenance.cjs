@@ -199,8 +199,9 @@ async function reserveOwnerPR({
 
     const currentCost = () => checkCost(now() + reservedMs);
     if ((await currentCost()) !== true) return hold("HOLD_OWNER_PR_COST");
+    const installReservation = {};
     async function readEvidence() {
-      const target = await evidence.readOwnerPR(api, pull, reviewId);
+      const target = await evidence.readOwnerPR(api, pull, reviewId, { store, snapshot, installReservation });
       if (!target || target.pull !== pull || target.reviewId !== reviewId) return null;
       const [verify, review] = await Promise.all([
         evidence.readOwnerJob(api, target, "verify", verifyRunId, "waiting"),
@@ -226,7 +227,7 @@ async function reserveOwnerPR({
     const record = c.json(plan);
     const ref = await store.save(
       snapshot.state,
-      { [activePath]: record, [history]: record },
+      { [activePath]: record, [history]: record, ...installReservation },
       snapshot.ref,
       {
         async beforeRef() {
@@ -370,7 +371,7 @@ async function checkOwnerMergeReady({ api, store, pull }) {
     const expiresAt = Date.parse(plan.expiresAt);
     if (!(store.now() < expiresAt)) return hold("HOLD_OWNER_PR_EXPIRED");
     const { base, head, reviewId } = plan.target;
-    const currentTarget = () => evidence.readOwnerPR(api, pull, reviewId);
+    const currentTarget = () => evidence.readOwnerPR(api, pull, reviewId, { store, snapshot });
     const [target, checks] = await Promise.all([
       currentTarget(),
       readTerminalJobs(api, store, snapshot, plan),
