@@ -32,8 +32,17 @@ const StyledPaper = styled(Paper)(({ theme }) => ({
 }));
 
 const validationSchema = object({
-  amount: number().required("Please enter a valid amount"),
-  description: string().required("Please enter a note"),
+  amount: number()
+    .test(
+      "is-positive-amount",
+      "Please enter an amount greater than 0",
+      // Leave absent/non-numeric values alone so the existing "required" message
+      // (asserted elsewhere) still wins for a missing amount; only reject amounts
+      // that are present but zero or negative (e.g. 0, 0.00, -5).
+      (value) => value === undefined || Number.isNaN(value) || value > 0
+    )
+    .required("Please enter a valid amount"),
+  description: string().trim("Please enter a note").required("Please enter a note"),
   senderId: string(),
   receiverId: string(),
 });
