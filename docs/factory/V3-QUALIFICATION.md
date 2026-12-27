@@ -38,7 +38,15 @@ test configuration, independent review and both new checks.
    Run `npm ci --prefix scripts/factory/runtime-tools --ignore-scripts --no-audit --fund=false`
    before the local factory tests. The formatter uses the app's locked
    Prettier 3.4.2 with built-in parsers, fixed options and no project plugins.
-2. With the factory paused, use `preparePermit` with `recovery: true`,
+2. Use the `live-base` correction on the [#426 squash](https://github.com/haideearus/cypress-realworld-app/commit/822f68210f3e99df5395f8f4886d4ae1f9698ab6).
+   Both previous reservations remain in the audit history. This revision
+   requires both settlements and a fresh controller measurement. GitHub can
+   retain the base SHA observed on the last push to #425. When that SHA is
+   old, require the actual `refs/heads/main` reference and a direct chain of
+   at most three single-parent commits back to the original tested base.
+   Recheck before updating the bot branch. A change to main, a different
+   parent chain or a changed PR blocks publication.
+   With the factory paused, use `preparePermit` with `recovery: true`,
    `submission: true` and `formatted: true`. Only the `publication-permit`
    branch can append this measurement to the previous three scoped records.
    Both protected checks and fresh main CI must pass before recovery.
