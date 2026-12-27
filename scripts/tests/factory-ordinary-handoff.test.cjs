@@ -513,11 +513,37 @@ test("existing #372 first-main gates still use the primary of a staged handoff",
   assert.equal(await offRunnerCISettingsMatch(read, { issue: 372, requireDeploymentHold: true }), true);
 });
 
-test("hosted triage and settlement are eligible while code and review still require their own qualification", () => {
+test("hosted triage and settlement are eligible while code and review still require their own qualification", t => {
   const { eligiblePhase, scopedLifecycles } = require("../factory/hosted-reserved-supervision.cjs");
+  // The host reads regular roles from the JSON module and checks proof bytes on
+  // disk. Model an empty registry in both views, independent of the live release.
+  const fs = require("node:fs");
+  const file = require.resolve("../factory/runtime-capabilities.json");
+  const registry = require(file);
+  const original = registry.records;
+  const read = fs.readFileSync;
+  t.after(() => { registry.records = original; });
+  registry.records = [];
+  t.mock.method(fs, "readFileSync", (path, ...args) =>
+    path === file ? JSON.stringify(registry) : read(path, ...args)
+  );
   const lifecycle = { issue: 373, criteriaHash: after, policyId: before };
   assert.equal(eligiblePhase(lifecycle, "triage", now), true);
   for (const phase of ["code", "review"]) assert.equal(eligiblePhase(lifecycle, phase, now), false);
+  const { controllerVersion, sdkLockDigest } = require("../factory/runtime-authority.cjs");
+  const { hash } = require("../factory/lifecycle-contract.cjs");
+  const { heldCodeQueuedReason } = require("../factory/pilot-runtime-scope.cjs");
+  const identity = { version: 2, verified: true, controllerVersion: controllerVersion(), sdkLockDigest: sdkLockDigest() };
+  for (const roles of [["code"], ["review"], ["code", "review"]]) {
+    const proof = { ...identity, roles };
+    registry.records = [{ digest: hash(proof), proof }];
+    for (const phase of ["code", "review"]) {
+      assert.equal(eligiblePhase(lifecycle, phase, now), roles.includes(phase));
+      assert.equal(eligiblePhase({ ...lifecycle, reason: heldCodeQueuedReason }, phase, now), false);
+    }
+    registry.records[0].digest = "0".repeat(64);
+    for (const phase of roles) assert.equal(eligiblePhase(lifecycle, phase, now), false);
+  }
   const state = { sources: { "issue:372": "exact-primary", "issue:373": "exact-successor",
     "issue:374": "foreign", "release:product": "exact-main-ci", "release:unrelated": "foreign-main-ci" },
     nativeMerges: { first: { ticketId: "exact-primary", releaseSha: "product" }, foreign: {
