@@ -148,7 +148,7 @@ async function eligibleOrdinary({ reader, store, view, env, head, now, signal, s
       if (issue.number === require("./qualification-exercise.cjs").issue) continue;
       const id = view.state.sources["issue:" + issue.number];
       if (id) {
-        if (!Object.hasOwn(view.state.lifecycleIndex, id)) continue;
+        if (turn?.yielded.has(id) || !Object.hasOwn(view.state.lifecycleIndex, id)) continue;
         const { lifecycle } = await store.load(id, view);
         if (require("./manual-v3-pilot.cjs").manualPilotRebased(view.state, lifecycle)) continue;
         const selection = selectNextStage({ state: view.state, now: new Date(now()).toISOString(), queue: [lifecycle] });

@@ -221,7 +221,30 @@ async function matchesClaim({ store, snapshot, route, lifecycle, exact, job }) {
   }
 }
 
-async function readPassedCheck({ api, store, snapshot, key, route, lifecycle, mergedProof }) {
+// The success reader has no caller-selectable outcome. A failed gate can
+// release queue priority only. Never return it as an approval to merge.
+function readPassedCheck(input) {
+  return readSettledCheck(input, false);
+}
+
+async function settledNegativeReview({ store, api, snapshot, lifecycle }) {
+  if (lifecycle.phase !== "merge" || lifecycle.dependencyOrigin || lifecycle.observationTrial ||
+      !lifecycle.runnerBudget?.profile.jobs["review-check"]) return false;
+  const key = index.routeKey({
+    event: "pull_request", head: lifecycle.head, headBranch: "agent/factory-" + lifecycle.issue,
+  });
+  const route = snapshot.state.nativeCI?.[key];
+  if (!route?.initialReview || route.lifecycleId !== lifecycle.id ||
+      route.initialReview.grantId !== grantIdFor(key) || !index.validTarget(route.target) ||
+      route.target.event !== "pull_request" || index.routeKey(route.target) !== key ||
+      snapshot.state.lifecycleIndex[lifecycle.id]?.digest !== c.hash(lifecycle)) return false;
+  const negative = await readSettledCheck({ store, api, snapshot, key, route, lifecycle }, true);
+  return Boolean(negative &&
+    await require("./review-check-refresh.cjs").latestNegativeGate(api, lifecycle.head, negative) &&
+    (await store.read()).ref === snapshot.ref);
+}
+
+async function readSettledCheck({ api, store, snapshot, key, route, lifecycle, mergedProof }, negative) {
   const { grantId, workflowBlob } = route.initialReview;
   const grant = lifecycle.runnerBudget?.grants[grantId];
   if (
@@ -233,13 +256,14 @@ async function readPassedCheck({ api, store, snapshot, key, route, lifecycle, me
   )
     return null;
   const exact = await exactInitialRun(api, route, key, mergedProof);
+  const outcome = exact?.raw.conclusion;
   if (
     exact?.identity.runId !== grant.run.runId ||
     exact.raw.status !== "completed" ||
-    exact.raw.conclusion !== "success"
+    (negative ? !["failure", "cancelled", "timed_out"].includes(outcome) : outcome !== "success")
   )
     return null;
-  const job = await reviewJob(api, exact.scope, exact.identity, "success", { mergedProof });
+  const job = await reviewJob(api, exact.scope, exact.identity, outcome, { mergedProof });
   if (!job || !(await matchesClaim({ store, snapshot, route, lifecycle, exact, job }))) return null;
   const verified = resource.settleGrant({ lifecycle, grantId, terminalEvidence: job.evidence });
   const current = await read(api, `/actions/runs/${grant.run.runId}`);
@@ -247,8 +271,9 @@ async function readPassedCheck({ api, store, snapshot, key, route, lifecycle, me
     verified.replayed &&
     matchesRun(current, exact.scope, exact.identity, mergedProof) &&
     current.status === "completed" &&
-    current.conclusion === "success"
+    current.conclusion === outcome
     ? {
+        ...(negative ? { outcome } : {}),
         checkId: job.checkId,
         jobId: job.jobId,
         runId: exact.identity.runId,
@@ -314,6 +339,7 @@ module.exports = {
   reserve,
   authorize,
   readPassedCheck,
+  settledNegativeReview,
   approveWaitingInitialReview(input) {
     return require("./initial-review-protection.cjs").protect(input, exactInitialRun);
   },

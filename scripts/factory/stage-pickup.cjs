@@ -1034,6 +1034,7 @@ async function pickup({
           if (sent) return sent;
           continue;
         }
+        if (turn?.yielded.has(id)) continue;
         const scoped = ordinary.isAdmitted(snapshot, issue.number);
         if (pinnedPilot && !scoped) continue;
         if (scoped && !ordinary.scopeAllows(pilotIssue ?? ordinary.ordinaryScope(env), issue.number)) continue;

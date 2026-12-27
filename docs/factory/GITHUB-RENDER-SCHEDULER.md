@@ -130,8 +130,12 @@ worker, and an already requested pickup repeats the check. Accounting and
 review evidence can still arrive. The queue checks all pages up to its limit
 and holds if the set is incomplete or inconsistent.
 
-A settled, confirmed negative check can yield the turn. Its PR, failure
-and budget remain visible. A new attempt, an unverified outcome or a changed
+A settled negative CI or protected review check can yield the turn. For
+the review gate, match the claim, runner settlement, current attempt and
+latest GitHub Actions check on the same commit. A failed gate grants no
+merge authority. Skip that ticket in both selectors, so it cannot fund
+another empty pickup while the same failure stands. Its PR, failure and
+budget remain visible. A new attempt, an unverified outcome or a changed
 run cannot release priority using the previous failure. A ready review or
 merge has priority again. A ticket waiting for human deployment approval
 does not occupy the repair slot. New admissions still require tested main.

@@ -394,14 +394,16 @@ const orderPaths = new Set([
   "scripts/factory/owner-pr-evidence.cjs",
   "scripts/factory/publication-recovery.cjs",
   "scripts/factory/qualification-evidence.cjs",
+  "scripts/factory/review-check-refresh.cjs",
   "scripts/factory/stage-pickup.cjs",
   "scripts/tests/factory-ci-admission.test.cjs",
+  "scripts/tests/factory-native-ci-effects.test.cjs",
   "scripts/tests/factory-owner-pr-bootstrap-evidence.test.cjs",
   "scripts/tests/factory-owner-pr-bootstrap-workflows.test.cjs",
   "scripts/tests/factory-publication-recovery.test.cjs",
   "scripts/tests/factory-qualification-evidence.test.cjs",
   "scripts/tests/factory-stage-pickup.test.cjs",
-  "scripts/tests/helpers/qualification-publication.cjs",
+  "scripts/tests/helpers/qualification-publication.cjs"
 ]);
 const checkpointPaths = new Set([
   ".github/workflows/factory-ci.yml",

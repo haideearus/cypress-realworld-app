@@ -3243,6 +3243,30 @@ test("ticket order keeps a pending review ahead of older newly labeled work", as
   assert.equal((await s.store.read()).state.sources["issue:14"], undefined);
 });
 
+test("a confirmed failed merge gate yields in both queue readers without a repeated wake", async (t) => {
+  const s = await twoReadyIssues("merge", "queued");
+  const check = require("../factory/initial-review-check.cjs");
+  const before = await s.store.read();
+  const id = before.state.sources["issue:13"];
+  const original = before.state.lifecycleIndex[id].digest;
+  t.mock.method(check, "settledNegativeReview", async ({ lifecycle }) => lifecycle.id === id);
+  const next = s.state.rows.pop();
+  assert.equal(await s.hostEligible(), false, "failed gate alone must not fund another pickup");
+  assert.equal((await s.pickup()).ok, false);
+  assert.deepEqual(s.state.preflights, []);
+  assert.equal(s.state.posts.length, 0);
+  s.advance();
+  s.state.rows.push(next);
+  assert.equal(await s.hostEligible(), true, "new work can start");
+  const result = await s.pickup();
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(s.state.preflights, [14]);
+  const after = await s.store.read();
+  assert.equal(s.state.posts.length, 1);
+  assert.equal(s.state.posts[0].lifecycleId, after.state.sources["issue:14"]);
+  assert.equal(after.state.lifecycleIndex[id].digest, original);
+});
+
 test("ticket order releases the next issue after merge without requiring Render approval", async () => {
   const s = await twoReadyIssues("deployment", "awaiting-production-approval");
   assert.equal(await s.hostEligible(), true);

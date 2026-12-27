@@ -42,7 +42,7 @@ async function ordinaryTurn({ reader, store, view, env, now, signal }) {
   const { selectNextStage } = require("./lifecycle-engine.cjs");
   const { manualPilotRebased } = require("./manual-v3-pilot.cjs");
   const exercise = require("./qualification-exercise.cjs");
-  const pages = [], seen = new Set();
+  const pages = [], seen = new Set(), yielded = new Set();
   let current = null;
   for (let page = 1; page <= MAX_QUEUE_PAGES; page++) {
     signal?.throwIfAborted();
@@ -70,9 +70,16 @@ async function ordinaryTurn({ reader, store, view, env, now, signal }) {
       const selection = selectNextStage({
         state: view.state, now: new Date(now()).toISOString(), queue: [lifecycle],
       });
+      if (selection.ok && lifecycle.phase === "merge" &&
+          await require("./initial-review-check.cjs").settledNegativeReview({
+            api: reader, store, snapshot: view, lifecycle,
+          })) {
+        yielded.add(id);
+        continue;
+      }
       if (selection.ok && !current) current = lifecycle;
     }
-    if (rows.length < 100) return { pages, current };
+    if (rows.length < 100) return { pages, current, yielded };
   }
   return { hold: "HOLD_QUEUE_EVIDENCE" };
 }
