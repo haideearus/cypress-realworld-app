@@ -48,13 +48,17 @@ function reserveBoundStage(lifecycle, phase, grantId, head, platformRun) {
   return { run, lifecycle: resource.bindRunnerGrant(reserved.lifecycle, grantId, run) };
 }
 
-async function fixture({ heldFailure = false, expiredObserver = false } = {}) {
+async function fixture({ heldFailure = false, expiredObserver = false, verdictFailure = false } = {}) {
   const expiry = Date.parse("2026-12-04T01:00:00Z");
   let now = expiry + 1;
   const s = await setup(expiredObserver ? { now: () => now } : {});
   const profile = resource.selectProfile("ticket").profile;
   const codeId = "code-previous";
-  const initial = resource.initializeRunnerBudget({ ...ticket("issue:361"), head: base }, profile);
+  const person = { id: 101267861, login: "haideearus", type: "User" };
+  const issue = { number: 361, state: "open", user: person, labels: [{ name: "factory-ready" }],
+    title: "Test a missing amount", body: "Reject the empty field.", created_at: start };
+  const accepted = verdictFailure ? require("../factory/controller.cjs").criteriaHash(issue) : undefined;
+  const initial = resource.initializeRunnerBudget({ ...ticket("issue:361", accepted), head: base }, profile);
   const coded = reserveBoundStage(initial, "code", codeId, base, "71");
   const code = resource.settleGrant({
     lifecycle: coded.lifecycle,
@@ -74,8 +78,17 @@ async function fixture({ heldFailure = false, expiredObserver = false } = {}) {
     },
   });
   assert.equal(code.settled, true);
+  const gate = require("../factory/initial-review-check.cjs");
+  const key = ci.routeKey({ event: "pull_request", head, headBranch: "agent/factory-361" });
+  let published = { ...code.lifecycle, head, phase: "review" };
+  if (verdictFailure) {
+    published = resource.reserveStage({
+      lifecycle: published, phase: "review-check", grantId: gate.grantIdFor(key),
+      identity: gate.identityFor({ head, workflowSha: base }, key),
+    }).lifecycle;
+  }
   const reviewed = reserveBoundStage(
-    { ...code.lifecycle, head, phase: "review" },
+    published,
     "review",
     reviewId,
     head,
@@ -126,7 +139,10 @@ async function fixture({ heldFailure = false, expiredObserver = false } = {}) {
     },
   };
   const nativeCI = { [ci.routeKey(target)]: route };
-  if (heldFailure) {
+  if (verdictFailure) {
+    target.workflowBlob = ci.PUBLICATION_CI_WORKFLOW_BLOB;
+    route.initialReview = { grantId: gate.grantIdFor(key), workflowBlob: gate.PUBLICATION_REVIEW_WORKFLOW_BLOB };
+  } else if (heldFailure) {
     const previous = structuredClone(route);
     previous.target.head = previousHead;
     previous.target.workflowSha = previousBase;
@@ -205,6 +221,26 @@ async function fixture({ heldFailure = false, expiredObserver = false } = {}) {
     runnerMs: 780999, approvalDeadlineMs: expiry, ordinary: true, jobId: observer.id, deploymentId: 81,
     deploymentStatusId: 82, authorizationSource: "github-rest" };
   const actor = { id: Number(worker.actorId), login: "haideearus-software-factory[bot]", type: "Bot" };
+  if (verdictFailure) {
+    const { requestKey, ...identity } = reviewed.run;
+    const counts = { inputTokens: 25, outputTokens: 4, cacheReadTokens: 0, cacheWriteTokens: 0 };
+    const receipt = {
+      lifecycleId: prior.id, grantId: requestKey, identity: { ...identity, jobId: "811" },
+      kind: "final", eventId: c.hash("event"), sourceDigest: c.hash("source"), sessionId: c.hash("session"),
+      policyDigest: c.hash("policy"), observedAt: "2026-12-04T00:42:56.000Z", values: counts, delta: counts,
+      accounting: "delta", model: "all", duplicate: false, reportedComplete: true, complete: false,
+      estimatedUsageMicroUsd: 217351,
+    };
+    values.log = end + " " + require("../factory/normal-review-evidence.cjs").encodeNormalReviewUsage({
+      reason: "HOLD_NORMAL_REVIEW_VERDICT", receipts: [receipt],
+    });
+    values.issue = issue;
+    values.pr = { number: pull, user: actor, state: "open", draft: false, merged: false,
+      base: { ref: "main", sha: base, repo }, head: { ref: target.headBranch, sha: head, repo } };
+    values.main = { name: "main", protected: true, commit: { sha: base } };
+    values.gate = { id: 77, status: "waiting", conclusion: null, head_sha: head, run_attempt: 1,
+      workflow_id: 417149120, event: "pull_request", path: gate.WORKFLOW, actor, triggering_actor: actor };
+  }
   const deployment = { id: 81, environment: observeEnvironment, sha: base, creator: actor, production_environment: false,
     url: "https://api.github.com" + ROOT + "/deployments/81" };
   const deploymentStatus = { id: 82, environment: observeEnvironment, state: "waiting", creator: actor,
@@ -223,6 +259,13 @@ async function fixture({ heldFailure = false, expiredObserver = false } = {}) {
     assert.equal(method, "GET");
     const path = url.slice(ROOT.length);
     if (path === "/actions/runs/" + runId + "/attempts/1") return values.event;
+    if (verdictFailure) {
+      if (path === "/actions/runs/" + runId) return values.latestAttempt ?? values.event;
+      if (path === "/actions/runs/77") return values.gate;
+      if (path === "/branches/main") return values.main;
+      if (path === "/pulls/" + pull) return values.pr;
+      if (path === "/issues/361") return values.issue;
+    }
     if (expiredObserver && path === "/actions/runs/" + runId) return values.latestAttempt ?? values.event;
     if (path === "/actions/runs/" + runId + "/attempts/1/jobs?per_page=100")
       return { total_count: 2, jobs: values.jobs };
@@ -247,7 +290,7 @@ async function fixture({ heldFailure = false, expiredObserver = false } = {}) {
     if (path.startsWith("/git/commits/")) {
       const sha = path.split("/").pop();
       const commit = s.api.objects.get(sha);
-      return { sha, parents: (values.parents || commit.parents).map((sha) => ({ sha })) };
+      return { sha, tree: { sha: commit.tree }, parents: (values.parents || commit.parents).map((sha) => ({ sha })) };
     }
     assert.fail("Unexpected evidence GET " + path);
   };
@@ -255,6 +298,16 @@ async function fixture({ heldFailure = false, expiredObserver = false } = {}) {
     request: get,
     readPage: async (url) => ({ value: await get("GET", url), link: null }),
   };
+  const admitId = "ordinary-admit:" + c.hash(prior.sourceKey);
+  if (verdictFailure) {
+    const internal = s.api.request.bind(s.api);
+    s.api.request = (method, url, body) => method !== "GET" || url.startsWith(ROOT + "/git/ref/") ||
+      url.startsWith(ROOT + "/contents/") && !url.includes(STAGE_WORKFLOW)
+      ? internal(method, url, body) : get(method, url);
+    s.api.readPage = api.readPage;
+    s.api.readJobLog = api.readJobLog = async id => id === "811" ? values.log : null;
+    s.api.authenticatedUser = async () => values.person ?? person;
+  }
   const before = await s.store.read();
   const lifecyclePath = "lifecycles/" + prior.id + ".json";
   const priorContent = c.json(prior);
@@ -263,6 +316,8 @@ async function fixture({ heldFailure = false, expiredObserver = false } = {}) {
       ...before.state,
       stopped: !heldFailure,
       sources: { [prior.sourceKey]: prior.id },
+      ...(verdictFailure ? { mutations: { [admitId]: { lifecycleId: prior.id, operation: "admit",
+        path: "mutations/" + c.hash(admitId) + ".json", digest: c.hash("admit") } } } : {}),
       lifecycleIndex: { [prior.id]: { path: lifecyclePath, digest: c.hash(priorContent) } },
       activeTickets: { [prior.id]: owner },
       nativeCI,
@@ -288,9 +343,26 @@ async function fixture({ heldFailure = false, expiredObserver = false } = {}) {
     assert.equal(released.ok, true, released.reason);
     const snapshot = await s.store.read();
     const { meteredCompletion, ...state } = snapshot.state;
-    const stopped = await s.store.save({ ...state, stopped: true }, {}, snapshot.ref);
+    let accounted = released.lifecycle;
+    const records = {};
+    if (verdictFailure) {
+      const run = { ...companion, runId: "80", runAttempt: 1 };
+      const bound = resource.bindRunnerGrant(accounted, companion.requestKey, run);
+      const final = resource.settleGrant({
+        lifecycle: bound, grantId: companion.requestKey,
+        terminalEvidence: { run, evidenceDigest: c.hash("receiver"), jobs: [{
+          ...run, key: "complete", jobId: "1000", status: "completed", conclusion: "success",
+          startedAt: "2026-12-04T00:43:00Z", completedAt: "2026-12-04T00:43:09Z",
+        }] },
+      });
+      assert.equal(final.settled, true);
+      accounted = final.lifecycle;
+      state.lifecycleIndex[prior.id].digest = c.hash(accounted);
+      records[lifecyclePath] = c.json(accounted);
+    }
+    const stopped = await s.store.save({ ...state, stopped: true }, records, snapshot.ref);
     return { input: { store: s.store, api, lifecycleId: prior.id, releaseRef: released.ref },
-      values, prior, accounted: released.lifecycle, store: s.store, stopped };
+      values, prior, accounted, store: s.store, stopped };
   }
   const observed = await observerTransport.readStoppedStage({
     store: s.store,
@@ -704,3 +776,112 @@ async function reserveSuccessor(heldFailure) {
 test("prepares the same bot PR on a new protected base and reserves both GitHub jobs under Stop", () => reserveSuccessor(false));
 
 test("a held executed review reserves the byte-identical next continuation and preserves every prior debit", () => reserveSuccessor(true));
+
+async function verdictFixture(t) {
+  const f = await fixture({ heldFailure: true, verdictFailure: true });
+  const { values, store, input, accounted } = f;
+  assert.equal(resource.hasReportedModelUsage(accounted.runnerBudget.grants[reviewId]), true);
+  const observed = await readHeldReviewRetryEvidence(input);
+  assert.equal(observed.ok, true, observed.reason);
+  assert.equal((await store.queueHeldReviewRetry(observed.proof)).ok, false);
+  const request = { issue: 361, pullRequest: pull, base, head, releaseRef: input.releaseRef,
+    reviewRunId: runId, ciRunId: "73", gateRunId: "77" };
+  // The two native verification suites exercise GitHub's full CI and gate roster.
+  values.ci = { ok: true, run: { runId: "73", runAttempt: 1, head }, terminalDigest: c.hash("ci") };
+  t.mock.method(require("../factory/ci-admission.cjs"), "readLatestSettledCI", async () => values.ci);
+  t.mock.method(require("../factory/initial-review-check.cjs"), "exactInitialRun", async () => ({
+    raw: values.gate, scope: { pullRequest: pull }, identity: { runId: "77" },
+  }));
+  const inspect = () => require("../factory/verdict-retry.cjs").inspectVerdictRetry(store, request);
+  return { ...f, inspect, request };
+}
+
+test("same-head review retry needs a verified unusable verdict and preserves every existing debit", async t => {
+  const { inspect, store, prior, accounted } = await verdictFixture(t);
+  const checked = await inspect();
+  assert.equal(checked.ok, true, checked.reason);
+  const before = await store.read();
+  assert.equal((await store.queueVerdictRetry({}, checked.confirmation)).ok, false);
+  assert.equal((await store.queueVerdictRetry(checked.proof, c.hash("different request"))).ok, false);
+  assert.equal((await store.read()).ref, before.ref);
+  const saved = await store.queueVerdictRetry(checked.proof, checked.confirmation);
+  assert.equal(saved.ok, true, saved.reason);
+  const after = await store.read();
+  const { lifecycle } = await store.load(prior.id, after);
+  assert.deepEqual(lifecycle, { ...accounted, status: "queued", reason: "STOPPED_REVIEW_RETRY" });
+  assert.deepEqual(after.state.nativeCI, before.state.nativeCI);
+  assert.deepEqual(after.state.activeTickets, {});
+  assert.equal(after.state.stopped, true);
+  const retry = require("../factory/stopped-review-retry.cjs");
+  const grant = retry.retryPickupGrant(after.state, lifecycle, base);
+  assert.match(grant, /^pickup:[0-9a-f]{64}$/);
+  assert.notEqual(grant, reviewId);
+  assert.equal(retry.retryPickupGrant(after.state, lifecycle, previousBase), null);
+  assert.equal((await inspect()).ok, false);
+  assert.equal((await store.read()).ref, after.ref);
+});
+
+test("same-head retries fail closed on different source, outcome, authority or run evidence", async t => {
+  for (const [name, change] of Object.entries({
+    "another actor": f => { f.values.person = { ...f.values.issue.user, id: 8 }; },
+    "moved base": f => { f.values.main.commit.sha = previousBase; },
+    "unprotected main": f => { f.values.main.protected = false; },
+    "moved pull": f => { f.values.pr.head.sha = previousHead; },
+    draft: f => { f.values.pr.draft = true; },
+    "changed issue": f => { f.values.issue.body += " Updated requirements."; },
+    "paused issue": f => { f.values.issue.labels = []; },
+    "superseded review": f => { f.values.latestAttempt = { ...f.values.event, run_attempt: 2 }; },
+    "CI failure": f => { f.values.ci.ok = false; },
+    "replaced CI": f => { f.values.ci.run.runAttempt = 2; },
+    "wrong release": f => { f.request.releaseRef = previousBase; },
+    "different review": f => { f.request.reviewRunId = "82"; },
+    "changed request": f => { f.request.head = previousHead; },
+    "wrong gate": f => { f.request.gateRunId = "90"; },
+    "check started": f => { f.values.gate.status = "in_progress"; },
+    "missing usage": f => { f.values.log = ""; },
+    "ambiguous usage": f => { f.values.log += "\n" + f.values.log; },
+    "another failure": f => { f.values.log = f.values.log.replace("_VERDICT", "_SCAN"); },
+    "revised charge": f => { f.values.log = f.values.log.replace("217351", "217352"); },
+    "superseded proof": f => { f.values.wrongAncestor = previousHead; },
+  })) await t.test(name, async sub => {
+    const f = await verdictFixture(sub);
+    change(f);
+    assert.equal((await f.inspect()).ok, false);
+    assert.equal((await f.store.read()).ref, f.stopped);
+  });
+});
+
+test("same-head authorization cannot cross stores or survive a change just before committing", async t => {
+  const { store, inspect, stopped, values } = await verdictFixture(t);
+  const checked = await inspect();
+  assert.equal(checked.ok, true, checked.reason);
+  const another = await setup();
+  assert.equal((await another.store.queueVerdictRetry(checked.proof, checked.confirmation)).ok, false);
+  values.gate.status = "cancelled";
+  await assert.rejects(store.queueVerdictRetry(checked.proof, checked.confirmation),
+    { code: "HOLD_VERDICT_RETRY" });
+  assert.equal((await store.read()).ref, stopped);
+});
+
+test("same-head retry refuses a resumed or unrelated ledger, even with a genuine preview", async t => {
+  const { store, inspect } = await verdictFixture(t);
+  const checked = await inspect();
+  const before = await store.read();
+  const after = await store.save({ ...before.state, stopped: false }, {}, before.ref);
+  assert.equal((await inspect()).ok, false);
+  assert.equal((await store.queueVerdictRetry(checked.proof, checked.confirmation)).ok, false);
+  assert.equal((await store.read()).ref, after);
+});
+
+test("same-head local review command defaults to preview and requires a pinned confirmation", () => {
+  const { command } = require("../factory/verdict-retry.cjs");
+  const args = ["361", "34", head, base, previousHead, runId, "73", "77"];
+  const digest = c.hash("preview");
+  assert.equal(command(args, {}).confirmation, undefined);
+  assert.equal(command([...args, "--execute", digest], {}).confirmation, digest);
+  for (const extra of [["--execute"], ["--execute", "yes"], ["--execute", digest, "again"], ["--other", digest]])
+    assert.throws(() => command([...args, ...extra], {}));
+  for (const env of [{ CI: "1" }, { GITHUB_RUN_ID: "2" }, { GITHUB_ACTIONS: "true" }])
+    assert.throws(() => command(args, env));
+  assert.throws(() => command(["361.0", ...args.slice(1)], {}));
+});

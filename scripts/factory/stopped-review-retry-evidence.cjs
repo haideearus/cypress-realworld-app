@@ -277,7 +277,7 @@ function stoppedReviewRetryEvidence(proof, store) {
   return entry?.store === store ? structuredClone(entry.data) : null;
 }
 
-async function readHeldReviewRetryEvidence({ store, api, lifecycleId, releaseRef }) {
+async function readHeldReviewRetryEvidence({ store, api, lifecycleId, releaseRef, requireVerdictFailure = false }) {
   if (!c.stringMatch(c.ID, lifecycleId) || !c.stringMatch(c.SHA, releaseRef)) return hold();
   try {
     const current = await store.read();
@@ -378,6 +378,27 @@ async function readHeldReviewRetryEvidence({ store, api, lifecycleId, releaseRef
       ["success", expiredObserver ? "success" : "failure", "skipped", "skipped"],
       expiredObserver ? "success" : "failure");
     if (!steps || (await store.read()).ref !== current.ref) return hold();
+    // A rebase and an unchanged-head retry have different prerequisites. For
+    // the latter, reconstruct the entire settled grant from the original job.
+    let failureUsageDigest;
+    if (requireVerdictFailure) {
+      if (!modelFailed || route.reviewRetry || !resource.hasReportedModelUsage(accounted))
+        return hold();
+      const worker = require("./stage-transport.cjs").installedWorker({
+        lifecycle: prior, grant: original, dispatch: owner.dispatch,
+      });
+      const usage = require("./normal-review-evidence.cjs").readNormalReviewUsage({
+        log: await api.readJobLog(stage.jobId), lifecycle: prior, grant: original, evidence: timing, worker,
+      });
+      if (usage?.reason !== "HOLD_NORMAL_REVIEW_VERDICT") return hold();
+      const settlement = resource.settleGrant({ lifecycle: prior, grantId, terminalEvidence: timing });
+      if (!settlement.settled || settlement.replayed) return hold();
+      const rebuilt = resource.recordTokenReceipts({
+        lifecycle: settlement.lifecycle, grantId, receipts: usage.receipts,
+      });
+      if (!same(rebuilt.runnerBudget.grants[grantId], accounted)) return hold();
+      failureUsageDigest = c.hash(usage);
+    }
     const priorRoute = route.reviewRetry ? before.state.nativeCI[route.reviewRetry.priorKey] : null;
     const continuation = priorRoute && {
       previousHead: priorRoute.target.head, patchDigest: route.reviewRetry.patchDigest,
@@ -387,6 +408,7 @@ async function readHeldReviewRetryEvidence({ store, api, lifecycleId, releaseRef
       ref: current.ref, releaseRef, lifecycleId, head: lifecycle.head, base, policyId: lifecycle.policyId,
       criteriaHash: lifecycle.criteriaHash, pullRequest, grantId, run: structuredClone(original.run),
       terminalDigest: accounted.terminalDigest, receiptDigest: marker.digest, failedStepsDigest: c.hash(steps),
+      ...(failureUsageDigest ? { failureUsageDigest } : {}),
       ...(continuation ? { continuation } : {}),
     } });
     return { ok: true, proof };

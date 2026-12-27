@@ -309,6 +309,7 @@ async function settle({ api, store, snapshot, key, route, lifecycle }) {
 }
 
 module.exports = {
+  exactInitialRun,
   WORKFLOW,
   WORKFLOW_BLOB,
   RECOVERY_WORKFLOW_BLOB,

@@ -807,7 +807,7 @@ The supported owner emergency command is:
 node scripts/factory/stop.cjs --execute
 ```
 
-It sets all three switches false, establishes a durable stop and attempts to
+For the legacy ledger it sets all three switches false, establishes a durable stop and attempts to
 cancel executable agent parents, preserving grants/counters/audit. Confirm
 `stopped: true`, no pending executable parents, no active/reserved work and the
 expected variables. A false/error result is not success: save the three variables
@@ -828,6 +828,47 @@ the original attempt and shows that the incident recovered without a shipped fix
 The [owner acknowledgment workflow](MONITOR-ACKNOWLEDGMENT.md) also remains
 available. Scope mismatch, exhausted budget, destructive data, and uncertain
 publication or merge stay held for the appropriate owner decision.
+
+### Recover a first V3 review with no usable verdict
+
+Use the reviewed operator checkout and repository owner's sign-in for this local
+operation. The V3 stop command sets the durable stop marker in the ledger and
+reconciles active work. It leaves repository variables in place. To avoid
+interrupting anyone, first run `node scripts/factory/stop.cjs` without flags.
+For this procedure require V3, an empty run list, no pending dispatch or
+completion, no unresolved merge, and a free worker slot. If work is running,
+let it finish. Run the stop command above and confirm the durable stop.
+
+The original ticket must still be ready, open and unchanged. Its first ordinary
+review must have a verified failed stage, a skipped observer, a single
+`HOLD_NORMAL_REVIEW_VERDICT` record with a final usage report, and a settled
+ledger charge matching that report. A changes-requested verdict, missing
+accounting or prior retry cannot use this permission. The same bot PR must
+still have passing CI and its original waiting review check on the same base
+and head. If either commit moved, use the separate source recovery procedure.
+
+Use full commit IDs. RELEASE is the commit on `factory/state` that first
+recorded the failed review's stage release. REVIEW, CI and GATE are the GitHub
+run IDs of that model stage, passing PR CI and waiting review status respectively.
+
+```sh
+node scripts/factory/verdict-retry.cjs ISSUE PR HEAD BASE RELEASE REVIEW CI GATE
+node scripts/factory/verdict-retry.cjs ISSUE PR HEAD BASE RELEASE REVIEW CI GATE --execute CONFIRMATION
+```
+
+Inspect the preview's request, remaining allowance and exact ledger revision
+before using its confirmation digest. The owner command rechecks the evidence
+before changing the ledger reference. It queues review only. The factory
+remains stopped. Verify the original code and review grants, CI, quota and
+ticket history are intact, with the same ticket queued for review. A changed
+or ambiguous response requires a fresh ledger read before doing anything else.
+
+Check the current spending controls and one-ticket limit before running
+`node scripts/factory/stop.cjs --resume` in preview mode. If resumable and
+authorized, append `--execute`. Let normal pickup claim the review. The
+worker still needs authorization, its remaining budget and a fresh independent
+verdict. Both required checks and a separate human production approval remain
+in force. The retry command never starts a workflow or approves a job.
 
 ### Lifecycle reservations when the worker has not started
 

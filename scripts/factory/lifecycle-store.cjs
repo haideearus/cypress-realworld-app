@@ -1949,10 +1949,15 @@ class LifecycleStore {
     const evidence = require("./stopped-review-retry-evidence.cjs").heldReviewRetryEvidence(proof, this);
     return this.#queueReviewRetry(evidence, targetSource, true);
   }
-  async #queueReviewRetry(evidence, targetSource, heldResult) {
+  async queueVerdictRetry(proof, confirmation) {
+    const retry = require("./verdict-retry.cjs").verifiedVerdictRetry(this, proof, confirmation);
+    if (!retry) return { ok: false, reason: "HOLD_VERDICT_RETRY" };
+    return this.#queueReviewRetry(retry.evidence, undefined, true, retry.checkRetrySource);
+  }
+  async #queueReviewRetry(evidence, targetSource, heldResult, checkRetrySource) {
     this.assertWritable();
     const hold = () => ({ ok: false, reason: "HOLD_STOPPED_REVIEW_RETRY" });
-    if (!evidence || (heldResult && targetSource === undefined) || (targetSource !== undefined &&
+    if (!evidence || (heldResult && targetSource === undefined && !checkRetrySource) || (targetSource !== undefined &&
       (!c.exact(targetSource, ["newBase", "newHead"]) ||
         !c.stringMatch(c.SHA, targetSource.newBase) || !c.stringMatch(c.SHA, targetSource.newHead) ||
         targetSource.newBase === evidence.base || targetSource.newHead === evidence.head)
@@ -1989,7 +1994,7 @@ class LifecycleStore {
     ) return hold();
     if (!targetSource) {
       const next = { ...lifecycle, status: "queued", reason: retry.queuedReason };
-      const saved = await this.#persist(snapshot, next, mutationId, "update", { intentDigest });
+      const saved = await this.#persist(snapshot, next, mutationId, "update", { intentDigest, checkRetrySource });
       return { ok: true, mutationId, ...saved };
     }
 
