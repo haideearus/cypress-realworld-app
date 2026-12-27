@@ -1167,3 +1167,32 @@ test("a syntax error after recovery retains both usage records without publishin
   assert.equal(packet.bundle, undefined);
   assert.equal(packet.receipts.filter(event => event.kind === "final").length, 2);
 });
+
+for (const reason of ["formatted file size", "evidence flagged", "evidence scan unavailable"]) {
+  test("preserve usage and withhold publication on " + reason, async t => {
+    const s = fixture(t, { claudeUsageMicroUsd: 1200000 });
+    const sourceContent = reason === "formatted file size"
+      ? "//" + "a".repeat(199978) + "\nexport const x=1"
+      : "export const x=1";
+    let sawEvidence = false;
+    const produced = await s.launch({ sourceContent, finishBeforeWatchdog: true, observeWindow: true,
+      scanCheckpoint: async files => {
+        if (files.some(file => file.path === "factory-coding-evidence.txt")) {
+          sawEvidence = true;
+          if (reason === "evidence scan unavailable") throw Error("offline");
+          return { clean: false };
+        }
+        return { clean: true };
+      },
+    });
+    assert.equal(produced.ok, true, produced.reason);
+    if (reason !== "formatted file size") assert.equal(sawEvidence, true);
+    const observed = await s.observe(produced.packet);
+    assert.equal(observed.ok, true, observed.reason);
+    const result = s.read(observed.receipt);
+    assert.equal(result.publicationHold, "HOLD_PUBLICATION_FORMAT");
+    assert.equal(result.bundle, undefined);
+    assert.equal(result.receipts.at(-1).estimatedUsageMicroUsd, 120000);
+    assert.equal(JSON.stringify(result).includes("export const"), false);
+  });
+}

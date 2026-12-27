@@ -707,6 +707,8 @@ async function runTicketCode({
         // Keep the genuine complete usage receipt even when the candidate cannot be published.
       }
     }
+    const formatPublication = !seeded &&
+      (capability.version === 2 || (qualifies && capability.scope.exercise === exercise.formatted));
     let packet;
     if (runnerTimeout) {
       packet = watchdogPacket(identity, receipts, droppedReceipts);
@@ -720,15 +722,21 @@ async function runTicketCode({
     } else if (seedResult && !seedBundle) {
       packet = { ...identity, publicationHold: seed.seedHold, receipts };
     } else {
-      const bundle = seedBundle ?? collectCode({ cwd, grantId: run.requestKey, head });
-      // Only a qualified worker can format a raw proposal. Keep old pilots
-      // and the seeded path on their original exact-file contracts.
-      let rejected = false;
-      if (!seeded && (capability.version === 2 || (qualifies && capability.scope.exercise === exercise.formatted))) {
+      // Keep old pilots and the seeded path on their original exact-file contracts.
+      const collect = () => collectCode({ cwd, grantId: run.requestKey, head });
+      let bundle, rejected = false;
+      if (!formatPublication) {
+        bundle = seedBundle ?? collect();
+      } else {
         try {
+          bundle = collect();
           if (qualifies && restored?.testDigest !== c.hash(bundle.files.filter(file => file.path === exercise.testFile)))
             throw Error("CHECKPOINT_UNTRUSTED");
           bundle.files = await format.formatFiles(bundle.files, scan, signal);
+          // Whitespace can push a single file over its limit. Screen the
+          // final evidence with those exact files before releasing the bundle.
+          validateChanges(bundle.files);
+          if (!await screenedBundle(bundle, scan)) throw Error("PUBLICATION_WITHHELD");
         } catch {
           if (signal?.aborted) return hold("STOPPED");
           rejected = true;
@@ -759,7 +767,7 @@ async function runTicketCode({
     if (
       !validatePacket(packet, identity, run, job.modelStartedAt, now(), cost.policyDigest, maxBytes,
         grant.claudeUsageMicroUsd) ||
-      (packet.bundle && !seeded && !(await screenedBundle(packet.bundle, scan)))
+      (packet.bundle && !seeded && !formatPublication && !(await screenedBundle(packet.bundle, scan)))
     )
       return hold(runnerTimeout ? "HOLD_ORDINARY_CODE_TIMEOUT_EVIDENCE" : "HOLD_ORDINARY_CODE_RESULT");
     let wire = pack ? compressCodePacket(packet, dispatchNonce) : packet;

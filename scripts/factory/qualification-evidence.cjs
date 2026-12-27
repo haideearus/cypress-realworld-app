@@ -316,7 +316,7 @@ function mergedAssociation(raw, proof, kind) {
   }
   const verify = kind === "ci";
   const title = verify ? "Factory CI / " + pull.number :
-    "Factory review PR #" + pull.number + " " + pull.head.sha + " opened";
+    "Factory review PR #" + pull.number + " " + pull.head.sha + " " + subject.action;
   if ((!verify && kind !== "gate") || raw.display_title !== title ||
       raw.path !== ".github/workflows/" + (verify ? "factory-ci.yml" : "factory-review-status.yml") ||
       raw.id !== Number(verify ? ciRun : gateRun) || raw.run_attempt !== 1 || raw.event !== "pull_request" ||
@@ -326,7 +326,10 @@ function mergedAssociation(raw, proof, kind) {
   return pull;
 }
 
-function archivedPull(pull, item, number, roles) {
+function archivedPull(pull, item, number, roles, route) {
+  // Retain the action admitted before publication. An empty post-merge
+  // association must not let a run choose its own trigger during replay.
+  const action = route.target.pullRequest === null ? "opened" : "synchronize";
   const repo = "haideearus/cypress-realworld-app";
   if (pull?.number !== number || pull.state !== "closed" || pull.merged !== true || pull.draft !== false ||
       pull.merge_commit_sha !== item.releaseSha || pull.user?.id !== Number(item.actorId) ||
@@ -338,7 +341,7 @@ function archivedPull(pull, item, number, roles) {
         grant.run.head === item.head && grant.run.workflowSha === item.base &&
         ix.numericId(grant.run.runId))) return null;
   const proof = Object.freeze({});
-  archives.set(proof, { pull: structuredClone(pull), ciRun: roles.ci.run.runId, gateRun: roles.gate.run.runId });
+  archives.set(proof, { action, pull: structuredClone(pull), ciRun: roles.ci.run.runId, gateRun: roles.gate.run.runId });
   return proof;
 }
 
@@ -366,7 +369,9 @@ async function activationRecord({ api, store, snapshot, head, permit }) {
     const route = state.nativeCI[key];
     const number = route?.attempts?.[1]?.pullRequest;
     const item = state.nativeMerges?.[number];
-    if ((formatted && number !== q.failedPull) || !ix.positive(number) || item?.releaseSha !== head || item.resolution !== null ||
+    if (!ix.positive(number) || (formatted && number !== q.failedPull) ||
+        route.target.pullRequest !== (formatted ? number : null) ||
+        item?.releaseSha !== head || item.resolution !== null ||
         route.target.workflowBlob !== target.workflow ||
         !require("./factory-pr-identity.cjs").normalReviewPublicationMatches(lifecycle, route, state) ||
         route.publication.grantId !== roles.code.run.requestKey || route.publication.base !== item.base ||
@@ -394,7 +399,7 @@ async function activationRecord({ api, store, snapshot, head, permit }) {
     if (release.kind !== "release" || release.head !== head || release.policyId !== item.profileId ||
         release.runnerBudget.grants[ix.runnerGrantId(releaseKey, 1)]?.runnerMs !== item.runnerMs ||
         !await completedMerge(store, snapshot, lifecycle, release, item, number)) return null;
-    const mergedProof = archivedPull(await get(api, "/pulls/" + number), item, number, roles);
+    const mergedProof = archivedPull(await get(api, "/pulls/" + number), item, number, roles, route);
     if (!mergedProof) return null;
     const ci = require("./ci-admission.cjs");
     const ctx = { api, store, snapshot, lifecycle };
