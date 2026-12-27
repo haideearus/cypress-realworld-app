@@ -34,6 +34,49 @@ function ownerIssue(issue, activityIssue) {
   );
 }
 
+// A stage releases its worker before the PR has necessarily finished. In
+// ordinary mode choose a continuing ticket before admitting another issue.
+// Read the bounded queue once per decision so late pages cannot lose priority.
+async function ordinaryTurn({ reader, store, view, env, now, signal }) {
+  const { MAX_QUEUE_PAGES, readReadyIssues } = require("./automation.cjs");
+  const { selectNextStage } = require("./lifecycle-engine.cjs");
+  const { manualPilotRebased } = require("./manual-v3-pilot.cjs");
+  const exercise = require("./qualification-exercise.cjs");
+  const pages = [], seen = new Set();
+  let current = null;
+  for (let page = 1; page <= MAX_QUEUE_PAGES; page++) {
+    signal?.throwIfAborted();
+    const rows = await readReadyIssues(reader, page);
+    pages.push(rows);
+    for (const issue of rows) {
+      if (!Number.isSafeInteger(issue?.number) || issue.number < 1 || seen.has(issue.number))
+        return { hold: "HOLD_QUEUE_EVIDENCE" };
+      seen.add(issue.number);
+      if (!ownerIssue(issue, Number(env.FACTORY_ACTIVITY_ISSUE_NUMBER)) ||
+          issue.number === exercise.issue || !isAdmitted(view, issue.number)) continue;
+      const id = view.state.sources["issue:" + issue.number];
+      if (!id || !Object.hasOwn(view.state.lifecycleIndex, id)) return { hold: "HOLD_QUEUE_EVIDENCE" };
+      const { lifecycle } = await store.load(id, view);
+      if (manualPilotRebased(view.state, lifecycle) || lifecycle.kind !== "ticket" ||
+          lifecycle.issue !== issue.number || lifecycle.sourceKey !== "issue:" + issue.number)
+        continue;
+      if (lifecycle.phase === "ci" && lifecycle.status === "waiting-ci") {
+        if (!await require("./ci-admission.cjs").settledNegativePullCI(reader, view, lifecycle))
+          return { hold: "WORKER_BUSY" };
+        continue;
+      }
+      if (!["triage", "code", "review", "merge"].includes(lifecycle.phase) ||
+          lifecycle.criteriaHash !== criteriaHash(issue)) continue;
+      const selection = selectNextStage({
+        state: view.state, now: new Date(now()).toISOString(), queue: [lifecycle],
+      });
+      if (selection.ok && !current) current = lifecycle;
+    }
+    if (rows.length < 100) return { pages, current };
+  }
+  return { hold: "HOLD_QUEUE_EVIDENCE" };
+}
+
 function fullTicket(profile) {
   return (
     profile?.kind === "ticket" &&
@@ -156,6 +199,7 @@ function admissionCheck({ store, snapshot, ordinaryPickup, lifecycle, mutationId
 
 module.exports = {
   ordinaryScope,
+  ordinaryTurn,
   scopeAllows,
   ownerIssue,
   isAdmitted,

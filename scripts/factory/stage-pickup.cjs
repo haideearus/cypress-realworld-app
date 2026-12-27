@@ -1001,12 +1001,21 @@ async function pickup({
       );
     }
 
+    const turn = !pinnedPilot && !checking && ordinary.ordinaryScope(env) === "all"
+      ? await ordinary.ordinaryTurn({ reader: api, store, view: snapshot, env, now })
+      : null;
+    if (turn?.hold) return hold(turn.hold);
+    if (turn?.current) {
+      const sent = await claim(turn.current, snapshot);
+      return sent ?? hold(providerPause || (unavailableWorker ? "HOLD_STAGE_WORKFLOW_AUTHORITY" : "NO_ELIGIBLE_STAGE"));
+    }
+
     const seen = new Set();
     const featureCandidates = [];
     const functionalCandidates = [];
     const activity = Number(env.FACTORY_ACTIVITY_ISSUE_NUMBER);
     for (let page = 1; ; page++) {
-      const rows = await readReadyIssues(api, page);
+      const rows = turn ? turn.pages[page - 1] : await readReadyIssues(api, page);
       for (const issue of rows) {
         if (!Number.isSafeInteger(issue?.number) || issue.number < 1 || seen.has(issue.number))
           return hold("HOLD_QUEUE_EVIDENCE");

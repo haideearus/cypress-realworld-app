@@ -22,8 +22,8 @@ const idle = snapshot => !snapshot.legacy && snapshot.state.stopped === false &&
 // Each path requires its own setup, policy-bound check pair and consecutive history.
 function profile(recovery, submission, formatted) {
   if (formatted) return {
-    exercise: q.formatted, base: owner.LIVE_BASE_START, after: 426, workflow: ix.PUBLICATION_CI_WORKFLOW_BLOB,
-    setup: owner.LIVE_BASE_LANE, permit: owner.PUBLICATION_PERMIT_LANE,
+    exercise: q.formatted, base: owner.ORDER_START, after: 427, workflow: ix.PUBLICATION_CI_WORKFLOW_BLOB,
+    setup: owner.ORDER_LANE, permit: owner.PUBLICATION_PERMIT_LANE,
     history: [q.previousPermit, q.secondPermit, q.thirdPermit],
   };
   if (submission) return {

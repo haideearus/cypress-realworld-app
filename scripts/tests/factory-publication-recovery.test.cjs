@@ -78,11 +78,16 @@ test("a reviewed setup starts only on the failed permit base and only after #425
   assert.equal(owner.bootstrapKeyFor(fresh), "live-base-417");
   assert.equal(owner.bootstrapKeyFor({ ...fresh, base: q.thirdHead }), null);
   assert.equal(owner.bootstrapKeyFor({ ...fresh, pull: 426 }), null);
-  const grant = { base: next, branch: "codex/v3-418-publication-permit", pull: 428 };
+  const order = { base: "2c8ceebf864025c3b499c19006d3b91483a49f0b", branch: "codex/v3-417-ticket-order", pull: 428 };
+  assert.equal(owner.bootstrapKeyFor(order), "ticket-order-417");
+  assert.equal(owner.bootstrapKeyFor({ ...order, base: owner.LIVE_BASE_START }), null);
+  assert.equal(owner.bootstrapKeyFor({ ...order, pull: 427 }), null);
+  const grant = { base: next, branch: "codex/v3-418-publication-permit", pull: 429 };
+  assert.equal(owner.bootstrapKeyFor({ ...grant, pull: 428 }), null);
   assert.equal(owner.bootstrapKeyFor({ ...grant, pull: 427 }), null);
   assert.equal(owner.bootstrapKeyFor(grant), "publication-permit-418");
   assert.equal(owner.bootstrapKeyFor({ ...grant, pull: 426 }), null);
-  for (const key of [owner.PUBLICATION_SETUP_LANE, owner.LIVE_BASE_LANE, owner.PUBLICATION_PERMIT_LANE])
+  for (const key of [owner.PUBLICATION_SETUP_LANE, owner.LIVE_BASE_LANE, owner.ORDER_LANE, owner.PUBLICATION_PERMIT_LANE])
     assert.equal(owner.policyBoundBootstrapKey(key), true);
 });
 
@@ -154,9 +159,20 @@ test("a stale #425 comparison is usable only on the verified line to live main",
   assert.equal(await check(x => { x.pr.base.sha = x.comparison.commits[0].sha; }), true);
   assert.equal(await check(x => {
     x.comparison.commits.push({ sha: next, parents: [{ sha: "1".repeat(40) }] });
-    x.comparison.commits[1].sha = "1".repeat(40);
-    x.comparison.ahead_by = x.comparison.total_commits = 3;
+    x.comparison.commits[2].sha = "1".repeat(40);
+    x.comparison.ahead_by = x.comparison.total_commits = 4;
   }), true);
+  assert.equal(await check(x => {
+    const changed = "2".repeat(40);
+    x.comparison.commits[1].sha = changed;
+    x.comparison.commits[2].parents[0].sha = changed;
+  }), false, "replacement of the protected live-base squash");
+  assert.equal(await check(x => {
+    const one = "1".repeat(40), two = "2".repeat(40);
+    x.comparison.commits[2].sha = one;
+    x.comparison.commits.push({ sha: two, parents: [{ sha: one }] }, { sha: next, parents: [{ sha: two }] });
+    x.comparison.ahead_by = x.comparison.total_commits = 5;
+  }), false, "extra commits after the two approved setup changes");
   for (const edit of [
     x => x.live.object.sha = q.thirdHead, x => x.pr.base.sha = q.failedHead,
     x => x.pr.base.ref = "release", x => x.pr.head.sha = next, x => x.ref.object.sha = next,

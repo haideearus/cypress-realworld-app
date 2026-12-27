@@ -45,6 +45,42 @@ const nativeRun = {
   ],
 };
 
+test("ticket order parks only a settled failed pull attempt with the same live identity", async () => {
+  const { settledNegativePullCI } = require("../factory/ci-admission.cjs");
+  const ix = require("../factory/native-ci-index.cjs");
+  const branch = "agent/factory-10";
+  const target = { event: "pull_request", head, headBranch: branch, pullRequest: null,
+    repositoryId: "100", actorId: "900", workflowSha, workflowBlob: ix.PUBLICATION_CI_WORKFLOW_BLOB };
+  const key = ix.routeKey(target);
+  const binding = { runId, workflowId: "42", triggeringActorId: "901", pullRequest: 18 };
+  const grant = { phase: "ci", status: "settled", terminalDigest: c.hash("terminal"),
+    run: { runId, runAttempt: 2, workflowPath, workflowSha, head, requestKey: ix.runnerGrantId(key, 2) } };
+  const lifecycle = { id: "fixture", issue: 10, head, phase: "ci", status: "waiting-ci",
+    runnerBudget: { grants: { [ix.runnerGrantId(key, 2)]: grant } } };
+  const route = { lifecycleId: lifecycle.id, target, attempts: { 1: binding, 2: binding } };
+  const view = { state: { nativeCI: { [key]: route } } };
+  const confirm = (changes = {}) => settledNegativePullCI({
+    async request(method, url) {
+      assert.equal(method, "GET");
+      assert.equal(url, ROOT + "/actions/runs/50");
+      return { ...nativeRun, head_branch: branch, conclusion: "failure", ...changes };
+    },
+  }, view, lifecycle);
+  assert.equal(await confirm(), true);
+  assert.equal(await confirm({ conclusion: "cancelled" }), true);
+  for (const change of [{ run_attempt: 3 }, { status: "queued" }, { head_sha: "f".repeat(40) },
+    { conclusion: "success" }, { conclusion: null }, { head_branch: "unrelated" }, { pull_requests: [] },
+    { actor: { id: 8 } }, { path: "other.yml" }, { id: 99 }]) assert.equal(await confirm(change), false);
+  lifecycle.runnerBudget.grants[ix.runnerGrantId(key, 3)] = { status: "reserved" };
+  assert.equal(await confirm(), false);
+  delete lifecycle.runnerBudget.grants[ix.runnerGrantId(key, 3)];
+  grant.status = "reserved";
+  assert.equal(await confirm(), false);
+  grant.status = "settled";
+  route.lifecycleId = "other";
+  assert.equal(await confirm(), false);
+});
+
 function setup(run = nativeRun, jobsOverride = {}, { apiError, jobsError, fallback = {} } = {}) {
   const job = (key) => ({ key, timeoutMinutes: 1, cleanupMs: 1000, recordsTokens: false });
   const root = policy.initializeRunnerBudget(fixture.lifecycle("issue:10"), {

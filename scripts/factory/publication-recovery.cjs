@@ -30,15 +30,16 @@ function originalPull(pr) {
 // GitHub can retain the comparison SHA from the last push to the PR even
 // after main advances. Only the live ref can authorize the tested tree.
 // If the comparison is stale, authenticate the complete squash chain from
-// the failed submission through #426, its correction and the one permit.
+// the failed submission through #426, #427, ticket order and the one permit.
 async function verifiedBase(get, recorded, base) {
   if (recorded !== base) {
     const row = await get("/compare/" + q.thirdHead + "..." + base + "?per_page=4");
     if (row?.status !== "ahead" || row.behind_by !== 0 ||
         row.base_commit?.sha !== q.thirdHead || row.merge_base_commit?.sha !== q.thirdHead ||
-        !Array.isArray(row.commits) || row.commits.length < 1 || row.commits.length > 3 ||
+        !Array.isArray(row.commits) || row.commits.length < 2 || row.commits.length > 4 ||
         row.total_commits !== row.commits.length || row.ahead_by !== row.commits.length ||
-        row.commits[0]?.sha !== "822f68210f3e99df5395f8f4886d4ae1f9698ab6") return false;
+        row.commits[0]?.sha !== "822f68210f3e99df5395f8f4886d4ae1f9698ab6" ||
+        row.commits[1]?.sha !== "2c8ceebf864025c3b499c19006d3b91483a49f0b") return false;
     const history = new Set([q.thirdHead]);
     let parent = q.thirdHead;
     for (const commit of row.commits) {

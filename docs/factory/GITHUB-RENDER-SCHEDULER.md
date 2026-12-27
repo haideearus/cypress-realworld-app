@@ -117,6 +117,29 @@ database access.
 · [Neon Functions deployment](https://neon.com/docs/compute/functions/deploy)
 · [Neon Free plan limits](https://neon.com/docs/introduction/plans)
 
+## One active ordinary repair
+
+The hosted scheduler and the pickup worker check the same bounded list of
+ready owner issues. With broad ordinary pickup enabled, an admitted repair
+gets its next eligible stage before a newly labeled issue, even if the new
+candidate was created earlier. A reserved worker is still exclusive.
+
+The coding worker can finish while its PR checks are running. That gap does
+not release the repair's place. During CI the scheduler avoids a new model
+worker, and an already requested pickup repeats the check. Accounting and
+review evidence can still arrive. The queue checks all pages up to its limit
+and holds if the set is incomplete or inconsistent.
+
+A settled, confirmed negative check can yield the turn. Its PR, failure
+and budget remain visible. A new attempt, an unverified outcome or a changed
+run cannot release priority using the previous failure. A ready review or
+merge has priority again. A ticket waiting for human deployment approval
+does not occupy the repair slot. New admissions still require tested main.
+
+This rule covers ordinary owner issues. The isolated qualification ticket,
+manual pilot and explicitly staged handoff retain their own selection rules.
+A queue turn cannot grant a capability or satisfy a protected check.
+
 ## Stage one model-free successor
 
 The owner can opt into a single hosted handoff with compact JSON in the existing

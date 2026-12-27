@@ -491,6 +491,30 @@ function terminalProvenance(target, binding, runPath) {
     pullRequest: binding.pullRequest,
   };
 }
+// This only releases queue priority after a terminal non-success. It cannot
+// settle a grant, advance a lifecycle or authorize a review or a merge.
+async function settledNegativePullCI(api, view, lifecycle) {
+  const branch = "agent/factory-" + lifecycle.issue;
+  const key = index.routeKey({ event: "pull_request", head: lifecycle.head, headBranch: branch });
+  const route = view.state.nativeCI?.[key];
+  if (route?.lifecycleId !== lifecycle.id || !index.validTarget(route.target) ||
+      route.target.event !== "pull_request" || index.routeKey(route.target) !== key ||
+      lifecycle.phase !== "ci" || lifecycle.status !== "waiting-ci") return false;
+  const attempt = Math.max(0, ...Object.keys(route.attempts).map(Number));
+  if (!index.positive(attempt)) return false;
+  const grants = lifecycle.runnerBudget?.grants;
+  const binding = route.attempts[attempt];
+  const id = index.runnerGrantId(key, attempt), grant = grants?.[id];
+  if (!binding || grant?.phase !== "ci" || grant.status !== "settled" ||
+      !c.stringMatch(c.DIGEST, grant.terminalDigest) || grants[index.runnerGrantId(key, attempt + 1)] ||
+      grant.run?.requestKey !== id || grant.run.runId !== binding.runId || !index.numericId(binding.runId) ||
+      grant.run.runAttempt !== attempt || grant.run.head !== lifecycle.head) return false;
+  const run = await read(api, "/actions/runs/" + binding.runId);
+  const proof = terminalProvenance(route.target, binding, run?.path);
+  return run?.head_branch === branch && approvedProvenance(proof, grant.run) &&
+    matchesNativeRun(run, grant.run, proof) && ["failure", "cancelled", "timed_out"].includes(run.conclusion);
+}
+
 async function matchesCurrentSource(api, target, pullRequest, lifecycle) {
   if (target.event === "push")
     return (await read(api, "/git/ref/heads/main"))?.object?.sha === target.head;
@@ -1744,6 +1768,7 @@ async function currentPullCI({ store, api, lifecycleId, head, branch, pullReques
 }
 
 module.exports = {
+  settledNegativePullCI,
   readTerminalCI,
   readHistoricalSettledCI,
   readLatestSettledCI,

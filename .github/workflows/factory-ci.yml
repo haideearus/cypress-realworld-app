@@ -70,8 +70,11 @@ env:
          (github.head_ref == 'codex/v3-417-live-base' &&
           github.event.pull_request.base.sha == '822f68210f3e99df5395f8f4886d4ae1f9698ab6' &&
           github.event.pull_request.number > 426 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
-         (github.head_ref == 'codex/v3-418-publication-permit' &&
+         (github.head_ref == 'codex/v3-417-ticket-order' &&
+          github.event.pull_request.base.sha == '2c8ceebf864025c3b499c19006d3b91483a49f0b' &&
           github.event.pull_request.number > 427 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
+         (github.head_ref == 'codex/v3-418-publication-permit' &&
+          github.event.pull_request.number > 428 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
          (github.head_ref == 'codex/v3-417-regular-roles' &&
           github.event.pull_request.number > 420 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
          (github.head_ref == 'codex/v3-339-capped-checkpoint-recovery' &&
@@ -344,6 +347,7 @@ jobs:
                github.event.before == 'b7109d44e4369f7ea7b036af89667c714fcba428' ||
                github.event.before == '7eeaf60bea3c70fddeb3d514a66d071f825a24df' ||
                github.event.before == '822f68210f3e99df5395f8f4886d4ae1f9698ab6' ||
+               github.event.before == '2c8ceebf864025c3b499c19006d3b91483a49f0b' ||
                github.event.before == '731e679d82712374b9bb9a22f13f9eca073681ce' ||
                github.event.before == '5a3babd90bf82323a4e35178f631838762829d68' ||
                github.event.before == '54a079eb7be5326ee87337727a147629d70ee0d2') }}

@@ -72,7 +72,8 @@ test("both required workflows select only the named paused bootstrap scopes", ()
       ["codex/v3-418-durable-permit", 423, "b".repeat(40)],
       ["codex/v3-417-publication-recovery", 425, "7eeaf60bea3c70fddeb3d514a66d071f825a24df"],
       ["codex/v3-417-live-base", 426, "822f68210f3e99df5395f8f4886d4ae1f9698ab6"],
-      ["codex/v3-418-publication-permit", 427, "b".repeat(40)],
+      ["codex/v3-417-ticket-order", 427, "2c8ceebf864025c3b499c19006d3b91483a49f0b"],
+      ["codex/v3-418-publication-permit", 428, "b".repeat(40)],
       ["codex/v3-417-regular-roles", 420, "b".repeat(40)],
     ]) {
       const probe = structuredClone(github);
@@ -283,6 +284,12 @@ test("owner-main SDK qualification remains confined to admitted setup and recove
   assert.equal(qualifies(liveBase, "true", "false"), false);
   assert.equal(qualifies(liveBase, "true", "true", "18"), false);
   assert.equal(qualifies(liveBase, "true", "true", "17", "2"), false);
+  const orderBase = "2c8ceebf864025c3b499c19006d3b91483a49f0b";
+  assert.equal(qualifies(orderBase), true);
+  assert.equal(qualifies(orderBase, "false"), false);
+  assert.equal(qualifies(orderBase, "true", "false"), false);
+  assert.equal(qualifies(orderBase, "true", "true", "18"), false);
+  assert.equal(qualifies(orderBase, "true", "true", "17", "2"), false);
   assert.equal(qualifies(publicationBase), true);
   assert.equal(qualifies(publicationBase, "false"), false);
   assert.equal(qualifies(publicationBase, "true", "false"), false);
