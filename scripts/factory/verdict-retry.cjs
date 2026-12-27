@@ -5,7 +5,10 @@ const resource = require("./resource-policy.cjs");
 const initial = require("./initial-review-check.cjs");
 const held = require("./stopped-review-retry-evidence.cjs");
 const { owner } = require("./protected-job-claim.cjs");
-const { admittedTicket, matchesPublishedPullAuthor } = require("./factory-pr-identity.cjs");
+const { admittedTicket, isFactoryPullForIssue } = require("./factory-pr-identity.cjs");
+const { publicRepository } = require("./stage-dispatch-contract.cjs");
+const { pendingSquashes } = require("./stop-v3.cjs");
+const { waitingInitialEvidence } = require("./initial-review-protection.cjs");
 const { normalReviewRoute } = require("./normal-review-context.cjs");
 const { ROOT } = require("./github.cjs");
 const proofs = new WeakMap();
@@ -27,7 +30,7 @@ async function observe(store, request) {
   const { state } = snapshot;
   const { issue, pullRequest, head, base, releaseRef, reviewRunId, ciRunId, gateRunId } = request;
   if (snapshot.legacy || !state.stopped || state.stageIntent || state.meteredCompletion ||
-      Object.keys(state.activeTickets).length) return null;
+      Object.keys(state.activeTickets).length || pendingSquashes(state)) return null;
   const lifecycleId = state.sources["issue:" + issue];
   const result = await held.readHeldReviewRetryEvidence({
     store, api, lifecycleId, releaseRef, requireVerdictFailure: true,
@@ -63,38 +66,35 @@ async function observe(store, request) {
     return null;
 
   const read = suffix => api.request("GET", ROOT + suffix);
-  const [checked, original, review, latestGate, pr, main, ticket] = await Promise.all([
+  const [checked, waiting, review, pr, main, ticket] = await Promise.all([
     require("./ci-admission.cjs").readLatestSettledCI({
       api, store, snapshot, route, key, lifecycle, requireSuccess: true,
     }),
-    initial.exactInitialRun(api, route, key),
+    waitingInitialEvidence(api, route, key, gateRunId),
     read("/actions/runs/" + reviewRunId),
-    read("/actions/runs/" + gateRunId),
     read("/pulls/" + pullRequest),
     read("/branches/main"),
     read("/issues/" + issue),
   ]);
   if (!checked.ok || checked.run.runId !== ciRunId || checked.run.runAttempt !== 1 ||
       checked.run.head !== head || !c.stringMatch(c.DIGEST, checked.terminalDigest) ||
-      original?.identity.runId !== gateRunId || original.scope.pullRequest !== pullRequest ||
-      original.raw.status !== "waiting" || original.raw.conclusion !== null ||
-      latestGate?.id !== Number(gateRunId) || latestGate.run_attempt !== 1 ||
-      latestGate.status !== "waiting" || latestGate.conclusion !== null || latestGate.head_sha !== head ||
-      latestGate.workflow_id !== 417149120 || latestGate.path !== initial.WORKFLOW ||
+      waiting?.pullRequest !== pullRequest ||
       review?.id !== Number(reviewRunId) || review.run_attempt !== 1 ||
       review.head_sha !== base || review.status !== "completed" || review.conclusion !== "failure" ||
       main?.name !== "main" || main.protected !== true || main.commit?.sha !== base ||
       pr?.number !== pullRequest || pr.merged !== false || pr.draft !== false || pr.state !== "open" ||
       pr.head?.sha !== head || pr.head.ref !== route.target.headBranch ||
       pr.base?.ref !== "main" || pr.base.sha !== base ||
-      !matchesPublishedPullAuthor(pr, route, lifecycle, state) ||
+      !publicRepository(pr.head.repo, route.target.repositoryId) ||
+      !publicRepository(pr.base.repo, route.target.repositoryId) ||
+      !isFactoryPullForIssue(pr, lifecycle.issue) ||
       !owner(ticket?.user) ||
       !(await require("./feature-origin.cjs").acceptedTicketIssue({
         api, store, lifecycle, issue: ticket, readyOwner: true,
       })) ||
       (await store.read()).ref !== snapshot.ref)
     return null;
-  return { ...evidence, ciRunId, gateRunId, remaining, ciDigest: checked.terminalDigest };
+  return { ...evidence, ciRunId, gateRunId, waiting, remaining, ciDigest: checked.terminalDigest };
 }
 
 async function inspectVerdictRetry(store, input) {

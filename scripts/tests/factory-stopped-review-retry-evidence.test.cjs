@@ -238,8 +238,19 @@ async function fixture({ heldFailure = false, expiredObserver = false, verdictFa
     values.pr = { number: pull, user: actor, state: "open", draft: false, merged: false,
       base: { ref: "main", sha: base, repo }, head: { ref: target.headBranch, sha: head, repo } };
     values.main = { name: "main", protected: true, commit: { sha: base } };
+    const association = { id: repo.id, url: "https://api.github.com" + ROOT };
     values.gate = { id: 77, status: "waiting", conclusion: null, head_sha: head, run_attempt: 1,
+      display_title: "Factory review PR #" + pull + " " + head + " opened",
+      repository: repo, head_repository: repo, head_branch: target.headBranch, check_suite_id: 501,
+      pull_requests: [{ number: pull, url: association.url + "/pulls/" + pull,
+        base: { ref: "main", sha: base, repo: association },
+        head: { ref: target.headBranch, sha: head, repo: association } }],
       workflow_id: 417149120, event: "pull_request", path: gate.WORKFLOW, actor, triggering_actor: actor };
+    values.gateJobs = [{ id: 711, name: "Factory review gate", run_id: 77, run_attempt: 1,
+      head_sha: head, status: "waiting", conclusion: null, completed_at: null, runner_id: null,
+      runner_name: null, runner_group_id: null, runner_group_name: null, labels: ["ubuntu-latest"], steps: [] }];
+    values.gateEnvironments = [{ environment: { id: 29289116929, name: "factory-pr-quota-review-status" } }];
+    values.gateApprovals = [];
   }
   const deployment = { id: 81, environment: observeEnvironment, sha: base, creator: actor, production_environment: false,
     url: "https://api.github.com" + ROOT + "/deployments/81" };
@@ -261,7 +272,18 @@ async function fixture({ heldFailure = false, expiredObserver = false, verdictFa
     if (path === "/actions/runs/" + runId + "/attempts/1") return values.event;
     if (verdictFailure) {
       if (path === "/actions/runs/" + runId) return values.latestAttempt ?? values.event;
-      if (path === "/actions/runs/77") return values.gate;
+      if (path === "/actions/runs/77") return values.latestGate ?? values.gate;
+      if (path === "/actions/runs/77/attempts/1") return values.gate;
+      if (path === "/actions/runs/77/attempts/1/jobs?per_page=100")
+        return { total_count: values.gateJobs.length, jobs: values.gateJobs };
+      if (path === "/actions/runs/77/pending_deployments") return values.gateEnvironments;
+      if (path === "/actions/runs/77/approvals?per_page=100") return values.gateApprovals;
+      if (path === "/actions/workflows/factory-review-status.yml")
+        return { id: 417149120, path: gate.WORKFLOW, state: "active" };
+      if (path === "/actions/workflows/factory-review-status.yml/runs?event=pull_request&head_sha=" + head + "&per_page=100")
+        return { total_count: 1, workflow_runs: [values.gate] };
+      if ([head, base].some(ref => path === "/contents/" + gate.WORKFLOW + "?ref=" + ref))
+        return { type: "file", path: gate.WORKFLOW, sha: gate.PUBLICATION_REVIEW_WORKFLOW_BLOB };
       if (path === "/branches/main") return values.main;
       if (path === "/pulls/" + pull) return values.pr;
       if (path === "/issues/361") return values.issue;
@@ -302,7 +324,7 @@ async function fixture({ heldFailure = false, expiredObserver = false, verdictFa
   if (verdictFailure) {
     const internal = s.api.request.bind(s.api);
     s.api.request = (method, url, body) => method !== "GET" || url.startsWith(ROOT + "/git/ref/") ||
-      url.startsWith(ROOT + "/contents/") && !url.includes(STAGE_WORKFLOW)
+      url.startsWith(ROOT + "/contents/") && !url.includes("/.github/workflows/")
       ? internal(method, url, body) : get(method, url);
     s.api.readPage = api.readPage;
     s.api.readJobLog = api.readJobLog = async id => id === "811" ? values.log : null;
@@ -786,12 +808,9 @@ async function verdictFixture(t) {
   assert.equal((await store.queueHeldReviewRetry(observed.proof)).ok, false);
   const request = { issue: 361, pullRequest: pull, base, head, releaseRef: input.releaseRef,
     reviewRunId: runId, ciRunId: "73", gateRunId: "77" };
-  // The two native verification suites exercise GitHub's full CI and gate roster.
+  // The native CI suite exercises the complete hosted CI roster.
   values.ci = { ok: true, run: { runId: "73", runAttempt: 1, head }, terminalDigest: c.hash("ci") };
   t.mock.method(require("../factory/ci-admission.cjs"), "readLatestSettledCI", async () => values.ci);
-  t.mock.method(require("../factory/initial-review-check.cjs"), "exactInitialRun", async () => ({
-    raw: values.gate, scope: { pullRequest: pull }, identity: { runId: "77" },
-  }));
   const inspect = () => require("../factory/verdict-retry.cjs").inspectVerdictRetry(store, request);
   return { ...f, inspect, request };
 }
@@ -827,6 +846,9 @@ test("same-head retries fail closed on different source, outcome, authority or r
     "moved base": f => { f.values.main.commit.sha = previousBase; },
     "unprotected main": f => { f.values.main.protected = false; },
     "moved pull": f => { f.values.pr.head.sha = previousHead; },
+    "deleted head repository": f => { f.values.pr.head.repo = null; },
+    "different base repository": f => { f.values.pr.base.repo = { ...f.values.pr.base.repo, id: 44 }; },
+    "wrong bot login": f => { f.values.pr.user = { ...f.values.pr.user, login: "different" }; },
     draft: f => { f.values.pr.draft = true; },
     "changed issue": f => { f.values.issue.body += " Updated requirements."; },
     "paused issue": f => { f.values.issue.labels = []; },
@@ -838,6 +860,11 @@ test("same-head retries fail closed on different source, outcome, authority or r
     "changed request": f => { f.request.head = previousHead; },
     "wrong gate": f => { f.request.gateRunId = "90"; },
     "check started": f => { f.values.gate.status = "in_progress"; },
+    "replaced check suite": f => { f.values.latestGate = { ...f.values.gate, check_suite_id: 502 }; },
+    "no waiting job": f => { f.values.gateJobs = []; },
+    "runner already allocated": f => { f.values.gateJobs[0].runner_id = 843; },
+    "other pending environment": f => { f.values.gateEnvironments[0].environment.id++; },
+    "already approved": f => { f.values.gateApprovals.push({ state: "approved" }); },
     "missing usage": f => { f.values.log = ""; },
     "ambiguous usage": f => { f.values.log += "\n" + f.values.log; },
     "another failure": f => { f.values.log = f.values.log.replace("_VERDICT", "_SCAN"); },
@@ -863,6 +890,20 @@ test("same-head authorization cannot cross stores or survive a change just befor
   assert.equal((await store.read()).ref, stopped);
 });
 
+test("same-head confirmation binds the exact pending gate job even if its replacement is also waiting", async t => {
+  const { store, inspect, stopped, values } = await verdictFixture(t);
+  const first = await inspect();
+  assert.equal(first.ok, true);
+  values.gateJobs[0].id++;
+  const next = await inspect();
+  assert.equal(next.ok, true);
+  assert.notEqual(first.confirmation, next.confirmation);
+  assert.equal((await store.queueVerdictRetry(next.proof, first.confirmation)).ok, false);
+  await assert.rejects(store.queueVerdictRetry(first.proof, first.confirmation),
+    { code: "HOLD_VERDICT_RETRY" });
+  assert.equal((await store.read()).ref, stopped);
+});
+
 test("same-head retry refuses a resumed or unrelated ledger, even with a genuine preview", async t => {
   const { store, inspect } = await verdictFixture(t);
   const checked = await inspect();
@@ -884,4 +925,14 @@ test("same-head local review command defaults to preview and requires a pinned c
   for (const env of [{ CI: "1" }, { GITHUB_RUN_ID: "2" }, { GITHUB_ACTIONS: "true" }])
     assert.throws(() => command(args, env));
   assert.throws(() => command(["361.0", ...args.slice(1)], {}));
+});
+
+test("same-head retry respects the V3 resume fence for an unresolved squash", async t => {
+  const { store, prior, inspect } = await verdictFixture(t);
+  const before = await store.read();
+  const merge = { ticketId: prior.id, head, base, actorId: "900", repositoryId: "100",
+    profileId: c.hash("release fixture"), runnerMs: 1000, releaseSha: null, resolution: null };
+  const ref = await store.save({ ...before.state, nativeMerges: { 22: merge } }, {}, before.ref);
+  assert.equal((await inspect()).ok, false);
+  assert.equal((await store.read()).ref, ref);
 });

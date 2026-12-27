@@ -515,4 +515,4 @@ async function controlV3({
   };
 }
 
-module.exports = { controlV3 };
+module.exports = { controlV3, pendingSquashes };
