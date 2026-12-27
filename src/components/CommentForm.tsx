@@ -43,6 +43,13 @@ const CommentForm: React.FC<CommentFormProps> = ({ transactionId, transactionCom
         initialValues={initialValues}
         validationSchema={validationSchema}
         onSubmit={(values, { setSubmitting }) => {
+          // Guard against submitting a comment that is blank or made up only
+          // of whitespace (e.g. pressing Enter in an empty/whitespace input).
+          if (values.content.trim().length === 0) {
+            setSubmitting(false);
+            return;
+          }
+
           setSubmitting(true);
           transactionComment({ transactionId, ...values });
         }}
