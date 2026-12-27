@@ -4,7 +4,7 @@ const c = require("./lifecycle-contract.cjs");
 const { ROOT } = require("./github.cjs");
 const { filesOK } = require("./dependency-contract.cjs");
 const { assertZeroCostConfig } = require("./cost-guard.cjs");
-const { validateReview, secretLike, REVIEW_SCHEMA } = require("./artifacts.cjs");
+const { validateReview, reviewRejectionCategory, secretLike, REVIEW_SCHEMA } = require("./artifacts.cjs");
 const { scanFiles } = require("./secret-scan.cjs");
 const { runIncludedStage, readProviderWait } = require("./model-runtime.cjs");
 const { installedRoleCapability, controllerVersion } = require("./runtime-authority.cjs");
@@ -31,6 +31,30 @@ const evidenceMode = "dependency-review-evidence";
 const observeMode = "observe-dependency-review";
 const workerMode = "dependency-review";
 const maxPacketBytes = 56000;
+
+function ordinaryReviewInstructions(schema, head) {
+  const { properties } = schema;
+  const { summary, findings, verdict } = properties;
+  const { message } = findings.items.properties;
+  properties.head.enum = [head];
+  properties.head.description = "The head must be exactly " + head + ". Copy all 40 characters.";
+  verdict.description =
+    "Any important or critical finding requires changes_requested. A pass permits only minor findings or none.";
+  summary.description =
+    "Explain what the patch and tests establish in " + summary.minLength + " to " +
+    summary.maxLength + " characters, at least 8 words, 6 distinct and 3 meaningful. Avoid placeholders.";
+  message.description =
+    "Describe a concrete problem and its impact in " + message.minLength + " to " +
+    message.maxLength + " characters, at least 5 words, 4 distinct and 3 meaningful.";
+  return [
+    "Review the supplied evidence without tools. Request changes if the supplied diff cannot establish the acceptance criteria.",
+    properties.head.description,
+    verdict.description,
+    "Summary. " + summary.description,
+    "Findings. Return an empty array if none apply. Report at most " + findings.maxItems +
+      ". For each finding, choose a severity and write a message. " + message.description,
+  ].join("\n");
+}
 
 async function prepareReviewInput({ api, lifecycle, env }) {
   const { base, name, fix } = lifecycle.dependencyOrigin;
@@ -79,6 +103,7 @@ async function runDependencyReviewStage({
   prepareInput,
   scan = scanFiles,
   runtimeOptions,
+  reportReviewRejection = (line) => console.warn(line),
   emitNormalUsage = (usage) => {
     try {
       console.log(encodeNormalReviewUsage(usage));
@@ -288,7 +313,7 @@ async function runDependencyReviewStage({
       tools: normal ? [] : ["Read", "Glob", "Grep"],
       outputSchema: structuredClone(REVIEW_SCHEMA),
     };
-    if (normal) toolPolicy.outputSchema.properties.head.enum = [lifecycle.head];
+    const instructions = normal && ordinaryReviewInstructions(toolPolicy.outputSchema, lifecycle.head);
     const requestGrant = {
       id: grant.run.requestKey,
       lifecycleId: lifecycle.id,
@@ -317,13 +342,14 @@ async function runDependencyReviewStage({
         ? "Check the proposed product change against the accepted issue criteria and relevant tests. The recorded native CI passed for this exact proposal. Do not claim to have run tests or verified facts outside the supplied evidence."
         : "Check the proposed package version, lockfile changes and likely compatibility against the diff and relevant existing tests. The recorded native CI passed for this exact proposal. Do not claim to have run tests or verified facts outside the supplied evidence.",
       normal
-        ? "Review the supplied evidence without tools. Request changes if the supplied diff cannot establish the acceptance criteria. Provide the specified verdict, substantive summary, and concrete findings about the exact head."
+        ? instructions
         : "Your local files are the protected base. Use only read-only file tools. Do not run tools outside the allowed policy, write files, invoke other models, or read credentials. Provide the specified verdict, substantive summary, and concrete findings about the exact head.",
       source,
     ].join("\n\n");
     const receipts = [];
     let bytes = 0;
     let review;
+    let rejected;
     const usageLimit = normal ? maxResultBytes - Buffer.byteLength(normalMarker + JSON.stringify({
       ...identity, observerJobId: String(Number.MAX_SAFE_INTEGER), outcome: "rework",
       reviewDigest: "0".repeat(64), receipts: [],
@@ -368,8 +394,8 @@ async function runDependencyReviewStage({
         async onStructuredOutput(output) {
           try {
             review = validateReview(output, lifecycle.head);
-          } catch {
-            // The observer receives only a validated structured review.
+          } catch (error) {
+            rejected = reviewRejectionCategory(error);
           }
         },
       }
@@ -384,7 +410,17 @@ async function runDependencyReviewStage({
     } else if (outcome.status !== "completed") {
       return failResult("RUNTIME", outcome.reason);
     }
-    if (!providerWait && !review) return failResult("VERDICT");
+    if (!providerWait && !review) {
+      const failure = failResult("VERDICT");
+      if (normal && rejected) {
+        try {
+          reportReviewRejection("Factory review rejection category " + rejected);
+        } catch {
+          // A diagnostic must not affect the disposition or the usage evidence.
+        }
+      }
+      return failure;
+    }
     if (normal && providerWait) {
       const observedPacket = {
         ...identity,

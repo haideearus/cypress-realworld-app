@@ -55,6 +55,9 @@ const settings = new Set([
 const variable = "/actions/variables/";
 const mainCIWorkflow = "/actions/workflows/factory-ci.yml";
 const mainCIRuns = mainCIWorkflow + "/runs";
+const reviewWorkflow = "/actions/workflows/factory-review-status.yml";
+const reviewRuns = reviewWorkflow + "/runs";
+const reviewQuery = /^event=pull_request&head_sha=[a-f0-9]{40}&per_page=100$/;
 const attemptJobs = /^\/actions\/runs\/[1-9]\d*\/attempts\/[1-9]\d*\/jobs$/;
 const mainCIQuery = /^branch=main&event=push&status=success&head_sha=[a-f0-9]{40}&per_page=100$/;
 const reservedCIQuery = /^event=(?:pull_request|push)&head_sha=[a-f0-9]{40}&per_page=100$/;
@@ -182,8 +185,10 @@ async function makeHostedClients({ sponsorPrivateKey, quotaPrivateKey }, { signa
   const cancelledReviews = new Set();
   const clientFor = (path) => {
     const suffix = route(path);
-    if (path === ROOT + mainCIWorkflow ||
-      (suffix === mainCIRuns && reservedCIQuery.test(path.slice(ROOT.length + suffix.length + 1))))
+    const query = path.slice(ROOT.length + suffix.length + 1);
+    if (path === ROOT + mainCIWorkflow || path === ROOT + reviewWorkflow ||
+      (suffix === mainCIRuns && reservedCIQuery.test(query)) ||
+      (suffix === reviewRuns && reviewQuery.test(query)))
       return sponsor;
     if (!validRead(suffix)) throw deny();
     return deploymentRead.test(suffix) ? quota : sponsor;

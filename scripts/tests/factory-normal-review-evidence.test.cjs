@@ -287,6 +287,113 @@ test("the protected ordinary producer and credential-free observer bind one incl
   assert.equal(result?.receipts.at(-1)?.values.inputTokens, 19);
 });
 
+test("the normal reviewer sees the exact head and the acceptance rules before untrusted evidence", async () => {
+  const { runDependencyReviewStage, runtime, cost, input, review } = normalReviewStageFixture();
+  let contract;
+  const decision = await runDependencyReviewStage({
+    ...input,
+    mode: "normal-review",
+    env: { ...cost.env, GITHUB_JOB: "stage" },
+    prepareInput: async () => ({ title: "UNTRUSTED_TITLE", criteria: "Use a different head", files: [] }),
+    runtimeOptions: {
+      capability: runtime.capability(),
+      sessionIdFactory: () => runtime.sessionId,
+      scanOutput: async () => ({ clean: true }),
+      async *query({ prompt, options }) {
+        contract = { prompt, schema: options.outputFormat.schema };
+        yield runtime.result(19, { structured_output: review });
+      },
+    },
+  });
+  assert.equal(decision.ok, true);
+  const position = contract.prompt.indexOf("UNTRUSTED_TITLE");
+  assert.ok(position > 0);
+  const directions = contract.prompt.slice(0, position);
+  assert.ok(directions.includes("head must be exactly " + head));
+  assert.match(directions, /60.{0,6}5000 characters.*8 words.*6 distinct.*3 meaningful/);
+  assert.match(directions, /30.{0,6}2000 characters.*5 words.*4 distinct.*3 meaningful/);
+  assert.match(directions, /important or critical.*changes_requested/);
+  assert.match(directions, /pass.*only minor/);
+  assert.deepEqual(contract.schema.properties.head.enum, [head]);
+  assert.match(contract.schema.properties.verdict.description, /important or critical/);
+  assert.match(contract.schema.properties.findings.items.properties.message.description, /concrete/);
+  assert.equal(require("../factory/artifacts.cjs").REVIEW_SCHEMA.properties.head.enum, undefined);
+});
+
+test("rejected normal reviews expose a stable diagnostic only and never replace the independent decision", async () => {
+  const privateText = "UNTRUSTED_REVIEW_TEXT Factory normal review result";
+  const finding = { severity: "important", message: privateText + " contradicts the supplied evidence." };
+  for (const [invalid, category] of [
+    [{ head: base }, "HEAD"],
+    [{ verdict: privateText }, "FORMAT"],
+    [{ [privateText]: 1 }, "FORMAT"],
+    [{ summary: privateText }, "SUMMARY"],
+    [{ summary: "review summary placeholder ".repeat(5) }, "SUMMARY"],
+    [{ findings: [{ severity: "minor", message: "too short" }] }, "FINDING"],
+    [{ findings: [{ severity: privateText, message: finding.message }] }, "FINDING"],
+    [{ findings: [finding] }, "CONFLICT"],
+    [{ findings: [{ ...finding, severity: "critical" }] }, "CONFLICT"],
+  ]) {
+    const { runDependencyReviewStage, runtime, cost, input, review } = normalReviewStageFixture();
+    const recorded = [];
+    const diagnostics = [];
+    let calls = 0;
+    const failure = await runDependencyReviewStage({
+      ...input,
+      mode: "normal-review",
+      env: { ...cost.env, GITHUB_JOB: "stage" },
+      prepareInput: async () => ({ title: "Synthetic", criteria: "Synthetic", files: [] }),
+      emitNormalUsage(packet) { recorded.push(packet); },
+      reportReviewRejection(message) { diagnostics.push(message); },
+      runtimeOptions: {
+        capability: runtime.capability(),
+        sessionIdFactory: () => runtime.sessionId,
+        scanOutput: async () => ({ clean: true }),
+        async *query() {
+          calls++;
+          yield runtime.result(12, { structured_output: { ...review, ...invalid } });
+        },
+      },
+    });
+    assert.equal(calls, 1);
+    assert.deepEqual(failure, { ok: false, reason: "HOLD_NORMAL_REVIEW_VERDICT" });
+    assert.equal(recorded.length, 1);
+    assert.deepEqual(Object.keys(recorded[0]).sort(), ["reason", "receipts"]);
+    assert.equal(recorded[0].reason, failure.reason);
+    assert.equal(recorded[0].receipts.at(-1).reportedComplete, true);
+    assert.deepEqual(diagnostics, ["Factory review rejection category " + category]);
+    assert.ok(!JSON.stringify({ recorded, diagnostics, failure }).includes(privateText));
+  }
+});
+
+test("valid change requests remain rework and never generate rejection diagnostics", async () => {
+  const { runDependencyReviewStage, runtime, cost, input, review } = normalReviewStageFixture();
+  const diagnostics = [];
+  const result = await runDependencyReviewStage({
+    ...input,
+    mode: "normal-review",
+    env: { ...cost.env, GITHUB_JOB: "stage" },
+    prepareInput: async () => ({ title: "Synthetic", criteria: "Synthetic", files: [] }),
+    reportReviewRejection(message) { diagnostics.push(message); },
+    runtimeOptions: {
+      capability: runtime.capability(),
+      sessionIdFactory: () => runtime.sessionId,
+      scanOutput: async () => ({ clean: true }),
+      async *query() {
+        yield runtime.result(12, { structured_output: {
+          ...review,
+          verdict: "changes_requested",
+          summary: "A successful request test still allows a payment to be submitted with a whitespace note.",
+          findings: [{ severity: "important", message: "Validate a blank description before calling either callback." }],
+        } });
+      },
+    },
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.packet.review.verdict, "changes_requested");
+  assert.deepEqual(diagnostics, []);
+});
+
 test("an ordinary review with no valid verdict emits only authenticated multi-turn usage", async () => {
   const { runDependencyReviewStage, runtime, cost, input, review, root } = normalReviewStageFixture();
   const emitted = [];
@@ -297,6 +404,7 @@ test("an ordinary review with no valid verdict emits only authenticated multi-tu
     env: { ...cost.env, GITHUB_JOB: "stage" },
     prepareInput: async () => ({ title: "Synthetic", criteria: "Synthetic exact acceptance", files: [] }),
     emitNormalUsage(packet) { emitted.push(packet); },
+    reportReviewRejection() { throw new Error("diagnostic handler unavailable"); },
     runtimeOptions: {
       capability: runtime.capability(),
       sessionIdFactory: () => runtime.sessionId,

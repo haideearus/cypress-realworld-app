@@ -76,25 +76,36 @@ function validatePatch(files, compatibility) {
 }
 const validateChanges = (files) => validatePatch(files, false);
 const validateCompatibilityChanges = (files) => validatePatch(files, true);
+// Only a category created here can reach the job log. Never format an exception,
+// an object key, or any of the reviewer's text into a diagnostic.
+const rejections = new WeakMap();
+function rejectReview(category, message = "Invalid independent review result") {
+  const error = new Error(message);
+  rejections.set(error, category);
+  throw error;
+}
+const reviewRejectionCategory = (error) => rejections.get(error) || "FORMAT";
 function validateReview(value, head) {
   if (
     !value ||
     typeof value !== "object" ||
     Array.isArray(value) ||
-    !SHA.test(head) ||
-    value.head !== head ||
     Object.keys(value).some((k) => !["head", "verdict", "summary", "findings"].includes(k)) ||
     !["pass", "changes_requested"].includes(value.verdict) ||
-    typeof value.summary !== "string" ||
-    !value.summary.trim() ||
-    value.summary.length > 5000 ||
-    secretLike(value.summary) ||
     !Array.isArray(value.findings) ||
     value.findings.length > 20
   )
-    throw new Error("Invalid independent review result");
+    rejectReview("FORMAT");
+  if (!SHA.test(head) || value.head !== head) rejectReview("HEAD");
+  if (
+    typeof value.summary !== "string" ||
+    !value.summary.trim() ||
+    value.summary.length > 5000 ||
+    secretLike(value.summary)
+  )
+    rejectReview("SUMMARY");
   if (!quality.substantive(value.summary, "summary"))
-    throw new Error("Invalid independent review summary: placeholder or insufficient explanation");
+    rejectReview("SUMMARY", "Invalid independent review summary: placeholder or insufficient explanation");
   for (const f of value.findings) {
     if (
       !f ||
@@ -105,14 +116,15 @@ function validateReview(value, head) {
       secretLike(f.message) ||
       Object.keys(f).some((k) => !["severity", "message"].includes(k))
     )
-      throw new Error("Invalid independent review finding");
+      rejectReview("FINDING", "Invalid independent review finding");
     if (!quality.substantive(f.message, "finding"))
-      throw new Error(
+      rejectReview(
+        "FINDING",
         "Invalid independent review finding: placeholder or insufficient explanation"
       );
   }
   if (value.verdict === "pass" && value.findings.some((f) => f.severity !== "minor"))
-    throw new Error("Invalid passing review with blocking findings");
+    rejectReview("CONFLICT", "Invalid passing review with blocking findings");
   return value;
 }
 const REVIEW_SCHEMA = {
@@ -142,6 +154,7 @@ module.exports = {
   validPath,
   validateChanges,
   validateReview,
+  reviewRejectionCategory,
   secretLike,
   REVIEW_SCHEMA,
   compatibilityArtifactPath,

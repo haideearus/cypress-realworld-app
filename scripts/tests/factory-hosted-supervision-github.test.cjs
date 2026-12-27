@@ -206,6 +206,87 @@ test("the stock current-main CI verifier can page exact run and attempt-job evid
   assert.equal(paths.length, 5);
 });
 
+test("hosted supervision can read the initial review for a factory-authored pull request", async () => {
+  const f = fixture();
+  const gate = require("../factory/initial-review-check.cjs");
+  const base = "b".repeat(40);
+  const user = { id: 356310548, login: "haideearus-software-factory[bot]", type: "Bot" };
+  const branch = "agent/factory-432";
+  const linked = { ...repo, url: "https://api.github.com" + ROOT };
+  const pr = {
+    number: 434, url: "https://api.github.com" + ROOT + "/pulls/434", state: "open", draft: false, user,
+    head: { ref: branch, sha, repo: linked }, base: { ref: "main", sha: base, repo: linked },
+  };
+  const target = {
+    event: "pull_request", head: sha, headBranch: branch, actorId: String(user.id),
+    repositoryId: String(repo.id), workflowSha: base, pullRequest: null,
+  };
+  const key = require("../factory/native-ci-index.cjs").routeKey(target);
+  const grantId = gate.grantIdFor(key);
+  const route = {
+    lifecycleId: "issue:432", target, publicationPull: 434, attempts: {},
+    initialReview: { grantId, workflowBlob: gate.WORKFLOW_BLOB },
+  };
+  const grant = { identity: gate.identityFor(target, key), status: "reserved", run: null };
+  const store = {
+    read: async () => ({ ref: base, state: { stopped: false, nativeCI: { [key]: route } } }),
+    load: async () => ({ lifecycle: { head: sha, runnerBudget: { grants: { [grantId]: grant } } } }),
+  };
+  const run = {
+    id: 800, workflow_id: 417149120, run_attempt: 1, check_suite_id: 900,
+    path: ".github/workflows/factory-review-status.yml", status: "in_progress", event: "pull_request",
+    repository: repo, head_repository: repo, head_sha: sha, head_branch: branch,
+    actor: user, triggering_actor: user, pull_requests: [pr],
+    display_title: "Factory review PR #434 " + sha + " opened",
+  };
+  const workflow = ROOT + "/actions/workflows/factory-review-status.yml";
+  const listing = workflow + "/runs?event=pull_request&head_sha=" + sha + "&per_page=100";
+  const fetch = async (input, init) => {
+    const url = new URL(input);
+    if (url.pathname.endsWith("/access_tokens")) return f.options.fetch(url, init);
+    assert.equal(init.method, "GET");
+    assert.equal(init.headers.Authorization, "Bearer minted-5746792");
+    const path = url.pathname + url.search;
+    if (path === workflow) return Response.json({ id: 417149120, state: "active", path: run.path });
+    if (path === listing) return Response.json({ total_count: 1, workflow_runs: [run] });
+    if (path === ROOT + "/actions/runs/800/attempts/1") return Response.json(run);
+    if (path === ROOT + "/branches/main")
+      return Response.json({ name: "main", protected: true, commit: { sha: base } });
+    if (url.pathname === ROOT + "/contents/" + run.path && [base, sha].includes(url.searchParams.get("ref")))
+      return Response.json({ path: run.path, type: "file", sha: gate.WORKFLOW_BLOB });
+    assert.fail("Unexpected review evidence route");
+  };
+  const { reader } = await makeHostedClients(config, { ...f.options, fetch });
+  const env = {
+    GITHUB_RUN_ATTEMPT: "1", GITHUB_RUN_ID: "800", GITHUB_WORKFLOW_SHA: base, FACTORY_PR_ACTION: "opened",
+  };
+  const verify = () => gate.authorize({ api: reader, store, pr, base, env });
+  assert.deepEqual(await verify(), { ok: true });
+  assert.equal((await reader.readPage(listing)).value.workflow_runs[0].id, 800);
+  run.triggering_actor = { id: 999 };
+  assert.equal((await verify()).ok, false);
+});
+
+test("hosted review lookups stay read-only and bound to an exact pull request head", async () => {
+  const f = fixture();
+  const { reader, api } = await makeHostedClients(config, f.options);
+  const workflow = ROOT + "/actions/workflows/factory-review-status.yml";
+  const listing = workflow + "/runs?event=pull_request&head_sha=" + sha + "&per_page=100";
+  for (const path of [
+    workflow + "?ref=main", workflow + "/runs", workflow + "/dispatches",
+    listing.replace("pull_request", "push"), listing.replace("pull_request", "workflow_dispatch"),
+    listing.replace(sha, "main"), listing.replace(sha, sha.slice(0, 39)), listing + "&page=2",
+    listing + "&head_sha=" + "c".repeat(40), listing.replace("100", "50"),
+    listing.replace("factory-review-status.yml", "other.yml"),
+  ]) {
+    await assert.rejects(reader.request("GET", path), /scope/i);
+    await assert.rejects(reader.readPage(path), /scope/i);
+  }
+  await assert.rejects(api.request("POST", workflow + "/dispatches", { ref: "main" }), /scope/i);
+  await assert.rejects(reader.pages(listing, "workflow_runs"), /scope/i);
+  assert.equal(f.calls.length, 0);
+});
+
 test("reserved CI can read the exact installed workflow and exact-head native runs", async () => {
   const f = fixture();
   const { reader } = await makeHostedClients(config, f.options);

@@ -831,6 +831,32 @@ publication or merge stay held for the appropriate owner decision.
 
 ### Recover a first V3 review with no usable verdict
 
+The normal review worker tells the reviewer which exact head to use and what
+summary, findings and severity rules it will enforce. A rejected review still
+ends in `HOLD_NORMAL_REVIEW_VERDICT`. The stage can also print a short
+`Factory review rejection category` without publishing the reviewer's text.
+
+| Category | What to check |
+| --- | --- |
+| `HEAD` | The full 40-character proposal SHA must match. |
+| `FORMAT` | Check the fields, verdict choices and maximum of 20 findings. |
+| `SUMMARY` | The summary must explain the evidence in 60 to 5,000 characters with enough meaningful words. |
+| `FINDING` | Each finding needs a valid severity and specific message of 30 to 2,000 characters. |
+| `CONFLICT` | A pass cannot include important or critical findings. Investigate before retrying. |
+
+These categories are informational. They never authorize a retry or a merge.
+Earlier runs with only the generic hold cannot establish which field failed.
+A valid `changes_requested` remains a request for work. If the single retry
+also fails, retain the hold and both charges. Repeating the operation does
+not create a third opportunity on unchanged code.
+
+The hosted supervisor needs read access to the metadata for
+`factory-review-status.yml` and its list of first-page pull request runs for
+the exact head. The existing sponsor handles only these two additional reads.
+Funding the waiting gate still requires the bound job, passing CI and a
+valid independent approval. The service uses this change only after a manual
+deployment. A new controller also requires fresh runtime qualification.
+
 Use the reviewed operator checkout and repository owner's sign-in for this local
 operation. The V3 stop command sets the durable stop marker in the ledger and
 reconciles active work. It leaves repository variables in place. To avoid
