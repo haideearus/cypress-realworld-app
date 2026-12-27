@@ -4,7 +4,7 @@ const {
   BOOTSTRAP_PULL, TRIAL_BOOTSTRAP_KEY, REGISTRY_BOOTSTRAP_KEY,
   QUALIFICATION_LANE, EXERCISE_PERMIT_LANE, REGULAR_ROLES_LANE,
   RECOVERY_SETUP_LANE, RECOVERY_PERMIT_LANE, DURABLE_SETUP_LANE, DURABLE_PERMIT_LANE,
-  PUBLICATION_SETUP_LANE, PUBLICATION_PERMIT_LANE,
+  PUBLICATION_ARCHIVE, PUBLICATION_SETUP_LANE, PUBLICATION_PERMIT_LANE,
   CHECKPOINT_LANE,
   HANDOFF_LANE,
   PILOT_RENEWAL_LANE,
@@ -31,7 +31,8 @@ const bootstrapPaths = Object.freeze({
   [RECOVERY_PERMIT_LANE]: "owner-pr-bootstrap/recovery-permit-418",
   [DURABLE_SETUP_LANE]: "owner-pr-bootstrap/durable-checkpoint-417",
   [DURABLE_PERMIT_LANE]: "owner-pr-bootstrap/durable-permit-418",
-  [PUBLICATION_SETUP_LANE]: "owner-pr-bootstrap/publication-recovery-417",
+  [PUBLICATION_ARCHIVE]: "owner-pr-bootstrap/publication-recovery-417",
+  [PUBLICATION_SETUP_LANE]: "owner-pr-bootstrap/publication-recheck-417",
   [PUBLICATION_PERMIT_LANE]: "owner-pr-bootstrap/publication-permit-418",
   [REGULAR_ROLES_LANE]: "owner-pr-bootstrap/regular-roles-417",
   [CHECKPOINT_LANE]: "owner-pr-bootstrap/capped-checkpoints-339",
@@ -120,7 +121,7 @@ async function reserveBootstrap({
   if (
     !c.stringMatch(c.SHA, expectedHead) ||
     !positive(reviewId) ||
-    !Object.hasOwn(bootstrapPaths, key) ||
+    key === PUBLICATION_ARCHIVE || !Object.hasOwn(bootstrapPaths, key) ||
     !positive(pull) ||
     (key === "initial" ? pull !== BOOTSTRAP_PULL : pull <= BOOTSTRAP_PULL || reviewSource !== "codex-check") ||
     !["github-review", "codex-check"].includes(reviewSource) ||

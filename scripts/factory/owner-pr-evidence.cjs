@@ -102,7 +102,11 @@ const publicationWorkflowBlobs = Object.freeze({
   verify: PUBLICATION_CI_WORKFLOW_BLOB,
   review: PUBLICATION_REVIEW_WORKFLOW_BLOB,
 });
-const PUBLICATION_SETUP_LANE = "publication-recovery-417";
+// The first #426 reservation remains visible for accounting but can never be funded again.
+const PUBLICATION_ARCHIVE = "publication-recovery-417";
+const PUBLICATION_FAILED_HEAD = "ae619153d7b2597931df014f4b6bc60c97ab70ae";
+const PUBLICATION_SETUP_LANE = "publication-recheck-417";
+const PUBLICATION_TEST_CONFIG = "711aa1963e62e1af5f8546f0682596607284f5f4";
 const PUBLICATION_PERMIT_LANE = "publication-permit-418";
 const PUBLICATION_SETUP_BRANCH = "codex/v3-417-publication-recovery";
 const PUBLICATION_PERMIT_BRANCH = "codex/v3-418-publication-permit";
@@ -181,7 +185,7 @@ const policyBoundBootstrapKey = (key) => registryCandidateKey(key) ||
   key === REGISTRY_RECOVERY_BOOTSTRAP_KEY || key === REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY ||
   key === PILOT_RENEWAL_LANE || key === HANDOFF_LANE || key === CHECKPOINT_LANE ||
   key === QUALIFICATION_LANE || key === RECOVERY_SETUP_LANE || key === DURABLE_SETUP_LANE ||
-  key === PUBLICATION_SETUP_LANE || registryExercise(key);
+  key === PUBLICATION_ARCHIVE || key === PUBLICATION_SETUP_LANE || registryExercise(key);
 const pinnedBootstrapWorkflows = {
   [QUALIFICATION_LANE]: qualificationWorkflowBlobs,
   [EXERCISE_PERMIT_LANE]: qualificationWorkflowBlobs,
@@ -189,6 +193,7 @@ const pinnedBootstrapWorkflows = {
   [RECOVERY_PERMIT_LANE]: recoveryWorkflowBlobs,
   [DURABLE_SETUP_LANE]: durableWorkflowBlobs,
   [DURABLE_PERMIT_LANE]: durableWorkflowBlobs,
+  [PUBLICATION_ARCHIVE]: publicationWorkflowBlobs,
   [PUBLICATION_SETUP_LANE]: publicationWorkflowBlobs,
   [PUBLICATION_PERMIT_LANE]: publicationWorkflowBlobs,
   [REGULAR_ROLES_LANE]: publicationWorkflowBlobs,
@@ -221,8 +226,10 @@ function bootstrapKeyFor(target) {
   if (bootstrapScope(target)) return "initial";
   if (trialBootstrapScope(target)) return TRIAL_BOOTSTRAP_KEY;
   if (!positive(target?.pull) || target.pull <= BOOTSTRAP_PULL || !sha(target.base)) return null;
-  if (target.branch === PUBLICATION_SETUP_BRANCH)
-    return target.pull > 425 && target.base === PUBLICATION_SETUP_BASE ? PUBLICATION_SETUP_LANE : null;
+  if (target.branch === PUBLICATION_SETUP_BRANCH) {
+    if (target.pull !== 426 || target.base !== PUBLICATION_SETUP_BASE) return null;
+    return target.head === PUBLICATION_FAILED_HEAD ? PUBLICATION_ARCHIVE : PUBLICATION_SETUP_LANE;
+  }
   if (target.branch === PUBLICATION_PERMIT_BRANCH)
     return target.pull > 426 ? PUBLICATION_PERMIT_LANE : null;
   if (target.branch === DURABLE_SETUP_BRANCH)
@@ -677,6 +684,8 @@ function permittedFile(file, bootstrapKey) {
     !["added", "modified"].includes(file.status)
   )
     return false;
+  if (bootstrapKey === PUBLICATION_SETUP_LANE && path === "vite.config.ts")
+    return file.status === "modified" && file.sha === PUBLICATION_TEST_CONFIG;
   if (bootstrapKey === PUBLICATION_SETUP_LANE) return publicationPaths.has(path);
   if (bootstrapKey === DURABLE_SETUP_LANE) return durablePaths.has(path);
   if (bootstrapKey === RECOVERY_SETUP_LANE) return recoveryPaths.has(path);
@@ -883,8 +892,12 @@ async function reviewedByBootstrapApp(api, subject, tree, reviewId) {
 
 async function settledPublication(context) {
   if (!context?.store || !context.snapshot) return false;
-  const { plan, receipt } = await require("./owner-pr-bootstrap-state.cjs")
-    .readBootstrap(context.store, context.snapshot, DURABLE_PERMIT_LANE);
+  const { readBootstrap } = require("./owner-pr-bootstrap-state.cjs");
+  const failed = await readBootstrap(context.store, context.snapshot, PUBLICATION_ARCHIVE);
+  if (!failed.plan || !failed.receipt ||
+      c.hash(failed.plan) !== "1c6011fcf2a21a54c56b6403c8770987ebc7a77f2f68ec8e6899714648a42284" ||
+      c.hash(failed.receipt) !== "ab4f75cfdc37f0b42e281717da1a094903e034e34c51cfcf7fc6da780cb87468") return false;
+  const { plan, receipt } = await readBootstrap(context.store, context.snapshot, DURABLE_PERMIT_LANE);
   return plan?.target.pull === 424 && plan.target.head === "15d8dd5428c28baed4f376f8a1705da16efc2aaf" &&
     receipt?.overrun === false && c.hash(receipt) === "1bac9e20fccae3758d1030bd7402f8230d2b71081daf8b3a2c942668c95a42a6" &&
     Boolean(await require("./qualification-recovery.cjs").readHold(context.store, context.snapshot, true, true));
@@ -1051,7 +1064,8 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
   const readPull = () => Promise.all([get(api, `/pulls/${number}`), get(api, "/branches/main")]);
   const [pull, main] = await readPull();
   const subject = pullSubject(pull, main, number);
-  if (!subject || (bootstrapKey && bootstrapKeyFor(subject) !== bootstrapKey)) return null;
+  if (!subject || bootstrapKey === PUBLICATION_ARCHIVE ||
+      (bootstrapKey && bootstrapKeyFor(subject) !== bootstrapKey)) return null;
   const { base, head, merge, branch } = subject;
   const [headCommit, mergeCommit] = await Promise.all([
     get(api, `/git/commits/${head}`),
@@ -1121,7 +1135,8 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
     }) ||
     !diffMatches(files, comparison, directory, subject, tree, bootstrapKey) ||
     !review ||
-    (bootstrapKey === PUBLICATION_SETUP_LANE && !(await settledPublication(context))) ||
+    (bootstrapKey === PUBLICATION_SETUP_LANE &&
+      (!files.some(file => file.filename === "vite.config.ts") || !(await settledPublication(context)))) ||
     (bootstrapKey === DURABLE_SETUP_LANE && !(await settledRecovery(context))) ||
     (bootstrapKey === RECOVERY_SETUP_LANE && !(await settledExercise(context))) ||
     (bootstrapKey === QUALIFICATION_LANE && !(await settledCheckpoint(context))) ||
@@ -1437,7 +1452,7 @@ module.exports = {
   QUALIFICATION_LANE, EXERCISE_PERMIT_LANE, REGULAR_ROLES_LANE,
   DURABLE_SETUP_LANE, DURABLE_PERMIT_LANE,
   DURABLE_SETUP_BASE, DURABLE_SETUP_BRANCH, DURABLE_PERMIT_BRANCH,
-  PUBLICATION_SETUP_LANE, PUBLICATION_PERMIT_LANE,
+  PUBLICATION_ARCHIVE, PUBLICATION_SETUP_LANE, PUBLICATION_PERMIT_LANE,
   PUBLICATION_SETUP_BASE, PUBLICATION_SETUP_BRANCH, PUBLICATION_PERMIT_BRANCH,
   RECOVERY_SETUP_LANE, RECOVERY_PERMIT_LANE,
   QUALIFICATION_BASE, QUALIFICATION_BRANCH, EXERCISE_PERMIT_BRANCH, REGULAR_ROLES_BRANCH,

@@ -525,6 +525,7 @@ test((formatted ? "publication setup" : submission ? "submission setup" : resume
       "version": 1
     },
   });
+  if (formatted) history.set("publication-recovery-417", require("./helpers/qualification-publication.cjs").failedSetup());
   const key = formatted ? PUBLICATION_SETUP_LANE : submission ? DURABLE_SETUP_LANE : resume ? RECOVERY_SETUP_LANE : qualification ? QUALIFICATION_LANE : checkpoint ? CHECKPOINT_LANE : handoff ? HANDOFF_LANE : pilot ? PILOT_RENEWAL_LANE : renewal ? REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY : REGISTRY_RECOVERY_BOOTSTRAP_KEY;
   const f = trialFixture();
   const pull = formatted ? 426 : submission ? 423 : resume ? 421 : qualification ? 419 : checkpoint ? 416 : handoff ? 415 : pilot ? 411 : renewal ? 410 : 409;
@@ -568,6 +569,12 @@ test((formatted ? "publication setup" : submission ? "submission setup" : resume
   f.reads.set("/pulls/" + pull, f.pull);
   f.reads.set("/compare/" + base + "..." + head, f.compare);
   const files = f.pages.get("/pulls/404/files?per_page=100");
+  if (formatted) {
+    const sha = "711aa1963e62e1af5f8546f0682596607284f5f4", path = "vite.config.ts";
+    for (const list of [files, f.compare.files]) list.push({ filename: path, status: "modified", sha });
+    f.directory.tree.push({ path, type: "blob", mode: "100644", sha });
+    f.pull.changed_files = files.length;
+  }
   if (qualification || resume) {
     files[0].filename = f.compare.files[0].filename = f.directory.tree[0].path =
       "docs/factory/V3-QUALIFICATION.md";
@@ -628,6 +635,21 @@ test((formatted ? "publication setup" : submission ? "submission setup" : resume
         changePath(path);
         assert.equal(validBootstrapTarget(await inspect()), true);
       }
+      const fixedConfig = files.at(-1), expected = fixedConfig.sha;
+      const rewrite = value => {
+        fixedConfig.sha = f.compare.files.at(-1).sha = f.directory.tree.at(-1).sha = value;
+      };
+      rewrite("f".repeat(40));
+      assert.equal(await inspect(), null, "unrelated test configuration cannot ride this repair");
+      rewrite(expected);
+      const old = "publication-recovery-417", original = history.get(old);
+      history.delete(old);
+      assert.equal(await inspect(), null, "missing #426 failure");
+      history.set(old, structuredClone(original));
+      history.get(old).receipt.checks.review.runnerMs++;
+      assert.equal(await inspect(), null, "changed #426 settlement");
+      history.set(old, original);
+      assert.equal(validBootstrapTarget(await inspect()), true);
       history.get(DURABLE_PERMIT_LANE).receipt.actualRunnerMs++;
       assert.equal(await inspect(), null, "changed #424 settlement");
       history.delete(DURABLE_PERMIT_LANE);

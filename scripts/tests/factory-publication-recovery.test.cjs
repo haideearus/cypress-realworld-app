@@ -69,7 +69,9 @@ test("tampering with a previous charge, the failed route, a receipt or the singl
 test("a reviewed setup starts only on the failed permit base and only after #425", () => {
   const owner = require("../factory/owner-pr-evidence.cjs");
   const target = { base: "7eeaf60bea3c70fddeb3d514a66d071f825a24df", branch: "codex/v3-417-publication-recovery", pull: 426 };
-  assert.equal(owner.bootstrapKeyFor(target), "publication-recovery-417");
+  assert.equal(owner.bootstrapKeyFor(target), "publication-recheck-417");
+  assert.equal(owner.bootstrapKeyFor({ ...target, pull: 427 }), null);
+  assert.equal(owner.bootstrapKeyFor(fixture.failedSetup().plan.target), "publication-recovery-417");
   assert.equal(owner.bootstrapKeyFor({ ...target, base: next }), null);
   assert.equal(owner.bootstrapKeyFor({ ...target, pull: 425 }), null);
   const grant = { base: next, branch: "codex/v3-418-publication-permit", pull: 427 };
@@ -77,6 +79,30 @@ test("a reviewed setup starts only on the failed permit base and only after #425
   assert.equal(owner.bootstrapKeyFor({ ...grant, pull: 426 }), null);
   for (const key of [owner.PUBLICATION_SETUP_LANE, owner.PUBLICATION_PERMIT_LANE])
     assert.equal(owner.policyBoundBootstrapKey(key), true);
+});
+
+test("the first #426 pair remains read-only and the new pair has its own single-use reservation", async () => {
+  const { readBootstrap, reserveBootstrap } = require("../factory/owner-pr-bootstrap-state.cjs");
+  const { PUBLICATION_SETUP_LANE } = require("../factory/owner-pr-evidence.cjs");
+  const archived = fixture.failedSetup();
+  const old = "publication-recovery-417";
+  const store = { readJson: async path => {
+    if (path === "owner-pr-bootstrap/" + old + "/reservation.json") return archived.plan;
+    if (path === "owner-pr-bootstrap/" + old + "/settled.json") return archived.receipt;
+    if (path.startsWith("owner-pr-bootstrap/publication-recheck-417/")) {
+      throw Object.assign(new Error("Missing file"), { status: 404 });
+    }
+    throw Error("Unexpected ledger lookup");
+  } };
+  assert.deepEqual(await readBootstrap(store, {}, old), archived);
+  assert.deepEqual(await readBootstrap(store, {}, PUBLICATION_SETUP_LANE), {});
+  const { target, jobs } = archived.plan;
+  const options = { store, key: old, pull: target.pull, expectedHead: target.head,
+    reviewSource: "codex-check", reviewId: target.reviewId, verifyRunId: jobs.verify.runId,
+    reviewRunId: jobs.review.runId, authorizeRegistryCost: () => { throw Error("Must not reserve"); } };
+  assert.equal((await reserveBootstrap(options)).reason, "HOLD_OWNER_PR_BOOTSTRAP_INPUT");
+  archived.receipt.actualRunnerMs += 1;
+  await assert.rejects(readBootstrap(store, {}, old), /Invalid owner PR bootstrap ledger record/);
 });
 
 test("recovery requires the same open pull and two settled checks for its exact head", async () => {

@@ -23,6 +23,15 @@ failed on the formatting of a TypeScript import. The
 was cancelled before a runner started. This candidate has no passing review.
 The original branch, history and eleven settled grants are retained.
 
+The first [#426 CI run](https://github.com/haideearus/cypress-realworld-app/actions/runs/52029698073)
+collected third-party tests installed under the runtime tools. The app suite
+now excludes package directories at every depth. Its own tests and the
+separate factory suites still run. The first reservation, failed CI and
+cancelled gate remain under `publication-recovery-417`. The same
+`publication` commands address one new pair under `publication-recheck-417`.
+This requires the exact first settlement, a fresh commit on #426, the pinned
+test configuration, independent review and both new checks.
+
 1. Review the `publication` setup on the protected squash of #424. It
    checks the settled permit, failed publication and prior receipts. Let
    its protected main job measure the controller with zero model calls.

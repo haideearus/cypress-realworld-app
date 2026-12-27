@@ -442,3 +442,78 @@ module.exports.failedChecks = main => {
   const get = path => routes[path.replace(/^\/repos\/haideearus\/cypress-realworld-app/, "")];
   return { pr, ref, ci, gate, failed, cancelled, open, get };
 };
+
+// The failed CI reservation and cancelled, runnerless gate for the first #426 head.
+module.exports.failedSetup = () => ({
+  "plan": {
+    "expiresAt": "2026-12-27T01:37:10.000Z",
+    "issuedAt": "2026-12-27T00:14:59.601Z",
+    "jobs": {
+      "review": {
+        "action": "ready_for_review",
+        "checkSuiteId": 140661786900,
+        "conclusion": null,
+        "head": "ae619153d7b2597931df014f4b6bc60c97ab70ae",
+        "jobId": 160874089085,
+        "kind": "review",
+        "runId": "52030055137",
+        "status": "waiting"
+      },
+      "verify": {
+        "checkSuiteId": 140660742772,
+        "conclusion": null,
+        "head": "ae619153d7b2597931df014f4b6bc60c97ab70ae",
+        "jobId": 160872916727,
+        "kind": "verify",
+        "runId": "52029698073",
+        "status": "waiting"
+      }
+    },
+    "target": {
+      "base": "7eeaf60bea3c70fddeb3d514a66d071f825a24df",
+      "branch": "codex/v3-417-publication-recovery",
+      "head": "ae619153d7b2597931df014f4b6bc60c97ab70ae",
+      "merge": "75bcd9b7aa3432eff98accc734f9f6fed2295997",
+      "pull": 426,
+      "reviewDigest": "9b5495b0bb1bf6cf87aeae7ceb8cd7b0f46d68bf887926098069ba91d25768e5",
+      "reviewId": 160873976014,
+      "reviewSource": "codex-check",
+      "reviewerId": 6022589,
+      "tree": "311e3550239577897a50eb29a31126266c3a3247",
+      "workflowBlobs": {
+        "review": "43cefc1c16d21bd62a9daae9ff4bf55dd4c40908",
+        "verify": "d12acdeae11349c30a139bbc1e53d2291f9c640e"
+      }
+    },
+    "version": 1
+  },
+  "receipt": {
+    "actualRunnerMs": 682999,
+    "checks": {
+      "review": {
+        "action": "ready_for_review",
+        "checkSuiteId": 140661786900,
+        "conclusion": "cancelled",
+        "head": "ae619153d7b2597931df014f4b6bc60c97ab70ae",
+        "jobId": 160874089085,
+        "kind": "review",
+        "runId": "52030055137",
+        "runnerMs": 0,
+        "status": "completed"
+      },
+      "verify": {
+        "checkSuiteId": 140660742772,
+        "conclusion": "failure",
+        "head": "ae619153d7b2597931df014f4b6bc60c97ab70ae",
+        "jobId": 160872916727,
+        "kind": "verify",
+        "runId": "52029698073",
+        "runnerMs": 682999,
+        "status": "completed"
+      }
+    },
+    "overrun": false,
+    "planDigest": "1c6011fcf2a21a54c56b6403c8770987ebc7a77f2f68ec8e6899714648a42284",
+    "version": 1
+  }
+});
