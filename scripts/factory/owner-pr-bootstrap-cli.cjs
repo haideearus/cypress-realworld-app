@@ -11,7 +11,7 @@ const { approveWaitingProtection } = require("./pr-protection-poll.cjs");
 const { createQuotaApprovalGitHub } = require("./offrunner-github.cjs");
 const {
   BOOTSTRAP_PULL, TRIAL_BOOTSTRAP_KEY, REGISTRY_BOOTSTRAP_KEY,
-  QUALIFICATION_LANE, EXERCISE_PERMIT_LANE, REGULAR_ROLES_LANE, ROLE_SETUP_LANE,
+  QUALIFICATION_LANE, EXERCISE_PERMIT_LANE, REGULAR_ROLES_LANE,
   RECOVERY_SETUP_LANE, RECOVERY_PERMIT_LANE, DURABLE_SETUP_LANE, DURABLE_PERMIT_LANE,
   PUBLICATION_SETUP_LANE, LIVE_BASE_LANE, ORDER_LANE, PUBLICATION_PERMIT_LANE,
   CHECKPOINT_LANE,
@@ -94,7 +94,6 @@ const registryOperations = Object.freeze(Object.fromEntries([
   ["ticket-order", ORDER_LANE],
   ["publication-permit", PUBLICATION_PERMIT_LANE],
   ["regular", REGULAR_ROLES_LANE],
-  ["role-setup", ROLE_SETUP_LANE],
   ["checkpoint", CHECKPOINT_LANE],
   ["handoff", HANDOFF_LANE],
   ["pilot-renewal", PILOT_RENEWAL_LANE],

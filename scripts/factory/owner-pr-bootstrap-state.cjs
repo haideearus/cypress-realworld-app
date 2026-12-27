@@ -2,7 +2,7 @@ const c = require("./lifecycle-contract.cjs");
 const { numericId, positive } = require("./native-ci-index.cjs");
 const {
   BOOTSTRAP_PULL, TRIAL_BOOTSTRAP_KEY, REGISTRY_BOOTSTRAP_KEY,
-  QUALIFICATION_LANE, EXERCISE_PERMIT_LANE, REGULAR_ROLES_LANE, ROLE_SETUP_LANE,
+  QUALIFICATION_LANE, EXERCISE_PERMIT_LANE, REGULAR_ROLES_LANE,
   RECOVERY_SETUP_LANE, RECOVERY_PERMIT_LANE, DURABLE_SETUP_LANE, DURABLE_PERMIT_LANE,
   PUBLICATION_ARCHIVE, PUBLICATION_SETUP_LANE, LIVE_BASE_LANE, ORDER_LANE, PUBLICATION_PERMIT_LANE,
   CHECKPOINT_LANE,
@@ -35,7 +35,6 @@ const bootstrapPaths = Object.freeze({
   [PUBLICATION_SETUP_LANE]: "owner-pr-bootstrap/publication-recheck-417",
   [LIVE_BASE_LANE]: "owner-pr-bootstrap/live-base-417",
   [ORDER_LANE]: "owner-pr-bootstrap/ticket-order-417",
-  [ROLE_SETUP_LANE]: "owner-pr-bootstrap/role-setup-417",
   [PUBLICATION_PERMIT_LANE]: "owner-pr-bootstrap/publication-permit-418",
   [REGULAR_ROLES_LANE]: "owner-pr-bootstrap/regular-roles-417",
   [CHECKPOINT_LANE]: "owner-pr-bootstrap/capped-checkpoints-339",
