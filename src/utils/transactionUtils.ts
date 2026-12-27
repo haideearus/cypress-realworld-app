@@ -178,8 +178,17 @@ export const getQueryWithoutFilterFields = (query: TransactionQueryPayload) =>
 
 const amountSliderScale = 1000;
 
-/* istanbul ignore next */
-export const padAmountWithZeros = (number: number) => Math.ceil(number * amountSliderScale);
+// Correct for binary floating-point noise (e.g. 2.007 * 1000 === 2007.0000000000002)
+// before rounding up, so exact slider steps round-trip to their original cent value
+// while real fractional cents (e.g. 1.0001) still round up as expected.
+const floatingPointNoiseDigits = 8;
+
+export const padAmountWithZeros = (number: number) => {
+  const scaled = number * amountSliderScale;
+  const corrected =
+    Math.round(scaled * 10 ** floatingPointNoiseDigits) / 10 ** floatingPointNoiseDigits;
+  return Math.ceil(corrected);
+};
 
 export const amountToSliderValue = (cents: number) => cents / amountSliderScale;
 
