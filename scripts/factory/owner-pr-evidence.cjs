@@ -149,7 +149,6 @@ const QUALIFICATION_LANE = "qualification-417";
 const QUALIFICATION_BRANCH = "codex/v3-417-funded-qualification";
 const EXERCISE_PERMIT_LANE = "exercise-permit-418";
 const EXERCISE_PERMIT_BRANCH = "codex/v3-418-qualification-permit";
-const ROLE_SETUP_LANE = "role-setup-417";
 const REGULAR_ROLES_LANE = "regular-roles-417";
 const REGULAR_ROLES_BRANCH = "codex/v3-417-regular-roles";
 const QUALIFICATION_BASE = "4fa4f99badfbbe4a9d7af4d8cfb406167043a1a5";
@@ -203,7 +202,7 @@ const policyBoundBootstrapKey = (key) => registryCandidateKey(key) ||
   key === PILOT_RENEWAL_LANE || key === HANDOFF_LANE || key === CHECKPOINT_LANE ||
   key === QUALIFICATION_LANE || key === RECOVERY_SETUP_LANE || key === DURABLE_SETUP_LANE ||
   key === PUBLICATION_ARCHIVE || key === PUBLICATION_SETUP_LANE || key === LIVE_BASE_LANE ||
-  key === ORDER_LANE || key === ROLE_SETUP_LANE || registryExercise(key);
+  key === ORDER_LANE || registryExercise(key);
 const pinnedBootstrapWorkflows = {
   [QUALIFICATION_LANE]: qualificationWorkflowBlobs,
   [EXERCISE_PERMIT_LANE]: qualificationWorkflowBlobs,
@@ -215,7 +214,6 @@ const pinnedBootstrapWorkflows = {
   [PUBLICATION_SETUP_LANE]: originalPublicationWorkflowBlobs,
   [LIVE_BASE_LANE]: liveBaseWorkflowBlobs,
   [ORDER_LANE]: publicationWorkflowBlobs,
-  [ROLE_SETUP_LANE]: publicationWorkflowBlobs,
   [PUBLICATION_PERMIT_LANE]: publicationWorkflowBlobs,
   [REGULAR_ROLES_LANE]: publicationWorkflowBlobs,
   [CHECKPOINT_LANE]: checkpointWorkflowBlobs,
@@ -233,30 +231,6 @@ function pinnedPair(key, base) {
     ? registryRecoveryWorkflowBlobs : registryRequalificationWorkflowBlobs;
 }
 const registryPath = "scripts/factory/runtime-capabilities.json";
-const QUALIFIED_RELEASE = "8d135d1784cf091eb014744708ac61eaf72e6129";
-const INSTALL_BRANCH = "codex/v3-417-install-qualified-roles";
-const INSTALL_TREE = "db609af4c6ed7d4500de5f1fbe7fa00a1d906f8d";
-const INSTALL_SCOPE = "restore-measured-418";
-const qualifiedPaths = Object.freeze({
-  "scripts/factory/owner-pr-evidence.cjs": "1adedf70b86be50c140acd79120b6e762f0963c2",
-  "scripts/factory/owner-pr-bootstrap-state.cjs": "766572e6641375aebf0f848c03ba327f504d79db",
-  "scripts/factory/owner-pr-bootstrap-cli.cjs": "20165845cbdfbdf98635fb3e52dbc33144a4c5e4",
-  "scripts/factory/qualification-evidence.cjs": "0887ac91a94a122b83b771a521fc80ec9da7991e",
-  "scripts/factory/owner-pr-maintenance.cjs": "b9616c106d38b39a9d98da615be330d8042ab00a",
-  "scripts/factory/owner-pr-protection.cjs": "6cee34ef7c8cea1ad7a59ae0d2f6ba66e0f8c6d2",
-  "scripts/tests/factory-owner-pr-evidence.test.cjs": "b90b3a54a96774d9d6633d7477492b67cd23c988",
-  "scripts/factory/runtime-capabilities.json": "f840d99d25f0790561438d8cab1bab85d32fdfdc"
-});
-const setupChanges = new Set(Object.keys(qualifiedPaths).filter(path => path !== registryPath));
-const fixturePath = "scripts/tests/factory-ordinary-handoff.test.cjs";
-const notePath = "docs/factory/QUALIFIED-RELEASE-418.md";
-const setupOnly = (file) =>
-  (file.filename === fixturePath && file.status === "modified" && file.sha === "6b53991389c0a13074320cd514c3da88b0a54ba0") ||
-  (file.filename === notePath && file.status === "added" && file.sha === "8493b9e6ce307127cfb7d4d02148678dcfae455b") ||
-  (file.status === "modified" && setupChanges.has(file.filename));
-const installOnly = (file) => file.status === "modified" &&
-  Object.hasOwn(qualifiedPaths, file.filename) && file.sha === qualifiedPaths[file.filename];
-
 const BOOTSTRAP_REVIEW_APP_ID = 6022589;
 const BOOTSTRAP_REVIEW_APP_SLUG = "haide-factory-bootstrap-review";
 const BOOTSTRAP_REVIEW_CHECK = "Factory bootstrap independent review";
@@ -292,8 +266,6 @@ function bootstrapKeyFor(target) {
   // GitHub assigns the squash SHA. The receipt for the exact preceding
   // protected main is mandatory in readPR before any grant is reserved.
   if (target.branch === EXERCISE_PERMIT_BRANCH) return target.pull > 419 ? EXERCISE_PERMIT_LANE : null;
-  if (target.branch === REGULAR_ROLES_BRANCH && target.base === QUALIFIED_RELEASE)
-    return target.pull > 429 ? ROLE_SETUP_LANE : null;
   if (target.branch === REGULAR_ROLES_BRANCH) return target.pull > 420 ? REGULAR_ROLES_LANE : null;
   if (target.branch === CHECKPOINT_BRANCH)
     return target.pull > 415 && target.base === CHECKPOINT_BASE ? CHECKPOINT_LANE : null;
@@ -779,8 +751,6 @@ function permittedFile(file, bootstrapKey) {
     !["added", "modified"].includes(file.status)
   )
     return false;
-  if (bootstrapKey === ROLE_SETUP_LANE) return setupOnly(file);
-  if (bootstrapKey === INSTALL_SCOPE) return installOnly(file);
   if (bootstrapKey === ORDER_LANE) return file.status === "modified" && orderPaths.has(path);
   if (bootstrapKey === LIVE_BASE_LANE) return file.status === "modified" && liveBasePaths.has(path);
   if (bootstrapKey === PUBLICATION_SETUP_LANE && path === "vite.config.ts")
@@ -1169,28 +1139,6 @@ async function verifyRegistryCandidate(api, subject, files, context, retry) {
     evidence.abortProcessExitMs === report.sdk.abortProcessExitMs;
 }
 
-// The standard owner plan on disk has no reviewSource field. Keep a typed,
-// immutable App receipt alongside it. Both approvals and hosted checks rebuild
-// the same digest, including the preceding green protected setup release.
-const installationPath = target => `owner-pr/qualified-release/${target.pull}/${target.head}.json`;
-async function installationReview(api, subject, tree, reviewId, review, context) {
-  if (!context?.store || !context.snapshot || review?.reviewSource !== "codex-check" ||
-      review.reviewerId !== BOOTSTRAP_REVIEW_APP_ID || tree !== INSTALL_TREE) return null;
-  const setup = await require("./qualification-evidence.cjs").installationReceipt({
-    api, subject, tree, context,
-  });
-  if (!setup) return null;
-  const receipt = { version: 1, subject, tree, reviewId, ...review, setup };
-  const path = installationPath(subject);
-  const { store, snapshot } = context;
-  const saved = await require("./owner-pr-maintenance.cjs").optional(() => store.readJson(path, snapshot.ref));
-  if (context.installReservation) {
-    if (saved !== undefined) return null;
-    context.installReservation[path] = c.json(receipt);
-  } else if (!same(saved, receipt)) return null;
-  return { reviewerId: review.reviewerId, reviewDigest: c.hash(receipt) };
-}
-
 async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "github-review", context) {
   const appReview = Boolean(bootstrapKey) && reviewSource === "codex-check";
   if (
@@ -1204,8 +1152,6 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
   if (!subject || bootstrapKey === PUBLICATION_ARCHIVE ||
       (bootstrapKey && bootstrapKeyFor(subject) !== bootstrapKey)) return null;
   const { base, head, merge, branch } = subject;
-  const installing = !bootstrapKey && branch === INSTALL_BRANCH;
-  if (installing && (number <= 430 || !context?.store)) return null;
   const [headCommit, mergeCommit] = await Promise.all([
     get(api, `/git/commits/${head}`),
     get(api, `/git/commits/${merge}`),
@@ -1226,7 +1172,7 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
     completePage(api, `/pulls/${number}/files?per_page=100`),
     get(api, `/compare/${base}...${head}`),
     get(api, `/git/trees/${tree}?recursive=1`),
-    appReview || installing
+    appReview
       ? reviewedByBootstrapApp(api, subject, tree, reviewId)
       : reviewedSubject(api, subject, tree, reviewId),
     Promise.all(
@@ -1270,17 +1216,12 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
         ([TRIAL_BOOTSTRAP_KEY, REGISTRY_RECOVERY_BOOTSTRAP_KEY, REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY,
           PILOT_RENEWAL_LANE, HANDOFF_LANE, CHECKPOINT_LANE, QUALIFICATION_LANE,
           DURABLE_SETUP_LANE, DURABLE_PERMIT_LANE, PUBLICATION_SETUP_LANE, LIVE_BASE_LANE, ORDER_LANE, PUBLICATION_PERMIT_LANE,
-          RECOVERY_SETUP_LANE, RECOVERY_PERMIT_LANE, EXERCISE_PERMIT_LANE, REGULAR_ROLES_LANE, ROLE_SETUP_LANE].includes(bootstrapKey) && !directory?.tree?.some(entry =>
+          RECOVERY_SETUP_LANE, RECOVERY_PERMIT_LANE, EXERCISE_PERMIT_LANE, REGULAR_ROLES_LANE].includes(bootstrapKey) && !directory?.tree?.some(entry =>
           entry.path === specs[kind].workflow && entry.type === "blob" &&
           entry.mode === "100644" && entry.sha === headBlob));
     }) ||
+    !diffMatches(files, comparison, directory, subject, tree, bootstrapKey) ||
     !review ||
-    !diffMatches(files, comparison, directory, subject, tree, installing ? INSTALL_SCOPE : bootstrapKey) ||
-    (installing && (tree !== INSTALL_TREE || files.length !== Object.keys(qualifiedPaths).length ||
-      !same(headCommit.parents?.map(parent => parent.sha), [base]))) ||
-    (bootstrapKey === ROLE_SETUP_LANE &&
-      (files.length !== setupChanges.size + 2 || !same(headCommit.parents?.map(parent => parent.sha), [base]) ||
-       !await require("./qualification-evidence.cjs").verifyRoleSetup({ api, subject, files, context }))) ||
     (bootstrapKey === ORDER_LANE && !(await settledOrder(context))) ||
     (bootstrapKey === LIVE_BASE_LANE && !(await settledLiveBase(context))) ||
     (bootstrapKey === PUBLICATION_SETUP_LANE &&
@@ -1305,15 +1246,13 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
     return null;
   const [currentPull, currentMain] = await readPull();
   if (!same(pullSubject(currentPull, currentMain, number), subject)) return null;
-  if (appReview || installing) {
+  if (appReview) {
     if (!same(await reviewedByBootstrapApp(api, subject, tree, reviewId), review)) return null;
   } else {
     const currentReview = await get(api, `/pulls/${number}/reviews/${reviewId}`);
     if (c.hash({ subject, tree, review: reviewPayload(currentReview) }) !== review.reviewDigest)
       return null;
   }
-  const attestation = installing ? await installationReview(api, subject, tree, reviewId, review, context) : review;
-  if (!attestation) return null;
   return Object.freeze({
     pull: number,
     branch,
@@ -1322,12 +1261,12 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
     merge,
     tree,
     reviewId,
-    ...attestation,
+    ...review,
     workflowBlobs: observedBlobs,
   });
 }
 
-const readOwnerPR = (api, number, reviewId, context) => readPR(api, number, reviewId, false, "github-review", context);
+const readOwnerPR = (api, number, reviewId) => readPR(api, number, reviewId, false);
 const readBootstrapPR = (api, reviewId, reviewSource, key = "initial", pull = BOOTSTRAP_PULL, context) =>
   readPR(api, pull, reviewId, key, reviewSource, context);
 function validBootstrapTarget(target) {
@@ -1599,8 +1538,7 @@ module.exports = {
   REGISTRY_BOOTSTRAP_KEY,
   REGISTRY_BOOTSTRAP_BRANCH,
   REGISTRY_RECOVERY_BOOTSTRAP_KEY,
-  QUALIFICATION_LANE, EXERCISE_PERMIT_LANE, REGULAR_ROLES_LANE, ROLE_SETUP_LANE,
-  INSTALL_BRANCH, INSTALL_TREE, QUALIFIED_RELEASE,
+  QUALIFICATION_LANE, EXERCISE_PERMIT_LANE, REGULAR_ROLES_LANE,
   DURABLE_SETUP_LANE, DURABLE_PERMIT_LANE,
   DURABLE_SETUP_BASE, DURABLE_SETUP_BRANCH, DURABLE_PERMIT_BRANCH,
   PUBLICATION_ARCHIVE, PUBLICATION_SETUP_LANE, PUBLICATION_PERMIT_LANE,

@@ -82,7 +82,7 @@ async function currentOwnerPR(api, plan, bootstrap = false, store, snapshot, hos
   const { pull, reviewId, reviewSource } = plan.target;
   const target = bootstrap
     ? await readBootstrapPR(api, reviewId, reviewSource, bootstrapKeyFor(plan.target), pull, { store, snapshot, hostedCheck })
-    : await readOwnerPR(api, pull, reviewId, { store, snapshot });
+    : await readOwnerPR(api, pull, reviewId);
   return same(plan.target, target);
 }
 
@@ -226,7 +226,7 @@ async function authorizeOwnerJob({ api, store, kind, env, pr, base }) {
       return hold();
     const [job, current] = await Promise.all([
       readOwnerJob(api, plan.target, kind, env.GITHUB_RUN_ID, "in_progress"),
-      currentOwnerPR(api, plan, false, store, snapshot),
+      currentOwnerPR(api, plan),
     ]);
     return current &&
       (kind === "verify" || job?.action === env.FACTORY_PR_ACTION) &&
@@ -251,7 +251,7 @@ async function verifyOwnerReview({ api, store, snapshot, context }) {
     return hold();
   const [ciPassed, current] = await Promise.all([
     ownerCIPassed(api, store, snapshot, plan),
-    currentOwnerPR(api, plan, false, store, snapshot),
+    currentOwnerPR(api, plan),
   ]);
   return ciPassed &&
     current &&
