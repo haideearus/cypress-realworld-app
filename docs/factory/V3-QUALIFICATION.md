@@ -43,9 +43,14 @@ test configuration, independent review and both new checks.
    requires both settlements and a fresh controller measurement. GitHub can
    retain the base SHA observed on the last push to #425. When that SHA is
    old, require the actual `refs/heads/main` reference and a direct chain of
-   at most three single-parent commits back to the original tested base.
+   at most four single-parent commits back to the original tested base.
    Recheck before updating the bot branch. A change to main, a different
    parent chain or a changed PR blocks publication.
+   The `ticket-order` correction follows [#427](https://github.com/haideearus/cypress-realworld-app/pull/427).
+   Its [queue check](GITHUB-RENDER-SCHEDULER.md#one-active-ordinary-repair)
+   keeps an ordinary PR in front until its checks settle. Verify the three
+   earlier settlements, both required checks and the fresh measurement of
+   this controller. Never reuse the report for the previous controller.
    With the factory paused, use `preparePermit` with `recovery: true`,
    `submission: true` and `formatted: true`. Only the `publication-permit`
    branch can append this measurement to the previous three scoped records.

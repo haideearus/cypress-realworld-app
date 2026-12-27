@@ -176,7 +176,7 @@ async function setup({ start = now, weekly = false, funded = true, functional = 
         path.startsWith(ROOT + "/contents/monitor.json?")
       )
         return fixture.api.request(method, path);
-      for (const number of [10, 11, 12, 13, 418])
+      for (const number of [10, 11, 12, 13, 14, 418])
         if (path === ROOT + "/issues/" + number) {
           const change = state.issueChanges[number];
           if (change instanceof Error) throw change;
@@ -3178,6 +3178,167 @@ test("a lost acknowledgment for a saved arm marker unwinds a review before the w
   const { lifecycle } = await s.store.load(s.id, snapshot);
   assert.equal(snapshot.state.stageIntent ?? null, null);
   assert.equal(lifecycle.reviewReserve.runnerMs, 122000);
+});
+
+
+// Use the real ordinary admission and release an unsent fixture dispatch.
+// No agent, hosted runner or external API is used.
+async function twoReadyIssues(phase, status) {
+  const s = await setup();
+  const user = { login: OWNER, id: OWNER_ID, type: "User" };
+  Object.assign(s.env, {
+    FACTORY_ORDINARY_PICKUP_ENABLED: "true",
+    FACTORY_MAX_CONCURRENT_TICKETS: "1",
+    FACTORY_ACTIVITY_ISSUE_NUMBER: "1",
+    FACTORY_DEPLOYMENT_HOLD: "true",
+  });
+  const a = issue(13, { user }), b = issue(14, { user });
+  s.state.issueChanges[13] = s.state.issueChanges[14] = { user };
+  s.store.selectRunnerProfile = () => ({ ok: true, digest: c.hash(profile), profile });
+  s.state.rows = [a];
+  assert.equal((await s.pickup()).ok, true);
+  s.advance();
+  delete s.env.FACTORY_ORDINARY_PICKUP_ENABLED;
+  s.state.rows = [];
+  await s.pickup();
+  s.advance();
+  const seen = await s.store.read();
+  assert.equal(seen.state.stageIntent, null);
+  const id = seen.state.sources["issue:13"];
+  assert.ok(require("../factory/ordinary-admission.cjs").isAdmitted(seen, 13));
+  await s.store.mutateLifecycle(
+    { id, expectedRef: seen.ref, mutationId: "test-ticket-order-" + phase },
+    ({ lifecycle }) => ({ lifecycle: { ...lifecycle, phase, status } })
+  );
+  s.env.FACTORY_ORDINARY_PICKUP_ENABLED = "true";
+  s.state.rows = [a, b];
+  s.state.posts.length = 0;
+  s.state.preflights.length = 0;
+  s.hostEligible = async () => require("../factory/hosted-reserved-supervision.cjs").eligibleOrdinary({
+    reader: s.api, store: s.store, view: await s.store.read(), env: s.env, head: host,
+    now: () => s.clock.value, signal: new AbortController().signal,
+  });
+  return s;
+}
+
+test("ticket order holds the next issue throughout CI, with no second claim or funded wake", async () => {
+  const s = await twoReadyIssues("ci", "waiting-ci");
+  const result = await s.pickup();
+  assert.equal(result.reason, "WORKER_BUSY");
+  assert.deepEqual(s.state.preflights, []);
+  assert.deepEqual(s.state.posts, []);
+  const after = await s.store.read();
+  assert.equal(after.state.sources["issue:14"], undefined);
+  assert.equal(await s.hostEligible(), false);
+});
+
+test("ticket order keeps a pending review ahead of older newly labeled work", async () => {
+  const s = await twoReadyIssues("review", "queued");
+  s.state.rows[1].created_at = "2026-11-27T00:00:00Z";
+  // This fixture has no review worker. A missing review worker may not start another ticket.
+  const result = await s.pickup();
+  assert.equal(result.reason, "HOLD_STAGE_WORKFLOW_AUTHORITY");
+  assert.deepEqual(s.state.preflights, [13]);
+  assert.equal(s.state.posts.length, 0);
+  assert.equal((await s.store.read()).state.sources["issue:14"], undefined);
+});
+
+test("a confirmed failed merge gate yields in both queue readers without a repeated wake", async (t) => {
+  const s = await twoReadyIssues("merge", "queued");
+  const check = require("../factory/initial-review-check.cjs");
+  const before = await s.store.read();
+  const id = before.state.sources["issue:13"];
+  const original = before.state.lifecycleIndex[id].digest;
+  t.mock.method(check, "settledNegativeReview", async ({ lifecycle }) => lifecycle.id === id);
+  const next = s.state.rows.pop();
+  assert.equal(await s.hostEligible(), false, "failed gate alone must not fund another pickup");
+  assert.equal((await s.pickup()).ok, false);
+  assert.deepEqual(s.state.preflights, []);
+  assert.equal(s.state.posts.length, 0);
+  s.advance();
+  s.state.rows.push(next);
+  assert.equal(await s.hostEligible(), true, "new work can start");
+  const result = await s.pickup();
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(s.state.preflights, [14]);
+  const after = await s.store.read();
+  assert.equal(s.state.posts.length, 1);
+  assert.equal(s.state.posts[0].lifecycleId, after.state.sources["issue:14"]);
+  assert.equal(after.state.lifecycleIndex[id].digest, original);
+});
+
+test("ticket order releases the next issue after merge without requiring Render approval", async () => {
+  const s = await twoReadyIssues("deployment", "awaiting-production-approval");
+  assert.equal(await s.hostEligible(), true);
+  const result = await s.pickup();
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(s.state.preflights, [14]);
+  assert.equal(s.state.posts.length, 1);
+  const after = await s.store.read();
+  assert.equal(s.state.posts[0].lifecycleId, after.state.sources["issue:14"]);
+  assert.equal((await s.store.load(after.state.sources["issue:13"], after)).lifecycle.status, "awaiting-production-approval");
+});
+
+test("ticket order honors revoked readiness and resumes the same ticket when CI hands it to review", async () => {
+  const s = await twoReadyIssues("ci", "waiting-ci");
+  const actual = await s.store.read();
+  const id = actual.state.sources["issue:13"];
+  const view = await require("../factory/ordinary-admission.cjs").ordinaryTurn({
+    reader: s.api, store: s.store, view: actual, env: s.env, now: () => s.clock.value,
+  });
+  assert.equal(view.hold, "WORKER_BUSY");
+  await assert.rejects(() => s.store.mutateLifecycle({ id, expectedRef: actual.ref, mutationId: "test-ci-handoff" },
+    ({ lifecycle }) => ({ lifecycle: { ...lifecycle, phase: "review", status: "queued" } })),
+    error => error.code === "HOLD_CI_EVIDENCE_CHANGED");
+  assert.equal((await s.store.read()).ref, actual.ref);
+  const review = await twoReadyIssues("review", "queued");
+  assert.equal(await review.hostEligible(), true);
+  const next = await require("../factory/ordinary-admission.cjs").ordinaryTurn({
+    reader: review.api, store: review.store, view: await review.store.read(), env: review.env, now: () => review.clock.value,
+  });
+  assert.equal(next.current.id, id);
+  review.state.rows.shift();
+  review.state.issueChanges[13] = { labels: [] };
+  const result = await review.pickup();
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(review.state.preflights, [14]);
+});
+
+test("ticket order keeps a waiting repair on a later page ahead of a newly labeled issue", async () => {
+  const s = await twoReadyIssues("ci", "waiting-ci");
+  const [first, second] = s.state.rows, pageOne = [second];
+  for (let n = 21; n < 120; n++) pageOne.push(issue(n, { user: { login: "other" } }));
+  const read = s.api.request.bind(s.api);
+  let pages = 0;
+  s.api.request = async (method, path) => {
+    if (!path.startsWith(ROOT + "/issues?")) return read(method, path);
+    pages++;
+    return path.endsWith("&page=1") ? pageOne : [first];
+  };
+  assert.equal((await s.pickup()).reason, "WORKER_BUSY");
+  assert.equal(pages, 2);
+  assert.equal(await s.hostEligible(), false);
+  assert.equal(pages, 4);
+  assert.deepEqual(s.state.posts, []);
+});
+
+test("ticket order declines ambiguous or incomplete queues without a claim", async () => {
+  const s = await twoReadyIssues("review", "queued");
+  const read = s.api.request.bind(s.api);
+  let duplicate = true;
+  s.api.request = async (method, path) => {
+    if (!path.startsWith(ROOT + "/issues?")) return read(method, path);
+    if (duplicate) return [s.state.rows[0], s.state.rows[0]];
+    const start = Number(path.split("&page=").pop()) * 100;
+    return Array.from({ length: 100 }, (_, i) => issue(start + i, { user: { login: "other" } }));
+  };
+  assert.equal(await s.hostEligible(), false);
+  assert.equal((await s.pickup()).reason, "HOLD_QUEUE_EVIDENCE");
+  duplicate = false;
+  s.advance();
+  assert.equal(await s.hostEligible(), false);
+  assert.equal((await s.pickup()).reason, "HOLD_QUEUE_EVIDENCE");
+  assert.deepEqual(s.state.posts, []);
 });
 
 test("ordinary pilot creates and claims only its exact fresh owner issue at the tested head", async () => {

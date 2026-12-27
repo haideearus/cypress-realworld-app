@@ -72,7 +72,7 @@ async function replayActivation(t, action) {
   const workflowBlob = updating ? ix.PUBLICATION_CI_WORKFLOW_BLOB : ix.QUALIFICATION_CI_WORKFLOW_BLOB;
   const permit = evidence.permitRecord(updating ? {
     ...input, recovery: true, submission: true, formatted: true,
-    receipt: { ...receipt, base: owner.LIVE_BASE_START, pull: 427, workflowBlob },
+    receipt: { ...receipt, base: owner.ORDER_START, pull: 428, workflowBlob },
   } : input);
   const tested = "c".repeat(40);
   const merged = "d".repeat(40);
@@ -176,7 +176,7 @@ async function replayActivation(t, action) {
     c.hash({ kind: "merged", pullRequest: number, head, release: merged })) });
   const pairedId = "completion-settle:" + c.hash(pair);
   record(pairedId, {});
-  const setup = { pull: updating ? 428 : 420, branch: updating ? owner.PUBLICATION_PERMIT_BRANCH : owner.EXERCISE_PERMIT_BRANCH,
+  const setup = { pull: updating ? 429 : 420, branch: updating ? owner.PUBLICATION_PERMIT_BRANCH : owner.EXERCISE_PERMIT_BRANCH,
     base, head: "e".repeat(40), tree: "f".repeat(40) };
   const repo = { id: Number(repositoryId), private: false, full_name: "haideearus/cypress-realworld-app",
     url: "https://api.github.com/repos/haideearus/cypress-realworld-app" };
@@ -376,10 +376,11 @@ test("live receipt totals require one interruption, a clean independent session 
   assert.equal(evidence.exerciseUsage(submitted), 543526);
   const restored = structuredClone(submitted);
   const retry = { ...input, recovery: true, submission: true, formatted: true, receipt: {
-    ...receipt, base: owner.LIVE_BASE_START, pull: 427, workflowBlob: ix.PUBLICATION_CI_WORKFLOW_BLOB,
+    ...receipt, base: owner.ORDER_START, pull: 428, workflowBlob: ix.PUBLICATION_CI_WORKFLOW_BLOB,
   } };
   assert.equal(evidence.permitRecord({ ...retry, receipt: { ...retry.receipt, base: q.thirdHead } }), null);
-  assert.equal(evidence.permitRecord({ ...retry, receipt: { ...retry.receipt, pull: 426 } }), null);
+  assert.equal(evidence.permitRecord({ ...retry, receipt: { ...retry.receipt, pull: 427 } }), null);
+  assert.equal(evidence.permitRecord({ ...retry, receipt: { ...retry.receipt, base: owner.LIVE_BASE_START } }), null);
   restored.permit = evidence.permitRecord(retry);
   assert.equal(restored.permit?.proof?.scope.exercise, "format-verified-checkpoint");
   assert.equal(evidence.permitRecord({ ...retry, submission: false }), null);
@@ -520,7 +521,7 @@ test("recovery requires the exact preceding permits and labeled ticket, attempt 
   const formatted = attempt === 4, submission = attempt >= 3;
   const prior = require("../factory/runtime-capabilities.json").records.find(row => row.digest === q.previousPermit);
   assert.equal(c.hash(prior.proof), q.previousPermit);
-  const resumed = formatted ? { ...receipt, base: owner.LIVE_BASE_START, pull: 427, workflowBlob: ix.PUBLICATION_CI_WORKFLOW_BLOB }
+  const resumed = formatted ? { ...receipt, base: owner.ORDER_START, pull: 428, workflowBlob: ix.PUBLICATION_CI_WORKFLOW_BLOB }
     : submission ? { ...receipt, base: q.secondHead, pull: 423, workflowBlob: ix.DURABLE_CI_WORKFLOW_BLOB }
     : { ...receipt, base: owner.RECOVERY_SETUP_BASE, pull: 421,
     workflowBlob: ix.RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB };
@@ -556,7 +557,7 @@ test("recovery requires the exact preceding permits and labeled ticket, attempt 
     receipt: { planDigest: receipt.planDigest, overrun: false,
       checks: { verify: { conclusion: "success" }, review: { conclusion: "success" } } } };
   t.mock.method(require("../factory/owner-pr-bootstrap-state.cjs"), "readBootstrap",
-    async (_store, _s, key) => key === (formatted ? owner.LIVE_BASE_LANE : submission ? owner.DURABLE_SETUP_LANE : owner.RECOVERY_SETUP_LANE) ? setup : {});
+    async (_store, _s, key) => key === (formatted ? owner.ORDER_LANE : submission ? owner.DURABLE_SETUP_LANE : owner.RECOVERY_SETUP_LANE) ? setup : {});
   t.mock.method(require("../factory/owner-main-ci.cjs"), "readOwnerMainCIReceipt",
     async args => args.head === base && args.runId === receipt.runId ? resumed : null);
   const hosted = require("../factory/manual-v3-pilot-proof.cjs");

@@ -434,8 +434,8 @@ module.exports.failedChecks = main => {
     name: "Factory review gate", runner_id: 0, steps: [] };
   const open = [pr];
   const live = { ref: "refs/heads/main", object: { sha: main, type: "commit" } };
-  const chain = [q.thirdHead, "822f68210f3e99df5395f8f4886d4ae1f9698ab6", main];
-  const comparison = { status: "ahead", behind_by: 0, ahead_by: 2, total_commits: 2,
+  const chain = [q.thirdHead, "822f68210f3e99df5395f8f4886d4ae1f9698ab6", "2c8ceebf864025c3b499c19006d3b91483a49f0b", main];
+  const comparison = { status: "ahead", behind_by: 0, ahead_by: 3, total_commits: 3,
     base_commit: { sha: q.thirdHead }, merge_base_commit: { sha: q.thirdHead },
     commits: chain.slice(1).map((sha, i) => ({ sha, parents: [{ sha: chain[i] }] })) };
   const routes = {

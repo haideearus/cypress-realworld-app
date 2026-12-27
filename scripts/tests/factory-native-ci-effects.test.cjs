@@ -647,6 +647,24 @@ for (const pullRequest of [null, pull.number]) {
   });
 }
 
+async function ordinaryGateTurn(s) {
+  const view = await s.store.read();
+  const admitted = { ...issue, user: owner, created_at: "2026-11-28T08:00:00Z", labels: [{ name: "factory-ready" }] };
+  // Only the queue marker is synthetic. Preserve the actual claim, native
+  // check, job, settlement and the original review reserve on this ticket.
+  view.state.mutations["ordinary-admit:" + c.hash("issue:10")] = { fixture: true };
+  const reader = {
+    request(method, path, body) {
+      if (path.startsWith(ROOT + "/issues?state=open&labels="))
+        return Promise.resolve([admitted, { ...admitted, number: 14 }]);
+      return s.api.request(method, path, body);
+    },
+  };
+  return require("../factory/ordinary-admission.cjs").ordinaryTurn({
+    reader, store: s.store, view, env: { FACTORY_ACTIVITY_ISSUE_NUMBER: "84" }, now: () => s.store.now(),
+  });
+}
+
 test("the supervisor settles the exact failed initial review once and releases unused runner time", async (t) => {
   const s = await reviewedInitial(t);
   assert.equal((await s.protect()).status, 204);
@@ -683,6 +701,28 @@ test("the supervisor settles the exact failed initial review once and releases u
   assert.equal(armed.reserved.runnerMs - lifecycle.reserved.runnerMs, 600999);
   assert.deepEqual(lifecycle.reviewReserve, armed.reviewReserve);
   assert.equal((await run()).ok, false);
+
+  const failed = await ordinaryGateTurn(s);
+  assert.equal(failed.current, null, "a settled negative must not take the next turn");
+  assert.equal(failed.yielded.has(lifecycle.id), true);
+  assert.equal(await s.checker.readPassedCheck({
+    api: s.api, store: s.store, snapshot: current, key: s.key, route: current.state.nativeCI[s.key], lifecycle,
+  }), null);
+  const original = s.api.request.bind(s.api);
+  t.mock.method(s.api, "request", async (method, path, body) => {
+    const data = await original(method, path, body);
+    return path === ROOT + "/actions/runs/80" ? { ...data, run_attempt: 2 } : data;
+  });
+  assert.equal((await ordinaryGateTurn(s)).current?.id, lifecycle.id, "changed attempt");
+  s.api.request.mock.restore();
+  s.check.app.id = 901;
+  assert.equal((await ordinaryGateTurn(s)).current?.id, lifecycle.id, "other issuer");
+  s.check.app.id = 15368;
+  t.mock.method(s.api, "request", (method, path, body) =>
+    path.startsWith(ROOT + "/commits/" + candidate + "/check-runs?")
+      ? Promise.resolve({ total_count: 1, check_runs: [{ ...s.check, id: s.check.id + 1 }] })
+      : original(method, path, body));
+  assert.equal((await ordinaryGateTurn(s)).current?.id, lifecycle.id, "replacement check");
   assert.equal((await s.store.read()).ref, current.ref);
 });
 
@@ -748,6 +788,7 @@ test("a settled attempt-one provider check is sufficient for ordinary merge with
   });
   const { lifecycle } = await s.store.load(s.initial.id);
   assert.equal(await meteredGatePassed({ store: s.store, api: s.api, lifecycle }), true);
+  assert.equal((await ordinaryGateTurn(s)).current?.id, lifecycle.id, "a passed gate keeps the merge first");
   const request = s.api.request.bind(s.api);
   const checkListing = { ...s.check, status: "in_progress", conclusion: null };
   t.mock.method(s.api, "request", (method, path) =>

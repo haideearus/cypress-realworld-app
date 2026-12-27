@@ -23,7 +23,8 @@ const REGISTRY_REQUALIFICATION_REVIEW_WORKFLOW_BLOB = "a03e3795ef9ce80959c3720fe
 const PILOT_RENEWAL_REVIEW_WORKFLOW_BLOB = "3a579dd796caa1e9e1aa6f30c0634002eea84ef6";
 const HANDOFF_REVIEW_WORKFLOW_BLOB = "86fb5053b4e3ca7f8016d2ed04fe69249ca3d23e";
 const PREVIOUS_PUBLICATION_REVIEW_WORKFLOW_BLOB = "43cefc1c16d21bd62a9daae9ff4bf55dd4c40908";
-const PUBLICATION_REVIEW_WORKFLOW_BLOB = "9a0bb8311229f95d1bc8a20106b5a15dc5da9f8c";
+const LIVE_BASE_REVIEW_WORKFLOW_BLOB = "9a0bb8311229f95d1bc8a20106b5a15dc5da9f8c";
+const PUBLICATION_REVIEW_WORKFLOW_BLOB = "28634af48d68c5882d62fe70bb789696417dbe63";
 const DURABLE_REVIEW_WORKFLOW_BLOB = "b24c3ba8862803056aa98c19aa9f347d7c56a599";
 const RECOVERY_QUALIFICATION_REVIEW_WORKFLOW_BLOB = "7fca1f7aa4d41fdafc56930bc42e18591f386abe";
 const QUALIFICATION_REVIEW_WORKFLOW_BLOB = "29f1a01c9d6ab4490122dd94498b5529dcc07c51";
@@ -32,7 +33,7 @@ const isManualTrialReview = (blob) =>
   blob === MANUAL_TRIAL_REVIEW_WORKFLOW_BLOB || blob === REGISTRY_RECOVERY_REVIEW_WORKFLOW_BLOB ||
   blob === REGISTRY_REQUALIFICATION_REVIEW_WORKFLOW_BLOB || blob === PILOT_RENEWAL_REVIEW_WORKFLOW_BLOB ||
   blob === HANDOFF_REVIEW_WORKFLOW_BLOB || blob === CHECKPOINT_REVIEW_WORKFLOW_BLOB;
-const protectedWorkflow = (blob) => isManualTrialReview(blob) || [PREVIOUS_PUBLICATION_REVIEW_WORKFLOW_BLOB,
+const protectedWorkflow = (blob) => isManualTrialReview(blob) || [PREVIOUS_PUBLICATION_REVIEW_WORKFLOW_BLOB, LIVE_BASE_REVIEW_WORKFLOW_BLOB,
   PUBLICATION_REVIEW_WORKFLOW_BLOB, DURABLE_REVIEW_WORKFLOW_BLOB, RECOVERY_QUALIFICATION_REVIEW_WORKFLOW_BLOB,
   QUALIFICATION_REVIEW_WORKFLOW_BLOB, WORKFLOW_BLOB, PREVIOUS_RECOVERY_WORKFLOW_BLOB,
   RECOVERY_WORKFLOW_BLOB, DURABLE_RECOVERY_WORKFLOW_BLOB, PICKUP_RECOVERY_WORKFLOW_BLOB,
@@ -220,7 +221,30 @@ async function matchesClaim({ store, snapshot, route, lifecycle, exact, job }) {
   }
 }
 
-async function readPassedCheck({ api, store, snapshot, key, route, lifecycle, mergedProof }) {
+// The success reader has no caller-selectable outcome. A failed gate can
+// release queue priority only. Never return it as an approval to merge.
+function readPassedCheck(input) {
+  return readSettledCheck(input, false);
+}
+
+async function settledNegativeReview({ store, api, snapshot, lifecycle }) {
+  if (lifecycle.phase !== "merge" || lifecycle.dependencyOrigin || lifecycle.observationTrial ||
+      !lifecycle.runnerBudget?.profile.jobs["review-check"]) return false;
+  const key = index.routeKey({
+    event: "pull_request", head: lifecycle.head, headBranch: "agent/factory-" + lifecycle.issue,
+  });
+  const route = snapshot.state.nativeCI?.[key];
+  if (!route?.initialReview || route.lifecycleId !== lifecycle.id ||
+      route.initialReview.grantId !== grantIdFor(key) || !index.validTarget(route.target) ||
+      route.target.event !== "pull_request" || index.routeKey(route.target) !== key ||
+      snapshot.state.lifecycleIndex[lifecycle.id]?.digest !== c.hash(lifecycle)) return false;
+  const negative = await readSettledCheck({ store, api, snapshot, key, route, lifecycle }, true);
+  return Boolean(negative &&
+    await require("./review-check-refresh.cjs").latestNegativeGate(api, lifecycle.head, negative) &&
+    (await store.read()).ref === snapshot.ref);
+}
+
+async function readSettledCheck({ api, store, snapshot, key, route, lifecycle, mergedProof }, negative) {
   const { grantId, workflowBlob } = route.initialReview;
   const grant = lifecycle.runnerBudget?.grants[grantId];
   if (
@@ -232,13 +256,14 @@ async function readPassedCheck({ api, store, snapshot, key, route, lifecycle, me
   )
     return null;
   const exact = await exactInitialRun(api, route, key, mergedProof);
+  const outcome = exact?.raw.conclusion;
   if (
     exact?.identity.runId !== grant.run.runId ||
     exact.raw.status !== "completed" ||
-    exact.raw.conclusion !== "success"
+    (negative ? !["failure", "cancelled", "timed_out"].includes(outcome) : outcome !== "success")
   )
     return null;
-  const job = await reviewJob(api, exact.scope, exact.identity, "success", { mergedProof });
+  const job = await reviewJob(api, exact.scope, exact.identity, outcome, { mergedProof });
   if (!job || !(await matchesClaim({ store, snapshot, route, lifecycle, exact, job }))) return null;
   const verified = resource.settleGrant({ lifecycle, grantId, terminalEvidence: job.evidence });
   const current = await read(api, `/actions/runs/${grant.run.runId}`);
@@ -246,8 +271,9 @@ async function readPassedCheck({ api, store, snapshot, key, route, lifecycle, me
     verified.replayed &&
     matchesRun(current, exact.scope, exact.identity, mergedProof) &&
     current.status === "completed" &&
-    current.conclusion === "success"
+    current.conclusion === outcome
     ? {
+        ...(negative ? { outcome } : {}),
         checkId: job.checkId,
         jobId: job.jobId,
         runId: exact.identity.runId,
@@ -300,7 +326,7 @@ module.exports = {
   HANDOFF_REVIEW_WORKFLOW_BLOB,
   QUALIFICATION_REVIEW_WORKFLOW_BLOB,
   RECOVERY_QUALIFICATION_REVIEW_WORKFLOW_BLOB,
-  PREVIOUS_PUBLICATION_REVIEW_WORKFLOW_BLOB, PUBLICATION_REVIEW_WORKFLOW_BLOB,
+  PREVIOUS_PUBLICATION_REVIEW_WORKFLOW_BLOB, LIVE_BASE_REVIEW_WORKFLOW_BLOB, PUBLICATION_REVIEW_WORKFLOW_BLOB,
   DURABLE_REVIEW_WORKFLOW_BLOB,
   CHECKPOINT_REVIEW_WORKFLOW_BLOB,
   isManualTrialReview,
@@ -313,6 +339,7 @@ module.exports = {
   reserve,
   authorize,
   readPassedCheck,
+  settledNegativeReview,
   approveWaitingInitialReview(input) {
     return require("./initial-review-protection.cjs").protect(input, exactInitialRun);
   },

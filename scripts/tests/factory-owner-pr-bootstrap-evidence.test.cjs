@@ -330,8 +330,9 @@ test("the registry bootstrap accepts only one new #373 record bound to successfu
   assert.equal(await inspect(), null);
 });
 
-for (const renewal of [false, true, "pilot", "handoff", "checkpoint", "qualification", "resume", "submission", "formatted", "liveBase"]) {
-const liveBase = renewal === "liveBase";
+for (const renewal of [false, true, "pilot", "handoff", "checkpoint", "qualification", "resume", "submission", "formatted", "liveBase", "order"]) {
+const order = renewal === "order";
+const liveBase = order || renewal === "liveBase";
 const formatted = liveBase || renewal === "formatted";
 const submission = formatted || renewal === "submission";
 const resume = renewal === "resume" || submission;
@@ -339,9 +340,9 @@ const qualification = renewal === "qualification";
 const checkpoint = renewal === "checkpoint";
 const pilot = renewal === "pilot";
 const handoff = renewal === "handoff";
-test((liveBase ? "live base setup" : formatted ? "publication setup" : submission ? "submission setup" : resume ? "recovery setup" : qualification ? "funded qualification" : checkpoint ? "capped checkpoint" : handoff ? "handoff" : pilot ? "pilot setup" : renewal ? "requalification" : "recovery") + " requires its history, scoped files and both pinned workflows", async (t) => {
+test((order ? "ticket order setup" : liveBase ? "live base setup" : formatted ? "publication setup" : submission ? "submission setup" : resume ? "recovery setup" : qualification ? "funded qualification" : checkpoint ? "capped checkpoint" : handoff ? "handoff" : pilot ? "pilot setup" : renewal ? "requalification" : "recovery") + " requires its history, scoped files and both pinned workflows", async (t) => {
   const { readBootstrapPR, validBootstrapTarget, REGISTRY_RECOVERY_BOOTSTRAP_KEY,
-    LIVE_BASE_LANE, PUBLICATION_SETUP_LANE, DURABLE_PERMIT_LANE, DURABLE_SETUP_LANE, RECOVERY_PERMIT_LANE, RECOVERY_SETUP_LANE, EXERCISE_PERMIT_LANE, QUALIFICATION_LANE, CHECKPOINT_LANE, HANDOFF_LANE, PILOT_RENEWAL_LANE, REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY, REGISTRY_RETRY_BOOTSTRAP_KEY } =
+    ORDER_LANE, LIVE_BASE_LANE, PUBLICATION_SETUP_LANE, DURABLE_PERMIT_LANE, DURABLE_SETUP_LANE, RECOVERY_PERMIT_LANE, RECOVERY_SETUP_LANE, EXERCISE_PERMIT_LANE, QUALIFICATION_LANE, CHECKPOINT_LANE, HANDOFF_LANE, PILOT_RENEWAL_LANE, REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY, REGISTRY_RETRY_BOOTSTRAP_KEY } =
     require("../factory/owner-pr-evidence.cjs");
   const { failure, history } = registryFixture(t, true, renewal);
   history.delete("registry-requalification-408");
@@ -559,15 +560,50 @@ test((liveBase ? "live base setup" : formatted ? "publication setup" : submissio
       "version": 1
     },
   });
-  const key = liveBase ? LIVE_BASE_LANE : formatted ? PUBLICATION_SETUP_LANE : submission ? DURABLE_SETUP_LANE : resume ? RECOVERY_SETUP_LANE : qualification ? QUALIFICATION_LANE : checkpoint ? CHECKPOINT_LANE : handoff ? HANDOFF_LANE : pilot ? PILOT_RENEWAL_LANE : renewal ? REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY : REGISTRY_RECOVERY_BOOTSTRAP_KEY;
+  if (order) history.set(LIVE_BASE_LANE, {
+    plan: { target: { pull: 427, head: "23f56037a12ae05103db54eeac8a7a165f02d889" } },
+    receipt: {
+      "actualRunnerMs": 838998,
+      "checks": {
+        "review": {
+          "action": "ready_for_review",
+          "checkSuiteId": 140688975320,
+          "conclusion": "success",
+          "head": "23f56037a12ae05103db54eeac8a7a165f02d889",
+          "jobId": 160905012690,
+          "kind": "review",
+          "runId": "52039614377",
+          "runnerMs": 14999,
+          "status": "completed"
+        },
+        "verify": {
+          "checkSuiteId": 140687945948,
+          "conclusion": "success",
+          "head": "23f56037a12ae05103db54eeac8a7a165f02d889",
+          "jobId": 160903848545,
+          "kind": "verify",
+          "runId": "52039242489",
+          "runnerMs": 823999,
+          "status": "completed"
+        }
+      },
+      "overrun": false,
+      "planDigest": "3d07a80ed017a1eb389fdeed02db97ca9c27508ea37ed9d73911eb673dd8aedc",
+      "version": 1
+    },
+  });
+  const key = order ? ORDER_LANE : liveBase ? LIVE_BASE_LANE : formatted ? PUBLICATION_SETUP_LANE : submission ? DURABLE_SETUP_LANE : resume ? RECOVERY_SETUP_LANE : qualification ? QUALIFICATION_LANE : checkpoint ? CHECKPOINT_LANE : handoff ? HANDOFF_LANE : pilot ? PILOT_RENEWAL_LANE : renewal ? REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY : REGISTRY_RECOVERY_BOOTSTRAP_KEY;
   const f = trialFixture();
-  const pull = liveBase ? 427 : formatted ? 426 : submission ? 423 : resume ? 421 : qualification ? 419 : checkpoint ? 416 : handoff ? 415 : pilot ? 411 : renewal ? 410 : 409;
-  const base = liveBase ? "822f68210f3e99df5395f8f4886d4ae1f9698ab6" : formatted ? "7eeaf60bea3c70fddeb3d514a66d071f825a24df" : submission ? "b7109d44e4369f7ea7b036af89667c714fcba428" : resume ? "a460dbf29ca56b45b6a8225b161781431041a36d" : qualification ? "4fa4f99badfbbe4a9d7af4d8cfb406167043a1a5" : checkpoint ? "731e679d82712374b9bb9a22f13f9eca073681ce" : handoff ? "5a3babd90bf82323a4e35178f631838762829d68" : pilot ? "54a079eb7be5326ee87337727a147629d70ee0d2" : renewal ? requalificationBase : failure.plan.target.base;
+  const pull = order ? 428 : liveBase ? 427 : formatted ? 426 : submission ? 423 : resume ? 421 : qualification ? 419 : checkpoint ? 416 : handoff ? 415 : pilot ? 411 : renewal ? 410 : 409;
+  const base = order ? "2c8ceebf864025c3b499c19006d3b91483a49f0b" : liveBase ? "822f68210f3e99df5395f8f4886d4ae1f9698ab6" : formatted ? "7eeaf60bea3c70fddeb3d514a66d071f825a24df" : submission ? "b7109d44e4369f7ea7b036af89667c714fcba428" : resume ? "a460dbf29ca56b45b6a8225b161781431041a36d" : qualification ? "4fa4f99badfbbe4a9d7af4d8cfb406167043a1a5" : checkpoint ? "731e679d82712374b9bb9a22f13f9eca073681ce" : handoff ? "5a3babd90bf82323a4e35178f631838762829d68" : pilot ? "54a079eb7be5326ee87337727a147629d70ee0d2" : renewal ? requalificationBase : failure.plan.target.base;
   const ci = require("../factory/native-ci-index.cjs");
   const gate = require("../factory/initial-review-check.cjs");
-  const blobs = liveBase ? {
-    verify: ["d12acdeae11349c30a139bbc1e53d2291f9c640e", ci.PUBLICATION_CI_WORKFLOW_BLOB],
-    review: ["43cefc1c16d21bd62a9daae9ff4bf55dd4c40908", gate.PUBLICATION_REVIEW_WORKFLOW_BLOB],
+  const blobs = order ? {
+    verify: ["fe9fb62f1c616749ba61addc6f06f0b5db50f102", ci.PUBLICATION_CI_WORKFLOW_BLOB],
+    review: ["9a0bb8311229f95d1bc8a20106b5a15dc5da9f8c", gate.PUBLICATION_REVIEW_WORKFLOW_BLOB],
+  } : liveBase ? {
+    verify: ["d12acdeae11349c30a139bbc1e53d2291f9c640e", ci.LIVE_BASE_CI_WORKFLOW_BLOB],
+    review: ["43cefc1c16d21bd62a9daae9ff4bf55dd4c40908", gate.LIVE_BASE_REVIEW_WORKFLOW_BLOB],
   } : formatted ? {
     verify: [ci.DURABLE_CI_WORKFLOW_BLOB, "d12acdeae11349c30a139bbc1e53d2291f9c640e"],
     review: [gate.DURABLE_REVIEW_WORKFLOW_BLOB, "43cefc1c16d21bd62a9daae9ff4bf55dd4c40908"],
@@ -598,7 +634,7 @@ test((liveBase ? "live base setup" : formatted ? "publication setup" : submissio
   };
   f.pull.number = pull;
   f.pull.base.sha = base;
-  f.pull.head.ref = liveBase ? "codex/v3-417-live-base" : formatted ? "codex/v3-417-publication-recovery" : submission ? "codex/v3-417-durable-checkpoint" : resume ? "codex/v3-417-checkpoint-recovery" : qualification ? "codex/v3-417-funded-qualification" : checkpoint ? "codex/v3-339-capped-checkpoint-recovery" : handoff ? "codex/v3-342-consistent-handoffs" : pilot ? "codex/v3-pilot-renewal" : renewal ? "codex/v3-408-protected-requalification" : "codex/v3-408-registry-recovery";
+  f.pull.head.ref = order ? "codex/v3-417-ticket-order" : liveBase ? "codex/v3-417-live-base" : formatted ? "codex/v3-417-publication-recovery" : submission ? "codex/v3-417-durable-checkpoint" : resume ? "codex/v3-417-checkpoint-recovery" : qualification ? "codex/v3-417-funded-qualification" : checkpoint ? "codex/v3-339-capped-checkpoint-recovery" : handoff ? "codex/v3-342-consistent-handoffs" : pilot ? "codex/v3-pilot-renewal" : renewal ? "codex/v3-408-protected-requalification" : "codex/v3-408-registry-recovery";
   f.reads.get("/branches/main").commit.sha = base;
   f.reads.get("/git/commits/" + merge).parents[0].sha = base;
   f.compare.merge_base_commit.sha = base;
@@ -660,6 +696,17 @@ test((liveBase ? "live base setup" : formatted ? "publication setup" : submissio
     ledger.snapshot.state.stopped = true;
     assert.equal(await inspect(), null);
     ledger.snapshot.state.stopped = false;
+    if (order) {
+      changePath("scripts/factory/stage-pickup.cjs");
+      assert.equal(validBootstrapTarget(await inspect()), true);
+      const success = history.get(LIVE_BASE_LANE);
+      history.delete(LIVE_BASE_LANE);
+      assert.equal(await inspect(), null, "missing #427 settlement");
+      history.set(LIVE_BASE_LANE, success);
+      success.receipt.actualRunnerMs++;
+      assert.equal(await inspect(), null, "changed #427 settlement");
+      success.receipt.actualRunnerMs--;
+    }
     const prior = history.get(PUBLICATION_SETUP_LANE);
     history.delete(PUBLICATION_SETUP_LANE);
     assert.equal(await inspect(), null, "missing #426 success");

@@ -18,7 +18,7 @@ const { reconcileExpiredReviewObserver } = require("./lifecycle-recovery.cjs");
 const { createStageTransport } = require("./stage-transport.cjs");
 const { STAGE_WORKFLOW, validDispatch } = require("./stage-dispatch-contract.cjs");
 const { readReadyIssues, MAX_QUEUE_PAGES } = require("./automation.cjs");
-const { ownerIssue } = require("./ordinary-admission.cjs");
+const { ownerIssue, ordinaryScope, ordinaryTurn } = require("./ordinary-admission.cjs");
 const { drillIssueReason, criteriaHash } = require("./controller.cjs");
 const { selectNextStage } = require("./lifecycle-engine.cjs");
 const { verifyWeeklyTestedMain } = require("./feature-run.cjs");
@@ -133,17 +133,22 @@ async function eligibleOrdinary({ reader, store, view, env, head, now, signal, s
     if (handoff) return !(await productionIncident(reader)) && !(await drillIssueReason(reader, handoff.issue));
   }
   if (openWork(view.state)) return false;
+  const turn = !staged && ordinaryScope(env) === "all"
+    ? await ordinaryTurn({ reader, store, view, env, now, signal })
+    : null;
+  if (turn?.hold) return false;
+  if (turn?.current) return true;
   let incident;
   for (let page = 1; page <= MAX_QUEUE_PAGES; page++) {
     signal.throwIfAborted();
-    const rows = await readReadyIssues(reader, page);
+    const rows = turn ? turn.pages[page - 1] : await readReadyIssues(reader, page);
     for (const issue of rows) {
       if ((staged && (issue.number !== staged.predecessor || criteriaHash(issue) !== staged.predecessorCriteriaHash)) ||
           !ownerIssue(issue, Number(env.FACTORY_ACTIVITY_ISSUE_NUMBER))) continue;
       if (issue.number === require("./qualification-exercise.cjs").issue) continue;
       const id = view.state.sources["issue:" + issue.number];
       if (id) {
-        if (!Object.hasOwn(view.state.lifecycleIndex, id)) continue;
+        if (turn?.yielded.has(id) || !Object.hasOwn(view.state.lifecycleIndex, id)) continue;
         const { lifecycle } = await store.load(id, view);
         if (require("./manual-v3-pilot.cjs").manualPilotRebased(view.state, lifecycle)) continue;
         const selection = selectNextStage({ state: view.state, now: new Date(now()).toISOString(), queue: [lifecycle] });
@@ -438,4 +443,4 @@ function createHostedSupervisor(host) {
 }
 
 module.exports = { createHostedSupervisor, readHostedCostPolicy, superviseHostedWindow, waitingForStamp, eligiblePhase, scopedLifecycles,
-  recoverableScopedTriage, eligibleQualification };
+  recoverableScopedTriage, eligibleQualification, eligibleOrdinary };

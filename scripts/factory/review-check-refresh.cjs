@@ -562,6 +562,16 @@ function gateRunId(latest, head) {
     : null;
 }
 
+async function latestNegativeGate(api, head, { checkId, jobId, runId, checkSuiteId, outcome }) {
+  const latest = await latestGate(api, head);
+  return ["failure", "cancelled", "timed_out"].includes(outcome) &&
+    latest?.id === Number(checkId) && latest.app?.id === 15368 &&
+    latest.name === jobName && latest.head_sha === head &&
+    latest.status === "completed" && latest.conclusion === outcome &&
+    latest.check_suite?.id === Number(checkSuiteId) &&
+    latest.details_url === `https://github.com/${REPOSITORY}/actions/runs/${runId}/job/${jobId}`;
+}
+
 function exactLatestSuccess(latest, head, { checkId, jobId, runId, checkSuiteId }) {
   return (
     latest?.id === Number(checkId) &&
@@ -740,6 +750,7 @@ async function meteredGatePassed({ store, api, lifecycle }) {
 module.exports = {
   superviseReviewCheck,
   meteredGatePassed,
+  latestNegativeGate,
   gateBlob,
   matchesRun,
   reviewJob,

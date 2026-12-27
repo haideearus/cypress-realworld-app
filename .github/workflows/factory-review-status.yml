@@ -51,8 +51,11 @@ env:
            (github.head_ref == 'codex/v3-417-live-base' &&
             github.event.pull_request.number > 426 &&
             github.event.pull_request.base.sha == '822f68210f3e99df5395f8f4886d4ae1f9698ab6') ||
+           (github.head_ref == 'codex/v3-417-ticket-order' &&
+            github.event.pull_request.number > 427 &&
+            github.event.pull_request.base.sha == '2c8ceebf864025c3b499c19006d3b91483a49f0b') ||
            (github.head_ref == 'codex/v3-418-publication-permit' &&
-            github.event.pull_request.number > 427) ||
+            github.event.pull_request.number > 428) ||
            (github.head_ref == 'codex/v3-417-regular-roles' &&
             github.event.pull_request.number > 420) ||
            (github.head_ref == 'codex/v3-339-capped-checkpoint-recovery' &&
