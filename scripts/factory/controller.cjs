@@ -50,7 +50,7 @@ async function drillIssueReason(api, issue) {
     ? "Drill receipt cannot enter ordinary factory work"
     : null;
 }
-async function createCandidateCommit(api, head, files, ticket) {
+async function createCandidateCommit(api, head, files, ticket, previous) {
   const baseCommit = await api.request("GET", `${ROOT}/git/commits/${head}`);
   const tree = [];
   for (const f of files) {
@@ -70,7 +70,7 @@ async function createCandidateCommit(api, head, files, ticket) {
   return api.request("POST", `${ROOT}/git/commits`, {
     message: `Factory repair for ticket #${ticket}`,
     tree: createdTree.sha,
-    parents: [head],
+    parents: previous ? [head, previous] : [head],
   });
 }
 class Controller {
@@ -581,10 +581,24 @@ class Controller {
     validateChanges(bundle.files);
     const branch = "agent/factory-" + lifecycle.issue;
     const publisher = this.config.appSlug + "[bot]";
+    const q = require("./qualification-exercise.cjs");
+    const republishing = lifecycleId === q.lifecycleId &&
+      Object.hasOwn(snapshot.state.mutations ?? {}, q.publicationRebaseId);
+    if (republishing) {
+      // Only a new metered submission may amend this exact failed publication.
+      // No ticket, model, input or retry parameter gets to choose an existing PR.
+      if (!v3 || manual || !q.publicationRecovery(snapshot.state, lifecycle) ||
+          grant.claudeUsageMicroUsd !== q.formattedAllowance ||
+          !q.verifyExercise(v3.result, { lifecycleId, criteriaHash: lifecycle.criteriaHash }, grant.claudeUsageMicroUsd) ||
+          !await require("./publication-recovery.cjs").verifyFailedPublication(this.api, snapshot.state, lifecycle.head))
+        return { ok: false, reason: "HOLD_CI_PUBLICATION_BRANCH" };
+      pullRequest = q.failedPull;
+    }
+    const previous = republishing ? q.failedHead : lifecycle.head;
     let existing = false;
     try {
       const ref = await this.api.request("GET", ROOT + "/git/ref/heads/" + branch);
-      if (pullRequest === null || ref.object?.sha !== lifecycle.head)
+      if (pullRequest === null || ref.object?.sha !== previous)
         return { ok: false, reason: "HOLD_CI_PUBLICATION_BRANCH" };
       existing = true;
     } catch (error) {
@@ -600,7 +614,7 @@ class Controller {
         pr.draft !== false ||
         pr.user?.login !== publisher ||
         String(pr.user?.id) !== actorId ||
-        pr.head?.sha !== lifecycle.head ||
+        pr.head?.sha !== previous ||
         pr.head.ref !== branch ||
         pr.head.repo?.full_name !== policy.REPOSITORY ||
         String(pr.head.repo.id) !== repositoryId ||
@@ -615,6 +629,8 @@ class Controller {
     const workflowBlob = v3
       ? await require("./ci-admission.cjs").workflowAt(this.api, base)
       : CI_WORKFLOW_BLOB;
+    if (republishing && workflowBlob !== require("./native-ci-index.cjs").PUBLICATION_CI_WORKFLOW_BLOB)
+      return { ok: false, reason: "HOLD_CI_PROVENANCE" };
     if (manual ? !isManualTrialCI(workflowBlob) : !ticketCI(workflowBlob))
       return { ok: false, reason: "HOLD_CI_PROVENANCE" };
     if (workflowBlob !== CI_WORKFLOW_BLOB && !manual &&
@@ -624,7 +640,10 @@ class Controller {
       this.api,
       lifecycle.head,
       bundle.files,
-      lifecycle.issue
+      lifecycle.issue,
+      // Always start the tree from tested main. The second parent preserves
+      // the original PR by making the ref update a fast-forward.
+      republishing ? q.failedHead : undefined
     );
     const reservation = await effects.claimPublicationCI({
       store,
@@ -657,7 +676,8 @@ class Controller {
         }),
       });
     try {
-      if (!(await accepted()) || !(await stillOwned()))
+      if ((republishing && !await require("./publication-recovery.cjs").verifyFailedPublication(
+        this.api, snapshot.state, lifecycle.head)) || !(await accepted()) || !(await stillOwned()))
         return { ok: false, reason: "HOLD_CI_PUBLICATION_PENDING" };
       if (existing) {
         await this.api.request("PATCH", ROOT + "/git/refs/heads/" + branch, {

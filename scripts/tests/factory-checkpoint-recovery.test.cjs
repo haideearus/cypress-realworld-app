@@ -119,8 +119,10 @@ test("the protected setup and permit use distinct reserved records and only the 
   assert.equal(owner.policyBoundBootstrapKey(owner.RECOVERY_PERMIT_LANE), true);
 });
 
-function preparation(t, submission = false) {
-  const x = submission ? retried() : replay();
+function preparation(t, submission = false, formatted = false) {
+  const prior = require("./helpers/qualification-publication.cjs");
+  const x = formatted ? prior() : submission ? retried() : replay();
+  const remote = prior.failedChecks(nextHead);
   const config = {
     FACTORY_ORDINARY_PILOT_ISSUE: "418", FACTORY_AUTOMATION_ENABLED: "false",
     FACTORY_LIFECYCLE_MODE: "runner-time", FACTORY_ENABLED: "true",
@@ -137,11 +139,12 @@ function preparation(t, submission = false) {
   const branch = { name: "main", protected: true, commit: { sha: nextHead } };
   const checks = { strict: true, checks: ["verify", "Factory review gate"].map(context => ({ context, app_id: 15368 })) };
   const current = {
-    scope: { issue: q.issue, criteriaHash: q.criteriaHash, policyId: q.policyId, exercise: submission ? q.submission : q.recovery,
-      expiresAt: submission ? "2026-12-26T20:00:00.000Z" : "2026-12-26T19:00:00.000Z" },
+    scope: { issue: q.issue, criteriaHash: q.criteriaHash, policyId: q.policyId, exercise: formatted ? q.formatted : submission ? q.submission : q.recovery,
+      expiresAt: formatted ? "2026-12-27T01:30:00.000Z" : submission ? "2026-12-26T20:00:00.000Z" : "2026-12-26T19:00:00.000Z" },
   };
   const api = { request: async (method, path) => {
     assert.equal(method, "GET");
+    if (formatted && remote.get(path)) return remote.get(path);
     if (path.endsWith("/branches/main")) return branch;
     if (path.endsWith("/required_status_checks")) return checks;
     if (path.endsWith("/issues/418")) return expected;
@@ -150,14 +153,14 @@ function preparation(t, submission = false) {
     throw Object.assign(Error("absent"), { status: 404 });
   } };
   x.store.api = api;
-  const setup = { target: { branch: submission ? owner.DURABLE_PERMIT_BRANCH : owner.RECOVERY_PERMIT_BRANCH,
-    base: "d".repeat(40), pull: submission ? 424 : 422 },
+  const setup = { target: { branch: formatted ? owner.PUBLICATION_PERMIT_BRANCH : submission ? owner.DURABLE_PERMIT_BRANCH : owner.RECOVERY_PERMIT_BRANCH,
+    base: "d".repeat(40), pull: formatted ? 427 : submission ? 424 : 422 },
     receipt: { planDigest: c.hash("setup") } };
   const ci = { head: nextHead, base: setup.target.base, pull: setup.target.pull, planDigest: setup.receipt.planDigest,
-    workflowBlob: submission ? ix.DURABLE_CI_WORKFLOW_BLOB : ix.RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB,
+    workflowBlob: formatted ? ix.PUBLICATION_CI_WORKFLOW_BLOB : submission ? ix.DURABLE_CI_WORKFLOW_BLOB : ix.RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB,
     terminalDigest: c.hash("terminal") };
   t.mock.method(evidence, "setupFor", async (_store, _s, key) => key ===
-    (submission ? owner.DURABLE_PERMIT_LANE : owner.RECOVERY_PERMIT_LANE) ? setup : null);
+    (formatted ? owner.PUBLICATION_PERMIT_LANE : submission ? owner.DURABLE_PERMIT_LANE : owner.RECOVERY_PERMIT_LANE) ? setup : null);
   t.mock.method(evidence, "permitLanded", async (_api, target, head, permit) =>
     target === setup.target && head === nextHead && permit.digest === c.hash(current));
   t.mock.method(require("../factory/feature-run.cjs"), "verifyWeeklyTestedMain",
@@ -166,7 +169,7 @@ function preparation(t, submission = false) {
   t.mock.method(require("../factory/pr-protection-host.cjs"), "ordinaryCostAuthorization", () => ({}));
   t.mock.method(q, "permitAt", () => current);
   t.mock.method(require("../factory/runtime-authority.cjs"), "installedPilotCapability", () => current);
-  return { ...x, api, config, branch, expected, checks, current, ci,
+  return { ...x, api, config, branch, expected, checks, current, ci, remote,
     prepare: () => recovery.prepareRecovery({ api, store: x.store, head: nextHead, env: {} }) };
 }
 
@@ -205,8 +208,8 @@ test("recovery holds on a changed issue, unverified main, broadened authority or
   }
 });
 
-async function recoveredStore(t, submission = false) {
-  const x = preparation(t, submission);
+async function recoveredStore(t, submission = false, formatted = false) {
+  const x = preparation(t, submission, formatted);
   const { setup } = require("./helpers/lifecycle-fixture.cjs");
   const { store } = await setup({ now: x.store.now });
   const { state, ref } = await store.read();
@@ -218,6 +221,7 @@ async function recoveredStore(t, submission = false) {
   state.sources[x.ticket.sourceKey] = id;
   state.lifecycleIndex[id] = { path, digest: c.hash(x.ticket) };
   Object.assign(state.mutations, x.snapshot.state.mutations);
+  if (formatted) state.nativeCI = structuredClone(x.snapshot.state.nativeCI);
   state.mutations[admission].digest = c.hash(admit);
   await store.save(state, {
     [path]: c.json(x.ticket), [state.mutations[admission].path]: c.json(admit),
@@ -225,15 +229,16 @@ async function recoveredStore(t, submission = false) {
   }, ref);
   const request = store.api.request.bind(store.api);
   store.api.request = (method, url, ...options) =>
-    method === "GET" && /\/(branches|actions\/variables|issues)\//.test(url)
+    method === "GET" && (/\/(branches|actions\/variables|issues)\//.test(url) || (formatted && x.remote.get(url)))
       ? x.api.request(method, url) : request(method, url, ...options);
   const prepare = () => recovery.prepareRecovery({ api: store.api, store, head: nextHead, env: {} });
   return { ...x, store, prepare };
 }
 
-for (const submission of [false, true])
-test("single guarded update leaves all original usage addressable, submission=" + submission, async t => {
-  const x = await recoveredStore(t, submission);
+for (const attempt of [2, 3, 4])
+test("single guarded update leaves all original usage addressable, attempt " + attempt, async t => {
+  const formatted = attempt === 4, submission = attempt >= 3;
+  const x = await recoveredStore(t, submission, formatted);
   const original = await x.store.read();
   const prepared = await x.prepare();
   assert.ok(prepared.ok, prepared.reason);
@@ -247,7 +252,7 @@ test("single guarded update leaves all original usage addressable, submission=" 
   assert.equal(q.canClaim(current), true);
   assert.equal(q.recoveryMatches(after.state, current, x.current.scope), true);
   assert.deepEqual((await x.store.load(q.lifecycleId, original)).lifecycle, x.ticket);
-  const queued = await evidence.mutation(x.store, after, submission ? q.submissionRebaseId : q.rebaseId);
+  const queued = await evidence.mutation(x.store, after, formatted ? q.publicationRebaseId : submission ? q.submissionRebaseId : q.rebaseId);
   assert.ok(await recovery.validResumption({ store: x.store, snapshot: after,
     head: nextHead, permit: { proof: x.current, digest: c.hash(x.current) }, queued }));
 });
@@ -332,4 +337,15 @@ test("the protected submission setup and permit cannot share or replace the prec
   assert.equal(owner.bootstrapKeyFor({ ...permit, pull: 423 }), null);
   assert.equal(owner.policyBoundBootstrapKey(owner.DURABLE_SETUP_LANE), true);
   assert.equal(owner.policyBoundBootstrapKey(owner.DURABLE_PERMIT_LANE), true);
+});
+
+test("recheck the failed publication again inside the guarded write and leave the ledger alone on drift", async t => {
+  const x = await recoveredStore(t, true, true);
+  const original = await x.store.read();
+  const prepared = await x.prepare();
+  assert.ok(prepared.ok, prepared.reason);
+  x.remote.gate.run_attempt++;
+  await assert.rejects(() => x.store.recordQualificationRecovery(prepared.proof));
+  assert.equal((await x.store.read()).ref, original.ref);
+  assert.equal((await x.prepare()).ok, false);
 });

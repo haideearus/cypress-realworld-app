@@ -154,8 +154,9 @@ async function verifyPublication({ api, store, state, lifecycle, grant, owner, o
     ref?.ref !== "refs/heads/" + branch ||
     ref.object?.sha !== lifecycle.head ||
     commit?.sha !== lifecycle.head ||
-    commit.parents?.length !== 1 ||
-    commit.parents[0]?.sha !== grant.identity.head ||
+    !require("./publication-recovery.cjs").matchesParents({
+      state, lifecycle, route, pr, base: grant.identity.head, parents: commit.parents,
+    }) ||
     !Number.isSafeInteger(pr?.number) ||
     pr.number < 1 ||
     (pullRequest !== null && pr.number !== pullRequest) ||

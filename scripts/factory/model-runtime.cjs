@@ -347,7 +347,7 @@ function createRuntime({
       firstPass = cap?.version === 3;
       exerciseCode = firstPass && role === "code" && exercise.selected(cap.scope);
       if (request.exerciseResume !== undefined && !exerciseCode) return held("CHECKPOINT_UNTRUSTED");
-      if (toolPolicy?.testSubmission && (!exerciseCode || cap.scope.exercise !== exercise.submission ||
+      if (toolPolicy?.testSubmission && (!exerciseCode || ![exercise.submission, exercise.formatted].includes(cap.scope.exercise) ||
           request.exerciseResume)) return held("HOLD_TOOL_POLICY");
       if (exerciseCode && (c.json(toolPolicy) !== c.json(exercise.role(Boolean(request.exerciseResume), exercise.allowance(cap.scope))) ||
           (!request.exerciseResume && grant.claudeUsageMicroUsd !== exercise.firstAllocation(cap.scope))))

@@ -19,7 +19,7 @@ const dispatchNonce = "b".repeat(64);
 
 const filterExercise = require("./helpers/qualification-exercise.cjs");
 
-function exerciseConfiguration(t, { head, env, services, lifecycle, at, run, recovery, submission }) {
+function exerciseConfiguration(t, { head, env, services, lifecycle, at, run, recovery, submission, formatted }) {
   const temp = mkdtempSync(join(tmpdir(), "factory-scope-observation-"));
   t.after(() => rmSync(temp, { force: true, recursive: true }));
   Object.assign(env, {
@@ -43,12 +43,12 @@ function exerciseConfiguration(t, { head, env, services, lifecycle, at, run, rec
     roles: ["code", "review"],
     scope: {
       issue: 418, criteriaHash: lifecycle.criteriaHash, policyId: lifecycle.policyId,
-      exercise: submission ? "test-submission-checkpoint" : recovery ? "one-turn-checkpoint-recovery" : "one-turn-checkpoint", expiresAt: services.validUntil,
+      exercise: formatted ? "format-verified-checkpoint" : submission ? "test-submission-checkpoint" : recovery ? "one-turn-checkpoint-recovery" : "one-turn-checkpoint", expiresAt: services.validUntil,
     },
     hostedEvidence: {
       repositoryId: "1453935262", workflowId: "450", runId: "501", jobId: "502", environmentId: "503",
       protectionRuleId: "504", runAttempt: 1, checkout: "c".repeat(40),
-      workflowBlob: submission ? require("../factory/native-ci-index.cjs").DURABLE_CI_WORKFLOW_BLOB : recovery ? require("../factory/native-ci-index.cjs").RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB
+      workflowBlob: formatted ? require("../factory/native-ci-index.cjs").PUBLICATION_CI_WORKFLOW_BLOB : submission ? require("../factory/native-ci-index.cjs").DURABLE_CI_WORKFLOW_BLOB : recovery ? require("../factory/native-ci-index.cjs").RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB
         : require("../factory/native-ci-index.cjs").QUALIFICATION_CI_WORKFLOW_BLOB,
       observedAt: new Date(at - 1000).toISOString(), terminalDigest: c.hash("no inference fixture"),
       costPolicyDigest: policyDigest, normalCloseMs: 25, abortProcessExitMs: 40,
@@ -159,7 +159,7 @@ function fixture(t, { observerJobId = 61, reason, claudeUsageMicroUsd, sparse = 
   } = runtime.cost();
   const env = { ...baseEnv, GITHUB_WORKSPACE: cwd };
   const exerciseProof = exercise && exerciseConfiguration(t,
-    { head, env, services, lifecycle, at, run, recovery: exercise === "recovery", submission: exercise === "submission" });
+    { head, env, services, lifecycle, at, run, recovery: exercise === "recovery", submission: exercise === "submission", formatted: exercise === "formatted" });
   let time = at + 1000;
   let observing = false;
   let abortRuntime;
@@ -1037,9 +1037,12 @@ test("a resumed query cannot publish a modified checkpoint test", async t => {
 const proposalSource = "import { test, expect } from 'vitest';\nimport { amountRangeValueText } from '../transactionUtils';\n" +
   "test('keeps cents', () => expect(amountRangeValueText(2.007)).toBe('$20.07'));\n";
 
+const canonicalSource = proposalSource.replaceAll("'", '"');
 function proposedTest(t, parameters = {}) {
   const events = [];
-  const s = fixture(t, { exercise: "submission", claudeUsageMicroUsd: 1156474, sparse: true });
+  const s = fixture(t, parameters.formatted
+    ? { exercise: "formatted", claudeUsageMicroUsd: 1045339, sparse: true }
+    : { exercise: "submission", claudeUsageMicroUsd: 1156474, sparse: true });
   const launch = async () => {
     const mock = {
       tool: (name, description, schema, run) => ({ name, run }),
@@ -1086,8 +1089,8 @@ function proposedTest(t, parameters = {}) {
           return;
         }
         assert.equal(index, 2);
-        assert.equal(readFileSync(join(options.cwd, exerciseTest), "utf8"), proposalSource);
-        writeFileSync(join(options.cwd, exerciseSource), "export const precision = 1;\n");
+        assert.equal(readFileSync(join(options.cwd, exerciseTest), "utf8"), parameters.formatted ? canonicalSource : proposalSource);
+        writeFileSync(join(options.cwd, exerciseSource), parameters.source ?? "export const precision = 1;\n");
         writeFileSync(join(options.cwd, ".factory-output", "evidence.md"), "Scoped change under test.");
         yield runtime.result(15, { session_id: options.sessionId, total_cost_usd: 0.225 });
       },
@@ -1142,3 +1145,54 @@ test("#418 rejects an empty, ambiguous, unscanned or out-of-scope proposal and k
     t.mock.restoreAll();
   }
 });
+
+test("format the resumed proposal before hashing, then observe the exact pinned file pair", async t => {
+  const { events, packet } = await proposedTest(t, { formatted: true, source: "export const precision=1" })();
+  assert.equal(events.length, 2);
+  assert.notEqual(events[0].cwd, events[1].cwd);
+  assert.equal(packet.progress.firstLimitMicroUsd, 784005);
+  assert.equal(packet.progress.remainingMicroUsd, 920339);
+  const files = packet.bundle.files;
+  const [restored] = files.filter(row => row.path === exerciseTest);
+  assert.equal(restored.content, canonicalSource);
+  assert.equal(packet.exercise.testDigest, c.hash([restored]));
+  assert.equal(files.find(row => row.path === exerciseSource).content, "export const precision = 1;\n");
+  assert.equal(packet.exercise.filesDigest, c.hash(files));
+  assert.equal(packet.receipts.filter(event => event.kind === "final").length, 2);
+});
+
+test("a syntax error after recovery retains both usage records without publishing unparsed text", async t => {
+  const { packet } = await proposedTest(t, { formatted: true, source: "export const precision =" })();
+  assert.equal(packet.publicationHold, "HOLD_PUBLICATION_FORMAT");
+  assert.equal(packet.bundle, undefined);
+  assert.equal(packet.receipts.filter(event => event.kind === "final").length, 2);
+});
+
+for (const reason of ["formatted file size", "evidence flagged", "evidence scan unavailable"]) {
+  test("preserve usage and withhold publication on " + reason, async t => {
+    const s = fixture(t, { claudeUsageMicroUsd: 1200000 });
+    const sourceContent = reason === "formatted file size"
+      ? "//" + "a".repeat(199978) + "\nexport const x=1"
+      : "export const x=1";
+    let sawEvidence = false;
+    const produced = await s.launch({ sourceContent, finishBeforeWatchdog: true, observeWindow: true,
+      scanCheckpoint: async files => {
+        if (files.some(file => file.path === "factory-coding-evidence.txt")) {
+          sawEvidence = true;
+          if (reason === "evidence scan unavailable") throw Error("offline");
+          return { clean: false };
+        }
+        return { clean: true };
+      },
+    });
+    assert.equal(produced.ok, true, produced.reason);
+    if (reason !== "formatted file size") assert.equal(sawEvidence, true);
+    const observed = await s.observe(produced.packet);
+    assert.equal(observed.ok, true, observed.reason);
+    const result = s.read(observed.receipt);
+    assert.equal(result.publicationHold, "HOLD_PUBLICATION_FORMAT");
+    assert.equal(result.bundle, undefined);
+    assert.equal(result.receipts.at(-1).estimatedUsageMicroUsd, 120000);
+    assert.equal(JSON.stringify(result).includes("export const"), false);
+  });
+}

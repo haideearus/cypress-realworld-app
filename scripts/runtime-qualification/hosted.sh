@@ -14,15 +14,6 @@ node_path="$(dirname "$node_bin"):/usr/bin:/bin"
 [[ "$("$node_bin" -p 'process.version')" == 'v22.20.0' ]]
 
 scripts="$PWD/scripts/runtime-qualification"
-"$node_bin" --test \
-  scripts/tests/factory-model-runtime.test.cjs \
-  scripts/tests/factory-checkpoint.test.cjs \
-  scripts/tests/factory-runtime-first-pass.test.cjs \
-  scripts/tests/factory-runtime-first-pass-stage.test.cjs \
-  scripts/tests/factory-ticket-code.test.cjs \
-  scripts/tests/factory-runtime-review.test.cjs \
-  scripts/tests/factory-v3-normal-review-gate.test.cjs
-
 runner_temp="$(realpath -- "${RUNNER_TEMP:?}")"
 root="$(mktemp -d -- "$runner_temp/factory-v3-runtime-qualification.XXXXXXXX")"
 cleanup() {
@@ -36,7 +27,7 @@ tools="$root/tools"
 mkdir -- "$tools" "$root/home" "$root/workspace"
 git show HEAD:scripts/factory/runtime-tools/package.json > "$tools/package.json"
 git show HEAD:scripts/factory/runtime-tools/package-lock.json > "$tools/package-lock.json"
-printf '%s  %s\n' 'adcb4a8512f74eef2066e1cd036dde112e36057af8126392ada6a9f3556ccf29' \
+printf '%s  %s\n' '02ab43dbcff441dd5cf3ce42d26931e64968426e1f3bbd6a567bbaa40e074bdc' \
   "$tools/package-lock.json" | sha256sum --check --status
 touch "$root/empty-user.npmrc" "$root/empty-global.npmrc"
 
@@ -51,6 +42,25 @@ touch "$root/empty-user.npmrc" "$root/empty-global.npmrc"
   printf '%s\n' 'HOLD_QUALIFICATION_PUBLIC_TOOLS'
   exit 1
 }
+
+# These tests exercise publication before the app install. Give a clean copy
+# of the tracked tree only the verified formatter. Keep both the checkout and
+# the SDK used for the separate runtime measurement untouched.
+mkdir -- "$root/tests"
+git archive --format=tar HEAD | tar -xf - -C "$root/tests"
+(
+  cd -- "$root/tests"
+  mkdir -- scripts/factory/runtime-tools/node_modules
+  cp -a -- "$tools/node_modules/prettier" scripts/factory/runtime-tools/node_modules/
+  "$node_bin" --test \
+    scripts/tests/factory-model-runtime.test.cjs \
+    scripts/tests/factory-checkpoint.test.cjs \
+    scripts/tests/factory-runtime-first-pass.test.cjs \
+    scripts/tests/factory-runtime-first-pass-stage.test.cjs \
+    scripts/tests/factory-ticket-code.test.cjs \
+    scripts/tests/factory-runtime-review.test.cjs \
+    scripts/tests/factory-v3-normal-review-gate.test.cjs
+)
 
 host_namespace="$(/usr/bin/readlink /proc/self/ns/net)"
 (

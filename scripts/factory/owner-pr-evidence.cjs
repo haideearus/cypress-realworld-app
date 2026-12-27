@@ -13,7 +13,7 @@ const {
   REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB,
   HANDOFF_CI_WORKFLOW_BLOB,
   QUALIFICATION_CI_WORKFLOW_BLOB,
-  RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB, DURABLE_CI_WORKFLOW_BLOB,
+  RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB, DURABLE_CI_WORKFLOW_BLOB, PUBLICATION_CI_WORKFLOW_BLOB,
   CHECKPOINT_CI_WORKFLOW_BLOB,
   PILOT_RENEWAL_CI_WORKFLOW_BLOB,
   CI_WORKFLOW,
@@ -28,7 +28,7 @@ const {
   REGISTRY_REQUALIFICATION_REVIEW_WORKFLOW_BLOB,
   HANDOFF_REVIEW_WORKFLOW_BLOB,
   QUALIFICATION_REVIEW_WORKFLOW_BLOB,
-  RECOVERY_QUALIFICATION_REVIEW_WORKFLOW_BLOB, DURABLE_REVIEW_WORKFLOW_BLOB,
+  RECOVERY_QUALIFICATION_REVIEW_WORKFLOW_BLOB, DURABLE_REVIEW_WORKFLOW_BLOB, PUBLICATION_REVIEW_WORKFLOW_BLOB,
   CHECKPOINT_REVIEW_WORKFLOW_BLOB,
   PILOT_RENEWAL_REVIEW_WORKFLOW_BLOB,
 } = require("./initial-review-check.cjs");
@@ -98,6 +98,19 @@ const qualificationWorkflowBlobs = Object.freeze({
   verify: QUALIFICATION_CI_WORKFLOW_BLOB,
   review: QUALIFICATION_REVIEW_WORKFLOW_BLOB,
 });
+const publicationWorkflowBlobs = Object.freeze({
+  verify: PUBLICATION_CI_WORKFLOW_BLOB,
+  review: PUBLICATION_REVIEW_WORKFLOW_BLOB,
+});
+// The first #426 reservation remains visible for accounting but can never be funded again.
+const PUBLICATION_ARCHIVE = "publication-recovery-417";
+const PUBLICATION_FAILED_HEAD = "ae619153d7b2597931df014f4b6bc60c97ab70ae";
+const PUBLICATION_SETUP_LANE = "publication-recheck-417";
+const PUBLICATION_TEST_CONFIG = "711aa1963e62e1af5f8546f0682596607284f5f4";
+const PUBLICATION_PERMIT_LANE = "publication-permit-418";
+const PUBLICATION_SETUP_BRANCH = "codex/v3-417-publication-recovery";
+const PUBLICATION_PERMIT_BRANCH = "codex/v3-418-publication-permit";
+const PUBLICATION_SETUP_BASE = "7eeaf60bea3c70fddeb3d514a66d071f825a24df";
 const durableWorkflowBlobs = Object.freeze({
   verify: DURABLE_CI_WORKFLOW_BLOB,
   review: DURABLE_REVIEW_WORKFLOW_BLOB,
@@ -124,7 +137,7 @@ const REGULAR_ROLES_LANE = "regular-roles-417";
 const REGULAR_ROLES_BRANCH = "codex/v3-417-regular-roles";
 const QUALIFICATION_BASE = "4fa4f99badfbbe4a9d7af4d8cfb406167043a1a5";
 const registryExercise = (key) =>
-  [EXERCISE_PERMIT_LANE, RECOVERY_PERMIT_LANE, DURABLE_PERMIT_LANE, REGULAR_ROLES_LANE].includes(key);
+  [EXERCISE_PERMIT_LANE, RECOVERY_PERMIT_LANE, DURABLE_PERMIT_LANE, PUBLICATION_PERMIT_LANE, REGULAR_ROLES_LANE].includes(key);
 const checkpointWorkflowBlobs = Object.freeze({
   verify: CHECKPOINT_CI_WORKFLOW_BLOB,
   review: CHECKPOINT_REVIEW_WORKFLOW_BLOB,
@@ -171,7 +184,8 @@ const registryCandidateKey = (key) => key === REGISTRY_BOOTSTRAP_KEY || key === 
 const policyBoundBootstrapKey = (key) => registryCandidateKey(key) ||
   key === REGISTRY_RECOVERY_BOOTSTRAP_KEY || key === REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY ||
   key === PILOT_RENEWAL_LANE || key === HANDOFF_LANE || key === CHECKPOINT_LANE ||
-  key === QUALIFICATION_LANE || key === RECOVERY_SETUP_LANE || key === DURABLE_SETUP_LANE || registryExercise(key);
+  key === QUALIFICATION_LANE || key === RECOVERY_SETUP_LANE || key === DURABLE_SETUP_LANE ||
+  key === PUBLICATION_ARCHIVE || key === PUBLICATION_SETUP_LANE || registryExercise(key);
 const pinnedBootstrapWorkflows = {
   [QUALIFICATION_LANE]: qualificationWorkflowBlobs,
   [EXERCISE_PERMIT_LANE]: qualificationWorkflowBlobs,
@@ -179,7 +193,10 @@ const pinnedBootstrapWorkflows = {
   [RECOVERY_PERMIT_LANE]: recoveryWorkflowBlobs,
   [DURABLE_SETUP_LANE]: durableWorkflowBlobs,
   [DURABLE_PERMIT_LANE]: durableWorkflowBlobs,
-  [REGULAR_ROLES_LANE]: durableWorkflowBlobs,
+  [PUBLICATION_ARCHIVE]: publicationWorkflowBlobs,
+  [PUBLICATION_SETUP_LANE]: publicationWorkflowBlobs,
+  [PUBLICATION_PERMIT_LANE]: publicationWorkflowBlobs,
+  [REGULAR_ROLES_LANE]: publicationWorkflowBlobs,
   [CHECKPOINT_LANE]: checkpointWorkflowBlobs,
   [HANDOFF_LANE]: handoffWorkflowBlobs,
   [PILOT_RENEWAL_LANE]: pilotRenewalWorkflowBlobs,
@@ -209,6 +226,12 @@ function bootstrapKeyFor(target) {
   if (bootstrapScope(target)) return "initial";
   if (trialBootstrapScope(target)) return TRIAL_BOOTSTRAP_KEY;
   if (!positive(target?.pull) || target.pull <= BOOTSTRAP_PULL || !sha(target.base)) return null;
+  if (target.branch === PUBLICATION_SETUP_BRANCH) {
+    if (target.pull !== 426 || target.base !== PUBLICATION_SETUP_BASE) return null;
+    return target.head === PUBLICATION_FAILED_HEAD ? PUBLICATION_ARCHIVE : PUBLICATION_SETUP_LANE;
+  }
+  if (target.branch === PUBLICATION_PERMIT_BRANCH)
+    return target.pull > 426 ? PUBLICATION_PERMIT_LANE : null;
   if (target.branch === DURABLE_SETUP_BRANCH)
     return target.pull > 422 && target.base === DURABLE_SETUP_BASE ? DURABLE_SETUP_LANE : null;
   if (target.branch === DURABLE_PERMIT_BRANCH) return target.pull > 423 ? DURABLE_PERMIT_LANE : null;
@@ -304,6 +327,17 @@ const durablePaths = new Set([
   "scripts/factory/role-policy.cjs",
   "scripts/tests/factory-trial-protection.test.cjs",
   "scripts/tests/helpers/qualification-retry.cjs",
+]);
+const publicationPaths = new Set([
+  ...durablePaths,
+  "scripts/runtime-qualification/hosted.sh",
+  "scripts/factory/publication-format.cjs",
+  "scripts/factory/publication-recovery.cjs",
+  "scripts/factory/runtime-tools/package.json",
+  "scripts/factory/runtime-tools/package-lock.json",
+  "scripts/tests/factory-publication-format.test.cjs",
+  "scripts/tests/factory-publication-recovery.test.cjs",
+  "scripts/tests/helpers/qualification-publication.cjs",
 ]);
 const checkpointPaths = new Set([
   ".github/workflows/factory-ci.yml",
@@ -557,7 +591,7 @@ const knownWorkflows = (blobs) =>
   validWorkflowBlobs(blobs) &&
   [workflowBlobs, bootstrapWorkflowBlobs, manualTrialWorkflowBlobs, registryRecoveryWorkflowBlobs,
     registryRequalificationWorkflowBlobs, pilotRenewalWorkflowBlobs, handoffWorkflowBlobs, checkpointWorkflowBlobs,
-    qualificationWorkflowBlobs, recoveryWorkflowBlobs, durableWorkflowBlobs]
+    qualificationWorkflowBlobs, recoveryWorkflowBlobs, durableWorkflowBlobs, publicationWorkflowBlobs]
     .some(expected => same(blobs, expected));
 const isOwner = (user) => user?.id === OWNER_ID && user.login === OWNER && user.type === "User";
 const isRepository = (repo) =>
@@ -650,6 +684,9 @@ function permittedFile(file, bootstrapKey) {
     !["added", "modified"].includes(file.status)
   )
     return false;
+  if (bootstrapKey === PUBLICATION_SETUP_LANE && path === "vite.config.ts")
+    return file.status === "modified" && file.sha === PUBLICATION_TEST_CONFIG;
+  if (bootstrapKey === PUBLICATION_SETUP_LANE) return publicationPaths.has(path);
   if (bootstrapKey === DURABLE_SETUP_LANE) return durablePaths.has(path);
   if (bootstrapKey === RECOVERY_SETUP_LANE) return recoveryPaths.has(path);
   if (bootstrapKey === QUALIFICATION_LANE) return qualificationPaths.has(path);
@@ -853,6 +890,19 @@ async function reviewedByBootstrapApp(api, subject, tree, reviewId) {
   };
 }
 
+async function settledPublication(context) {
+  if (!context?.store || !context.snapshot) return false;
+  const { readBootstrap } = require("./owner-pr-bootstrap-state.cjs");
+  const failed = await readBootstrap(context.store, context.snapshot, PUBLICATION_ARCHIVE);
+  if (!failed.plan || !failed.receipt ||
+      c.hash(failed.plan) !== "1c6011fcf2a21a54c56b6403c8770987ebc7a77f2f68ec8e6899714648a42284" ||
+      c.hash(failed.receipt) !== "ab4f75cfdc37f0b42e281717da1a094903e034e34c51cfcf7fc6da780cb87468") return false;
+  const { plan, receipt } = await readBootstrap(context.store, context.snapshot, DURABLE_PERMIT_LANE);
+  return plan?.target.pull === 424 && plan.target.head === "15d8dd5428c28baed4f376f8a1705da16efc2aaf" &&
+    receipt?.overrun === false && c.hash(receipt) === "1bac9e20fccae3758d1030bd7402f8230d2b71081daf8b3a2c942668c95a42a6" &&
+    Boolean(await require("./qualification-recovery.cjs").readHold(context.store, context.snapshot, true, true));
+}
+
 async function settledRecovery(context) {
   if (!context?.store || !context.snapshot) return false;
   const { plan, receipt } = await require("./owner-pr-bootstrap-state.cjs")
@@ -1014,7 +1064,8 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
   const readPull = () => Promise.all([get(api, `/pulls/${number}`), get(api, "/branches/main")]);
   const [pull, main] = await readPull();
   const subject = pullSubject(pull, main, number);
-  if (!subject || (bootstrapKey && bootstrapKeyFor(subject) !== bootstrapKey)) return null;
+  if (!subject || bootstrapKey === PUBLICATION_ARCHIVE ||
+      (bootstrapKey && bootstrapKeyFor(subject) !== bootstrapKey)) return null;
   const { base, head, merge, branch } = subject;
   const [headCommit, mergeCommit] = await Promise.all([
     get(api, `/git/commits/${head}`),
@@ -1066,6 +1117,7 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
       const expectedBase = bootstrapKey === "initial" ? workflowBlobs[kind]
         : bootstrapKey === TRIAL_BOOTSTRAP_KEY ? bootstrapWorkflowBlobs[kind]
         : bootstrapKey === REGISTRY_RECOVERY_BOOTSTRAP_KEY ? manualTrialWorkflowBlobs[kind]
+        : bootstrapKey === PUBLICATION_SETUP_LANE ? durableWorkflowBlobs[kind]
         : bootstrapKey === DURABLE_SETUP_LANE ? recoveryWorkflowBlobs[kind]
         : bootstrapKey === RECOVERY_SETUP_LANE ? qualificationWorkflowBlobs[kind]
         : bootstrapKey === QUALIFICATION_LANE ? checkpointWorkflowBlobs[kind]
@@ -1076,20 +1128,23 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
       return headBlob !== mergeBlob || baseBlob !== expectedBase ||
         ([TRIAL_BOOTSTRAP_KEY, REGISTRY_RECOVERY_BOOTSTRAP_KEY, REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY,
           PILOT_RENEWAL_LANE, HANDOFF_LANE, CHECKPOINT_LANE, QUALIFICATION_LANE,
-          DURABLE_SETUP_LANE, DURABLE_PERMIT_LANE,
+          DURABLE_SETUP_LANE, DURABLE_PERMIT_LANE, PUBLICATION_SETUP_LANE, PUBLICATION_PERMIT_LANE,
           RECOVERY_SETUP_LANE, RECOVERY_PERMIT_LANE, EXERCISE_PERMIT_LANE, REGULAR_ROLES_LANE].includes(bootstrapKey) && !directory?.tree?.some(entry =>
           entry.path === specs[kind].workflow && entry.type === "blob" &&
           entry.mode === "100644" && entry.sha === headBlob));
     }) ||
     !diffMatches(files, comparison, directory, subject, tree, bootstrapKey) ||
     !review ||
+    (bootstrapKey === PUBLICATION_SETUP_LANE &&
+      (!files.some(file => file.filename === "vite.config.ts") || !(await settledPublication(context)))) ||
     (bootstrapKey === DURABLE_SETUP_LANE && !(await settledRecovery(context))) ||
     (bootstrapKey === RECOVERY_SETUP_LANE && !(await settledExercise(context))) ||
     (bootstrapKey === QUALIFICATION_LANE && !(await settledCheckpoint(context))) ||
     (registryExercise(bootstrapKey) && !(await require("./qualification-evidence.cjs").verifyCandidate({
       api, subject, files, context, activation: bootstrapKey === REGULAR_ROLES_LANE,
-      recovery: [RECOVERY_PERMIT_LANE, DURABLE_PERMIT_LANE].includes(bootstrapKey),
-      submission: bootstrapKey === DURABLE_PERMIT_LANE,
+      recovery: [RECOVERY_PERMIT_LANE, DURABLE_PERMIT_LANE, PUBLICATION_PERMIT_LANE].includes(bootstrapKey),
+      submission: [DURABLE_PERMIT_LANE, PUBLICATION_PERMIT_LANE].includes(bootstrapKey),
+      formatted: bootstrapKey === PUBLICATION_PERMIT_LANE,
     }))) ||
     (bootstrapKey === CHECKPOINT_LANE && !(await settledHandoff(context))) ||
     (bootstrapKey === HANDOFF_LANE && !(await settledPilotRenewal(context))) ||
@@ -1397,6 +1452,8 @@ module.exports = {
   QUALIFICATION_LANE, EXERCISE_PERMIT_LANE, REGULAR_ROLES_LANE,
   DURABLE_SETUP_LANE, DURABLE_PERMIT_LANE,
   DURABLE_SETUP_BASE, DURABLE_SETUP_BRANCH, DURABLE_PERMIT_BRANCH,
+  PUBLICATION_ARCHIVE, PUBLICATION_SETUP_LANE, PUBLICATION_PERMIT_LANE,
+  PUBLICATION_SETUP_BASE, PUBLICATION_SETUP_BRANCH, PUBLICATION_PERMIT_BRANCH,
   RECOVERY_SETUP_LANE, RECOVERY_PERMIT_LANE,
   QUALIFICATION_BASE, QUALIFICATION_BRANCH, EXERCISE_PERMIT_BRANCH, REGULAR_ROLES_BRANCH,
   RECOVERY_SETUP_BASE, RECOVERY_SETUP_BRANCH, RECOVERY_PERMIT_BRANCH,

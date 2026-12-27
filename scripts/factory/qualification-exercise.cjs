@@ -13,8 +13,26 @@ const codingLimit = 1200000;
 const firstLimit = codingLimit * 3 / 4;
 const recovery = "one-turn-checkpoint-recovery";
 const submission = "test-submission-checkpoint";
+// A submitted patch failed formatting. Record all its charges (including the
+// two model sessions) and both terminal checks before admitting a new grant.
+const formatted = "format-verified-checkpoint";
+const thirdGrant = "pickup:e043cde32af7a2ff0adb616cc6d131da2e10cf8649b0ccd3b3c63204599df287";
+const thirdCharge = 111135;
+const thirdHead = "7eeaf60bea3c70fddeb3d514a66d071f825a24df";
+const failedHead = "d6403337ab4b3d15d8ea7e7aeedce1cde114bf56";
+const failedPull = 425;
+const thirdHeldDigest = "c857bec8483e81d4f70392484ce8e24f56ed35cf131f18989e26aa42d3590e3c";
+const thirdPermit = "aa781ff3c467965317b3e33a140e8dba07cc5e8a57064daa90716891fac55571";
+const publicationRebaseId = "qualification-recovery:418:" + thirdHeldDigest;
+const verifiedSubmissionRebase = "7f1ef5fb83330472cf4f38117dbf49b498472b66d1d2ed8b4b28fcdd709bdfb0";
+const failedRoute = "985d4b509661be13c9572c1bc7374565269229270839ada60c9d9ca5a91910fd";
+const failedRouteDigest = "c646031a77ec6c43552399af79dc3c3c6182ca1f371301899ee1e86b3e08cf06";
+const thirdGrants = [
+  thirdGrant, "completion:" + c.hash(thirdGrant),
+  "native-ci:" + failedRoute + ":1", "native-review-initial:" + failedRoute,
+];
 const secondCharge = 21746;
-const validAllowance = value => [codingLimit, codingLimit - priorCharge, submissionAllowance].includes(value);
+const validAllowance = value => [codingLimit, codingLimit - priorCharge, submissionAllowance, formattedAllowance].includes(value);
 const priorGrant = "pickup:560b3bce47ff245e7851f99582284473beb173784516dbf20d3632027dfe7ec5";
 const priorCharge = 21780;
 const submissionAllowance = codingLimit - priorCharge - secondCharge;
@@ -28,9 +46,28 @@ const secondHeldDigest = "4e01b83bab89ea8ea1570de486e11c0947c1fd0bbe3cea1f0c8249
 const secondPermit = "14de9dbe9ec15e9acbaa27db991069c8df45f2d3a0773baae38bdf0fc1076ef1";
 const submissionRebaseId = "qualification-recovery:418:" + secondHeldDigest;
 const verifiedRebase = "b8f1edb40ac25a738429f76cd9d0aeaa0e0b2742bd275a37c99b943264227b72";
-const historic = id => id === priorGrant || id === secondGrant;
+const formattedAllowance = submissionAllowance - thirdCharge;
+const historic = id => id === priorGrant || id === secondGrant || thirdGrants.includes(id);
+function priorPublication(state) {
+  const prior = state?.nativeCI?.[failedRoute];
+  return prior && c.hash(prior) === failedRouteDigest ? prior : null;
+}
+function recorded(state, id) {
+  const row = state?.mutations?.[id];
+  return row?.operation === "update" && row.lifecycleId === lifecycleId &&
+    row.path === "mutations/" + c.hash(id) + ".json" && c.stringMatch(c.DIGEST, row.digest);
+}
+
+function publicationRecovery(state, lifecycle) {
+  return [rebaseId, submissionRebaseId, publicationRebaseId].every(id => recorded(state, id)) &&
+    matchesTicket(lifecycle) && debit(lifecycle) === codingLimit - formattedAllowance &&
+    state.mutations[rebaseId]?.digest === verifiedRebase &&
+    state.mutations[submissionRebaseId]?.digest === verifiedSubmissionRebase &&
+    state.sources?.["issue:" + issue] === lifecycleId && !!priorPublication(state);
+}
 
 function allowance(scope) {
+  if (scope?.exercise === formatted) return formattedAllowance;
   if (scope?.exercise === submission) return submissionAllowance;
   return scope?.exercise === recovery ? codingLimit - priorCharge : codingLimit;
 }
@@ -44,17 +81,28 @@ function firstAllocation(scope) {
 // validate on their original controller. They cannot consume this permit.
 function debit(lifecycle) {
   const grants = lifecycle?.runnerBudget?.grants ?? {};
+  const published = thirdGrants.some(id => Object.hasOwn(grants, id));
+  if (published && (!Object.hasOwn(grants, priorGrant) || !Object.hasOwn(grants, secondGrant))) return null;
   if (!Object.hasOwn(grants, priorGrant)) return Object.hasOwn(grants, secondGrant) ? null : 0;
   if (c.hash(grants[priorGrant]) !== "92352d1bcd65dc762bceffe5ed51b8984c4f5fe96a39daf415cad67290081803")
     return null;
   if (!Object.hasOwn(grants, secondGrant)) return priorCharge;
-  return c.hash(grants[secondGrant]) === "ad2d0afbf1705976076b6d0a5d23d0ed56d11d6f7c6cd41ae17b6d3b4d0c2151"
-    ? priorCharge + secondCharge : null;
+  if (c.hash(grants[secondGrant]) !== "ad2d0afbf1705976076b6d0a5d23d0ed56d11d6f7c6cd41ae17b6d3b4d0c2151") return null;
+  if (!published) return priorCharge + secondCharge;
+  const previous = Object.fromEntries(Object.entries(grants).filter(([id]) => thirdGrants.includes(id)));
+  return c.hash(previous) === "d5aba19d38aef7660136f5ecd8944773f09fd7820348b60cd3fedc9940fc7151"
+    ? priorCharge + secondCharge + thirdCharge : null;
 }
 
 function requeue(before, head) {
   if (!matchesTicket(before) || !c.stringMatch(c.SHA, head) || head === before.head || head === priorHead)
     return null;
+  if (c.hash(before) === thirdHeldDigest) {
+    if ([secondHead, thirdHead].includes(head) || debit(before) !== codingLimit - formattedAllowance ||
+        require("./resource-policy.cjs").availableClaudeUsage(before.runnerBudget, "code") !== formattedAllowance)
+      return null;
+    return { ...before, head, reason: null, status: "queued", phase: "code" };
+  }
   const fresh = c.hash(before) === secondHeldDigest;
   const available = fresh ? submissionAllowance : codingLimit - priorCharge;
   if ((!fresh && c.hash(before) !== heldDigest) || debit(before) !== codingLimit - available ||
@@ -65,23 +113,21 @@ function requeue(before, head) {
 
 function recoveryMatches(state, lifecycle, scope) {
   const has = id => Object.hasOwn(state.mutations ?? {}, id);
-  const recorded = id => {
-    const row = state.mutations?.[id];
-    return row?.operation === "update" && row.lifecycleId === lifecycleId &&
-      row.path === "mutations/" + c.hash(id) + ".json" && c.stringMatch(c.DIGEST, row.digest);
-  };
+  if (scope?.exercise === formatted) return selected(scope) && publicationRecovery(state, lifecycle) &&
+    ![priorHead, secondHead, thirdHead, failedHead].includes(lifecycle.head);
+  if (has(publicationRebaseId)) return false;
   if (![recovery, submission].includes(scope?.exercise))
     return !has(rebaseId) && !has(submissionRebaseId) && debit(lifecycle) === 0;
   if (!selected(scope) || !matchesTicket(lifecycle) || debit(lifecycle) !== codingLimit - allowance(scope) ||
-      lifecycle.head === priorHead || state.sources?.["issue:" + issue] !== lifecycleId || !recorded(rebaseId))
+      lifecycle.head === priorHead || state.sources?.["issue:" + issue] !== lifecycleId || !recorded(state, rebaseId))
     return false;
   return scope.exercise === submission
-    ? lifecycle.head !== secondHead && state.mutations[rebaseId].digest === verifiedRebase && recorded(submissionRebaseId)
+    ? lifecycle.head !== secondHead && state.mutations[rebaseId].digest === verifiedRebase && recorded(state, submissionRebaseId)
     : !has(submissionRebaseId);
 }
 
 function selected(scope) {
-  return [exercise, recovery, submission].includes(scope?.exercise) && scope.issue === issue && scope.criteriaHash === criteriaHash &&
+  return [exercise, recovery, submission, formatted].includes(scope?.exercise) && scope.issue === issue && scope.criteriaHash === criteriaHash &&
     scope.policyId === policyId && !Object.hasOwn(scope, "codeContinuation");
 }
 
@@ -199,6 +245,7 @@ function canClaim(lifecycle, current) {
   if (spent === null || (spent && (lifecycle.head === priorHead || lifecycle.phase === "triage" ||
       lifecycle.status === "held-evidence" || historic(current) ||
       (spent > priorCharge && lifecycle.head === secondHead) ||
+      (spent > priorCharge + secondCharge && [thirdHead, failedHead].includes(lifecycle.head)) ||
       (current && lifecycle.phase === "code" && grants[current].claudeUsageMicroUsd !== codingLimit - spent))))
     return false;
   const earlier = Object.entries(grants).filter(([id]) => id !== current && !historic(id))
@@ -211,7 +258,7 @@ function canClaim(lifecycle, current) {
 }
 
 function role(resuming, available) {
-  if (!resuming && available === submissionAllowance)
+  if (!resuming && [submissionAllowance, formattedAllowance].includes(available))
     return { tools: [], testSubmission: true, editablePaths: [testFile] };
   return {
     tools: [...require("./role-policy.cjs").FILE_TOOLS],
@@ -220,7 +267,7 @@ function role(resuming, available) {
 }
 
 function openingPrompt(root, available) {
-  if (available === submissionAllowance) return [
+  if ([submissionAllowance, formattedAllowance].includes(available)) return [
     "You have one turn. Call submit_regression once with only the source string for a complete Vitest test file.",
     "Use the tool immediately. Do not write a file yourself, propose application changes or include markdown.",
     "Import test and expect from vitest and the three named functions from ../transactionUtils.",
@@ -265,6 +312,8 @@ module.exports = {
   issue, criteriaHash, policyId, lifecycleId, exercise, testFile, sourceFile, interruption,
   recovery, submission, submissionAllowance, validAllowance, secondCharge, priorGrant, priorCharge, priorHead, previousPermit, heldDigest, rebaseId,
   secondHead, secondGrant, secondHeldDigest, secondPermit, submissionRebaseId, verifiedRebase,
+  formatted, thirdGrant, thirdHead, thirdCharge, thirdPermit, thirdHeldDigest, formattedAllowance,
+  failedPull, failedHead, publicationRebaseId, verifiedSubmissionRebase, priorPublication, publicationRecovery,
   debit, allowance, firstAllocation, requeue, recoveryMatches,
   codingLimit, firstLimit, selected, controls, pinned, readControls, canClaim, witness, permitAt,
   role, openingPrompt, validTest, verifyExercise,

@@ -54,7 +54,14 @@ test("a fresh permit uses the tested controller, exact ticket, current cost and 
   }
 });
 
-test("rebuild the role record from one protected squash, paired completion, observers, check and release", async t => {
+for (const action of ["opened", "synchronize"]) {
+  test("rebuild roles from the protected squash, observers, checks and release / " + action,
+    async t => replayActivation(t, action));
+}
+
+async function replayActivation(t, action) {
+  const updating = action === "synchronize";
+  const prior = updating ? require("./helpers/qualification-publication.cjs")() : null;
   const { companionId } = require("../factory/metered-completion-contract.cjs");
   const { STAGE_WORKFLOW } = require("../factory/stage-dispatch-contract.cjs");
   const effects = require("../factory/native-ci-effects.cjs");
@@ -62,7 +69,11 @@ test("rebuild the role record from one protected squash, paired completion, obse
   const initial = require("../factory/initial-review-check.cjs");
   const transport = require("../factory/stage-transport.cjs");
   const resource = require("../factory/resource-policy.cjs");
-  const permit = evidence.permitRecord(input);
+  const workflowBlob = updating ? ix.PUBLICATION_CI_WORKFLOW_BLOB : ix.QUALIFICATION_CI_WORKFLOW_BLOB;
+  const permit = evidence.permitRecord(updating ? {
+    ...input, recovery: true, submission: true, formatted: true,
+    receipt: { ...receipt, base: q.thirdHead, pull: 426, workflowBlob },
+  } : input);
   const tested = "c".repeat(40);
   const merged = "d".repeat(40);
   const app = "356310548", repositoryId = "1453935262";
@@ -75,7 +86,12 @@ test("rebuild the role record from one protected squash, paired completion, obse
   ticket.approved = { ...c.zero(), runnerMs: 21000000 };
   ticket.runnerBudget.profile = resource.selectProfile("ticket").profile;
   const grants = ticket.runnerBudget.grants;
-  const number = 421, request = { event: "pull_request", head, headBranch: "agent/factory-418" };
+  if (updating) {
+    Object.assign(grants, prior.ticket.runnerBudget.grants);
+    grants.code.claudeUsageMicroUsd = q.formattedAllowance;
+    grants.review.claudeUsageMicroUsd -= q.debit(ticket);
+  }
+  const number = updating ? q.failedPull : 421, request = { event: "pull_request", head, headBranch: "agent/factory-418" };
   const key = ix.routeKey(request), mainKey = ix.routeKey({ event: "push", head: merged, headBranch: "main" });
   const work = (id, phase, runId, source) => {
     const identity = { head: source, workflowSha: tested, requestKey: id, workflowPath: STAGE_WORKFLOW };
@@ -98,13 +114,13 @@ test("rebuild the role record from one protected squash, paired completion, obse
     runnerBudget: { grants: { [ix.runnerGrantId(mainKey, 1)]: { runnerMs: item.runnerMs, status: "settled" } } },
   };
   const route = {
-    target: { ...request, actorId: app, repositoryId, workflowSha: tested, workflowBlob: ix.QUALIFICATION_CI_WORKFLOW_BLOB },
+    target: { ...request, actorId: app, repositoryId, workflowSha: tested, workflowBlob, pullRequest: updating ? number : null },
     lifecycleId: q.lifecycleId, publication: { grantId: "code", base: tested },
-    initialReview: { workflowBlob: initial.QUALIFICATION_REVIEW_WORKFLOW_BLOB, grantId: "gate" },
+    initialReview: { workflowBlob: updating ? initial.PUBLICATION_REVIEW_WORKFLOW_BLOB : initial.QUALIFICATION_REVIEW_WORKFLOW_BLOB, grantId: "gate" },
     attempts: { 1: { pullRequest: number, runId: "202" } },
   };
   const main = { lifecycleId: release.id, attempts: { 1: { runId: "204" } },
-    target: { actorId: app, workflowSha: merged, workflowBlob: ix.QUALIFICATION_CI_WORKFLOW_BLOB } };
+    target: { actorId: app, workflowSha: merged, workflowBlob } };
   const docs = {}, mutations = { ["ordinary-admit:" + c.hash(ticket.sourceKey)]: { lifecycleId: ticket.id } };
   const snapshot = { legacy: false, ref: head, state: { stopped: false, activeTickets: {}, mutations,
     nativeMerges: { [number]: item }, nativeCI: { [key]: route, [mainKey]: main },
@@ -118,6 +134,17 @@ test("rebuild the role record from one protected squash, paired completion, obse
     mutations[id] = { path, operation: "update", lifecycleId: ticket.id, digest: c.hash(obj) };
     return obj;
   };
+  if (updating) {
+    Object.assign(snapshot.state.nativeCI, prior.snapshot.state.nativeCI);
+    Object.assign(mutations, prior.snapshot.state.mutations);
+    for (const entry of prior.journal) docs[mutations[entry.mutationId].path] = entry;
+    record(q.publicationRebaseId, {
+      lifecycle: q.requeue(prior.ticket, tested),
+      intentDigest: c.hash({ mutation: q.publicationRebaseId, held: q.thirdHeldDigest,
+        release: "84d317807b149aab4e2d4e9896932b6fb0d018623ffff6f723ef9c9665c62bf3",
+        previous: q.verifiedSubmissionRebase, source: q.failedHead, head: tested, permit: permit.digest }),
+    });
+  }
   const observation = (sessionId, amount) => ({ kind: "final", sessionId: c.hash(sessionId),
     observedAt: "2026-12-26T14:00:00.000Z", reportedComplete: true, estimatedUsageMicroUsd: amount,
     policyDigest: cost.costPolicyDigest });
@@ -129,6 +156,7 @@ test("rebuild the role record from one protected squash, paired completion, obse
     remainingMicroUsd: 1100000 }, includedWindow: { sessionId: c.hash("first") },
     receipts: [observation("first", 100000), observation("second", 100000)],
     bundle: { files: [q.testFile, q.sourceFile].map(path => ({ path, mode: "100644", content: "checked" })) } };
+  if (updating) code.progress = { firstLimitMicroUsd: 784005, remainingMicroUsd: 945339 };
   grants.code.tokenEvents.second = { ...grants.code.tokenEvents.end, sessionId: c.hash("second") };
   for (const [phase, grant] of [["code", grants.code], ["review", grants.review]]) {
     const worker = transport.installedWorker({ lifecycle: { ...ticket, phase }, grant });
@@ -148,7 +176,8 @@ test("rebuild the role record from one protected squash, paired completion, obse
     c.hash({ kind: "merged", pullRequest: number, head, release: merged })) });
   const pairedId = "completion-settle:" + c.hash(pair);
   record(pairedId, {});
-  const setup = { pull: 420, branch: owner.EXERCISE_PERMIT_BRANCH, base, head: "e".repeat(40), tree: "f".repeat(40) };
+  const setup = { pull: updating ? 427 : 420, branch: updating ? owner.PUBLICATION_PERMIT_BRANCH : owner.EXERCISE_PERMIT_BRANCH,
+    base, head: "e".repeat(40), tree: "f".repeat(40) };
   const repo = { id: Number(repositoryId), private: false, full_name: "haideearus/cypress-realworld-app",
     url: "https://api.github.com/repos/haideearus/cypress-realworld-app" };
   const closed = {
@@ -160,7 +189,7 @@ test("rebuild the role record from one protected squash, paired completion, obse
     assert.equal(method, "GET");
     if (url.endsWith("/branches/main")) return { protected: true, name: "main", commit: { sha: merged } };
     if (url.endsWith("/pulls/" + number)) return closed;
-    if (url.endsWith("/pulls/420")) return { number: 420, state: "closed", draft: false, merged: true,
+    if (url.endsWith("/pulls/" + setup.pull)) return { number: setup.pull, state: "closed", draft: false, merged: true,
       merge_commit_sha: tested, user: { id: 101267861 }, merged_by: { id: 101267861 },
       head: { ref: setup.branch, sha: setup.head, repo }, base: { ref: "main", sha: base, repo } };
     if (url.endsWith("/git/commits/" + tested)) return { sha: tested, parents: [{ sha: base }], tree: { sha: "f".repeat(40) } };
@@ -210,7 +239,7 @@ test("rebuild the role record from one protected squash, paired completion, obse
     id: 203, event: "pull_request", run_attempt: 1, head_sha: head, head_branch: request.headBranch,
     actor: closed.user, triggering_actor: closed.user, repository: repo, head_repository: repo,
     status: "completed", conclusion: "success", pull_requests: [], check_suite_id: 304, workflow_id: 105,
-    display_title: "Factory review PR #" + number + " " + head + " opened",
+    display_title: "Factory review PR #" + number + " " + head + " " + action,
     path: ".github/workflows/factory-review-status.yml",
   };
   const ciRun = { ...gateRun, id: 202, path: ".github/workflows/factory-ci.yml",
@@ -223,6 +252,15 @@ test("rebuild the role record from one protected squash, paired completion, obse
   const identity = { runId: "203", runAttempt: 1, checkSuiteId: "304", workflowId: "105" };
   assert.equal(refresh.matchesRun(gateRun, scope, identity), false, "live review must have the GitHub link");
   assert.equal(refresh.matchesRun(gateRun, scope, identity, history), true);
+  const opposite = updating ? "opened" : "synchronize";
+  assert.equal(evidence.mergedAssociation({ ...gateRun,
+    display_title: gateRun.display_title.replace(action, opposite) }, history, "gate"), null);
+  const originalTarget = route.target.pullRequest;
+  for (const bad of [undefined, number + 1, updating ? null : number]) {
+    route.target.pullRequest = bad;
+    assert.equal(await candidate(), null, "wrong or missing publication event binding");
+  }
+  route.target.pullRequest = originalTarget;
   for (const [raw, kind] of [[ciRun, "ci"], [gateRun, "gate"], [gateCheck, "check"]]) {
     const link = (row, proof = history) => evidence.mergedAssociation(row, proof, kind)?.number;
     assert.equal(link(raw), number);
@@ -254,7 +292,7 @@ test("rebuild the role record from one protected squash, paired completion, obse
     assert.equal(await candidate(), null, name);
     row[name] = old;
   }
-});
+}
 
 function completeExercise() {
   const grant = (phase, amount) => ({ phase, status: "settled", claudeUsageMicroUsd: amount,
@@ -336,6 +374,23 @@ test("live receipt totals require one interruption, a clean independent session 
   latest.review.claudeUsageMicroUsd = 1256474;
   submitted.code.progress = { firstLimitMicroUsd: 867356, remainingMicroUsd: 1056474 };
   assert.equal(evidence.exerciseUsage(submitted), 543526);
+  const restored = structuredClone(submitted);
+  const retry = { ...input, recovery: true, submission: true, formatted: true, receipt: {
+    ...receipt, base: q.thirdHead, pull: 426, workflowBlob: ix.PUBLICATION_CI_WORKFLOW_BLOB,
+  } };
+  restored.permit = evidence.permitRecord(retry);
+  assert.equal(restored.permit?.proof?.scope.exercise, "format-verified-checkpoint");
+  assert.equal(evidence.permitRecord({ ...retry, submission: false }), null);
+  assert.equal(evidence.permitRecord({ ...retry, recovery: false }), null);
+  assert.equal(evidence.permitRecord({ ...retry, formatted: false }), null);
+  const history = restored.lifecycle.runnerBudget.grants;
+  Object.assign(history, require("./helpers/qualification-publication.cjs")().ticket.runnerBudget.grants);
+  history.code.claudeUsageMicroUsd = 1045339;
+  history.review.claudeUsageMicroUsd = 1145339;
+  restored.code.progress = { firstLimitMicroUsd: 784005, remainingMicroUsd: 945339 };
+  assert.equal(evidence.exerciseUsage(restored), 654661);
+  history.review.claudeUsageMicroUsd++;
+  assert.equal(evidence.exerciseUsage(restored), null);
   latest.review.claudeUsageMicroUsd++;
   assert.equal(evidence.exerciseUsage(submitted), null);
   for (const change of [
@@ -458,16 +513,18 @@ test("protected registry verifies one exact append against fresh hosted evidence
   assert.equal(await verify(), false);
 });
 
-for (const submission of [false, true])
-test("recovery requires the exact preceding permits and labeled ticket, submission=" + submission, async t => {
+for (const attempt of [2, 3, 4])
+test("recovery requires the exact preceding permits and labeled ticket, attempt " + attempt, async t => {
+  const formatted = attempt === 4, submission = attempt >= 3;
   const prior = require("../factory/runtime-capabilities.json").records.find(row => row.digest === q.previousPermit);
   assert.equal(c.hash(prior.proof), q.previousPermit);
-  const resumed = submission ? { ...receipt, base: q.secondHead, pull: 423, workflowBlob: ix.DURABLE_CI_WORKFLOW_BLOB }
+  const resumed = formatted ? { ...receipt, base: q.thirdHead, pull: 426, workflowBlob: ix.PUBLICATION_CI_WORKFLOW_BLOB }
+    : submission ? { ...receipt, base: q.secondHead, pull: 423, workflowBlob: ix.DURABLE_CI_WORKFLOW_BLOB }
     : { ...receipt, base: owner.RECOVERY_SETUP_BASE, pull: 421,
     workflowBlob: ix.RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB };
-  const expected = evidence.permitRecord({ ...input, recovery: true, submission, receipt: resumed });
+  const expected = evidence.permitRecord({ ...input, recovery: true, submission, formatted, receipt: resumed });
   const held = require("./helpers/qualification-hold.cjs");
-  const fresh = require("./helpers/qualification-retry.cjs")();
+  const fresh = formatted ? require("./helpers/qualification-publication.cjs")() : require("./helpers/qualification-retry.cjs")();
   const { snapshot, receipt: released } = submission ? fresh : held.metadata();
   const ticket = submission ? fresh.ticket : held();
   const store = submission ? { ...fresh.store, now: () => now } : {
@@ -478,7 +535,8 @@ test("recovery requires the exact preceding permits and labeled ticket, submissi
   const issue = { ...require("./helpers/qualification-exercise.cjs"),
     state: "open", labels: [{ name: "factory-ready" }], user: { id: 101267861, login: "haideearus", type: "User" } };
   const prior2 = require("../factory/runtime-capabilities.json").records.find(row => row.digest === q.secondPermit);
-  const initial = submission ? [prior, prior2] : [prior];
+  const prior3 = require("../factory/runtime-capabilities.json").records.find(row => row.digest === q.thirdPermit);
+  const initial = formatted ? [prior, prior2, prior3] : submission ? [prior, prior2] : [prior];
   const next = [...initial, expected];
   const api = { request: async (method, url) => {
     assert.equal(method, "GET");
@@ -496,7 +554,7 @@ test("recovery requires the exact preceding permits and labeled ticket, submissi
     receipt: { planDigest: receipt.planDigest, overrun: false,
       checks: { verify: { conclusion: "success" }, review: { conclusion: "success" } } } };
   t.mock.method(require("../factory/owner-pr-bootstrap-state.cjs"), "readBootstrap",
-    async (_store, _s, key) => key === (submission ? owner.DURABLE_SETUP_LANE : owner.RECOVERY_SETUP_LANE) ? setup : {});
+    async (_store, _s, key) => key === (formatted ? owner.PUBLICATION_SETUP_LANE : submission ? owner.DURABLE_SETUP_LANE : owner.RECOVERY_SETUP_LANE) ? setup : {});
   t.mock.method(require("../factory/owner-main-ci.cjs"), "readOwnerMainCIReceipt",
     async args => args.head === base && args.runId === receipt.runId ? resumed : null);
   const hosted = require("../factory/manual-v3-pilot-proof.cjs");
@@ -504,17 +562,18 @@ test("recovery requires the exact preceding permits and labeled ticket, submissi
   t.mock.method(hosted, "verifyManualPilotReport", log => log === "probe" ? report : null);
   const verify = (options = {}) => evidence.verifyCandidate({ api, subject: { base, head, pull: resumed.pull + 1 },
     files: [{ filename: file, status: "modified", sha: head }], context: { snapshot, store, registryCost: cost },
-    recovery: true, submission, activation: false, ...options });
+    recovery: true, submission, formatted, activation: false, ...options });
   assert.equal(await verify(), true);
   assert.equal(await verify({ recovery: false }), false);
   assert.equal(await verify({ activation: true }), false);
+  if (formatted) assert.equal(await verify({ formatted: false }), false);
   if (submission) {
     assert.equal(await verify({ submission: false }), false);
     initial.reverse();
-    next.splice(0, 2, ...initial);
+    next.splice(0, initial.length, ...initial);
     assert.equal(await verify(), false);
     initial.reverse();
-    next.splice(0, 2, ...initial);
+    next.splice(0, initial.length, ...initial);
   }
   next.unshift(prior);
   initial.unshift(prior);

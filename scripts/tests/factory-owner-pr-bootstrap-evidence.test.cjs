@@ -330,16 +330,17 @@ test("the registry bootstrap accepts only one new #373 record bound to successfu
   assert.equal(await inspect(), null);
 });
 
-for (const renewal of [false, true, "pilot", "handoff", "checkpoint", "qualification", "resume", "submission"]) {
-const submission = renewal === "submission";
+for (const renewal of [false, true, "pilot", "handoff", "checkpoint", "qualification", "resume", "submission", "formatted"]) {
+const formatted = renewal === "formatted";
+const submission = formatted || renewal === "submission";
 const resume = renewal === "resume" || submission;
 const qualification = renewal === "qualification";
 const checkpoint = renewal === "checkpoint";
 const pilot = renewal === "pilot";
 const handoff = renewal === "handoff";
-test((submission ? "submission setup" : resume ? "recovery setup" : qualification ? "funded qualification" : checkpoint ? "capped checkpoint" : handoff ? "handoff" : pilot ? "pilot setup" : renewal ? "requalification" : "recovery") + " requires its history, scoped files and both pinned workflows", async (t) => {
+test((formatted ? "publication setup" : submission ? "submission setup" : resume ? "recovery setup" : qualification ? "funded qualification" : checkpoint ? "capped checkpoint" : handoff ? "handoff" : pilot ? "pilot setup" : renewal ? "requalification" : "recovery") + " requires its history, scoped files and both pinned workflows", async (t) => {
   const { readBootstrapPR, validBootstrapTarget, REGISTRY_RECOVERY_BOOTSTRAP_KEY,
-    DURABLE_SETUP_LANE, RECOVERY_PERMIT_LANE, RECOVERY_SETUP_LANE, EXERCISE_PERMIT_LANE, QUALIFICATION_LANE, CHECKPOINT_LANE, HANDOFF_LANE, PILOT_RENEWAL_LANE, REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY, REGISTRY_RETRY_BOOTSTRAP_KEY } =
+    PUBLICATION_SETUP_LANE, DURABLE_PERMIT_LANE, DURABLE_SETUP_LANE, RECOVERY_PERMIT_LANE, RECOVERY_SETUP_LANE, EXERCISE_PERMIT_LANE, QUALIFICATION_LANE, CHECKPOINT_LANE, HANDOFF_LANE, PILOT_RENEWAL_LANE, REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY, REGISTRY_RETRY_BOOTSTRAP_KEY } =
     require("../factory/owner-pr-evidence.cjs");
   const { failure, history } = registryFixture(t, true, renewal);
   history.delete("registry-requalification-408");
@@ -492,13 +493,49 @@ test((submission ? "submission setup" : resume ? "recovery setup" : qualificatio
       "version": 1
     } });
   }
-  const key = submission ? DURABLE_SETUP_LANE : resume ? RECOVERY_SETUP_LANE : qualification ? QUALIFICATION_LANE : checkpoint ? CHECKPOINT_LANE : handoff ? HANDOFF_LANE : pilot ? PILOT_RENEWAL_LANE : renewal ? REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY : REGISTRY_RECOVERY_BOOTSTRAP_KEY;
+  if (formatted) history.set(DURABLE_PERMIT_LANE, {
+    plan: { target: { pull: 424, head: "15d8dd5428c28baed4f376f8a1705da16efc2aaf" } },
+    receipt: {
+      "actualRunnerMs": 1167998,
+      "checks": {
+        "review": {
+          "action": "ready_for_review",
+          "checkSuiteId": 140613993823,
+          "conclusion": "success",
+          "head": "15d8dd5428c28baed4f376f8a1705da16efc2aaf",
+          "jobId": 160820480994,
+          "kind": "review",
+          "runId": "52013307718",
+          "runnerMs": 18999,
+          "status": "completed"
+        },
+        "verify": {
+          "checkSuiteId": 140613177846,
+          "conclusion": "success",
+          "head": "15d8dd5428c28baed4f376f8a1705da16efc2aaf",
+          "jobId": 160819583145,
+          "kind": "verify",
+          "runId": "52013024053",
+          "runnerMs": 1148999,
+          "status": "completed"
+        }
+      },
+      "overrun": false,
+      "planDigest": "5c414bf4797d19864350cafe9f4fa7434d41340c2a9dbb61729ce78b8edc577f",
+      "version": 1
+    },
+  });
+  if (formatted) history.set("publication-recovery-417", require("./helpers/qualification-publication.cjs").failedSetup());
+  const key = formatted ? PUBLICATION_SETUP_LANE : submission ? DURABLE_SETUP_LANE : resume ? RECOVERY_SETUP_LANE : qualification ? QUALIFICATION_LANE : checkpoint ? CHECKPOINT_LANE : handoff ? HANDOFF_LANE : pilot ? PILOT_RENEWAL_LANE : renewal ? REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY : REGISTRY_RECOVERY_BOOTSTRAP_KEY;
   const f = trialFixture();
-  const pull = submission ? 423 : resume ? 421 : qualification ? 419 : checkpoint ? 416 : handoff ? 415 : pilot ? 411 : renewal ? 410 : 409;
-  const base = submission ? "b7109d44e4369f7ea7b036af89667c714fcba428" : resume ? "a460dbf29ca56b45b6a8225b161781431041a36d" : qualification ? "4fa4f99badfbbe4a9d7af4d8cfb406167043a1a5" : checkpoint ? "731e679d82712374b9bb9a22f13f9eca073681ce" : handoff ? "5a3babd90bf82323a4e35178f631838762829d68" : pilot ? "54a079eb7be5326ee87337727a147629d70ee0d2" : renewal ? requalificationBase : failure.plan.target.base;
+  const pull = formatted ? 426 : submission ? 423 : resume ? 421 : qualification ? 419 : checkpoint ? 416 : handoff ? 415 : pilot ? 411 : renewal ? 410 : 409;
+  const base = formatted ? "7eeaf60bea3c70fddeb3d514a66d071f825a24df" : submission ? "b7109d44e4369f7ea7b036af89667c714fcba428" : resume ? "a460dbf29ca56b45b6a8225b161781431041a36d" : qualification ? "4fa4f99badfbbe4a9d7af4d8cfb406167043a1a5" : checkpoint ? "731e679d82712374b9bb9a22f13f9eca073681ce" : handoff ? "5a3babd90bf82323a4e35178f631838762829d68" : pilot ? "54a079eb7be5326ee87337727a147629d70ee0d2" : renewal ? requalificationBase : failure.plan.target.base;
   const ci = require("../factory/native-ci-index.cjs");
   const gate = require("../factory/initial-review-check.cjs");
-  const blobs = submission ? {
+  const blobs = formatted ? {
+    verify: [ci.DURABLE_CI_WORKFLOW_BLOB, ci.PUBLICATION_CI_WORKFLOW_BLOB],
+    review: [gate.DURABLE_REVIEW_WORKFLOW_BLOB, gate.PUBLICATION_REVIEW_WORKFLOW_BLOB],
+  } : submission ? {
     verify: [ci.RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB, ci.DURABLE_CI_WORKFLOW_BLOB],
     review: [gate.RECOVERY_QUALIFICATION_REVIEW_WORKFLOW_BLOB, gate.DURABLE_REVIEW_WORKFLOW_BLOB],
   } : resume ? {
@@ -525,13 +562,19 @@ test((submission ? "submission setup" : resume ? "recovery setup" : qualificatio
   };
   f.pull.number = pull;
   f.pull.base.sha = base;
-  f.pull.head.ref = submission ? "codex/v3-417-durable-checkpoint" : resume ? "codex/v3-417-checkpoint-recovery" : qualification ? "codex/v3-417-funded-qualification" : checkpoint ? "codex/v3-339-capped-checkpoint-recovery" : handoff ? "codex/v3-342-consistent-handoffs" : pilot ? "codex/v3-pilot-renewal" : renewal ? "codex/v3-408-protected-requalification" : "codex/v3-408-registry-recovery";
+  f.pull.head.ref = formatted ? "codex/v3-417-publication-recovery" : submission ? "codex/v3-417-durable-checkpoint" : resume ? "codex/v3-417-checkpoint-recovery" : qualification ? "codex/v3-417-funded-qualification" : checkpoint ? "codex/v3-339-capped-checkpoint-recovery" : handoff ? "codex/v3-342-consistent-handoffs" : pilot ? "codex/v3-pilot-renewal" : renewal ? "codex/v3-408-protected-requalification" : "codex/v3-408-registry-recovery";
   f.reads.get("/branches/main").commit.sha = base;
   f.reads.get("/git/commits/" + merge).parents[0].sha = base;
   f.compare.merge_base_commit.sha = base;
   f.reads.set("/pulls/" + pull, f.pull);
   f.reads.set("/compare/" + base + "..." + head, f.compare);
   const files = f.pages.get("/pulls/404/files?per_page=100");
+  if (formatted) {
+    const sha = "711aa1963e62e1af5f8546f0682596607284f5f4", path = "vite.config.ts";
+    for (const list of [files, f.compare.files]) list.push({ filename: path, status: "modified", sha });
+    f.directory.tree.push({ path, type: "blob", mode: "100644", sha });
+    f.pull.changed_files = files.length;
+  }
   if (qualification || resume) {
     files[0].filename = f.compare.files[0].filename = f.directory.tree[0].path =
       "docs/factory/V3-QUALIFICATION.md";
@@ -546,7 +589,8 @@ test((submission ? "submission setup" : resume ? "recovery setup" : qualificatio
   }
   f.check.external_id = "factory-recovery:" + hash({ pull, base, head, tree: f.target.tree });
   f.syncCheck();
-  const ledger = submission ? require("./helpers/qualification-retry.cjs")()
+  const ledger = formatted ? require("./helpers/qualification-publication.cjs")()
+    : submission ? require("./helpers/qualification-retry.cjs")()
     : require("./helpers/qualification-hold.cjs").metadata();
   const context = submission ? ledger : resume ? {
     snapshot: ledger.snapshot,
@@ -585,6 +629,33 @@ test((submission ? "submission setup" : resume ? "recovery setup" : qualificatio
     ledger.snapshot.state.stopped = true;
     assert.equal(await inspect(), null);
     ledger.snapshot.state.stopped = false;
+    if (formatted) {
+      for (const path of ["scripts/factory/publication-format.cjs", "scripts/factory/publication-recovery.cjs",
+        "scripts/factory/runtime-tools/package.json", "scripts/factory/runtime-tools/package-lock.json"]) {
+        changePath(path);
+        assert.equal(validBootstrapTarget(await inspect()), true);
+      }
+      const fixedConfig = files.at(-1), expected = fixedConfig.sha;
+      const rewrite = value => {
+        fixedConfig.sha = f.compare.files.at(-1).sha = f.directory.tree.at(-1).sha = value;
+      };
+      rewrite("f".repeat(40));
+      assert.equal(await inspect(), null, "unrelated test configuration cannot ride this repair");
+      rewrite(expected);
+      const old = "publication-recovery-417", original = history.get(old);
+      history.delete(old);
+      assert.equal(await inspect(), null, "missing #426 failure");
+      history.set(old, structuredClone(original));
+      history.get(old).receipt.checks.review.runnerMs++;
+      assert.equal(await inspect(), null, "changed #426 settlement");
+      history.set(old, original);
+      assert.equal(validBootstrapTarget(await inspect()), true);
+      history.get(DURABLE_PERMIT_LANE).receipt.actualRunnerMs++;
+      assert.equal(await inspect(), null, "changed #424 settlement");
+      history.delete(DURABLE_PERMIT_LANE);
+      assert.equal(await inspect(), null, "missing #424 settlement");
+      return;
+    }
     if (submission) {
       history.get(RECOVERY_PERMIT_LANE).receipt.actualRunnerMs++;
       assert.equal(await inspect(), null, "changed #422 settlement");

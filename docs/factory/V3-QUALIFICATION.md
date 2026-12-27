@@ -12,7 +12,65 @@ coding and review attempts stay charged. The regular queue skips the spent
 manual trial and the separate exercise. Neither issue gains a fresh budget
 by being relabeled.
 
-## Current exercise after two holds
+## Recovering the failed check on [PR #425](https://github.com/haideearus/cypress-realworld-app/pull/425)
+
+[The third coding attempt](https://github.com/haideearus/cypress-realworld-app/actions/runs/52019293500)
+restored the submitted regression in a new session and published a fix.
+The same regression failed before the patch and passed afterward. The
+[required CI job](https://github.com/haideearus/cypress-realworld-app/actions/runs/52020444139/job/160843321759)
+failed on the formatting of a TypeScript import. The
+[review gate](https://github.com/haideearus/cypress-realworld-app/actions/runs/52020444179)
+was cancelled before a runner started. This candidate has no passing review.
+The original branch, history and eleven settled grants are retained.
+
+The first [#426 CI run](https://github.com/haideearus/cypress-realworld-app/actions/runs/52029698073)
+collected third-party tests installed under the runtime tools. The app suite
+now excludes package directories at every depth. Its own tests and the
+separate factory suites still run. The first reservation, failed CI and
+cancelled gate remain under `publication-recovery-417`. The same
+`publication` commands address one new pair under `publication-recheck-417`.
+This requires the exact first settlement, a fresh commit on #426, the pinned
+test configuration, independent review and both new checks.
+
+1. Review the `publication` setup on the protected squash of #424. It
+   checks the settled permit, failed publication and prior receipts. Let
+   its protected main job measure the controller with zero model calls.
+   Run `npm ci --prefix scripts/factory/runtime-tools --ignore-scripts --no-audit --fund=false`
+   before the local factory tests. The formatter uses the app's locked
+   Prettier 3.4.2 with built-in parsers, fixed options and no project plugins.
+2. With the factory paused, use `preparePermit` with `recovery: true`,
+   `submission: true` and `formatted: true`. Only the `publication-permit`
+   branch can append this measurement to the previous three scoped records.
+   Both protected checks and fresh main CI must pass before recovery.
+3. Run `prepareRecovery` and `recordQualificationRecovery` with the same
+   scoped settings below. They check the original publishing bot, branch,
+   open PR, CI failure and unused gate again before the ledger write.
+   Another PR, changed source, new attempt or missing receipt blocks this
+   path. Never reset a budget, edit the old submission or rerun the old job.
+4. Only #418 can receive the next coding grant. Its earlier sessions
+   consumed 21,780 + 21,746 + 111,135 = 154,661 micro-USD of equivalent
+   usage. The 1,500,000 cap leaves 1,345,339 for the lifetime of the ticket.
+   Reserve 300,000 for review, leaving at most 1,045,339 for coding and
+   at most 784,005 for the first session. Use included Claude Pro only.
+5. The submitted test is scanned, formatted and scanned again before its
+   digest is sealed. The second session must restore it unchanged. The
+   publisher checks the final files before and after formatting, then
+   builds a tree from current tested main and those files only. A syntax or
+   screening failure withholds the patch and keeps the usage receipts.
+6. Only a fresh authenticated result may update #425. Its commit has tested
+   main as first parent and the original `d6403337` as second parent.
+   This keeps the old commit reachable without forcing the branch.
+   Both new checks are reserved before the update. Verify fresh CI,
+   independent review, protected squash and first main on this exact
+   attempt. The earlier red check remains in history. Deployment still
+   requires the named human's approval.
+
+This is a single supervised recovery. The normal worker also screens and
+formats supported TypeScript and JavaScript changes before publication.
+The two-parent exception is exclusive to this exercise. A successful
+repair alone cannot register regular coding and review.
+
+## Historical exercise after two holds
 
 [The second coding attempt](https://github.com/haideearus/cypress-realworld-app/actions/runs/51993481046)
 ended with `restore-failed`. That tells us which stage failed. It does
