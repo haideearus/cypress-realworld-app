@@ -21,10 +21,37 @@ function check(run, job, id, workflow, file, jobId, name, conclusion) {
     job.run_id === id && job.id === jobId && job.name === name;
 }
 
-function originalPull(pr, base) {
+function originalPull(pr) {
   return pr?.number === q.failedPull && pr.draft === false && pr.state === "open" &&
-    pr.base?.ref === "main" && pr.base.sha === base && pr.head?.sha === q.failedHead &&
+    pr.base?.ref === "main" && c.stringMatch(c.SHA, pr.base.sha) && pr.head?.sha === q.failedHead &&
     repository(pr.base.repo) && repository(pr.head.repo) && isFactoryPullForIssue(pr, q.issue);
+}
+
+// GitHub can retain the comparison SHA from the last push to the PR even
+// after main advances. Only the live ref can authorize the tested tree.
+// If the comparison is stale, authenticate the complete squash chain from
+// the failed submission through #426, its correction and the one permit.
+async function verifiedBase(get, recorded, base) {
+  if (recorded !== base) {
+    const row = await get("/compare/" + q.thirdHead + "..." + base + "?per_page=4");
+    if (row?.status !== "ahead" || row.behind_by !== 0 ||
+        row.base_commit?.sha !== q.thirdHead || row.merge_base_commit?.sha !== q.thirdHead ||
+        !Array.isArray(row.commits) || row.commits.length < 1 || row.commits.length > 3 ||
+        row.total_commits !== row.commits.length || row.ahead_by !== row.commits.length ||
+        row.commits[0]?.sha !== "822f68210f3e99df5395f8f4886d4ae1f9698ab6") return false;
+    const history = new Set([q.thirdHead]);
+    let parent = q.thirdHead;
+    for (const commit of row.commits) {
+      if (!c.stringMatch(c.SHA, commit?.sha) || history.has(commit.sha) || commit.sha === q.failedHead ||
+          !Array.isArray(commit.parents) || commit.parents.length !== 1 ||
+          commit.parents[0]?.sha !== parent) return false;
+      history.add(commit.sha);
+      parent = commit.sha;
+    }
+    if (parent !== base || !history.has(recorded)) return false;
+  }
+  const main = await get("/git/ref/heads/main");
+  return main?.ref === "refs/heads/main" && main.object?.type === "commit" && main.object.sha === base;
 }
 
 // Check both the numbered PR and the live ref immediately before writing.
@@ -36,8 +63,9 @@ async function unchangedBranch(api, base) {
     get("/pulls?state=open&head=" + encodeURIComponent("haideearus:" + branch) + "&base=main&per_page=2"),
   ]);
   return ref?.ref === "refs/heads/" + branch && ref.object?.sha === q.failedHead &&
-    ref.object.type === "commit" && originalPull(pr, base) && pr.merged === false &&
-    Array.isArray(open) && open.length === 1 && originalPull(open[0], base);
+    ref.object.type === "commit" && originalPull(pr) && pr.merged === false &&
+    Array.isArray(open) && open.length === 1 && originalPull(open[0]) &&
+    open[0].base.sha === pr.base.sha && verifiedBase(get, pr.base.sha, base);
 }
 
 async function verifyFailedPublication(api, state, base) {

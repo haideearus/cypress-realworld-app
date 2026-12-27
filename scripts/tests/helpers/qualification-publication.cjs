@@ -433,14 +433,21 @@ module.exports.failedChecks = main => {
   const cancelled = { ...attempt, id: 160843321936, run_id: gate.id, conclusion: gate.conclusion,
     name: "Factory review gate", runner_id: 0, steps: [] };
   const open = [pr];
+  const live = { ref: "refs/heads/main", object: { sha: main, type: "commit" } };
+  const chain = [q.thirdHead, "822f68210f3e99df5395f8f4886d4ae1f9698ab6", main];
+  const comparison = { status: "ahead", behind_by: 0, ahead_by: 2, total_commits: 2,
+    base_commit: { sha: q.thirdHead }, merge_base_commit: { sha: q.thirdHead },
+    commits: chain.slice(1).map((sha, i) => ({ sha, parents: [{ sha: chain[i] }] })) };
   const routes = {
+    "/git/ref/heads/main": live,
+    ["/compare/" + q.thirdHead + "..." + main + "?per_page=4"]: comparison,
     ["/git/ref/heads/" + branch]: ref, "/pulls/425": pr,
     "/pulls?state=open&head=haideearus%3Aagent%2Ffactory-418&base=main&per_page=2": open,
     ["/actions/runs/" + ci.id]: ci, ["/actions/runs/" + gate.id]: gate,
     ["/actions/jobs/" + failed.id]: failed, ["/actions/jobs/" + cancelled.id]: cancelled,
   };
   const get = path => routes[path.replace(/^\/repos\/haideearus\/cypress-realworld-app/, "")];
-  return { pr, ref, ci, gate, failed, cancelled, open, get };
+  return { pr, ref, ci, gate, failed, cancelled, open, get, live, comparison };
 };
 
 // The failed CI reservation and cancelled, runnerless gate for the first #426 head.

@@ -74,10 +74,15 @@ test("a reviewed setup starts only on the failed permit base and only after #425
   assert.equal(owner.bootstrapKeyFor(fixture.failedSetup().plan.target), "publication-recovery-417");
   assert.equal(owner.bootstrapKeyFor({ ...target, base: next }), null);
   assert.equal(owner.bootstrapKeyFor({ ...target, pull: 425 }), null);
-  const grant = { base: next, branch: "codex/v3-418-publication-permit", pull: 427 };
+  const fresh = { base: "822f68210f3e99df5395f8f4886d4ae1f9698ab6", branch: "codex/v3-417-live-base", pull: 427 };
+  assert.equal(owner.bootstrapKeyFor(fresh), "live-base-417");
+  assert.equal(owner.bootstrapKeyFor({ ...fresh, base: q.thirdHead }), null);
+  assert.equal(owner.bootstrapKeyFor({ ...fresh, pull: 426 }), null);
+  const grant = { base: next, branch: "codex/v3-418-publication-permit", pull: 428 };
+  assert.equal(owner.bootstrapKeyFor({ ...grant, pull: 427 }), null);
   assert.equal(owner.bootstrapKeyFor(grant), "publication-permit-418");
   assert.equal(owner.bootstrapKeyFor({ ...grant, pull: 426 }), null);
-  for (const key of [owner.PUBLICATION_SETUP_LANE, owner.PUBLICATION_PERMIT_LANE])
+  for (const key of [owner.PUBLICATION_SETUP_LANE, owner.LIVE_BASE_LANE, owner.PUBLICATION_PERMIT_LANE])
     assert.equal(owner.policyBoundBootstrapKey(key), true);
 });
 
@@ -120,7 +125,8 @@ test("recovery requires the same open pull and two settled checks for its exact 
   assert.equal(await check(() => {}), true);
   for (const change of [
     x => x.pr.number++, x => x.pr.merged = true, x => x.pr.draft = true,
-    x => x.pr.head.repo.id++, x => x.pr.base.ref = "other", x => x.pr.base.sha = q.thirdHead,
+    x => x.pr.head.repo.id++, x => x.pr.base.ref = "other", x => x.pr.base.sha = q.secondHead,
+    x => x.live.object.sha = q.thirdHead, x => x.live.ref = "refs/heads/other", x => x.live.object.type = "tag",
     x => x.pr.user.id++, x => x.pr.head.sha = next, x => x.ref.object.sha = next,
     x => x.open.push(x.pr), x => x.open.length = 0,
     x => x.ci.run_attempt++, x => x.gate.status = "waiting", x => x.gate.triggering_actor.id++,
@@ -129,6 +135,42 @@ test("recovery requires the same open pull and two settled checks for its exact 
     x => x.failed.name = "other", x => x.failed.steps[0].name = "other",
     (_x, route) => route.attempts[1].pullRequest++,
   ]) assert.equal(await check(change), false, String(change));
+});
+
+test("a stale #425 comparison is usable only on the verified line to live main", async () => {
+  const recover = require("../factory/publication-recovery.cjs");
+  const check = async edit => {
+    const { snapshot: { state } } = fixture();
+    const x = fixture.failedChecks(next);
+    x.pr.base.sha = q.thirdHead;
+    edit(x);
+    const api = { request: async (method, path) => {
+      assert.equal(method, "GET");
+      return x.get(path);
+    } };
+    return recover.verifyFailedPublication(api, state, next);
+  };
+  assert.equal(await check(() => {}), true);
+  assert.equal(await check(x => { x.pr.base.sha = x.comparison.commits[0].sha; }), true);
+  assert.equal(await check(x => {
+    x.comparison.commits.push({ sha: next, parents: [{ sha: "1".repeat(40) }] });
+    x.comparison.commits[1].sha = "1".repeat(40);
+    x.comparison.ahead_by = x.comparison.total_commits = 3;
+  }), true);
+  for (const edit of [
+    x => x.live.object.sha = q.thirdHead, x => x.pr.base.sha = q.failedHead,
+    x => x.pr.base.ref = "release", x => x.pr.head.sha = next, x => x.ref.object.sha = next,
+    x => { x.open[0] = structuredClone(x.pr); x.open[0].base.sha = next; },
+    x => x.comparison.status = "diverged", x => x.comparison.behind_by++,
+    x => x.comparison.base_commit.sha = next, x => x.comparison.merge_base_commit.sha = next,
+    x => x.comparison.total_commits++, x => x.comparison.commits.pop(),
+    x => x.comparison.commits[0].parents[0].sha = q.secondHead,
+    x => x.comparison.commits[1].parents.push({ sha: q.thirdHead }),
+    x => x.comparison.commits[1].sha = q.thirdHead,
+    x => x.comparison.commits[1].sha = "2".repeat(40),
+    x => x.comparison.commits[0].sha = "2".repeat(40),
+    x => x.comparison.commits = undefined,
+  ]) assert.equal(await check(edit), false, String(edit));
 });
 
 const index = require("../factory/native-ci-index.cjs");
@@ -267,6 +309,21 @@ test("never take a caller-selected PR or publish after a changed original run", 
   x.remote.ci.run_attempt++;
   assert.equal((await x.publish()).ok, false);
   assert.equal(x.writes.length, 0);
+});
+
+test("a stale #425 snapshot keeps the failed head as second parent without using the old tree", async t => {
+  const x = publisher(t);
+  x.remote.pr.base.sha = q.thirdHead;
+  assert.equal((await x.publish()).ok, true);
+  assert.deepEqual(x.writes.find(row => row.path === "/git/commits").body.parents, [next, q.failedHead]);
+  assert.equal(x.writes.at(-1).body.force, false);
+});
+
+test("if main changes after reservation leave the PR branch untouched", async t => {
+  const x = publisher(t, remote => { remote.live.object.sha = "2".repeat(40); });
+  assert.equal((await x.publish()).ok, false);
+  assert.equal(x.rows.length, 1);
+  assert.equal(x.writes.filter(row => row.method === "PATCH").length, 0);
 });
 
 test("if the PR changes after reservation leave the branch untouched", async t => {
