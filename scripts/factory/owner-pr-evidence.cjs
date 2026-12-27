@@ -323,6 +323,7 @@ const durablePaths = new Set([
 ]);
 const publicationPaths = new Set([
   ...durablePaths,
+  "scripts/runtime-qualification/hosted.sh",
   "scripts/factory/publication-format.cjs",
   "scripts/factory/publication-recovery.cjs",
   "scripts/factory/runtime-tools/package.json",

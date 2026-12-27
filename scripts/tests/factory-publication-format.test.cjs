@@ -48,3 +48,22 @@ test("reject malformed, rejected or aborted input without disclosing source", as
   await assert.rejects(format([file(before)], clean, AbortSignal.abort()), rejected);
   await assert.rejects(format([file(" ".repeat(500001))], clean), rejected);
 });
+
+test("hosted qualification checks the precise runtime lock before installing the formatter", () => {
+  const script = require("node:fs").readFileSync(require("node:path").resolve(__dirname, "../runtime-qualification/hosted.sh"), "utf8");
+  const pin = require("../factory/runtime-authority.cjs").sdkLockDigest();
+  const actual = script.match(/'([a-f0-9]{64})'\s*\\\s*"\$tools\/package-lock\.json" \| sha256sum --check --status/);
+  assert.equal(actual?.[1], pin);
+  assert.ok(actual.index < script.indexOf("npm ci --ignore-scripts"));
+});
+
+test("in a pristine runner the seven model-free suites get only the isolated pinned runtime install", () => {
+  const script = require("node:fs").readFileSync(require("node:path").resolve(__dirname, "../runtime-qualification/hosted.sh"), "utf8");
+  const start = script.indexOf("npm ci --ignore-scripts");
+  const tests = script.indexOf('"$node_bin" --test');
+  const tree = script.indexOf('git archive --format=tar HEAD | tar -xf - -C "$root/tests"');
+  const copy = script.indexOf('cp -a -- "$tools/node_modules/prettier" scripts/factory/runtime-tools/node_modules/');
+  assert.ok(start > 0 && start < tree && tree < copy && copy < tests);
+  assert.ok(script.indexOf("scripts/tests/factory-ticket-code.test.cjs") > tests);
+  assert.ok(script.indexOf('"$scripts/sdk-child.cjs"') > tests);
+});
