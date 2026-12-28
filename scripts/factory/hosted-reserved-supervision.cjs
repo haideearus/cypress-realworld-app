@@ -145,7 +145,7 @@ async function eligibleOrdinary({ reader, store, view, env, head, now, signal, s
     for (const issue of rows) {
       if ((staged && (issue.number !== staged.predecessor || criteriaHash(issue) !== staged.predecessorCriteriaHash)) ||
           !ownerIssue(issue, Number(env.FACTORY_ACTIVITY_ISSUE_NUMBER))) continue;
-      if (issue.number === require("./qualification-exercise.cjs").issue) continue;
+      if (require("./qualification-exercise.cjs").reservedIssue(issue.number)) continue;
       const id = view.state.sources["issue:" + issue.number];
       if (id) {
         if (turn?.yielded.has(id) || !Object.hasOwn(view.state.lifecycleIndex, id)) continue;

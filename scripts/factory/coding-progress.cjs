@@ -70,13 +70,13 @@ async function restoreBudgetProgress({
   if (!withinAllocation(grant, reservation) || !c.stringMatch(c.SHA, base) ||
       !path.isAbsolute(source) || signal?.aborted || localGit(source, ["rev-parse", "HEAD"]) !== base)
     throw Error("CHECKPOINT_UNTRUSTED");
-  const trial = require("./qualification-exercise.cjs");
+  const trial = require("./qualification-exercise.cjs").forId(grant.lifecycleId);
   let patch;
   if (policy.testSubmission) {
     patch = require("./checkpoint-submission.cjs").take(interruption, grant);
     // Compare the actual SDK tool invocation first. Scan the source and its
     // canonical form before freezing the exact test used during recovery.
-    if (grant.claudeUsageMicroUsd === trial.firstAllocation({ exercise: trial.formatted }))
+    if (grant.claudeUsageMicroUsd === trial.formatLimit)
       patch = await require("./publication-format.cjs").formatFiles(patch, scan, signal);
     // This turn received no editor. Refuse even a valid submission if
     // anything else wrote files, or if the test would replace a base file.

@@ -53,7 +53,7 @@ async function ordinaryTurn({ reader, store, view, env, now, signal }) {
         return { hold: "HOLD_QUEUE_EVIDENCE" };
       seen.add(issue.number);
       if (!ownerIssue(issue, Number(env.FACTORY_ACTIVITY_ISSUE_NUMBER)) ||
-          issue.number === exercise.issue || !isAdmitted(view, issue.number)) continue;
+          exercise.reservedIssue(issue.number) || !isAdmitted(view, issue.number)) continue;
       const id = view.state.sources["issue:" + issue.number];
       if (!id || !Object.hasOwn(view.state.lifecycleIndex, id)) return { hold: "HOLD_QUEUE_EVIDENCE" };
       const { lifecycle } = await store.load(id, view);

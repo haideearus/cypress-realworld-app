@@ -13,12 +13,13 @@ const { secretLike } = require("./artifacts.cjs"),
   { normalizeUsage, identity } = require("./usage-receipts.cjs");
 const RUNTIME = "factory-supervisor-sdk@0.3.322";
 const providerWaits = new WeakMap();
-const exercise = require("./qualification-exercise.cjs");
+const profiles = require("./qualification-exercise.cjs");
 const { trackCheckpointExit, joined } = require("./sdk-checkpoint-exit.cjs");
 // A receipt printed in a job log cannot grant a second launch. The exact
 // stopped query and the object from the restore must both still exist here.
 const interruptions = new WeakMap();
 function redeemInterruption(resume, cap, grant, root, deadline, injected) {
+  const exercise = profiles.forIssue(cap?.scope?.issue);
   const prior = interruptions.get(resume?.outcome);
   interruptions.delete(resume?.outcome);
   if (!prior || prior.injected !== injected || prior.deadline !== deadline ||
@@ -345,9 +346,10 @@ function createRuntime({
       toolPolicy = structuredClone(request.toolPolicy);
       cap = structuredClone(capability);
       firstPass = cap?.version === 3;
+      const exercise = profiles.forIssue(cap?.scope?.issue);
       exerciseCode = firstPass && role === "code" && exercise.selected(cap.scope);
       if (request.exerciseResume !== undefined && !exerciseCode) return held("CHECKPOINT_UNTRUSTED");
-      if (toolPolicy?.testSubmission && (!exerciseCode || ![exercise.submission, exercise.formatted].includes(cap.scope.exercise) ||
+      if (toolPolicy?.testSubmission && (!exerciseCode || !exercise.submits(cap.scope.exercise) ||
           request.exerciseResume)) return held("HOLD_TOOL_POLICY");
       if (exerciseCode && (c.json(toolPolicy) !== c.json(exercise.role(Boolean(request.exerciseResume), exercise.allowance(cap.scope))) ||
           (!request.exerciseResume && grant.claudeUsageMicroUsd !== exercise.firstAllocation(cap.scope))))
@@ -744,7 +746,7 @@ function createRuntime({
             (hasEstimate && estimatedUsageMicroUsd > grant.claudeUsageMicroUsd))) {
           stop("CLAUDE_RUN_BUDGET_EXHAUSTED");
         } else if (exerciseCode && !request.exerciseResume && terminal &&
-            event.subtype === exercise.interruption && typeof event.is_error === "boolean" &&
+            event.subtype === profiles.interruption && typeof event.is_error === "boolean" &&
             // Some SDK builds count the blocked next turn when reporting a one-turn ceiling.
             [1, 2].includes(event.num_turns) && hasEstimate && receipt.reportedComplete &&
             request.confirmBudgetCleanup) {

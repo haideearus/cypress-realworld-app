@@ -2,7 +2,7 @@ const c = require("./lifecycle-contract.cjs");
 const { REPOSITORY } = require("./policy.cjs");
 const { STAGE_WORKFLOW, numericId } = require("./stage-dispatch-contract.cjs");
 
-const exercise = require("./qualification-exercise.cjs");
+const profiles = require("./qualification-exercise.cjs");
 const kind = "ordinary-first-pass-pilot";
 const runtime = "factory-supervisor-sdk@0.3.322";
 const sha = (value) => c.stringMatch(c.SHA, value);
@@ -68,6 +68,8 @@ function pilotCostDigest(proof) {
 }
 
 function exerciseWorkflow(scope) {
+  const exercise = profiles.forIssue(scope.issue);
+  if (exercise.label) return require("./native-ci-index.cjs").RENEW_CI_WORKFLOW_BLOB;
   const index = require("./native-ci-index.cjs");
   if (scope.exercise === exercise.formatted) return index.PUBLICATION_CI_WORKFLOW_BLOB;
   if (scope.exercise === exercise.submission) return index.DURABLE_CI_WORKFLOW_BLOB;
@@ -85,7 +87,7 @@ function validRenewal(scope, hosted, now) {
   if (!Object.hasOwn(scope, "renewal")) return true;
   const renewal = scope.renewal;
   const { REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB, PILOT_RENEWAL_CI_WORKFLOW_BLOB } = require("./native-ci-index.cjs");
-  const exerciseReceipt = exercise.selected(scope) &&
+  const exerciseReceipt = profiles.forIssue(scope.issue).selected(scope) &&
     hosted.workflowBlob === exerciseWorkflow(scope);
   const manual = scope.issue === 373 && !Object.hasOwn(scope, "codeContinuation") &&
     [REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB, PILOT_RENEWAL_CI_WORKFLOW_BLOB].includes(hosted.workflowBlob);
@@ -134,6 +136,7 @@ function exactPilot(proof, role, { issue, criteriaHash, policyId, now }) {
   )
     return false;
   const { scope, hostedEvidence: hosted } = proof;
+  const exercise = profiles.forIssue(issue);
   return (
     c.exact(scope, [
       "issue",
@@ -195,6 +198,7 @@ function exactPilot(proof, role, { issue, criteriaHash, policyId, now }) {
 
 function pilotGrantMatches(proof, role, grant, env, policyDigest, now) {
   const { issue } = proof.scope ?? {};
+  const exercise = profiles.forIssue(issue);
   const { runId, runAttempt, workflowPath, workflowSha } = grant.identity;
   const ref = `refs/tags/factory-stage-${workflowSha}`;
   return (

@@ -518,7 +518,7 @@ class LifecycleStore {
       // Retain only the dispatch correlation fields needed to re-read the
       // protected observer jobs after the one-ticket exercise has settled.
       ...(extras.stageIntent?.dispatch && ["code", "review"].includes(extras.stageIntent.phase) &&
-          lifecycle.id === require("./qualification-exercise.cjs").lifecycleId &&
+          require("./qualification-exercise.cjs").reservedId(lifecycle.id) &&
           mutationId === "stage-dispatch:" + c.hash(extras.stageIntent.grantId)
         ? { exerciseDispatch: extras.stageIntent.dispatch } : {}),
       ...(extras.manualDeferral ? { manualDeferral: extras.manualDeferral } : {}),
@@ -3637,7 +3637,7 @@ class LifecycleStore {
     const qualifying = functional.qualificationLifecycle(before);
     const manual = require("./manual-v3-pilot.cjs");
     const manualStage = change.stageIntent && !pending && manual.manualPilotRebased(snapshot.state, before);
-    const exercise = require("./qualification-exercise.cjs");
+    const exercise = require("./qualification-exercise.cjs").forId(before.id);
     const exerciseStage = change.stageIntent && !pending && before.id === exercise.lifecycleId;
     if (stagedPickup !== undefined || (qualifying && change.stageIntent && !pending) || manualStage || exerciseStage) {
       const { stagedPickupCurrent, readPickupSource } = require("./stage-pickup.cjs");

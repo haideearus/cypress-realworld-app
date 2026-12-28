@@ -5,7 +5,8 @@ const FILE_TOOLS = Object.freeze(["Read", "Glob", "Grep", "Edit", "Write"]);
 function validateToolPolicy(role, value) {
   if (role === "code" && value?.testSubmission === true) {
     const exercise = require("./qualification-exercise.cjs");
-    if (c.json(value) !== c.json(exercise.role(false, exercise.submissionAllowance)))
+    if (c.json(value) !== c.json(exercise.role(false, exercise.submissionAllowance)) &&
+        c.json(value) !== c.json(exercise.renewal.role(false, exercise.renewal.codingLimit)))
       c.fail("HOLD_TOOL_POLICY", "HOLD_TOOL_POLICY");
     return value;
   }

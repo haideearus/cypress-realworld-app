@@ -252,7 +252,7 @@ async function approveTrialJob({
       const manualEnv = automatic === "false" && pin === String(MANUAL_PILOT_ISSUE)
         ? await readManualPilotMode(api)
         : null;
-      const exercise = require("./qualification-exercise.cjs");
+      const exercise = require("./qualification-exercise.cjs").forEnv(ordinaryScopeEnv);
       if (exercise.pinned(ordinaryScopeEnv)) {
         ordinaryScopeEnv = await exercise.readControls(variable);
         const cost = ordinaryCostAuthorization?.(store.now());
@@ -403,7 +403,7 @@ async function approveTrialJob({
         now: store.now(),
       });
       if (!pilot) return null;
-      const checkpointExercise = require("./qualification-exercise.cjs").pinned(ordinaryScopeEnv);
+      const checkpointExercise = require("./qualification-exercise.cjs").forEnv(ordinaryScopeEnv).pinned(ordinaryScopeEnv);
       if (manualPilot || scopedCode || checkpointExercise) {
         const deadline = manualPilot || checkpointExercise
           ? require("./manual-pilot-renewal.cjs").manualStartDeadline(lifecycle, pilot.scope.expiresAt)

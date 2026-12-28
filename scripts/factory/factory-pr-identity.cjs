@@ -85,7 +85,9 @@ function normalReviewPublicationMatches(lifecycle, route, state) {
     route.initialReview?.workflowBlob === gate.REWORK_REVIEW_WORKFLOW_BLOB;
   if ((verdictPair || reworkPair) && route.reviewRetry)
     return route.lifecycleId === lifecycle.id && measuredContinuation(lifecycle, route, state);
-  const pair = (target?.workflowBlob === QUALIFICATION_CI_WORKFLOW_BLOB &&
+  const pair = (target?.workflowBlob === require("./native-ci-index.cjs").RENEW_CI_WORKFLOW_BLOB &&
+      route.initialReview?.workflowBlob === gate.RENEW_REVIEW_WORKFLOW_BLOB) ||
+    (target?.workflowBlob === QUALIFICATION_CI_WORKFLOW_BLOB &&
       route.initialReview?.workflowBlob === gate.QUALIFICATION_REVIEW_WORKFLOW_BLOB) ||
     (target?.workflowBlob === RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB &&
       route.initialReview?.workflowBlob === gate.RECOVERY_QUALIFICATION_REVIEW_WORKFLOW_BLOB) ||
@@ -122,7 +124,7 @@ function matchesPublishedPullAuthor(pr, route, lifecycle, state) {
   if (!numericId(target?.actorId)) return false;
   if (pr?.user?.id === Number(target.actorId)) {
     const ix = require("./native-ci-index.cjs");
-    if (![ix.VERDICT_CI_WORKFLOW_BLOB, ix.REWORK_CI_WORKFLOW_BLOB].includes(target.workflowBlob)) return true;
+    if (![ix.VERDICT_CI_WORKFLOW_BLOB, ix.REWORK_CI_WORKFLOW_BLOB, ix.RENEW_CI_WORKFLOW_BLOB].includes(target.workflowBlob)) return true;
     return !route.reviewRetry && isFactoryPullForIssue(pr, lifecycle.issue);
   }
 

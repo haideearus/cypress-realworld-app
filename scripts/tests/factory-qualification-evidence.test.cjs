@@ -59,7 +59,14 @@ for (const action of ["opened", "synchronize"]) {
     async t => replayActivation(t, action));
 }
 
-async function replayActivation(t, action) {
+test("regular pickup on the renewed controller requires every authentic #443 handoff", t =>
+  replayActivation(t, "opened", true));
+
+async function replayActivation(t, action, renewed = false) {
+  const profiles = require("../factory/qualification-exercise.cjs");
+  const q = renewed ? profiles.renewal : profiles;
+  const receipts = require("../factory/qualification-evidence.cjs");
+  const evidence = renewed ? receipts.renewal : receipts;
   const updating = action === "synchronize";
   const prior = updating ? require("./helpers/qualification-publication.cjs")() : null;
   const { companionId } = require("../factory/metered-completion-contract.cjs");
@@ -69,15 +76,17 @@ async function replayActivation(t, action) {
   const initial = require("../factory/initial-review-check.cjs");
   const transport = require("../factory/stage-transport.cjs");
   const resource = require("../factory/resource-policy.cjs");
-  const workflowBlob = updating ? ix.PUBLICATION_CI_WORKFLOW_BLOB : ix.QUALIFICATION_CI_WORKFLOW_BLOB;
-  const permit = evidence.permitRecord(updating ? {
+  const workflowBlob = renewed ? ix.RENEW_CI_WORKFLOW_BLOB : updating ? ix.PUBLICATION_CI_WORKFLOW_BLOB : ix.QUALIFICATION_CI_WORKFLOW_BLOB;
+  const permit = evidence.permitRecord(renewed ? {
+    ...input, receipt: { ...receipt, base: owner.RENEW_BASE, pull: 444, workflowBlob },
+  } : updating ? {
     ...input, recovery: true, submission: true, formatted: true,
     receipt: { ...receipt, base: owner.ORDER_START, pull: 428, workflowBlob },
   } : input);
   const tested = "c".repeat(40);
   const merged = "d".repeat(40);
   const app = "356310548", repositoryId = "1453935262";
-  const ticket = completeExercise();
+  const ticket = completeExercise(q);
   ticket.legacy = null;
   ticket.phase = "deployment";
   ticket.status = "awaiting-production-approval";
@@ -91,7 +100,7 @@ async function replayActivation(t, action) {
     grants.code.claudeUsageMicroUsd = q.formattedAllowance;
     grants.review.claudeUsageMicroUsd -= q.debit(ticket);
   }
-  const number = updating ? q.failedPull : 421, request = { event: "pull_request", head, headBranch: "agent/factory-418" };
+  const number = updating ? q.failedPull : renewed ? 446 : 421, request = { event: "pull_request", head, headBranch: "agent/factory-" + q.issue };
   const key = ix.routeKey(request), mainKey = ix.routeKey({ event: "push", head: merged, headBranch: "main" });
   const work = (id, phase, runId, source) => {
     const identity = { head: source, workflowSha: tested, requestKey: id, workflowPath: STAGE_WORKFLOW };
@@ -116,7 +125,7 @@ async function replayActivation(t, action) {
   const route = {
     target: { ...request, actorId: app, repositoryId, workflowSha: tested, workflowBlob, pullRequest: updating ? number : null },
     lifecycleId: q.lifecycleId, publication: { grantId: "code", base: tested },
-    initialReview: { workflowBlob: updating ? initial.PUBLICATION_REVIEW_WORKFLOW_BLOB : initial.QUALIFICATION_REVIEW_WORKFLOW_BLOB, grantId: "gate" },
+    initialReview: { workflowBlob: renewed ? initial.RENEW_REVIEW_WORKFLOW_BLOB : updating ? initial.PUBLICATION_REVIEW_WORKFLOW_BLOB : initial.QUALIFICATION_REVIEW_WORKFLOW_BLOB, grantId: "gate" },
     attempts: { 1: { pullRequest: number, runId: "202" } },
   };
   const main = { lifecycleId: release.id, attempts: { 1: { runId: "204" } },
@@ -124,7 +133,7 @@ async function replayActivation(t, action) {
   const docs = {}, mutations = { ["ordinary-admit:" + c.hash(ticket.sourceKey)]: { lifecycleId: ticket.id } };
   const snapshot = { legacy: false, ref: head, state: { stopped: false, activeTickets: {}, mutations,
     nativeMerges: { [number]: item }, nativeCI: { [key]: route, [mainKey]: main },
-    sources: { ["release:" + merged]: "release", "issue:418": q.lifecycleId } } };
+    sources: { ["release:" + merged]: "release", ["issue:" + q.issue]: q.lifecycleId } } };
   const store = { read: async () => snapshot, readJson: async path => docs[path],
     load: async id => ({ lifecycle: id === ticket.id ? ticket : id === release.id ? release : null }) };
   const record = (id, extra) => {
@@ -176,7 +185,7 @@ async function replayActivation(t, action) {
     c.hash({ kind: "merged", pullRequest: number, head, release: merged })) });
   const pairedId = "completion-settle:" + c.hash(pair);
   record(pairedId, {});
-  const setup = { pull: updating ? 429 : 420, branch: updating ? owner.PUBLICATION_PERMIT_BRANCH : owner.EXERCISE_PERMIT_BRANCH,
+  const setup = { pull: updating ? 429 : renewed ? 445 : 420, branch: renewed ? "codex/442-bind-label-exercise" : updating ? owner.PUBLICATION_PERMIT_BRANCH : owner.EXERCISE_PERMIT_BRANCH,
     base, head: "e".repeat(40), tree: "f".repeat(40) };
   const repo = { id: Number(repositoryId), private: false, full_name: "haideearus/cypress-realworld-app",
     url: "https://api.github.com/repos/haideearus/cypress-realworld-app" };
@@ -294,12 +303,12 @@ async function replayActivation(t, action) {
   }
 }
 
-function completeExercise() {
+function completeExercise(q = require("../factory/qualification-exercise.cjs")) {
   const grant = (phase, amount) => ({ phase, status: "settled", claudeUsageMicroUsd: amount,
     terminalModelJobIds: ["61"], tokenEvents: { end: { jobId: "61", kind: "final", sessionId: c.hash(phase),
       reportedComplete: true, estimatedUsageMicroUsd: 200000 } } });
   const lifecycle = {
-    id: q.lifecycleId, sourceKey: "issue:418", issue: 418, kind: "ticket", criteriaHash: q.criteriaHash,
+    id: q.lifecycleId, sourceKey: "issue:" + q.issue, issue: q.issue, kind: "ticket", criteriaHash: q.criteriaHash,
     policyId: q.policyId, phase: "merge", status: "queued", normalReviewGrantId: "review", head,
     runnerBudget: { claudeUsageCapMicroUsd: 1500000, grants: {
       code: grant("code", q.codingLimit), review: grant("review", 1300000),

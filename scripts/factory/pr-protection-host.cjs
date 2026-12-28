@@ -171,7 +171,7 @@ function ordinarySupervisionGate({ api, env, store }) {
             }))) return false;
         return functional.qualificationWitness(plan, config, funded.tick, now);
       }
-      const exercise = require("./qualification-exercise.cjs");
+      const exercise = require("./qualification-exercise.cjs").forIssue(Number(pin));
       if (pin === String(exercise.issue)) {
         const config = await exercise.readControls(readVariable);
         const snapshot = await store.read();
