@@ -30,7 +30,15 @@ export interface UserListSearchFormProps {
 const UserListSearchForm: React.FC<UserListSearchFormProps> = ({ userListSearch }) => {
   return (
     <Root>
-      <form className={classes.form}>
+      <form
+        className={classes.form}
+        onSubmit={(event) => {
+          // Prevent the browser's default navigation/reload on Enter so the
+          // in-progress search query and focus are preserved, and so we
+          // don't trigger a duplicate search call.
+          event.preventDefault();
+        }}
+      >
         <TextField
           variant="outlined"
           margin="dense"
