@@ -61,7 +61,7 @@ async function approveNativeCI({
     // A synchronized bot proposal still needs an original publication and
     // a verified, charged, protected continuation. Never admit a generic rebase.
     const refreshed = combined && reviewRebind && !appPublication &&
-      route.target.workflowBlob === ix.VERDICT_CI_WORKFLOW_BLOB &&
+      [ix.VERDICT_CI_WORKFLOW_BLOB, ix.REWORK_CI_WORKFLOW_BLOB].includes(route.target.workflowBlob) &&
       normalReviewPublicationMatches(lifecycle, route, snapshot.state);
     if (combined && !refreshed && (!appPublication || reviewRebind)) return null;
     const projected = combined || manualPilot;

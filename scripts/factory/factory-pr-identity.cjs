@@ -54,14 +54,19 @@ function measuredContinuation(lifecycle, route, state) {
   const target = route.target;
   const retry = route.reviewRetry;
   const previous = state?.nativeCI?.[retry?.priorKey];
-  if (!previous || target.workflowBlob !== ix.VERDICT_CI_WORKFLOW_BLOB ||
-      route.initialReview?.workflowBlob !== require("./initial-review-check.cjs").VERDICT_REVIEW_WORKFLOW_BLOB ||
+  const gate = require("./initial-review-check.cjs");
+  const rework = target.workflowBlob === ix.REWORK_CI_WORKFLOW_BLOB;
+  if (!previous || (!rework && target.workflowBlob !== ix.VERDICT_CI_WORKFLOW_BLOB) ||
+      route.initialReview?.workflowBlob !== (rework ? gate.REWORK_REVIEW_WORKFLOW_BLOB : gate.VERDICT_REVIEW_WORKFLOW_BLOB) ||
       target.actorId !== String(OWNER_ID) || target.event !== "pull_request" ||
       target.head !== lifecycle.head || target.repositoryId !== previous.target.repositoryId ||
       target.headBranch !== previous.target.headBranch ||
       previous.target.workflowSha === target.workflowSha || previous.target.head === target.head ||
       !c.stringMatch(c.DIGEST, retry.patchDigest) || retry.priorKey !== ix.routeKey(previous.target) ||
-      !measuredVerdictOrigin(lifecycle, previous, state, retry.grantId) ||
+      !(rework
+        ? retry.priorKey === require("./published-rework.cjs").priorKey &&
+          require("./published-rework.cjs").reviewedPublication(lifecycle, state, retry.grantId)
+        : measuredVerdictOrigin(lifecycle, previous, state, retry.grantId)) ||
       previous.attempts[1].pullRequest !== target.pullRequest ||
       c.json(route.publication) !== c.json(previous.publication)) return false;
   return Boolean(require("./stopped-review-retry.cjs").authorizedRetry(
@@ -76,7 +81,9 @@ function normalReviewPublicationMatches(lifecycle, route, state) {
   const gate = require("./initial-review-check.cjs");
   const verdictPair = target?.workflowBlob === require("./native-ci-index.cjs").VERDICT_CI_WORKFLOW_BLOB &&
     route.initialReview?.workflowBlob === gate.VERDICT_REVIEW_WORKFLOW_BLOB;
-  if (verdictPair && route.reviewRetry)
+  const reworkPair = target?.workflowBlob === require("./native-ci-index.cjs").REWORK_CI_WORKFLOW_BLOB &&
+    route.initialReview?.workflowBlob === gate.REWORK_REVIEW_WORKFLOW_BLOB;
+  if ((verdictPair || reworkPair) && route.reviewRetry)
     return route.lifecycleId === lifecycle.id && measuredContinuation(lifecycle, route, state);
   const pair = (target?.workflowBlob === QUALIFICATION_CI_WORKFLOW_BLOB &&
       route.initialReview?.workflowBlob === gate.QUALIFICATION_REVIEW_WORKFLOW_BLOB) ||
@@ -85,7 +92,7 @@ function normalReviewPublicationMatches(lifecycle, route, state) {
     (target?.workflowBlob === DURABLE_CI_WORKFLOW_BLOB &&
       route.initialReview?.workflowBlob === gate.DURABLE_REVIEW_WORKFLOW_BLOB) ||
     (target?.workflowBlob === PUBLICATION_CI_WORKFLOW_BLOB &&
-      route.initialReview?.workflowBlob === gate.PUBLICATION_REVIEW_WORKFLOW_BLOB) || verdictPair;
+      route.initialReview?.workflowBlob === gate.PUBLICATION_REVIEW_WORKFLOW_BLOB) || verdictPair || reworkPair;
   const qualified = pair &&
     !route.reviewRetry && target.actorId === String(FACTORY_APP_ID) && target.repositoryId === "1453935262" &&
     target.event === "pull_request" && target.headBranch === "agent/factory-" + lifecycle.issue &&
@@ -114,7 +121,8 @@ function matchesPublishedPullAuthor(pr, route, lifecycle, state) {
   const target = route?.target;
   if (!numericId(target?.actorId)) return false;
   if (pr?.user?.id === Number(target.actorId)) {
-    if (target.workflowBlob !== require("./native-ci-index.cjs").VERDICT_CI_WORKFLOW_BLOB) return true;
+    const ix = require("./native-ci-index.cjs");
+    if (![ix.VERDICT_CI_WORKFLOW_BLOB, ix.REWORK_CI_WORKFLOW_BLOB].includes(target.workflowBlob)) return true;
     return !route.reviewRetry && isFactoryPullForIssue(pr, lifecycle.issue);
   }
 

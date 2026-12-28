@@ -16,6 +16,7 @@ const {
   RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB, DURABLE_CI_WORKFLOW_BLOB,
   PREVIOUS_PUBLICATION_CI_WORKFLOW_BLOB, LIVE_BASE_CI_WORKFLOW_BLOB, PUBLICATION_CI_WORKFLOW_BLOB,
   VERDICT_CI_WORKFLOW_BLOB,
+  REWORK_CI_WORKFLOW_BLOB,
   CHECKPOINT_CI_WORKFLOW_BLOB,
   PILOT_RENEWAL_CI_WORKFLOW_BLOB,
   CI_WORKFLOW,
@@ -33,6 +34,7 @@ const {
   RECOVERY_QUALIFICATION_REVIEW_WORKFLOW_BLOB, DURABLE_REVIEW_WORKFLOW_BLOB,
   PREVIOUS_PUBLICATION_REVIEW_WORKFLOW_BLOB, LIVE_BASE_REVIEW_WORKFLOW_BLOB, PUBLICATION_REVIEW_WORKFLOW_BLOB,
   VERDICT_REVIEW_WORKFLOW_BLOB,
+  REWORK_REVIEW_WORKFLOW_BLOB,
   CHECKPOINT_REVIEW_WORKFLOW_BLOB,
   PILOT_RENEWAL_REVIEW_WORKFLOW_BLOB,
 } = require("./initial-review-check.cjs");
@@ -115,6 +117,36 @@ const VERDICT_PERMIT_LANE = "verdict-measurement-436";
 const verdictWorkflowBlobs = Object.freeze({
   verify: VERDICT_CI_WORKFLOW_BLOB, review: VERDICT_REVIEW_WORKFLOW_BLOB,
 });
+const REWORK_LANE = "published-rework-439";
+const REWORK_RETRY_LANE = "published-rework-retry-439";
+const REWORK_PERMIT_LANE = "rework-measurement-439";
+const reworkWorkflowBlobs = Object.freeze({
+  verify: REWORK_CI_WORKFLOW_BLOB, review: REWORK_REVIEW_WORKFLOW_BLOB,
+});
+const reworkPaths = new Set([
+  "scripts/factory/owner-main-ci.cjs",
+  "scripts/factory/owner-pr-protection.cjs",
+  ".github/workflows/factory-ci.yml",
+  ".github/workflows/factory-review-status.yml",
+  "docs/factory/OPERATIONS.md",
+  "scripts/factory/factory-pr-identity.cjs",
+  "scripts/factory/initial-review-check.cjs",
+  "scripts/factory/lifecycle-store.cjs",
+  "scripts/factory/native-ci-index.cjs",
+  "scripts/factory/native-ci-protection.cjs",
+  "scripts/factory/owner-pr-bootstrap-cli.cjs",
+  "scripts/factory/owner-pr-bootstrap-state.cjs",
+  "scripts/factory/owner-pr-evidence.cjs",
+  "scripts/factory/pilot-runtime-scope.cjs",
+  "scripts/factory/published-rework.cjs",
+  "scripts/factory/stopped-review-retry-source.cjs",
+  "scripts/factory/stopped-review-retry.cjs",
+  "scripts/factory/verdict-upgrade.cjs",
+  "scripts/tests/factory-gate-status.test.cjs",
+  "scripts/tests/factory-native-ci-gate.test.cjs",
+  "scripts/tests/factory-owner-pr-bootstrap-workflows.test.cjs",
+  "scripts/tests/factory-published-rework.test.cjs",
+]);
 const verdictPaths = new Set([
   "scripts/tests/factory-gate-status.test.cjs",
   "scripts/tests/factory-native-ci-gate.test.cjs",
@@ -245,7 +277,8 @@ const policyBoundBootstrapKey = (key) => registryCandidateKey(key) ||
   key === PILOT_RENEWAL_LANE || key === HANDOFF_LANE || key === CHECKPOINT_LANE ||
   key === QUALIFICATION_LANE || key === RECOVERY_SETUP_LANE || key === DURABLE_SETUP_LANE ||
   key === PUBLICATION_ARCHIVE || key === PUBLICATION_SETUP_LANE || key === LIVE_BASE_LANE ||
-  key === ORDER_LANE || key === VERDICT_LANE || key === VERDICT_PERMIT_LANE || registryExercise(key);
+  key === ORDER_LANE || key === VERDICT_LANE || key === VERDICT_PERMIT_LANE ||
+  key === REWORK_LANE || key === REWORK_RETRY_LANE || key === REWORK_PERMIT_LANE || registryExercise(key);
 const pinnedBootstrapWorkflows = {
   [QUALIFICATION_LANE]: qualificationWorkflowBlobs,
   [EXERCISE_PERMIT_LANE]: qualificationWorkflowBlobs,
@@ -259,6 +292,9 @@ const pinnedBootstrapWorkflows = {
   [ORDER_LANE]: publicationWorkflowBlobs,
   [VERDICT_LANE]: verdictWorkflowBlobs,
   [VERDICT_PERMIT_LANE]: verdictWorkflowBlobs,
+  [REWORK_LANE]: reworkWorkflowBlobs,
+  [REWORK_RETRY_LANE]: reworkWorkflowBlobs,
+  [REWORK_PERMIT_LANE]: reworkWorkflowBlobs,
   [PUBLICATION_PERMIT_LANE]: publicationWorkflowBlobs,
   [REGULAR_ROLES_LANE]: publicationWorkflowBlobs,
   [CHECKPOINT_LANE]: checkpointWorkflowBlobs,
@@ -290,6 +326,13 @@ function bootstrapKeyFor(target) {
   if (bootstrapScope(target)) return "initial";
   if (trialBootstrapScope(target)) return TRIAL_BOOTSTRAP_KEY;
   if (!positive(target?.pull) || target.pull <= BOOTSTRAP_PULL || !sha(target.base)) return null;
+  if (target.branch === "codex/439-published-rework") {
+    if (target.pull !== 440 || target.base !== "2b06ad9e82a0186565d3e9e94155e01328191f3f" || !sha(target.head))
+      return null;
+    return target.head === "4868dc2b68cc3f0cbb2855949d0a225431ce9f9e" ? REWORK_LANE : REWORK_RETRY_LANE;
+  }
+  if (target.branch === "codex/439-review-measurement")
+    return target.pull > 440 ? REWORK_PERMIT_LANE : null;
   if (target.branch === "codex/436-held-verdict-retry")
     return target.pull === 437 && target.base === "9f32d56ca0e62364b3e2a486a4bdf4f094f7160e" ? VERDICT_LANE : null;
   if (target.branch === "codex/436-review-measurement")
@@ -707,7 +750,7 @@ const knownWorkflows = (blobs) =>
   [workflowBlobs, bootstrapWorkflowBlobs, manualTrialWorkflowBlobs, registryRecoveryWorkflowBlobs,
     registryRequalificationWorkflowBlobs, pilotRenewalWorkflowBlobs, handoffWorkflowBlobs, checkpointWorkflowBlobs,
     qualificationWorkflowBlobs, recoveryWorkflowBlobs, durableWorkflowBlobs, originalPublicationWorkflowBlobs,
-    liveBaseWorkflowBlobs, publicationWorkflowBlobs, verdictWorkflowBlobs]
+    liveBaseWorkflowBlobs, publicationWorkflowBlobs, verdictWorkflowBlobs, reworkWorkflowBlobs]
     .some(expected => same(blobs, expected));
 const isOwner = (user) => user?.id === OWNER_ID && user.login === OWNER && user.type === "User";
 const isRepository = (repo) =>
@@ -801,6 +844,8 @@ function permittedFile(file, bootstrapKey) {
   )
     return false;
   if (bootstrapKey === ORDER_LANE) return file.status === "modified" && orderPaths.has(path);
+  if (bootstrapKey === REWORK_RETRY_LANE) return reworkPaths.has(path);
+  if (bootstrapKey === REWORK_PERMIT_LANE) return path === registryPath && file.status === "modified";
   if (bootstrapKey === VERDICT_LANE) return verdictPaths.has(path);
   if (bootstrapKey === VERDICT_PERMIT_LANE) return path === registryPath && file.status === "modified";
   if (bootstrapKey === LIVE_BASE_LANE) return file.status === "modified" && liveBasePaths.has(path);
@@ -1200,7 +1245,7 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
   const readPull = () => Promise.all([get(api, `/pulls/${number}`), get(api, "/branches/main")]);
   const [pull, main] = await readPull();
   const subject = pullSubject(pull, main, number);
-  if (!subject || bootstrapKey === PUBLICATION_ARCHIVE ||
+  if (!subject || bootstrapKey === PUBLICATION_ARCHIVE || bootstrapKey === REWORK_LANE ||
       (bootstrapKey && bootstrapKeyFor(subject) !== bootstrapKey)) return null;
   const { base, head, merge, branch } = subject;
   const [headCommit, mergeCommit] = await Promise.all([
@@ -1254,6 +1299,7 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
         : bootstrapKey === TRIAL_BOOTSTRAP_KEY ? bootstrapWorkflowBlobs[kind]
         : bootstrapKey === REGISTRY_RECOVERY_BOOTSTRAP_KEY ? manualTrialWorkflowBlobs[kind]
         : bootstrapKey === ORDER_LANE ? liveBaseWorkflowBlobs[kind]
+        : bootstrapKey === REWORK_RETRY_LANE ? verdictWorkflowBlobs[kind]
         : bootstrapKey === VERDICT_LANE ? publicationWorkflowBlobs[kind]
         : bootstrapKey === LIVE_BASE_LANE ? originalPublicationWorkflowBlobs[kind]
         : bootstrapKey === PUBLICATION_SETUP_LANE ? durableWorkflowBlobs[kind]
@@ -1268,7 +1314,7 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
         ([TRIAL_BOOTSTRAP_KEY, REGISTRY_RECOVERY_BOOTSTRAP_KEY, REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY,
           PILOT_RENEWAL_LANE, HANDOFF_LANE, CHECKPOINT_LANE, QUALIFICATION_LANE,
           DURABLE_SETUP_LANE, DURABLE_PERMIT_LANE, PUBLICATION_SETUP_LANE, LIVE_BASE_LANE, ORDER_LANE, PUBLICATION_PERMIT_LANE,
-          VERDICT_LANE, VERDICT_PERMIT_LANE,
+          VERDICT_LANE, VERDICT_PERMIT_LANE, REWORK_LANE, REWORK_RETRY_LANE, REWORK_PERMIT_LANE,
           RECOVERY_SETUP_LANE, RECOVERY_PERMIT_LANE, EXERCISE_PERMIT_LANE, REGULAR_ROLES_LANE].includes(bootstrapKey) && !directory?.tree?.some(entry =>
           entry.path === specs[kind].workflow && entry.type === "blob" &&
           entry.mode === "100644" && entry.sha === headBlob));
@@ -1276,6 +1322,9 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
     !diffMatches(files, comparison, directory, subject, tree, bootstrapKey) ||
     !review ||
     (bootstrapKey === ORDER_LANE && !(await settledOrder(context))) ||
+    (bootstrapKey === REWORK_RETRY_LANE && !(await require("./published-rework.cjs").predecessor(context))) ||
+    (bootstrapKey === REWORK_PERMIT_LANE &&
+      !(await require("./verdict-upgrade.cjs").verifyCandidate({ api, subject, files, context, rework: true }))) ||
     (bootstrapKey === VERDICT_LANE && !(await require("./verdict-upgrade.cjs").predecessor(context))) ||
     (bootstrapKey === VERDICT_PERMIT_LANE &&
       !(await require("./verdict-upgrade.cjs").verifyCandidate({ api, subject, files, context }))) ||
@@ -1602,6 +1651,7 @@ module.exports = {
   LIVE_BASE_LANE, LIVE_BASE_START, LIVE_BASE_BRANCH,
   ORDER_LANE, ORDER_START, ORDER_BRANCH,
   VERDICT_LANE, VERDICT_PERMIT_LANE,
+  REWORK_LANE, REWORK_RETRY_LANE, REWORK_PERMIT_LANE,
   RECOVERY_SETUP_LANE, RECOVERY_PERMIT_LANE,
   QUALIFICATION_BASE, QUALIFICATION_BRANCH, EXERCISE_PERMIT_BRANCH, REGULAR_ROLES_BRANCH,
   RECOVERY_SETUP_BASE, RECOVERY_SETUP_BRANCH, RECOVERY_PERMIT_BRANCH,

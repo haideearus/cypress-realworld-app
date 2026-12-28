@@ -268,7 +268,7 @@ const bootstrapRepo = (repo) =>
 async function authorizeBootstrapJob({ api, store, kind, env, event }) {
   const spec = Object.hasOwn(specs, kind) && specs[kind];
   const request = event?.pull_request;
-  const key = bootstrapKeyFor({ pull: request?.number, base: request?.base?.sha, branch: request?.head?.ref });
+  const key = bootstrapKeyFor({ pull: request?.number, head: request?.head?.sha, base: request?.base?.sha, branch: request?.head?.ref });
   if (
     !spec || !key ||
     env.GITHUB_JOB !== spec.key ||

@@ -38,7 +38,7 @@ function paused(snapshot, env) {
 }
 
 async function settledPull(store, snapshot, pull) {
-  const key = bootstrapKeyFor({ pull: pull.number, branch: pull.head?.ref, base: pull.base?.sha });
+  const key = bootstrapKeyFor({ pull: pull.number, head: pull.head?.sha, branch: pull.head?.ref, base: pull.base?.sha });
   if (key) return { ...await readBootstrap(store, snapshot, key), readJob: readBootstrapJob };
   const { receipt } = await readAccount(store, snapshot, pull.number);
   if (!receipt) return {};

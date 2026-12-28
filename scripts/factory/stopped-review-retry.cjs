@@ -2,6 +2,7 @@ const c = require("./lifecycle-contract.cjs");
 
 const namespace = "review-retry:";
 const heldNamespace = "held-review-retry:";
+const reworkNamespace = "published-rework:";
 const queuedReason = "STOPPED_REVIEW_RETRY";
 const retryableReview = (lifecycle) =>
   lifecycle.kind === "ticket" &&
@@ -33,6 +34,9 @@ function retryMutationId(lifecycle, base, grantId) {
 const heldRetryMutationId = (lifecycle, base, grantId) =>
   heldNamespace + retryMutationId(lifecycle, base, grantId).slice(namespace.length);
 
+const reworkMutationId = (lifecycle, base, grantId) =>
+  reworkNamespace + retryMutationId(lifecycle, base, grantId).slice(namespace.length);
+
 function mutationReceipt(state, lifecycle, mutationId) {
   const pointer = state.mutations[mutationId];
   return pointer?.lifecycleId === lifecycle.id &&
@@ -59,6 +63,8 @@ function authorizedRetry(state, lifecycle, base, priorGrantId) {
     ...(prior.tokenCoverage === "none" ? [retryMutationId(lifecycle, base, priorGrantId)] : []),
     ...(prior.terminalModelJobIds?.length === 1 && prior.actualRunnerMs > 0
       ? [heldRetryMutationId(lifecycle, base, priorGrantId)] : []),
+    ...(lifecycle.issue === 433 && require("./published-rework.cjs").reviewedPublication(lifecycle, state, priorGrantId)
+      ? [reworkMutationId(lifecycle, base, priorGrantId)] : []),
   ].flatMap((mutationId) => {
     const receipt = mutationReceipt(state, lifecycle, mutationId);
     return receipt ? [{ mutationId, receipt }] : [];
@@ -128,6 +134,8 @@ module.exports = {
   authorizedRetry,
   namespace,
   heldNamespace,
+  reworkNamespace,
+  reworkMutationId,
   queuedReason,
   isStoppedReview,
   isHeldReview,
