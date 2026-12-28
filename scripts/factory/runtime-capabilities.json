@@ -886,6 +886,26 @@
         "verified": true,
         "version": 3
       }
+    },
+    {
+      "digest": "2969be6b380fdaa50ba4e7bf29656df3347766099d581c4e60bfdda6993eafbf",
+      "proof": {
+        "checkpointVerified": true,
+        "cleanupReserveMs": 300999,
+        "controllerVersion": "c70e2c215a0209156f5afe8111e91a7200dc8fb5d48c79684f2449a7fe6416e9",
+        "evidenceDigest": "711fd86fbaed431db498f26c7dd84b6040c2c95b6271b0fba2caead4d95cddc5",
+        "helperCoverage": "unknown",
+        "interruptionVerified": true,
+        "resetSignalVerified": true,
+        "roles": [
+          "code",
+          "review"
+        ],
+        "runtime": "factory-supervisor-sdk@0.3.322",
+        "sdkLockDigest": "02ab43dbcff441dd5cf3ce42d26931e64968426e1f3bbd6a567bbaa40e074bdc",
+        "verified": true,
+        "version": 2
+      }
     }
   ]
 }
