@@ -32,8 +32,16 @@ const StyledPaper = styled(Paper)(({ theme }) => ({
 }));
 
 const validationSchema = object({
-  amount: number().required("Please enter a valid amount"),
-  description: string().required("Please enter a note"),
+  amount: number()
+    .typeError("Please enter a valid amount")
+    .required("Please enter a valid amount")
+    .test(
+      "positive-amount",
+      "Please enter an amount greater than 0",
+      (value) => value == null || (Number.isFinite(value) && value > 0)
+    ),
+  // Reject blank notes without changing the text submitted by Pay or Request.
+  description: string().required("Please enter a note").matches(/\S/, "Please enter a note"),
   senderId: string(),
   receiverId: string(),
 });
