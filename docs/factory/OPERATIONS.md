@@ -947,8 +947,12 @@ for review. These are accounting units against the existing subscription.
 
 1. Pause pickup, merging and discovery while idle. Keep a single slot and
    the production hold. For the controller on `codex/439-published-rework`
-   use the protected owner procedure above with `rework` as the operation
-   suffix. Check both required jobs and approve main CI on the protected squash.
+   use the protected owner procedure above with `rework-retry` as the operation
+   suffix. The first head failed the tracked-source scan on a public CI
+   fingerprint. The controller now derives it from the route. Keep the failed
+   job and the cancelled, unstarted gate settled. The one successor needs a
+   fresh independent verdict and both required jobs. Check both and approve
+   main CI on the protected squash.
 2. On that exact checkout use `preparePermit` with `rework: true`, the current
    no-spend policy and the successful main measurement. Append just the new
    review-only record on `codex/439-review-measurement`. Independently review

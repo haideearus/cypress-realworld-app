@@ -124,6 +124,22 @@ test("an arbitrary settled review cannot produce a rework pickup by naming the n
   const receipt = { lifecycleId: ticket.id, operation: "update", path: "mutations/" + c.hash(mid) + ".json", digest: c.hash("fake") };
   assert.notEqual(mid, retry.heldRetryMutationId(ticket, base, id));
   assert.equal(retry.authorizedRetry({ mutations: { [mid]: receipt } }, ticket, base, id), null);
-  assert.equal(owner.bootstrapKeyFor({ pull: 440, base, branch: "codex/439-published-rework" }), owner.REWORK_LANE);
+  assert.equal(owner.bootstrapKeyFor({ pull: 440, head, base, branch: "codex/439-published-rework" }), owner.REWORK_RETRY_LANE);
   assert.equal(owner.bootstrapKeyFor({ pull: 440, base: head, branch: "codex/439-published-rework" }), null);
+});
+
+test("a failed source scan stays bound to its old head and does not authorize its successor", async () => {
+  const rework = require("../factory/published-rework.cjs");
+  const target = { base, pull: 440, branch: "codex/439-published-rework" };
+  const failed = { ...target, head: "4868dc2b68cc3f0cbb2855949d0a225431ce9f9e" };
+  const revised = { ...target, head: "e".repeat(40) };
+  assert.equal(owner.bootstrapKeyFor(failed), owner.REWORK_LANE);
+  assert.equal(owner.bootstrapKeyFor(revised), "published-rework-retry-439");
+  assert.notEqual(owner.bootstrapKeyFor(revised), owner.bootstrapKeyFor(failed));
+  assert.equal(owner.bootstrapKeyFor({ ...revised, pull: 441 }), null);
+  assert.equal(owner.bootstrapKeyFor({ ...revised, base: head }), null);
+  assert.equal(owner.bootstrapKeyFor({ ...revised, head: "bogus" }), null);
+  assert.equal(rework.priorKey, ci.routeKey({ event: "pull_request", head, headBranch: "agent/factory-433" }));
+  const missing = { snapshot: { state: { stopped: false, activeTickets: {} } }, store: { readJson: async () => null } };
+  assert.equal(await rework.scannerFailureSettled(missing), false);
 });

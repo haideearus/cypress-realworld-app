@@ -7,7 +7,7 @@ const resource = require("./resource-policy.cjs");
 const base = "2b06ad9e82a0186565d3e9e94155e01328191f3f";
 const head = "124ee4c4f528477137606f85496ddf9541bd6f27";
 const ticketDigest = "3202376fd6a78164453a96e16ebb1bab6a6d5358dfec5bfab0a17481e3874816";
-const priorKey = "84708fb6dc3c62fc22bfa5835565f6ec269cf8026dd47709572e3cd15081e0fd";
+const priorKey = ix.routeKey({ event: "pull_request", head, headBranch: "agent/factory-433" });
 const priorGrant = "pickup:8aefb5fda6d8a7d7190526182d2b16a3634d25b26d03566cc32b4737eecdf1cc";
 const previousHead = "0dd4ac58b0d0f28c17b7365f73dec2f031beff1f";
 const previousDigest = "8850a5099574bff408c3f5d43a85e996e8aec8f9f61226d8b2a0177b33e4482a";
@@ -43,11 +43,29 @@ function reviewedPublication(lifecycle, state, grantId) {
     require("./factory-pr-identity.cjs").normalReviewPublicationMatches({ ...lifecycle, head }, prior, state);
 }
 
+// The first owner pair failed the source scan. Its reservation stays
+// charged at the original address. The second pair can never replace it.
+async function scannerFailureSettled({ store, snapshot }) {
+  try {
+    const { REWORK_LANE } = require("./owner-pr-evidence.cjs");
+    const { readBootstrap } = require("./owner-pr-bootstrap-state.cjs");
+    const { plan, receipt } = await readBootstrap(store, snapshot, REWORK_LANE);
+    return plan?.target.pull === 440 && plan.target.base === base &&
+      plan.target.head === "4868dc2b68cc3f0cbb2855949d0a225431ce9f9e" &&
+      c.hash(plan) === "4d8037c487b4a7466839b913b0915a8e3f9f905a58a0d9779233142cbd8e5989" &&
+      receipt?.overrun === false && receipt.checks.verify.conclusion === "failure" &&
+      receipt.checks.review.conclusion === "cancelled" && receipt.checks.review.runnerMs === 0 &&
+      c.hash(receipt) === "34816e6eb37545a1458dac6bc9ff80ef022087699de6605f95ad57c0c5e42d1a";
+  } catch {
+    return false;
+  }
+}
+
 async function predecessor({ store, snapshot }, stopped = false) {
   try {
     const { state, ref } = snapshot;
     if (snapshot.legacy || state.stopped !== stopped || state.stageIntent || state.meteredCompletion ||
-        Object.keys(state.activeTickets).length) return false;
+        Object.keys(state.activeTickets).length || !await scannerFailureSettled({ store, snapshot })) return false;
     const owner = require("./owner-pr-evidence.cjs");
     const path = "owner-main-ci/" + base;
     const [setup, claim, delivery, { lifecycle }] = await Promise.all([
@@ -97,4 +115,4 @@ async function readRework(store, snapshot) {
 }
 
 module.exports = Object.freeze({ base, head, priorKey, previousHead, previousDigest, ticketDigest,
-  priorRegistry, reviewedPublication, predecessor, approvedDelta, readRework });
+  priorRegistry, reviewedPublication, scannerFailureSettled, predecessor, approvedDelta, readRework });

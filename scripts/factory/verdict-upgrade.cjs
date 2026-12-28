@@ -15,7 +15,7 @@ function lane(rework) {
   const owner = require("./owner-pr-evidence.cjs");
   return {
     ...prior,
-    setupKey: rework ? owner.REWORK_LANE : owner.VERDICT_LANE,
+    setupKey: rework ? owner.REWORK_RETRY_LANE : owner.VERDICT_LANE,
     permitKey: rework ? owner.REWORK_PERMIT_LANE : owner.VERDICT_PERMIT_LANE,
     pull: rework ? 440 : 437,
     branch: rework ? "codex/439-published-rework" : "codex/436-held-verdict-retry",
