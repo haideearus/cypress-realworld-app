@@ -65,15 +65,20 @@ export const formatAmount = (amount: number) =>
   );
 
 /* istanbul ignore next */
-export const formatAmountSlider = (amount: number) =>
-  toDecimal(dinero({ amount, currency: USD }), ({ value }) =>
+export const formatAmountSlider = (amount: number) => {
+  // Whole-dollar amounts stay compact ($20); amounts with real fractional
+  // cents must keep both decimal digits ($20.07) so the visible label
+  // matches the accessible value text instead of truncating the cents away.
+  const hasCents = amount % 100 !== 0;
+  return toDecimal(dinero({ amount, currency: USD }), ({ value }) =>
     Number(value).toLocaleString("en-US", {
       style: "currency",
       currency: "USD",
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 0,
+      minimumFractionDigits: hasCents ? 2 : 0,
+      maximumFractionDigits: hasCents ? 2 : 0,
     })
   );
+};
 
 export const payAppDifference = curry((sender: User, transaction: Transaction) =>
   subtract(
