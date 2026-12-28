@@ -2,7 +2,7 @@
 // only public measurements and hashes. No log text, model output or keys.
 const c = require("./lifecycle-contract.cjs");
 const { ROOT } = require("./github.cjs");
-const q = require("./qualification-exercise.cjs");
+const profiles = require("./qualification-exercise.cjs");
 const authority = require("./runtime-authority.cjs");
 const pilot = require("./pilot-runtime-scope.cjs");
 const ix = require("./native-ci-index.cjs");
@@ -10,7 +10,11 @@ const owner = require("./owner-pr-evidence.cjs");
 const probe = require("./manual-v3-pilot-proof.cjs");
 const resource = require("./resource-policy.cjs");
 const registryPath = "scripts/factory/runtime-capabilities.json";
-const sourceBlob = "3a4e727376db25a94cfedf2a303b8491bfcc4d72";
+// Both activation procedures issue the same opaque historical-run binding.
+// The older procedure still authenticates #418 and its exact original grants.
+const archives = new WeakMap();
+function evidenceFor(q) {
+const sourceBlob = q.label ? "d1869c80bee743ea7175f4ecf5c08712e86d2871" : "3a4e727376db25a94cfedf2a303b8491bfcc4d72";
 const same = (left, right) => c.json(left) === c.json(right);
 const get = (api, path) => api.request("GET", ROOT + path);
 const seal = proof => ({ proof, digest: c.hash(proof) });
@@ -21,6 +25,10 @@ const idle = snapshot => !snapshot.legacy && snapshot.state.stopped === false &&
 // A later exercise never widens the profile or changes an earlier grant.
 // Each path requires its own setup, policy-bound check pair and consecutive history.
 function profile(recovery, submission, formatted) {
+  if (q.label) return {
+    exercise: q.exercise, base: owner.RENEW_BASE, after: q.issue, workflow: ix.RENEW_CI_WORKFLOW_BLOB,
+    setup: owner.RENEW_LANE, permit: owner.RENEW_PERMIT_LANE, history: [],
+  };
   if (formatted) return {
     exercise: q.formatted, base: owner.ORDER_START, after: 427, workflow: ix.PUBLICATION_CI_WORKFLOW_BLOB,
     setup: owner.ORDER_LANE, permit: owner.PUBLICATION_PERMIT_LANE,
@@ -41,7 +49,7 @@ function profile(recovery, submission, formatted) {
 }
 
 function permitRecord({ receipt, report, cost, verifiedAt, now, recovery = false, submission = false, formatted = false }) {
-  if ((formatted && !submission) || (submission && !recovery)) return null;
+  if ((q.label && recovery) || (formatted && !submission) || (submission && !recovery)) return null;
   const { base, workflow, after, exercise } = profile(recovery, submission, formatted);
   const cleanupReserveMs = probe.manualPilotCleanupReserve(q.policyId);
   if (!cleanupReserveMs || !receipt?.qualification || receipt.base !== base ||
@@ -77,14 +85,15 @@ async function setupFor(store, snapshot, key) {
 
 async function measuredPermit({ api, store, snapshot, head, runId, cost, verifiedAt, restrictedVerify = false,
   recovery = false, submission = false, formatted = false }) {
-  if ((formatted && !submission) || (submission && !recovery) || !idle(snapshot) || !ix.numericId(runId) || !c.stringMatch(c.SHA, head)) return null;
+  if ((q.label && recovery) || (formatted && !submission) || (submission && !recovery) || !idle(snapshot) || !ix.numericId(runId) || !c.stringMatch(c.SHA, head)) return null;
   const target = profile(recovery, submission, formatted);
   if (recovery) {
     if (!await require("./qualification-recovery.cjs").readHold(store, snapshot, submission, formatted)) return null;
   } else if (snapshot.state.sources["issue:" + q.issue] ||
       snapshot.state.mutations["ordinary-admit:" + c.hash("issue:" + q.issue)]) return null;
   const setup = await setupFor(store, snapshot, target.setup);
-  if (!setup || setup.target.base !== target.base)
+  if (!setup || setup.target.base !== target.base ||
+      (q.label && setup.target.branch !== "codex/442-restore-regular-pickup"))
     return null;
   // Only the in-run verify token lacks issues:read. Reservation, both
   // approvals, hosted review and final merge must all recheck the issue.
@@ -134,7 +143,7 @@ async function registryAt(api, ref) {
 
 async function verifyCandidate({ api, subject, files, context, activation, recovery = false, submission = false, formatted = false }) {
   try {
-    if (!context?.store || !context.snapshot || !idle(context.snapshot) ||
+    if ((q.label && (recovery || submission || formatted)) || !context?.store || !context.snapshot || !idle(context.snapshot) ||
         files.length !== 1 || files[0].filename !== registryPath || files[0].status !== "modified") return false;
     const { store, snapshot, registryCost } = context;
     const [base, candidate] = await Promise.all([registryAt(api, subject.base), registryAt(api, subject.head)]);
@@ -148,7 +157,9 @@ async function verifyCandidate({ api, subject, files, context, activation, recov
             ["code", "review"].includes(role))))) return false;
     let expected;
     if (activation) {
-      if (proof.version !== 2) return false;
+      if (proof.version !== 2 || (q.label && (
+          base.records.filter(row => row?.proof?.scope?.issue === q.issue).length !== 1 ||
+          !q.selected(base.records.at(-1)?.proof?.scope)))) return false;
       expected = await activationRecord({ api, store, snapshot, head: subject.base, permit: base.records.at(-1) });
     } else {
       const prior = base.records.filter(row => row?.proof?.scope?.issue === q.issue);
@@ -302,7 +313,6 @@ async function completedMerge(store, snapshot, ticket, release, item, number) {
 // The PR list on a completed GitHub run or check can become empty after
 // merge. Only the activation replay owns this proof. Never reinterpret a
 // conflicting association, a live PR, a rerun or a check from another run.
-const archives = new WeakMap();
 function mergedAssociation(raw, proof, kind) {
   const subject = archives.get(proof);
   if (!subject || !Array.isArray(raw?.pull_requests) || raw.pull_requests.length !== 0 ||
@@ -386,7 +396,8 @@ async function activationRecord({ api, store, snapshot, head, permit }) {
       if (!queued || !await require("./qualification-recovery.cjs").validResumption(
         { store, snapshot, head: item.base, permit, queued })) return null;
     }
-    if (!setup || !await permitLanded(api, setup.target, item.base, permit) ||
+    if (!setup || (q.label && setup.target.branch !== "codex/442-bind-label-exercise") ||
+        !await permitLanded(api, setup.target, item.base, permit) ||
         !await require("./native-ci-effects.cjs").verifiedSquash({
           api, ticket: lifecycle, pullRequest: number, item, head, workflowBlob: route.target.workflowBlob,
         })) return null;
@@ -457,4 +468,7 @@ async function prepareActivation({ api, store, head }) {
   return activationRecord({ api, store, snapshot, head, permit: base?.records.at(-1) });
 }
 
-module.exports = { registryAt, setupFor, permitLanded, mutation, mergedAssociation, permitRecord, preparePermit, verifyCandidate, exerciseUsage, activationRecord, prepareActivation };
+return { registryAt, setupFor, permitLanded, mutation, mergedAssociation, permitRecord, preparePermit, verifyCandidate, exerciseUsage, activationRecord, prepareActivation };
+}
+
+module.exports = { ...evidenceFor(profiles), renewal: evidenceFor(profiles.renewal) };

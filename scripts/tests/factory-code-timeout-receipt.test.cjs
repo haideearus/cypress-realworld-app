@@ -26,7 +26,7 @@ function exerciseConfiguration(t, { head, env, services, lifecycle, at, run, rec
     GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_RUN_ID: run.runId, GITHUB_RUN_ATTEMPT: "1",
     GITHUB_ACTOR_ID: "356310548", GITHUB_WORKFLOW_SHA: head, GITHUB_REF: "refs/tags/factory-stage-" + head,
     GITHUB_WORKFLOW_REF: "haideearus/cypress-realworld-app/" + run.workflowPath + "@refs/tags/factory-stage-" + head,
-    FACTORY_LIFECYCLE_MODE: "runner-time", FACTORY_ORDINARY_PILOT_ISSUE: "418",
+    FACTORY_LIFECYCLE_MODE: "runner-time", FACTORY_ORDINARY_PILOT_ISSUE: String(lifecycle.issue),
     FACTORY_ENABLED: "true", FACTORY_AUTOMATION_ENABLED: "true", FACTORY_ORDINARY_PICKUP_ENABLED: "false",
     FACTORY_AUTOMERGE_ENABLED: "false", FACTORY_DEPLOYMENT_HOLD: "true",
     FACTORY_EVENT_PICKUP_ENABLED: "false", FACTORY_DISCOVERY_ENABLED: "false",
@@ -42,13 +42,14 @@ function exerciseConfiguration(t, { head, env, services, lifecycle, at, run, rec
     controllerVersion: authority.controllerVersion(), sdkLockDigest: authority.sdkLockDigest(),
     roles: ["code", "review"],
     scope: {
-      issue: 418, criteriaHash: lifecycle.criteriaHash, policyId: lifecycle.policyId,
-      exercise: formatted ? "format-verified-checkpoint" : submission ? "test-submission-checkpoint" : recovery ? "one-turn-checkpoint-recovery" : "one-turn-checkpoint", expiresAt: services.validUntil,
+      issue: lifecycle.issue, criteriaHash: lifecycle.criteriaHash, policyId: lifecycle.policyId,
+      exercise: lifecycle.issue === 443 ? "amount-label-checkpoint" : formatted ? "format-verified-checkpoint" : submission ? "test-submission-checkpoint" : recovery ? "one-turn-checkpoint-recovery" : "one-turn-checkpoint", expiresAt: services.validUntil,
     },
     hostedEvidence: {
       repositoryId: "1453935262", workflowId: "450", runId: "501", jobId: "502", environmentId: "503",
       protectionRuleId: "504", runAttempt: 1, checkout: "c".repeat(40),
-      workflowBlob: formatted ? require("../factory/native-ci-index.cjs").PUBLICATION_CI_WORKFLOW_BLOB : submission ? require("../factory/native-ci-index.cjs").DURABLE_CI_WORKFLOW_BLOB : recovery ? require("../factory/native-ci-index.cjs").RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB
+      workflowBlob: lifecycle.issue === 443 ? require("../factory/native-ci-index.cjs").RENEW_CI_WORKFLOW_BLOB :
+        formatted ? require("../factory/native-ci-index.cjs").PUBLICATION_CI_WORKFLOW_BLOB : submission ? require("../factory/native-ci-index.cjs").DURABLE_CI_WORKFLOW_BLOB : recovery ? require("../factory/native-ci-index.cjs").RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB
         : require("../factory/native-ci-index.cjs").QUALIFICATION_CI_WORKFLOW_BLOB,
       observedAt: new Date(at - 1000).toISOString(), terminalDigest: c.hash("no inference fixture"),
       costPolicyDigest: policyDigest, normalCloseMs: 25, abortProcessExitMs: 40,
@@ -114,7 +115,8 @@ function fixture(t, { observerJobId = 61, reason, claudeUsageMicroUsd, sparse = 
     user: { login: "haideearus", type: "User" },
     title: "Synthetic arithmetic contract",
     body: "The result must be one.",
-    ...(exercise ? { number: filterExercise.number, body: filterExercise.body, title: filterExercise.title } : {}),
+    ...(exercise === "label" ? require("./helpers/label-exercise.cjs") :
+      exercise ? { number: filterExercise.number, body: filterExercise.body, title: filterExercise.title } : {}),
     labels: [{ name: "factory-ready" }],
   };
   const run = {
@@ -130,7 +132,7 @@ function fixture(t, { observerJobId = 61, reason, claudeUsageMicroUsd, sparse = 
     ...(claudeUsageMicroUsd === undefined ? {} : { claudeUsageMicroUsd }),
   };
   const lifecycle = {
-    id: "lc-" + (exercise ? c.hash("issue:418") : "c".repeat(64)),
+    id: "lc-" + (exercise ? c.hash("issue:" + issue.number) : "c".repeat(64)),
     kind: "ticket",
     phase: "code",
     status: "running",
@@ -1040,7 +1042,9 @@ const proposalSource = "import { test, expect } from 'vitest';\nimport { amountR
 const canonicalSource = proposalSource.replaceAll("'", '"');
 function proposedTest(t, parameters = {}) {
   const events = [];
-  const s = fixture(t, parameters.formatted
+  const path = parameters.label ? "src/utils/__tests__/amountRangeLabel.test.ts" : exerciseTest;
+  const s = fixture(t, parameters.label ? { exercise: "label", claudeUsageMicroUsd: 1200000, sparse: true } :
+    parameters.formatted
     ? { exercise: "formatted", claudeUsageMicroUsd: 1045339, sparse: true }
     : { exercise: "submission", claudeUsageMicroUsd: 1156474, sparse: true });
   const launch = async () => {
@@ -1052,7 +1056,7 @@ function proposedTest(t, parameters = {}) {
     t.mock.method(require("../factory/checkpoint-submission.cjs"), "loadSdk", async () => mock);
     const result = await s.launch({
       scanCheckpoint: async files => {
-        if (parameters.rejectScan && files.some(row => row.path === exerciseTest)) return { clean: false };
+        if (parameters.rejectScan && files.some(row => row.path === path)) return { clean: false };
         return { clean: true };
       },
       async *exerciseQuery({ options, prompt }, index) {
@@ -1089,7 +1093,7 @@ function proposedTest(t, parameters = {}) {
           return;
         }
         assert.equal(index, 2);
-        assert.equal(readFileSync(join(options.cwd, exerciseTest), "utf8"), parameters.formatted ? canonicalSource : proposalSource);
+        assert.equal(readFileSync(join(options.cwd, path), "utf8"), parameters.label || parameters.formatted ? canonicalSource : proposalSource);
         writeFileSync(join(options.cwd, exerciseSource), parameters.source ?? "export const precision = 1;\n");
         writeFileSync(join(options.cwd, ".factory-output", "evidence.md"), "Scoped change under test.");
         yield runtime.result(15, { session_id: options.sessionId, total_cost_usd: 0.225 });
@@ -1102,6 +1106,28 @@ function proposedTest(t, parameters = {}) {
   };
   return launch;
 }
+
+test("#443 has its own one-turn formatted checkpoint and uses the original budget after restore", async t => {
+  const { events, packet } = await proposedTest(t, { label: true })();
+  assert.equal(events.length, 2);
+  assert.deepEqual(events[0].allowed, ["mcp__exercise__submit_regression"]);
+  assert.deepEqual(events[0].tools, []);
+  assert.equal(events[0].turns, 1);
+  assert.match(events[0].prompt, /formatAmountRangeValues/);
+  assert.equal(events[0].budget, 0.81);
+  assert.notEqual(events[0].cwd, events[1].cwd);
+  assert.deepEqual(events[1].servers, []);
+  assert.equal(events[1].budget, 0.9675);
+  assert.match(events[1].prompt, /visible label formatting/);
+  assert.equal(packet.progress.firstLimitMicroUsd, 900000);
+  assert.equal(packet.progress.remainingMicroUsd, 1075000);
+  assert.equal(packet.exercise.interruption, "error_max_turns");
+  assert.equal(packet.includedWindow.scope, "five_hour");
+  const path = "src/utils/__tests__/amountRangeLabel.test.ts";
+  assert.equal(packet.exercise.testDigest, c.hash(packet.bundle.files.filter(file => file.path === path)));
+  assert.equal(packet.bundle.files.find(row => row.path === path).content, canonicalSource);
+  assert.ok(!packet.bundle.files.some(row => row.path === exerciseTest));
+});
 
 test("#418 accepts exactly one in-memory submission, then binds the restored test to the interrupted session", async t => {
   const { events, packet } = await proposedTest(t)();

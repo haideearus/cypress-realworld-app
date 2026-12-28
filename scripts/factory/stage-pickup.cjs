@@ -24,7 +24,7 @@ const functionalFinding = require("./functional-finding.cjs");
 const functionalStage = require("./functional-stage.cjs");
 const observationRepair = require("./observation-repair.cjs");
 const ordinary = require("./ordinary-admission.cjs");
-const exercise = require("./qualification-exercise.cjs");
+const profiles = require("./qualification-exercise.cjs");
 const {
   MANUAL_PILOT_ISSUE, manualPilotMode, manualPilotLifecycle, manualPilotPhaseAvailable, manualPilotRebased,
 } = require("./manual-v3-pilot.cjs");
@@ -107,6 +107,7 @@ async function verifiedManualPilot({ store, snapshot, head, runId, tick, env }) 
 }
 
 async function verifiedExercise({ store, snapshot, head, runId, tick, env }) {
+  const exercise = profiles.forEnv(env);
   if ((!exercise.controls(env) && !exercise.mergeMode(env)) || !exercise.permitAt(store.now()) ||
       Object.keys(snapshot.state.activeTickets).some(id => id !== exercise.lifecycleId) ||
       [snapshot.state.stageIntent, snapshot.state.meteredCompletion].some(
@@ -121,7 +122,7 @@ async function stagedPickupCurrent({ proof, store, api, env, snapshot }) {
   const plan = readHandoff(env);
   const source = readPickupSource(proof, store, api);
   const qualification = functionalStage.readQualification(env);
-  if (exercise.pinned(env) || source?.exercise) {
+  if (profiles.forEnv(env).pinned(env) || source?.exercise) {
     return Boolean(source?.exercise && source.funded && await verifiedExercise({
       store, snapshot, env, head: source.workflowSha, runId: source.runId, tick: source.window,
     }));
@@ -242,6 +243,7 @@ async function verifyPickupSource({ store, api, env, inputs, trigger, event }) {
   if (qualification === null || (qualification &&
     (!funded || !functionalStage.qualificationMatches(qualification, raw.head_sha, now)))) return null;
   const manualPilot = funded && manualPilotMode(env);
+  const exercise = profiles.forEnv(env);
   const checking = exercise.pinned(env);
   const snapshot = staged || qualification || manualPilot || checking ? await store.read() : null;
   if (checking && (!funded || !await verifiedExercise({
@@ -750,6 +752,7 @@ async function pickup({
     return hold("HOLD_FUNCTIONAL_SOURCE");
   const handoff = pickupSource?.handoff;
   const pilotIssue = pinnedPilot ? handoff?.successor ?? ordinary.ordinaryScope(env) : null;
+  const exercise = profiles.forEnv(env);
   const checking = exercise.pinned(env);
   if (checking && (!pickupSource?.exercise || !pickupSource.funded || (!exercise.controls(env) && !exercise.mergeMode(env))))
     return hold("HOLD_QUALIFICATION_SCOPE");
@@ -809,7 +812,7 @@ async function pickup({
     let unavailableWorker = false;
     let providerPause = null;
     const claim = async (lifecycle, view, admit) => {
-      if ((!checking && lifecycle.id === exercise.lifecycleId) ||
+      if ((!checking && profiles.reservedId(lifecycle.id)) ||
           (!manualPilot && manualPilotRebased(view.state, lifecycle))) return null;
       if (checking && !exercise.claimInMode(env, lifecycle)) return hold("HOLD_QUALIFICATION_SCOPE");
       if (handoff && (lifecycle.issue !== handoff.successor || lifecycle.phase !== "triage" ||
@@ -1026,7 +1029,7 @@ async function pickup({
       const eligible = rows.filter((issue) => eligibleOwnerIssue(issue, activity)).sort(order);
       for (const issue of eligible) {
         if (pinnedPilot && issue.number !== pilotIssue) continue;
-        if (!checking && issue.number === exercise.issue) continue;
+        if (!checking && profiles.reservedIssue(issue.number)) continue;
         const id = snapshot.state.sources["issue:" + issue.number];
         if (!id) {
           if (pickupSource?.staged && !handoff) continue;
@@ -1324,6 +1327,7 @@ function pickupCompletionAllowed(snapshot, { staged, qualification }) {
 async function supervisePickup(input) {
   const { store, env, services, trigger } = input;
   const manualRequested = trigger === "funded" && manualPilotMode(env);
+  const exercise = profiles.forEnv(env);
   const checking = exercise.pinned(env);
   if (checking && (trigger !== "funded" || (!exercise.controls(env) && !exercise.mergeMode(env)) || env.FACTORY_METERED_COMPLETION !== "reserved"))
     return hold("HOLD_QUALIFICATION_SCOPE");

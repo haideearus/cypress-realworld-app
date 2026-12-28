@@ -139,10 +139,10 @@ test("the store deletes a released companion index before the next stage preview
   assert.equal(make()(input), proof);
 });
 
-function exerciseInput(phase, point) {
-  const x = fixture(phase, point, 418);
+function exerciseInput(phase, point, number = 418) {
+  const x = fixture(phase, point, number);
   x.env = {
-    "FACTORY_ORDINARY_PILOT_ISSUE": "418",
+    "FACTORY_ORDINARY_PILOT_ISSUE": String(number),
     "FACTORY_ORDINARY_PICKUP_ENABLED": "false",
     "FACTORY_LIFECYCLE_MODE": "runner-time",
     "FACTORY_ENABLED": "true",
@@ -153,7 +153,7 @@ function exerciseInput(phase, point) {
     "FACTORY_DEPLOYMENT_HOLD": "true",
     "FACTORY_MAX_CONCURRENT_TICKETS": "1"
   };
-  x.lifecycle.criteriaHash = from("qualification-exercise").criteriaHash;
+  x.lifecycle.criteriaHash = from("qualification-exercise").forIssue(number).criteriaHash;
   x.lifecycle.runnerBudget.claudeUsageCapMicroUsd = 1500000;
   x.grant.claudeUsageMicroUsd = phase === "code" ? 1200000 : 610000;
   if (phase === "review")
@@ -161,14 +161,15 @@ function exerciseInput(phase, point) {
   return x;
 }
 
-test("the single checkpoint exercise selects only its bounded stage and never a successor", () => {
-  const q = from("qualification-exercise");
+for (const n of [418, 443]) test("the single checkpoint exercise selects only its bounded stage for #" + n, () => {
+  const q = from("qualification-exercise").forIssue(n);
   const cap = { scope: { issue: q.issue, exercise: q.exercise, criteriaHash: q.criteriaHash, policyId: q.policyId } };
   const lookup = make(() => cap);
   for (const phase of ["code", "review"]) {
     for (const point of ["preview", "armed", "bound"]) {
-      const exercise = exerciseInput(phase, point);
+      const exercise = exerciseInput(phase, point, n);
       assert.equal(lookup(exercise), cap, phase + " " + point);
+      assert.equal(lookup(exerciseInput(phase, point, n === 443 ? 418 : 443)), null);
       for (const change of [
         x => x.env.FACTORY_AUTOMERGE_ENABLED = "true",
         x => x.env.FACTORY_DISCOVERY_ENABLED = "true",

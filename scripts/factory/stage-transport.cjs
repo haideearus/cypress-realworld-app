@@ -586,7 +586,7 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
         ["code", "review"].includes(grant.phase) &&
         require("./stage-ticket-code.cjs").ordinaryWorker(lifecycle) &&
         (require("./manual-v3-pilot.cjs").manualPilotMode(env) || scopedCode ||
-          require("./qualification-exercise.cjs").pinned(env) ||
+          require("./qualification-exercise.cjs").forEnv(env).pinned(env) ||
           !require("./runtime-authority.cjs").installedRoleCapability(grant.phase)) &&
         !(await require("./pilot-stage.cjs").authorizedFirstPassStage({
           store, snapshot, services,
@@ -662,8 +662,8 @@ function createStageTransport({ lookupWorker = installedWorker, now = Date.now }
       const { snapshot, intent, lifecycle, grant } = pending;
       if (intent.dispatch) return hold("HOLD_STAGE_DISPATCH_UNCONFIRMED");
       const manual = require("./manual-v3-pilot.cjs").manualPilotRebased(snapshot.state, lifecycle);
-      const exercise = require("./qualification-exercise.cjs");
-      const checking = lifecycle.id === exercise.lifecycleId;
+      const exercise = require("./qualification-exercise.cjs").forEnv(env);
+      const checking = require("./qualification-exercise.cjs").reservedId(lifecycle.id);
       if ((checking || exercise.pinned(env)) &&
           (!checking || !exercise.claimInMode(env, lifecycle, grantId) ||
            !await require("./stage-pickup.cjs").stagedPickupCurrent({ proof: pickupProof, store, api, env, snapshot })))

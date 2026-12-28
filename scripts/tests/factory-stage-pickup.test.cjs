@@ -176,7 +176,7 @@ async function setup({ start = now, weekly = false, funded = true, functional = 
         path.startsWith(ROOT + "/contents/monitor.json?")
       )
         return fixture.api.request(method, path);
-      for (const number of [10, 11, 12, 13, 14, 418])
+      for (const number of [10, 11, 12, 13, 14, 418, 443])
         if (path === ROOT + "/issues/" + number) {
           const change = state.issueChanges[number];
           if (change instanceof Error) throw change;
@@ -261,19 +261,19 @@ async function setup({ start = now, weekly = false, funded = true, functional = 
   };
 }
 
-async function exerciseQueue(t) {
-  const q = require("../factory/qualification-exercise.cjs");
+async function exerciseQueue(t, number) {
+  const q = require("../factory/qualification-exercise.cjs").forIssue(number);
   const funding = require("../factory/supervision-funding.cjs");
   const s = await setup();
-  const ticket = issue(q.issue, { ...require("./helpers/qualification-exercise.cjs"),
+  const ticket = issue(q.issue, { ...(q.label ? require("./helpers/label-exercise.cjs") : require("./helpers/qualification-exercise.cjs")),
     user: { login: OWNER, id: OWNER_ID, type: "User" } });
   s.state.rows = [issue(10), ticket];
-  s.state.issueChanges[418] = ticket;
+  s.state.issueChanges[number] = ticket;
   s.store.selectRunnerProfile = kind => r.selectProfile(kind);
   const tick = pickupWindowStart(s.clock.value);
   const path = ".github/workflows/factory-funded-supervision.yml";
   const env = {
-    FACTORY_ORDINARY_PILOT_ISSUE: "418", FACTORY_LIFECYCLE_MODE: "runner-time", FACTORY_ENABLED: "true",
+    FACTORY_ORDINARY_PILOT_ISSUE: String(number), FACTORY_LIFECYCLE_MODE: "runner-time", FACTORY_ENABLED: "true",
     FACTORY_AUTOMATION_ENABLED: "true", FACTORY_ORDINARY_PICKUP_ENABLED: "false",
     FACTORY_AUTOMERGE_ENABLED: "false", FACTORY_DEPLOYMENT_HOLD: "true", FACTORY_MAX_CONCURRENT_TICKETS: "1",
     FACTORY_EVENT_PICKUP_ENABLED: "false", FACTORY_DISCOVERY_ENABLED: "false",
@@ -301,13 +301,19 @@ async function exerciseQueue(t) {
   t.mock.method(funding, "loadWindow", async () => window);
   t.mock.method(funding, "createSupervisionFunding", () => ({ admit: async () => ({ ok: true }) }));
   t.mock.method(require("../factory/metered-completion.cjs"), "preflightCompletion", async () => ({ ok: true }));
-  t.mock.method(q, "permitAt", () => ({ scope: { issue: q.issue } }));
+  if (q.label) {
+    const authority = require("../factory/runtime-authority.cjs");
+    t.mock.method(authority, "installedRoleCapability", () => null);
+    t.mock.method(authority, "installedPilotCapability", () => ({ scope: { issue: number,
+      criteriaHash: q.criteriaHash, policyId: q.policyId, exercise: q.exercise } }));
+  } else t.mock.method(q, "permitAt", () => ({ scope: { issue: q.issue } }));
   const inputs = { timer_tick: String(tick), supervision_nonce: c.hash("exercise"), supervision_sha: host };
   return { s, q, claim, inputs };
 }
 
-test("qualification pickup admits exactly #418 with a protected source and one triage reservation", async t => {
-  const { s, q, inputs } = await exerciseQueue(t);
+for (const n of [418, 443]) {
+test("qualification pickup admits exactly #" + n + " with a protected source and one triage reservation", async t => {
+  const { s, q, inputs } = await exerciseQueue(t, n);
   const result = await s.pickup({ inputs });
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.deepEqual(s.state.posts.map(post => post.lifecycleId), [q.lifecycleId]);
@@ -316,8 +322,8 @@ test("qualification pickup admits exactly #418 with a protected source and one t
   assert.equal(Object.values(lifecycle.runnerBudget.grants).filter(g => g.phase === "triage").length, 1);
 });
 
-test("qualification pickup checks the protected selector again inside the reservation", async t => {
-  const { s, q, claim, inputs } = await exerciseQueue(t);
+test("qualification pickup checks the protected selector again inside the reservation for #" + n, async t => {
+  const { s, q, claim, inputs } = await exerciseQueue(t, n);
   const mutate = s.store.mutateLifecycle.bind(s.store);
   let changed = false;
   t.mock.method(s.store, "mutateLifecycle", async (input, fn) => {
@@ -335,14 +341,15 @@ test("qualification pickup checks the protected selector again inside the reserv
   assert.equal(lifecycle.reserved.runnerMs, 0);
 });
 
-test("qualification pickup never admits the exercise from an unrestricted ordinary queue", async t => {
-  const { s, inputs } = await exerciseQueue(t);
+test("qualification pickup never admits the exercise from an unrestricted ordinary queue for #" + n, async t => {
+  const { s, inputs } = await exerciseQueue(t, n);
   s.env.FACTORY_ORDINARY_PICKUP_ENABLED = "true";
   delete s.env.FACTORY_ORDINARY_PILOT_ISSUE;
   await s.pickup({ inputs });
   assert.equal(s.state.posts.length, 0);
-  assert.equal((await s.store.read()).state.sources["issue:418"], undefined);
+  assert.equal((await s.store.read()).state.sources["issue:" + n], undefined);
 });
+}
 
 test("the oldest eligible admitted issue is claimed once across simultaneous wakes", async () => {
   const s = await setup();

@@ -2,7 +2,7 @@
 // shell, credentials, URL or model access. The controller supplies the only
 // permitted path. A submission cannot start a second session.
 const c = require("./lifecycle-contract.cjs");
-const q = require("./qualification-exercise.cjs");
+const profiles = require("./qualification-exercise.cjs");
 const submissions = new WeakMap();
 const action = "submit_regression";
 const name = "mcp__exercise__" + action;
@@ -22,10 +22,12 @@ function validSource(input) {
 }
 
 async function createSubmission(grant, signal) {
+  const q = profiles.forId(grant.lifecycleId);
   if (grant.role !== "code" || grant.lifecycleId !== q.lifecycleId ||
       grant.policyId !== q.policyId || grant.acceptanceDigest !== q.criteriaHash ||
-      grant.toolPolicyDigest !== c.hash(q.role(false, q.submissionAllowance)) ||
-      ![q.submission, q.formatted].some(exercise => grant.claudeUsageMicroUsd === q.firstAllocation({ exercise })))
+      grant.toolPolicyDigest !== c.hash(q.role(false, q.label ? q.codingLimit : q.submissionAllowance)) ||
+      !(q.label ? [q.exercise] : [q.submission, q.formatted]).some(exercise =>
+        grant.claudeUsageMicroUsd === q.firstAllocation({ exercise })))
     throw Error("CHECKPOINT_UNTRUSTED");
   const sdk = await module.exports.loadSdk();
   let called = false, patch, closed = false, witnessed = false, original;
@@ -72,7 +74,7 @@ function take(outcome, grant) {
   submissions.delete(outcome);
   if (!entry || entry.digest !== c.hash(grant) || !entry.called)
     throw Object.assign(Error("CHECKPOINT_UNTRUSTED"), { code: "SUBMISSION_MISSING" });
-  if (!q.validTest(entry.patch))
+  if (!profiles.forId(grant.lifecycleId).validTest(entry.patch))
     throw Object.assign(Error("CHECKPOINT_UNTRUSTED"), { code: "SUBMISSION_INVALID" });
   return entry.patch;
 }

@@ -322,8 +322,10 @@ function createPilotStageScope({
         policyId: lifecycle.policyId,
         now,
       });
-      const exercise = require("./qualification-exercise.cjs");
-      if (exercise.pinned(env) || exercise.selected(capability?.scope)) {
+      const profiles = require("./qualification-exercise.cjs");
+      const exercise = profiles.forIssue(lifecycle.issue);
+      if (profiles.reservedIssue(lifecycle.issue) || profiles.forEnv(env).pinned(env) ||
+          capability?.scope?.exercise !== undefined) {
         if (!exercise.controls(env) || !exercise.selected(capability?.scope) ||
             !exercise.recoveryMatches(state, lifecycle, capability.scope) ||
             !exercise.canClaim(lifecycle, checkpoint === "preview" ? undefined : key) ||

@@ -22,7 +22,7 @@ const { heldCodeQueuedReason } = require("./pilot-runtime-scope.cjs");
 const seed = require("./seeded-ticket-code.cjs");
 
 const hold = (reason) => ({ ok: false, reason });
-const exercise = require("./qualification-exercise.cjs");
+const profiles = require("./qualification-exercise.cjs");
 const format = require("./publication-format.cjs");
 const exerciseHold = "HOLD_QUALIFICATION_CHECKPOINT";
 const checkpointErrors = Object.freeze({
@@ -122,6 +122,7 @@ function validatePacket(packet, identity, run, start, end, policyDigest, maxByte
   const fields = [...Object.keys(identity), kind, "receipts"];
   const progress = kind === "bundle" && Object.hasOwn(packet, "progress");
   if (progress) fields.push("progress");
+  const exercise = profiles.forId(identity.lifecycleId);
   const qualifies = kind === "bundle" && identity.lifecycleId === exercise.lifecycleId &&
     identity.criteriaHash === exercise.criteriaHash;
   if (qualifies) fields.push("exercise");
@@ -571,6 +572,7 @@ async function runTicketCode({
     let droppedReceipts = false;
     let seedVerdict;
     const allowance = grant.claudeUsageMicroUsd;
+    const exercise = profiles.forId(lifecycle.id);
     const qualifies = capability.version === 3 && exercise.selected(capability.scope);
     if (qualifies && (seeded || !exercise.controls(env) || allowance !== exercise.allowance(capability.scope) ||
         lifecycle.id !== exercise.lifecycleId || lifecycle.criteriaHash !== exercise.criteriaHash))
@@ -660,7 +662,8 @@ async function runTicketCode({
         if (qualifies) toolPolicy = exercise.role(true);
         const instruction = qualifies
           ? "The accepted regression test at " + exercise.testFile + " was restored and is read-only. " +
-            "Read it and implement only the conversion fix in " + exercise.sourceFile +
+            (exercise.label ? "Implement only the visible label formatting fix in " :
+              "Read it and implement only the conversion fix in ") + exercise.sourceFile +
             ". Keep real upward rounding. Write the required evidence file."
           : "Inspect the existing uncommitted changes first. Keep valid progress and finish the smallest remaining part of the same ticket.";
         result = await runCode(prompt + "\n" + instruction, remainder, false,
@@ -708,7 +711,7 @@ async function runTicketCode({
       }
     }
     const formatPublication = !seeded &&
-      (capability.version === 2 || (qualifies && capability.scope.exercise === exercise.formatted));
+      (capability.version === 2 || (qualifies && exercise.formats(capability.scope.exercise)));
     let packet;
     if (runnerTimeout) {
       packet = watchdogPacket(identity, receipts, droppedReceipts);

@@ -276,3 +276,57 @@ Show the next ticket becoming eligible while production approval is still
 pending. Log human decisions separately. A timed stop of all active agents
 within 60 seconds needs its own demonstration. An isolated unit fixture or
 a zero-inference report alone cannot prove a live stop or a completed repair.
+
+## Restore regular pickup after #433
+
+[PR #434](https://github.com/haideearus/cypress-realworld-app/pull/434) and
+[PR #435](https://github.com/haideearus/cypress-realworld-app/pull/435)
+reached protected merge. The second needed operator assistance. Its measured
+worker can only review that repair. The earlier #418 qualification belongs
+to another controller. Keep the one-worker limit, production hold, required
+checks and zero additional spend in force throughout.
+
+1. Pause pickup and automatic merging on an idle ledger. Remove the spent
+   #433 selector. Verify the [main check](https://github.com/haideearus/cypress-realworld-app/actions/runs/52233112983)
+   is settled. Review the setup against `2b584bfc` on
+   `codex/442-restore-regular-pickup` through the `regular-setup` owner path.
+   Keep [#443](https://github.com/haideearus/cypress-realworld-app/issues/443)
+   open and unlabeled. A green checkout on protected main must measure
+   the actual controller and SDK with zero model calls.
+2. Run `qualification-evidence.cjs` → `renewal.preparePermit` with that
+   commit, original main run ID, API, ledger and current private cost
+   authorization. Append only the resulting record to the registry on
+   `codex/442-bind-label-exercise`. Keep the old records. Use the
+   `label-permit` owner path. Require a separate independent verdict,
+   both checks, a protected merge and passing main CI on each PR.
+3. After the permit lands, apply `factory-ready` only to #443 and set
+   `FACTORY_ORDINARY_PILOT_ISSUE` to `443`. Use the single-exercise
+   supervision steps above with this number. Keep general pickup off.
+   The first coding session submits just the regression through
+   `submit_regression`. After the expected one-turn interruption, verify
+   the scanned, formatted test survives a clean restore. The next session
+   can edit just the transaction utility and the evidence file. The
+   first query has at most 900,000 units. The two coding sessions share
+   1,200,000 of the ticket's 1,500,000 units. Reserve at least 300,000 for
+   independent review. An invalid or ambiguous result must hold.
+4. Replay the submitted test independently against the protected parent
+   and the proposed fix in disposable checkouts. Verify that a filter for
+   2,007 to 2,010 cents displays `$20.07 - $20.10` and that the default
+   range still displays `$0 - $1,000`. Confirm a separate review passes on
+   that head. Use the merge-only window and settle main CI. Pause and
+   clear the selector. The ticket should await human deployment approval.
+5. On that exact release, generate `renewal.prepareActivation`. It reads
+   both observers, the provider window, distinct session and usage records,
+   patch bytes, both checks, protected squash and settled release CI.
+   A missing result stops installation. Append only that version 2 record
+   on `codex/442-install-regular-evidence` using the `regular-install` owner
+   path. Both checks reproduce the record. After successful main CI,
+   independently verify the code and review roles on the installed tree
+   and refresh the zero-cost authorization. Only then resume ordinary
+   single-ticket pickup. Leave production approval with the named owner.
+
+The three owner paths use the existing protected bootstrap CLI and App.
+Every reservation uses the exact pull, head, App verdict and two matching
+waiting runs. A receipt for an earlier workflow or a different issue cannot
+authorize this release. These instructions describe the required evidence.
+They do not certify that the exercise or installation has passed.
