@@ -28,6 +28,56 @@ const actorMatches = (actor, id) =>
   (owner(actor) ||
     (actor.id === FACTORY_APP_ID && actor.login === FACTORY_APP && actor.type === "Bot"));
 
+function waitingJob(roster, runId, head) {
+  if (roster?.total_count !== 1 || !Array.isArray(roster.jobs) || roster.jobs.length !== 1)
+    return null;
+  const [job] = roster.jobs;
+  if (
+    !ix.positive(job?.id) ||
+    job.name !== spec.job ||
+    job.run_id !== Number(runId) ||
+    job.run_attempt !== 1 ||
+    job.head_sha !== head ||
+    job.status !== "waiting" ||
+    job.conclusion !== null ||
+    job.completed_at !== null ||
+    ![0, null].includes(job.runner_id) ||
+    ![0, null].includes(job.runner_group_id) ||
+    !["", null].includes(job.runner_name) ||
+    !["", null].includes(job.runner_group_name) ||
+    !Array.isArray(job.steps) ||
+    job.steps.length ||
+    !Array.isArray(job.labels) ||
+    job.labels.length !== 1 ||
+    job.labels[0] !== "ubuntu-latest"
+  )
+    return null;
+  return { jobId: job.id };
+}
+
+// Inspect the original unallocated job. This path has no job-approval capability.
+async function waitingInitialEvidence(api, route, key, runId) {
+  const path = ROOT + "/actions/runs/" + runId;
+  const [original, latest, roster, pending, approvals] = await Promise.all([
+    initial.exactInitialRun(api, route, key),
+    api.request("GET", path),
+    api.readPage(path + "/attempts/1/jobs?per_page=100"),
+    api.request("GET", path + "/pending_deployments"),
+    api.readPage(path + "/approvals?per_page=100"),
+  ]);
+  if (original?.identity.runId !== runId || original.raw.status !== "waiting" ||
+      original.raw.conclusion !== null || latest?.status !== "waiting" || latest.conclusion !== null ||
+      latest.workflow_id !== WORKFLOW_ID || !matchesRun(latest, original.scope, original.identity) ||
+      latest.display_title !== original.raw.display_title ||
+      !actorMatches(latest.actor, route.target.actorId) || !actorMatches(latest.triggering_actor, route.target.actorId) ||
+      !Array.isArray(pending) || pending.length !== 1 || pending[0]?.environment?.id !== spec.id ||
+      pending[0].environment.name !== spec.environment || approvals.link !== null ||
+      !Array.isArray(approvals.value) || approvals.value.length !== 0 || roster.link !== null)
+    return null;
+  const job = waitingJob(roster.value, runId, route.target.head);
+  return job && { ...job, pullRequest: original.scope.pullRequest, checkSuiteId: original.identity.checkSuiteId };
+}
+
 async function protect(
   {
     store,
@@ -158,7 +208,7 @@ async function protect(
       pull.base.sha !== base ||
       !publicRepository(pull.base.repo, REPOSITORY_ID) ||
       !publicRepository(pull.head.repo, REPOSITORY_ID) ||
-      !matchesPublishedPullAuthor(pull, route, lifecycle) ||
+      !matchesPublishedPullAuthor(pull, route, lifecycle, snapshot.state) ||
       !c.stringMatch(c.SHA, merge) ||
       (await gateBlob(reader, merge)) !== route.initialReview.workflowBlob
     )
@@ -213,30 +263,7 @@ async function protect(
     };
     async function readWaitingJob() {
       const roster = await read(runPath + "/attempts/1/jobs?per_page=100");
-      if (roster?.total_count !== 1 || !Array.isArray(roster.jobs) || roster.jobs.length !== 1)
-        return null;
-      const [job] = roster.jobs;
-      if (
-        !ix.positive(job?.id) ||
-        job.name !== spec.job ||
-        job.run_id !== Number(runId) ||
-        job.run_attempt !== 1 ||
-        job.head_sha !== identity.head ||
-        job.status !== "waiting" ||
-        job.conclusion !== null ||
-        job.completed_at !== null ||
-        ![0, null].includes(job.runner_id) ||
-        ![0, null].includes(job.runner_group_id) ||
-        !["", null].includes(job.runner_name) ||
-        !["", null].includes(job.runner_group_name) ||
-        !Array.isArray(job.steps) ||
-        job.steps.length ||
-        !Array.isArray(job.labels) ||
-        job.labels.length !== 1 ||
-        job.labels[0] !== "ubuntu-latest"
-      )
-        return null;
-      return { jobId: job.id };
+      return waitingJob(roster, runId, identity.head);
     }
     return await claimAndApproveWaitingJob({
       scope,
@@ -263,4 +290,4 @@ async function protect(
   }
 }
 
-module.exports = { protect };
+module.exports = { protect, waitingInitialEvidence };

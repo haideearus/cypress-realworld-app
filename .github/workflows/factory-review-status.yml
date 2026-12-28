@@ -51,6 +51,11 @@ env:
            (github.head_ref == 'codex/v3-417-live-base' &&
             github.event.pull_request.number > 426 &&
             github.event.pull_request.base.sha == '822f68210f3e99df5395f8f4886d4ae1f9698ab6') ||
+           (github.head_ref == 'codex/436-held-verdict-retry' &&
+            github.event.pull_request.number == 437 &&
+            github.event.pull_request.base.sha == '9f32d56ca0e62364b3e2a486a4bdf4f094f7160e') ||
+           (github.head_ref == 'codex/436-review-measurement' &&
+            github.event.pull_request.number > 437) ||
            (github.head_ref == 'codex/v3-417-ticket-order' &&
             github.event.pull_request.number > 427 &&
             github.event.pull_request.base.sha == '2c8ceebf864025c3b499c19006d3b91483a49f0b') ||

@@ -125,6 +125,7 @@ function nativeCIReady(state, lifecycle) {
 }
 
 module.exports = {
+  authorizedRetry,
   namespace,
   heldNamespace,
   queuedReason,

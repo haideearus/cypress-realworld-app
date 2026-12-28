@@ -185,6 +185,27 @@ test("a changed merge parent, actor, repository, draft, or base holds", async ()
   }
 });
 
+test("a complete GitHub comparison may point only to its own first page", async () => {
+  const { read, comparisons } = fixture();
+  for (const [range, page] of comparisons) {
+    page.link = "<https://api.github.com/repositories/1453935262/compare/" +
+      range + '?per_page=100&page=1>; rel="first"';
+  }
+  assert.equal((await read()).ok, true);
+  const updated = comparisons.get(newBase + "..." + newHead);
+  const first = updated.link;
+  for (const other of [first + ', <https://api.github.com/next>; rel="next"',
+    first.replace("first", "next"), first.replace("&page=1", "&page=2"),
+    first.replace("1453935262", "100"), first.replace(newBase, oldBase),
+    first.replace("api.github.com", "other.invalid"), undefined]) {
+    updated.link = other;
+    assert.equal((await read()).ok, false);
+  }
+  updated.link = first;
+  updated.value.commits.pop();
+  assert.equal((await read()).ok, false);
+});
+
 test("partial, binary, renamed, and changed comparisons fail closed", async () => {
   const key = newBase + "..." + newHead;
   for (const change of [

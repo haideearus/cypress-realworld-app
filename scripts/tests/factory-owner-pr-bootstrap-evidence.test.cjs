@@ -121,6 +121,61 @@ test("the trial bootstrap binds its approved tree and workflow blobs to the sepa
   assert.equal(await readBootstrapPR(f.api, checkId, "codex-check", TRIAL_BOOTSTRAP_KEY, 404), null);
 });
 
+test("the verdict migration binds #437 to the measured predecessor, tree, App and two workflow pins", async t => {
+  const owner = require("../factory/owner-pr-evidence.cjs");
+  const ix = require("../factory/native-ci-index.cjs");
+  const gate = require("../factory/initial-review-check.cjs");
+  const base = "9f32d56ca0e62364b3e2a486a4bdf4f094f7160e";
+  const pull = 437;
+  const branch = "codex/436-held-verdict-retry";
+  assert.equal(owner.bootstrapKeyFor({ pull, base, branch }), "verdict-upgrade-436");
+  assert.equal(owner.bootstrapKeyFor({ pull: 438, base, branch }), null);
+  assert.equal(owner.bootstrapKeyFor({ pull, base: head, branch }), null);
+  const f = trialFixture();
+  f.pull.number = pull;
+  f.pull.base.sha = base;
+  f.pull.head.ref = branch;
+  f.reads.get("/branches/main").commit.sha = base;
+  f.reads.get("/git/commits/" + merge).parents[0].sha = base;
+  f.compare.merge_base_commit.sha = base;
+  f.reads.set("/pulls/437", f.pull);
+  f.reads.set("/compare/" + base + "..." + head, f.compare);
+  const files = f.pages.get("/pulls/403/files?per_page=100");
+  f.pages.set("/pulls/437/files?per_page=100", files);
+  for (const [kind, path] of Object.entries(workflowPaths)) {
+    const [old, sha] = kind === "verify"
+      ? [ix.PUBLICATION_CI_WORKFLOW_BLOB, ix.VERDICT_CI_WORKFLOW_BLOB]
+      : [gate.PUBLICATION_REVIEW_WORKFLOW_BLOB, gate.VERDICT_REVIEW_WORKFLOW_BLOB];
+    f.reads.set("/contents/" + path + "?ref=" + base, { type: "file", path, sha: old });
+    for (const ref of [head, merge]) f.reads.get("/contents/" + path + "?ref=" + ref).sha = sha;
+    files.find(file => file.filename === path).sha = sha;
+    f.compare.files.find(file => file.filename === path).sha = sha;
+    f.directory.tree.find(file => file.path === path).sha = sha;
+  }
+  f.check.external_id = "factory-recovery:" + hash({ pull, base, head, tree: f.target.tree });
+  f.syncCheck();
+  let authentic = false;
+  const context = {};
+  t.mock.method(require("../factory/verdict-upgrade.cjs"), "predecessor", async value =>
+    value === context && authentic);
+  const read = () => owner.readBootstrapPR(f.api, checkId, "codex-check", owner.VERDICT_LANE, pull, context);
+  assert.equal(await read(), null);
+  authentic = true;
+  assert.equal(owner.validBootstrapTarget(await read()), true);
+  f.check.conclusion = "failure";
+  f.syncCheck();
+  assert.equal(await read(), null);
+  f.check.conclusion = "success";
+  f.syncCheck();
+  f.file.filename = f.compare.files[0].filename = f.directory.tree[0].path =
+    "scripts/factory/runtime-capabilities.json";
+  assert.equal(await read(), null);
+  f.file.filename = f.compare.files[0].filename = f.directory.tree[0].path =
+    "docs/factory/OPERATIONS.md";
+  f.reads.get("/contents/" + workflowPaths.verify + "?ref=" + merge).sha = ix.PUBLICATION_CI_WORKFLOW_BLOB;
+  assert.equal(await read(), null);
+});
+
 const requalificationBase = "c1710e2e01196c15cbda475ecf43a2ea4c10848b";
 
 function recoverySettlement() {

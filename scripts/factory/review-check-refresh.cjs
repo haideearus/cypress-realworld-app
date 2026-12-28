@@ -304,7 +304,7 @@ async function readContext({ api, store, number }) {
     return null;
   const { lifecycle } = await store.load(route.lifecycleId, snapshot);
   if (
-    !matchesPublishedPullAuthor(pr, route, lifecycle) ||
+    !matchesPublishedPullAuthor(pr, route, lifecycle, snapshot.state) ||
     branch !== `agent/factory-${lifecycle.issue}` ||
     lifecycle.head !== head ||
     !c.stringMatch(c.MUTATION, lifecycle.normalReviewGrantId)
