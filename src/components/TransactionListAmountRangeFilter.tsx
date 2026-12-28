@@ -23,6 +23,9 @@ import { first, last } from "lodash/fp";
 
 const initialAmountRange = [0, 100];
 
+const amountRangeSliderAriaLabel = (index: number) =>
+  index === 0 ? "Minimum amount" : "Maximum amount";
+
 export type TransactionListAmountRangeFilterProps = {
   filterAmountRange: Function;
   amountRangeFilters: TransactionAmountRangePayload;
@@ -119,7 +122,7 @@ const TransactionListAmountRangeFilter: React.FC<TransactionListAmountRangeFilte
           max={100}
           onChange={handleAmountRangeChange}
           valueLabelDisplay="auto"
-          aria-labelledby="range-slider"
+          getAriaLabel={amountRangeSliderAriaLabel}
           getAriaValueText={amountRangeValueText}
           valueLabelFormat={amountRangeValueTextLabel}
         />
