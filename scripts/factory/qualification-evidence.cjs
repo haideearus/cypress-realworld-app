@@ -457,4 +457,4 @@ async function prepareActivation({ api, store, head }) {
   return activationRecord({ api, store, snapshot, head, permit: base?.records.at(-1) });
 }
 
-module.exports = { setupFor, permitLanded, mutation, mergedAssociation, permitRecord, preparePermit, verifyCandidate, exerciseUsage, activationRecord, prepareActivation };
+module.exports = { registryAt, setupFor, permitLanded, mutation, mergedAssociation, permitRecord, preparePermit, verifyCandidate, exerciseUsage, activationRecord, prepareActivation };

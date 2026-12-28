@@ -48,7 +48,7 @@ function reserveBoundStage(lifecycle, phase, grantId, head, platformRun) {
   return { run, lifecycle: resource.bindRunnerGrant(reserved.lifecycle, grantId, run) };
 }
 
-async function fixture({ heldFailure = false, expiredObserver = false, verdictFailure = false } = {}) {
+async function fixture({ heldFailure = false, expiredObserver = false, verdictFailure = false, priorVerify = false } = {}) {
   const expiry = Date.parse("2026-12-04T01:00:00Z");
   let now = expiry + 1;
   const s = await setup(expiredObserver ? { now: () => now } : {});
@@ -81,6 +81,20 @@ async function fixture({ heldFailure = false, expiredObserver = false, verdictFa
   const gate = require("../factory/initial-review-check.cjs");
   const key = ci.routeKey({ event: "pull_request", head, headBranch: "agent/factory-361" });
   let published = { ...code.lifecycle, head, phase: "review" };
+  if (priorVerify) {
+    const grantId = ci.runnerGrantId(key, 1);
+    const identity = require("../factory/ci-admission.cjs").runnerIdentity({ workflowSha: base, head }, grantId);
+    const run = { ...identity, runId: "73", runAttempt: 1 };
+    const credit = resource.reserveStage({ lifecycle: published, phase: "ci", grantId, identity });
+    const settled = resource.settleGrant({
+      lifecycle: resource.bindRunnerGrant(credit.lifecycle, grantId, run), grantId,
+      terminalEvidence: { run, evidenceDigest: c.hash("original CI"), ciWorkflowBlob: ci.PUBLICATION_CI_WORKFLOW_BLOB,
+        jobs: [{ ...run, key: "verify", jobId: "1002", status: "completed", conclusion: "success",
+          startedAt: start, completedAt: end }] },
+    });
+    assert.ok(settled.settled);
+    published = settled.lifecycle;
+  }
   if (verdictFailure) {
     published = resource.reserveStage({
       lifecycle: published, phase: "review-check", grantId: gate.grantIdFor(key),
@@ -632,11 +646,11 @@ test("authentic stopped settlement queues precisely one retry authorization whil
   assert.equal((await f.store.read()).ref, snapshot.ref);
 });
 
-async function reserveSuccessor(heldFailure) {
-  const f = await fixture({ heldFailure });
+async function reserveSuccessor(heldFailure, verdictFailure = false, t) {
+  const f = await fixture({ heldFailure, verdictFailure, priorVerify: verdictFailure });
   const readEvidence = heldFailure ? readHeldReviewRetryEvidence : readStoppedReviewRetryEvidence;
   const reserve = heldFailure ? f.store.queueHeldReviewRetry.bind(f.store) : f.store.queueStoppedReviewRetry.bind(f.store);
-  const authorized = await readEvidence(f.input);
+  const authorized = await readEvidence({ ...f.input, requireVerdictFailure: verdictFailure });
   assert.equal(authorized.ok, true, authorized.reason);
   const newBase = "d".repeat(40);
   const newHead = "e".repeat(40);
@@ -644,7 +658,7 @@ async function reserveSuccessor(heldFailure) {
   const treeHead = "f".repeat(40);
   const parentMap = new Map([
     [base, []],
-    [head, heldFailure ? [previousHead, base] : [base]],
+    [head, heldFailure && !verdictFailure ? [previousHead, base] : [base]],
     [newBase, [base]],
     [newHead, [head, newBase]],
   ]);
@@ -683,8 +697,8 @@ async function reserveSuccessor(heldFailure) {
         };
       }
       for (const [file, blob] of [
-        [ci.CI_WORKFLOW, ci.CI_WORKFLOW_BLOB],
-        [ciReady.WORKFLOW, ciReady.WORKFLOW_BLOB],
+        [ci.CI_WORKFLOW, verdictFailure ? ci.VERDICT_CI_WORKFLOW_BLOB : ci.CI_WORKFLOW_BLOB],
+        [ciReady.WORKFLOW, verdictFailure ? ciReady.VERDICT_REVIEW_WORKFLOW_BLOB : ciReady.WORKFLOW_BLOB],
       ]) {
         if (
           url === ROOT + "/contents/" + file + "?ref=" + newBase ||
@@ -724,6 +738,28 @@ async function reserveSuccessor(heldFailure) {
       };
     },
   };
+  if (verdictFailure) {
+    const generic = await readEvidence(f.input);
+    assert.ok(generic.ok);
+    assert.equal((await reserve(generic.proof, { newBase, newHead })).ok, false);
+    // A real held verdict plus the right workflow bytes is insufficient.
+    // Do not move the ledger on the setup release without an installed permit.
+    assert.equal((await reserve(authorized.proof, { newBase, newHead })).ok, false);
+    const upgrade = require("../factory/verdict-upgrade.cjs");
+    let active = true;
+    t.mock.method(upgrade, "installedReviewRelease", async ({ base, lifecycle }) =>
+      active && base === newBase && lifecycle.head === head);
+    const hook = f.store.api.request;
+    f.store.api.request = function(method, url, body) {
+      if (url === ROOT + "/contents/" + ciReady.WORKFLOW + "?ref=" + newHead) active = false;
+      return hook.call(this, method, url, body);
+    };
+    const stopped = await f.store.read();
+    await assert.rejects(() => reserve(authorized.proof, { newBase, newHead }), /review source changed/i);
+    assert.equal((await f.store.read()).ref, stopped.ref);
+    active = true;
+    f.store.api.request = hook;
+  }
   const result = await reserve(authorized.proof, { newBase, newHead });
   assert.equal(result.ok, true, result.reason);
   assert.ok(result.mutationId.startsWith(heldFailure ? "held-review-retry:" : "review-retry:"));
@@ -739,7 +775,7 @@ async function reserveSuccessor(heldFailure) {
   for (const [id, grant] of Object.entries(f.accounted.runnerBudget.grants))
     assert.deepEqual(lifecycle.runnerBudget.grants[id], grant);
   const routes = Object.values(snapshot.state.nativeCI);
-  assert.equal(routes.length, heldFailure ? 3 : 2);
+  assert.equal(routes.length, heldFailure && !verdictFailure ? 3 : 2);
   const original = routes.find(({ target }) => target.head === head);
   const successor = routes.find(({ target }) => target.head === newHead);
   assert.deepEqual(successor.publication, original.publication);
@@ -762,6 +798,34 @@ async function reserveSuccessor(heldFailure) {
   }
   const retry = require("../factory/stopped-review-retry.cjs");
   assert.equal(retry.nativeCIReady(snapshot.state, lifecycle), true);
+  if (verdictFailure) {
+    const identity = require("../factory/factory-pr-identity.cjs");
+    assert.equal(successor.target.workflowBlob, ci.VERDICT_CI_WORKFLOW_BLOB);
+    assert.equal(successor.initialReview.workflowBlob, ciReady.VERDICT_REVIEW_WORKFLOW_BLOB);
+    const pr = await f.store.api.request("GET", ROOT + "/pulls/" + pull);
+    pr.head.sha = newHead;
+    assert.equal(identity.normalReviewPublicationMatches(lifecycle, successor, snapshot.state),
+      true, "one protected continuation of a settled bot publication");
+    assert.equal(identity.matchesPublishedPullAuthor(pr, successor, lifecycle, snapshot.state), true);
+    const owner = { id: 101267861, login: "haideearus", type: "User" };
+    assert.equal(identity.matchesPublishedPullAuthor({ ...pr, user: owner }, successor, lifecycle, snapshot.state), false);
+    assert.equal(resource.availableClaudeUsage(lifecycle.runnerBudget, "review"),
+      resource.availableClaudeUsage(f.accounted.runnerBudget, "review"));
+    for (const corrupt of [
+      s => { delete s.mutations[result.mutationId]; },
+      (s, r) => { delete s.nativeCI[r.reviewRetry.priorKey]; },
+      (s, r) => { s.nativeCI[r.reviewRetry.priorKey].target.actorId = String(owner.id); },
+      (s, r) => { s.nativeCI[r.reviewRetry.priorKey].attempts[1].pullRequest++; },
+      (s, r) => { r.target.workflowSha = base; },
+      (s, r) => { r.initialReview.workflowBlob = ciReady.WORKFLOW_BLOB; },
+      (s, r) => { r.reviewRetry.grantId = original.publication.grantId; },
+    ]) {
+      const state = structuredClone(snapshot.state);
+      const changed = state.nativeCI[ci.routeKey(successor.target)];
+      corrupt(state, changed);
+      assert.equal(identity.normalReviewPublicationMatches(lifecycle, changed, state), false);
+    }
+  }
   const noReceipt = structuredClone(snapshot.state);
   delete noReceipt.mutations[result.mutationId];
   assert.equal(retry.nativeCIReady(noReceipt, lifecycle), false);
@@ -796,6 +860,8 @@ async function reserveSuccessor(heldFailure) {
 }
 
 test("prepares the same bot PR on a new protected base and reserves both GitHub jobs under Stop", () => reserveSuccessor(false));
+
+test("a measured review hold accepts a protected refresh of the same bot PR without granting the owner authorship", t => reserveSuccessor(true, true, t));
 
 test("a held executed review reserves the byte-identical next continuation and preserves every prior debit", () => reserveSuccessor(true));
 

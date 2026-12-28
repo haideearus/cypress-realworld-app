@@ -208,7 +208,7 @@ async function protect(
       pull.base.sha !== base ||
       !publicRepository(pull.base.repo, REPOSITORY_ID) ||
       !publicRepository(pull.head.repo, REPOSITORY_ID) ||
-      !matchesPublishedPullAuthor(pull, route, lifecycle) ||
+      !matchesPublishedPullAuthor(pull, route, lifecycle, snapshot.state) ||
       !c.stringMatch(c.SHA, merge) ||
       (await gateBlob(reader, merge)) !== route.initialReview.workflowBlob
     )

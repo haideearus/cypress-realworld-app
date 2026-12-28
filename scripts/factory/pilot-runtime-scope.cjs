@@ -75,6 +75,11 @@ function exerciseWorkflow(scope) {
     index.QUALIFICATION_CI_WORKFLOW_BLOB;
 }
 
+const reviewMeasurement = (scope, hosted) =>
+  scope?.issue === 433 && !Object.hasOwn(scope, "codeContinuation") &&
+  !Object.hasOwn(scope, "exercise") &&
+  hosted?.workflowBlob === require("./native-ci-index.cjs").VERDICT_CI_WORKFLOW_BLOB;
+
 function validRenewal(scope, hosted, now) {
   if (!Object.hasOwn(scope, "renewal")) return true;
   const renewal = scope.renewal;
@@ -83,7 +88,7 @@ function validRenewal(scope, hosted, now) {
     hosted.workflowBlob === exerciseWorkflow(scope);
   const manual = scope.issue === 373 && !Object.hasOwn(scope, "codeContinuation") &&
     [REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB, PILOT_RENEWAL_CI_WORKFLOW_BLOB].includes(hosted.workflowBlob);
-  return (manual || exerciseReceipt) &&
+  return (manual || exerciseReceipt || reviewMeasurement(scope, hosted)) &&
     c.exact(renewal, ["costPolicyDigest", "priorExpiresAt", "verifiedAt"]) &&
     digest(renewal.costPolicyDigest) && renewal.costPolicyDigest !== hosted.costPolicyDigest &&
     utc(renewal.verifiedAt) && utc(renewal.priorExpiresAt) &&
@@ -118,7 +123,10 @@ function exactPilot(proof, role, { issue, criteriaHash, policyId, now }) {
     !digest(proof.sdkLockDigest) ||
     !ms(proof.cleanupReserveMs) ||
     proof.cleanupReserveMs === 0 ||
-    c.json(proof.roles) !== c.json(["code", "review"]) ||
+    (issue === 433
+      ? role !== "review" || !reviewMeasurement(proof.scope, proof.hostedEvidence) ||
+        c.json(proof.roles) !== c.json(["review"])
+      : c.json(proof.roles) !== c.json(["code", "review"])) ||
     !Number.isSafeInteger(issue) ||
     issue < 1 ||
     !Number.isFinite(now)

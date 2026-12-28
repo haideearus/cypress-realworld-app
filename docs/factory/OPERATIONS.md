@@ -896,6 +896,46 @@ worker still needs authorization, its remaining budget and a fresh independent
 verdict. Both required checks and a separate human production approval remain
 in force. The retry command never starts a workflow or approves a job.
 
+### Recover #433 after two unusable review results
+
+The original patch on [#435](https://github.com/haideearus/cypress-realworld-app/pull/435)
+has passing CI and two charged review attempts. Neither produced a usable verdict.
+Keep the original ticket, bot PR, branch, all ten existing grants and the
+remaining 417,780 micro-USD of API-equivalent Pro usage. Never buy credits.
+
+1. Pause automatic work and discovery after the worker becomes idle. Keep the
+   factory enabled for protected maintenance, deployment held and concurrency
+   at one. Use the owner bootstrap CLI on the independently reviewed head
+   of #437. The operation names are `reserve-verdict-app`, `inspect-verdict`,
+   `approve-verdict`, `settle-verdict` and `check-merge-verdict`. Use the
+   [protected owner procedure](V3-QUALIFICATION.md#original-protected-maintenance-changes)
+   and confirm both required checks. Squash only the reviewed commit.
+2. Settle the protected CI run on that exact main. Its model-free SDK report
+   must match the checkout, controller and lockfile. On that host call
+   `preparePermit` in `scripts/factory/verdict-upgrade.cjs` with the API,
+   store, tested head, string run ID and current private cost environment.
+   Stop if it returns no record. Append only the resulting review record to
+   the runtime registry on `codex/436-review-measurement`. Obtain a separate
+   independent review, use the same commands with `verdict-measurement` in
+   place of `verdict`, and require both checks and green protected main again.
+3. Use the durable stop with no active worker. In a clean checkout of the
+   second release, read the failed review with `readHeldReviewRetryEvidence`
+   and `requireVerdictFailure: true`. Verify the original stage log, settlement,
+   checks and both protected squashes. Prepare the unchanged bot patch on this
+   release. Use `queueHeldReviewRetry` before advancing the same branch.
+   Confirm the reservation for the exact new head before publishing it.
+   If the branch or evidence changes, stop and inspect the ledger.
+4. Resume only the scoped worker with `FACTORY_ORDINARY_PILOT_ISSUE=433`.
+   Keep broad pickup off and use the exact cost authorization in the permit.
+   Bind the fresh CI run before funding it. Leave the review gate waiting
+   until a real independent review passes on the new head. The existing
+   merge worker still requires both protected checks. Bind and account for
+   the release CI. A further hold never gives permission to reset counters.
+
+This measurement grants no coding or general review capability. Before
+restoring regular pickup on changed controller code, qualify the exact
+controller and SDK for both roles. Production approval remains manual.
+
 ### Lifecycle reservations when the worker has not started
 
 The v3 recovery fixture distinguishes a reserved stage from a dispatch that
