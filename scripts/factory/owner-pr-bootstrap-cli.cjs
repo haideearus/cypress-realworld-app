@@ -14,6 +14,7 @@ const {
   QUALIFICATION_LANE, EXERCISE_PERMIT_LANE, REGULAR_ROLES_LANE,
   RECOVERY_SETUP_LANE, RECOVERY_PERMIT_LANE, DURABLE_SETUP_LANE, DURABLE_PERMIT_LANE,
   PUBLICATION_SETUP_LANE, LIVE_BASE_LANE, ORDER_LANE, PUBLICATION_PERMIT_LANE,
+  VERDICT_LANE, VERDICT_PERMIT_LANE,
   CHECKPOINT_LANE,
   HANDOFF_LANE,
   PILOT_RENEWAL_LANE,
@@ -92,6 +93,8 @@ const registryOperations = Object.freeze(Object.fromEntries([
   ["publication", PUBLICATION_SETUP_LANE],
   ["live-base", LIVE_BASE_LANE],
   ["ticket-order", ORDER_LANE],
+  ["verdict", VERDICT_LANE],
+  ["verdict-measurement", VERDICT_PERMIT_LANE],
   ["publication-permit", PUBLICATION_PERMIT_LANE],
   ["regular", REGULAR_ROLES_LANE],
   ["checkpoint", CHECKPOINT_LANE],
@@ -107,8 +110,8 @@ function retryCostAuthorization(proof, env, now, issue = 373) {
   const cost = ordinaryCostAuthorization(env, now);
   const { exactPilot, pilotCostDigest } = require("./pilot-runtime-scope.cjs");
   const exercise = require("./qualification-exercise.cjs");
-  if (!cost || proof?.scope?.issue !== issue || (issue !== 373 && !exercise.selected(proof.scope)) ||
-      !exactPilot(proof, "code", { ...proof.scope, now }) ||
+  if (!cost || proof?.scope?.issue !== issue || (![373, 433].includes(issue) && !exercise.selected(proof.scope)) ||
+      !exactPilot(proof, issue === 433 ? "review" : "code", { ...proof.scope, now }) ||
       pilotCostDigest(proof) !== cost.costPolicyDigest ||
       proof.scope.expiresAt !== cost.costPolicyExpiresAt) return null;
   if (proof.scope.renewal &&
@@ -171,9 +174,9 @@ async function main(args, env = process.env) {
     const result = await checkBootstrapMergeReady({ api, store, key });
     return result.ok && result.head !== expectedHead ? hold("REVIEWED_CHECKOUT") : result;
   }
-  const authorizeCost = (now) => [REGISTRY_RETRY_BOOTSTRAP_KEY, EXERCISE_PERMIT_LANE, RECOVERY_PERMIT_LANE, DURABLE_PERMIT_LANE, PUBLICATION_PERMIT_LANE].includes(key)
+  const authorizeCost = (now) => [REGISTRY_RETRY_BOOTSTRAP_KEY, EXERCISE_PERMIT_LANE, RECOVERY_PERMIT_LANE, DURABLE_PERMIT_LANE, PUBLICATION_PERMIT_LANE, VERDICT_PERMIT_LANE].includes(key)
     ? retryCostAuthorization(require("./runtime-capabilities.json").records.at(-1)?.proof, env, now,
-        key === REGISTRY_RETRY_BOOTSTRAP_KEY ? 373 : require("./qualification-exercise.cjs").issue)
+        key === REGISTRY_RETRY_BOOTSTRAP_KEY ? 373 : key === VERDICT_PERMIT_LANE ? 433 : require("./qualification-exercise.cjs").issue)
     : ordinaryCostAuthorization(env, now);
   const costDeadline = (now) => {
     const cost = authorizeCost(now);

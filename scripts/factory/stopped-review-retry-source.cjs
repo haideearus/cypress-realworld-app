@@ -126,8 +126,12 @@ function completePatch({ patch, additions, deletions, changes }) {
 async function comparison(api, base, head, delta) {
   const page = await api.readPage(ROOT + "/compare/" + base + "..." + head + "?per_page=100");
   const value = page?.value;
+  // The compare endpoint can name page one even when it is the only page.
+  // Never follow a link, and never admit a next page or an unrelated range.
+  const first = "<https://api.github.com/repositories/" + repositoryId + "/compare/" +
+    base + "..." + head + '?per_page=100&page=1>; rel="first"';
   if (
-    page?.link !== null ||
+    (page?.link !== null && page?.link !== first) ||
     value?.status !== "ahead" ||
     value.behind_by !== 0 ||
     value.base_commit?.sha !== base ||
@@ -205,7 +209,11 @@ async function readStoppedReviewRetrySource({
       isFactoryPullForIssue(pull, issue) &&
       pull.head?.sha === currentHead &&
       pull.base?.ref === "main" &&
-      pull.base.sha === newBase &&
+      (pull.base.sha === newBase ||
+        (checkpoint === "before-update" && issue === 433 && pullRequest === 435 &&
+          oldBase === "9f32d56ca0e62364b3e2a486a4bdf4f094f7160e" &&
+          oldHead === "0dd4ac58b0d0f28c17b7365f73dec2f031beff1f" &&
+          await require("./verdict-upgrade.cjs").comparisonBase(api, pull.base.sha, newBase, true))) &&
       publicRepository(pull.base.repo, repositoryId) &&
       publicRepository(pull.head.repo, repositoryId)
     );

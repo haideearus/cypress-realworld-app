@@ -167,7 +167,7 @@ async function verifyPublication({ api, store, state, lifecycle, grant, owner, o
     !publicRepository(pr.head.repo, repositoryId) ||
     pr.base?.ref !== "main" ||
     !publicRepository(pr.base.repo, repositoryId) ||
-    !matchesPublishedPullAuthor(pr, route, lifecycle)
+    !matchesPublishedPullAuthor(pr, route, lifecycle, state)
   )
     return hold(reason);
   if (pr.user.id !== Number(actorId)) {

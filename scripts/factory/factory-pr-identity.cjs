@@ -22,11 +22,62 @@ function admittedTicket(lifecycle, state) {
     state?.mutations?.["ordinary-admit:" + c.hash(lifecycle.sourceKey)]?.lifecycleId === lifecycle.id);
 }
 
+// On a protected synchronization the original publication still owns the
+// patch. The new CI actor only attests the update of its branch. Do not treat
+// an owner PR, a new patch, or an arbitrary historical review as a publication.
+function measuredVerdictOrigin(lifecycle, prior, state, grantId) {
+  const ix = require("./native-ci-index.cjs");
+  const gate = require("./initial-review-check.cjs");
+  if (prior?.target?.workflowBlob !== PUBLICATION_CI_WORKFLOW_BLOB || prior.reviewRetry ||
+      prior.initialReview?.workflowBlob !== gate.PUBLICATION_REVIEW_WORKFLOW_BLOB ||
+      prior.target.pullRequest !== null || !c.exact(prior.attempts, ["1"]) ||
+      prior.attempts[1]?.triggeringActorId !== String(FACTORY_APP_ID) ||
+      !positive(prior.attempts[1]?.pullRequest) || !c.stringMatch(c.MUTATION, grantId) ||
+      !normalReviewPublicationMatches({ ...lifecycle, head: prior.target.head }, prior, state))
+    return false;
+  const key = ix.routeKey(prior.target);
+  const grants = lifecycle.runnerBudget.grants;
+  const check = grants[ix.runnerGrantId(key, 1)];
+  const failed = grants[grantId];
+  return prior.initialReview.grantId === gate.grantIdFor(key) &&
+    check?.phase === "ci" && check.status === "settled" &&
+    check.run?.runId === prior.attempts[1].runId && check.run.runAttempt === 1 &&
+    check.run.workflowSha === prior.target.workflowSha && check.run.head === prior.target.head &&
+    failed?.phase === "review" && failed.status === "settled" &&
+    failed.run?.head === prior.target.head && failed.run.workflowSha === prior.target.workflowSha &&
+    failed.run.requestKey === grantId && failed.run.runAttempt === 1 &&
+    require("./resource-policy.cjs").hasReportedModelUsage(failed);
+}
+
+function measuredContinuation(lifecycle, route, state) {
+  const ix = require("./native-ci-index.cjs");
+  const target = route.target;
+  const retry = route.reviewRetry;
+  const previous = state?.nativeCI?.[retry?.priorKey];
+  if (!previous || target.workflowBlob !== ix.VERDICT_CI_WORKFLOW_BLOB ||
+      route.initialReview?.workflowBlob !== require("./initial-review-check.cjs").VERDICT_REVIEW_WORKFLOW_BLOB ||
+      target.actorId !== String(OWNER_ID) || target.event !== "pull_request" ||
+      target.head !== lifecycle.head || target.repositoryId !== previous.target.repositoryId ||
+      target.headBranch !== previous.target.headBranch ||
+      previous.target.workflowSha === target.workflowSha || previous.target.head === target.head ||
+      !c.stringMatch(c.DIGEST, retry.patchDigest) || retry.priorKey !== ix.routeKey(previous.target) ||
+      !measuredVerdictOrigin(lifecycle, previous, state, retry.grantId) ||
+      previous.attempts[1].pullRequest !== target.pullRequest ||
+      c.json(route.publication) !== c.json(previous.publication)) return false;
+  return Boolean(require("./stopped-review-retry.cjs").authorizedRetry(
+    state, lifecycle, target.workflowSha, retry.grantId
+  ));
+}
+
 function normalReviewPublicationMatches(lifecycle, route, state) {
   const publication = route?.publication;
   const code = lifecycle.runnerBudget?.grants?.[publication?.grantId];
   const target = route?.target;
   const gate = require("./initial-review-check.cjs");
+  const verdictPair = target?.workflowBlob === require("./native-ci-index.cjs").VERDICT_CI_WORKFLOW_BLOB &&
+    route.initialReview?.workflowBlob === gate.VERDICT_REVIEW_WORKFLOW_BLOB;
+  if (verdictPair && route.reviewRetry)
+    return route.lifecycleId === lifecycle.id && measuredContinuation(lifecycle, route, state);
   const pair = (target?.workflowBlob === QUALIFICATION_CI_WORKFLOW_BLOB &&
       route.initialReview?.workflowBlob === gate.QUALIFICATION_REVIEW_WORKFLOW_BLOB) ||
     (target?.workflowBlob === RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB &&
@@ -34,7 +85,7 @@ function normalReviewPublicationMatches(lifecycle, route, state) {
     (target?.workflowBlob === DURABLE_CI_WORKFLOW_BLOB &&
       route.initialReview?.workflowBlob === gate.DURABLE_REVIEW_WORKFLOW_BLOB) ||
     (target?.workflowBlob === PUBLICATION_CI_WORKFLOW_BLOB &&
-      route.initialReview?.workflowBlob === gate.PUBLICATION_REVIEW_WORKFLOW_BLOB);
+      route.initialReview?.workflowBlob === gate.PUBLICATION_REVIEW_WORKFLOW_BLOB) || verdictPair;
   const qualified = pair &&
     !route.reviewRetry && target.actorId === String(FACTORY_APP_ID) && target.repositoryId === "1453935262" &&
     target.event === "pull_request" && target.headBranch === "agent/factory-" + lifecycle.issue &&
@@ -62,7 +113,10 @@ function normalReviewPublicationMatches(lifecycle, route, state) {
 function matchesPublishedPullAuthor(pr, route, lifecycle, state) {
   const target = route?.target;
   if (!numericId(target?.actorId)) return false;
-  if (pr?.user?.id === Number(target.actorId)) return true;
+  if (pr?.user?.id === Number(target.actorId)) {
+    if (target.workflowBlob !== require("./native-ci-index.cjs").VERDICT_CI_WORKFLOW_BLOB) return true;
+    return !route.reviewRetry && isFactoryPullForIssue(pr, lifecycle.issue);
+  }
 
   // Synchronizing an existing repair branch changes the run actor, not the PR author.
   // The provider run must still match the reserved owner actor in each caller.
@@ -92,4 +146,4 @@ function matchesPublishedPullAuthor(pr, route, lifecycle, state) {
   );
 }
 
-module.exports = { admittedTicket, isFactoryPullForIssue, matchesPublishedPullAuthor, normalReviewPublicationMatches };
+module.exports = { admittedTicket, isFactoryPullForIssue, matchesPublishedPullAuthor, measuredVerdictOrigin, normalReviewPublicationMatches };

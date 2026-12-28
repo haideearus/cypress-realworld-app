@@ -807,7 +807,7 @@ The supported owner emergency command is:
 node scripts/factory/stop.cjs --execute
 ```
 
-It sets all three switches false, establishes a durable stop and attempts to
+For the legacy ledger it sets all three switches false, establishes a durable stop and attempts to
 cancel executable agent parents, preserving grants/counters/audit. Confirm
 `stopped: true`, no pending executable parents, no active/reserved work and the
 expected variables. A false/error result is not success: save the three variables
@@ -828,6 +828,113 @@ the original attempt and shows that the incident recovered without a shipped fix
 The [owner acknowledgment workflow](MONITOR-ACKNOWLEDGMENT.md) also remains
 available. Scope mismatch, exhausted budget, destructive data, and uncertain
 publication or merge stay held for the appropriate owner decision.
+
+### Recover a first V3 review with no usable verdict
+
+The normal review worker tells the reviewer which exact head to use and what
+summary, findings and severity rules it will enforce. A rejected review still
+ends in `HOLD_NORMAL_REVIEW_VERDICT`. The stage can also print a short
+`Factory review rejection category` without publishing the reviewer's text.
+
+| Category | What to check |
+| --- | --- |
+| `HEAD` | The full 40-character proposal SHA must match. |
+| `FORMAT` | Check the fields, verdict choices and maximum of 20 findings. |
+| `SUMMARY` | The summary must explain the evidence in 60 to 5,000 characters with enough meaningful words. |
+| `FINDING` | Each finding needs a valid severity and specific message of 30 to 2,000 characters. |
+| `CONFLICT` | A pass cannot include important or critical findings. Investigate before retrying. |
+
+These categories are informational. They never authorize a retry or a merge.
+Earlier runs with only the generic hold cannot establish which field failed.
+A valid `changes_requested` remains a request for work. If the single retry
+also fails, retain the hold and both charges. Repeating the operation does
+not create a third opportunity on unchanged code.
+
+The hosted supervisor needs read access to the metadata for
+`factory-review-status.yml` and its list of first-page pull request runs for
+the exact head. The existing sponsor handles only these two additional reads.
+Funding the waiting gate still requires the bound job, passing CI and a
+valid independent approval. The service uses this change only after a manual
+deployment. A new controller also requires fresh runtime qualification.
+
+Use the reviewed operator checkout and repository owner's sign-in for this local
+operation. The V3 stop command sets the durable stop marker in the ledger and
+reconciles active work. It leaves repository variables in place. To avoid
+interrupting anyone, first run `node scripts/factory/stop.cjs` without flags.
+For this procedure require V3, an empty run list, no pending dispatch or
+completion, no unresolved merge, and a free worker slot. If work is running,
+let it finish. Run the stop command above and confirm the durable stop.
+
+The original ticket must still be ready, open and unchanged. Its first ordinary
+review must have a verified failed stage, a skipped observer, a single
+`HOLD_NORMAL_REVIEW_VERDICT` record with a final usage report, and a settled
+ledger charge matching that report. A changes-requested verdict, missing
+accounting or prior retry cannot use this permission. The same bot PR must
+still have passing CI and its original waiting review check on the same base
+and head. If either commit moved, use the separate source recovery procedure.
+
+Use full commit IDs. RELEASE is the commit on `factory/state` that first
+recorded the failed review's stage release. REVIEW, CI and GATE are the GitHub
+run IDs of that model stage, passing PR CI and waiting review status respectively.
+
+```sh
+node scripts/factory/verdict-retry.cjs ISSUE PR HEAD BASE RELEASE REVIEW CI GATE
+node scripts/factory/verdict-retry.cjs ISSUE PR HEAD BASE RELEASE REVIEW CI GATE --execute CONFIRMATION
+```
+
+Inspect the preview's request, remaining allowance and exact ledger revision
+before using its confirmation digest. The owner command rechecks the evidence
+before changing the ledger reference. It queues review only. The factory
+remains stopped. Verify the original code and review grants, CI, quota and
+ticket history are intact, with the same ticket queued for review. A changed
+or ambiguous response requires a fresh ledger read before doing anything else.
+
+Check the current spending controls and one-ticket limit before running
+`node scripts/factory/stop.cjs --resume` in preview mode. If resumable and
+authorized, append `--execute`. Let normal pickup claim the review. The
+worker still needs authorization, its remaining budget and a fresh independent
+verdict. Both required checks and a separate human production approval remain
+in force. The retry command never starts a workflow or approves a job.
+
+### Recover #433 after two unusable review results
+
+The original patch on [#435](https://github.com/haideearus/cypress-realworld-app/pull/435)
+has passing CI and two charged review attempts. Neither produced a usable verdict.
+Keep the original ticket, bot PR, branch, all ten existing grants and the
+remaining 417,780 micro-USD of API-equivalent Pro usage. Never buy credits.
+
+1. Pause automatic work and discovery after the worker becomes idle. Keep the
+   factory enabled for protected maintenance, deployment held and concurrency
+   at one. Use the owner bootstrap CLI on the independently reviewed head
+   of #437. The operation names are `reserve-verdict-app`, `inspect-verdict`,
+   `approve-verdict`, `settle-verdict` and `check-merge-verdict`. Use the
+   [protected owner procedure](V3-QUALIFICATION.md#original-protected-maintenance-changes)
+   and confirm both required checks. Squash only the reviewed commit.
+2. Settle the protected CI run on that exact main. Its model-free SDK report
+   must match the checkout, controller and lockfile. On that host call
+   `preparePermit` in `scripts/factory/verdict-upgrade.cjs` with the API,
+   store, tested head, string run ID and current private cost environment.
+   Stop if it returns no record. Append only the resulting review record to
+   the runtime registry on `codex/436-review-measurement`. Obtain a separate
+   independent review, use the same commands with `verdict-measurement` in
+   place of `verdict`, and require both checks and green protected main again.
+3. Use the durable stop with no active worker. In a clean checkout of the
+   second release, read the failed review with `readHeldReviewRetryEvidence`
+   and `requireVerdictFailure: true`. Verify the original stage log, settlement,
+   checks and both protected squashes. Prepare the unchanged bot patch on this
+   release. Use `queueHeldReviewRetry` before advancing the same branch.
+   Confirm the reservation for the exact new head before publishing it.
+   If the branch or evidence changes, stop and inspect the ledger.
+4. Resume only the scoped worker with `FACTORY_ORDINARY_PILOT_ISSUE=433`.
+   Keep broad pickup off and use the exact cost authorization in the permit.
+   Bind the fresh CI run before funding it. Leave the review gate waiting
+   until a real independent review passes on the new head. The existing
+   merge worker still requires both protected checks. Bind and account for
+   the release CI. A further hold never gives permission to reset counters.
+
+This measurement grants no coding or general review capability. Before
+restoring regular pickup on changed controller code, qualify the exact
+controller and SDK for both roles. Production approval remains manual.
 
 ### Lifecycle reservations when the worker has not started
 

@@ -58,14 +58,19 @@ async function approveNativeCI({
     const manualPilot = appPublication && !reviewRebind && ix.isManualTrialCI(route.target.workflowBlob) &&
       require("./manual-v3-pilot.cjs").manualPilotRebased(snapshot.state, lifecycle);
     const combined = ix.isQualificationCI(route.target.workflowBlob);
-    if (combined && (!appPublication || reviewRebind)) return null;
+    // A synchronized bot proposal still needs an original publication and
+    // a verified, charged, protected continuation. Never admit a generic rebase.
+    const refreshed = combined && reviewRebind && !appPublication &&
+      route.target.workflowBlob === ix.VERDICT_CI_WORKFLOW_BLOB &&
+      normalReviewPublicationMatches(lifecycle, route, snapshot.state);
+    if (combined && !refreshed && (!appPublication || reviewRebind)) return null;
     const projected = combined || manualPilot;
     if (projected) {
       const code = lifecycle.runnerBudget?.grants?.[route.publication?.grantId];
       const ci = lifecycle.runnerBudget?.grants?.[grantId];
       if (spec.job !== "verify" || lifecycle.phase !== "ci" || lifecycle.status !== "waiting-ci" ||
           code?.phase !== "code" || code.status !== "settled" || code.run?.runAttempt !== 1 ||
-          code.identity?.workflowSha !== route.target.workflowSha ||
+          code.identity?.workflowSha !== (refreshed ? route.publication.base : route.target.workflowSha) ||
           ci?.phase !== "ci" || ci.status !== "reserved" || ci.identity?.head !== lifecycle.head)
         return null;
     }

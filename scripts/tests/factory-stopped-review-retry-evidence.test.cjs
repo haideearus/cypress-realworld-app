@@ -48,13 +48,17 @@ function reserveBoundStage(lifecycle, phase, grantId, head, platformRun) {
   return { run, lifecycle: resource.bindRunnerGrant(reserved.lifecycle, grantId, run) };
 }
 
-async function fixture({ heldFailure = false, expiredObserver = false } = {}) {
+async function fixture({ heldFailure = false, expiredObserver = false, verdictFailure = false, priorVerify = false } = {}) {
   const expiry = Date.parse("2026-12-04T01:00:00Z");
   let now = expiry + 1;
   const s = await setup(expiredObserver ? { now: () => now } : {});
   const profile = resource.selectProfile("ticket").profile;
   const codeId = "code-previous";
-  const initial = resource.initializeRunnerBudget({ ...ticket("issue:361"), head: base }, profile);
+  const person = { id: 101267861, login: "haideearus", type: "User" };
+  const issue = { number: 361, state: "open", user: person, labels: [{ name: "factory-ready" }],
+    title: "Test a missing amount", body: "Reject the empty field.", created_at: start };
+  const accepted = verdictFailure ? require("../factory/controller.cjs").criteriaHash(issue) : undefined;
+  const initial = resource.initializeRunnerBudget({ ...ticket("issue:361", accepted), head: base }, profile);
   const coded = reserveBoundStage(initial, "code", codeId, base, "71");
   const code = resource.settleGrant({
     lifecycle: coded.lifecycle,
@@ -74,8 +78,31 @@ async function fixture({ heldFailure = false, expiredObserver = false } = {}) {
     },
   });
   assert.equal(code.settled, true);
+  const gate = require("../factory/initial-review-check.cjs");
+  const key = ci.routeKey({ event: "pull_request", head, headBranch: "agent/factory-361" });
+  let published = { ...code.lifecycle, head, phase: "review" };
+  if (priorVerify) {
+    const grantId = ci.runnerGrantId(key, 1);
+    const identity = require("../factory/ci-admission.cjs").runnerIdentity({ workflowSha: base, head }, grantId);
+    const run = { ...identity, runId: "73", runAttempt: 1 };
+    const credit = resource.reserveStage({ lifecycle: published, phase: "ci", grantId, identity });
+    const settled = resource.settleGrant({
+      lifecycle: resource.bindRunnerGrant(credit.lifecycle, grantId, run), grantId,
+      terminalEvidence: { run, evidenceDigest: c.hash("original CI"), ciWorkflowBlob: ci.PUBLICATION_CI_WORKFLOW_BLOB,
+        jobs: [{ ...run, key: "verify", jobId: "1002", status: "completed", conclusion: "success",
+          startedAt: start, completedAt: end }] },
+    });
+    assert.ok(settled.settled);
+    published = settled.lifecycle;
+  }
+  if (verdictFailure) {
+    published = resource.reserveStage({
+      lifecycle: published, phase: "review-check", grantId: gate.grantIdFor(key),
+      identity: gate.identityFor({ head, workflowSha: base }, key),
+    }).lifecycle;
+  }
   const reviewed = reserveBoundStage(
-    { ...code.lifecycle, head, phase: "review" },
+    published,
     "review",
     reviewId,
     head,
@@ -126,7 +153,10 @@ async function fixture({ heldFailure = false, expiredObserver = false } = {}) {
     },
   };
   const nativeCI = { [ci.routeKey(target)]: route };
-  if (heldFailure) {
+  if (verdictFailure) {
+    target.workflowBlob = ci.PUBLICATION_CI_WORKFLOW_BLOB;
+    route.initialReview = { grantId: gate.grantIdFor(key), workflowBlob: gate.PUBLICATION_REVIEW_WORKFLOW_BLOB };
+  } else if (heldFailure) {
     const previous = structuredClone(route);
     previous.target.head = previousHead;
     previous.target.workflowSha = previousBase;
@@ -205,6 +235,37 @@ async function fixture({ heldFailure = false, expiredObserver = false } = {}) {
     runnerMs: 780999, approvalDeadlineMs: expiry, ordinary: true, jobId: observer.id, deploymentId: 81,
     deploymentStatusId: 82, authorizationSource: "github-rest" };
   const actor = { id: Number(worker.actorId), login: "haideearus-software-factory[bot]", type: "Bot" };
+  if (verdictFailure) {
+    const { requestKey, ...identity } = reviewed.run;
+    const counts = { inputTokens: 25, outputTokens: 4, cacheReadTokens: 0, cacheWriteTokens: 0 };
+    const receipt = {
+      lifecycleId: prior.id, grantId: requestKey, identity: { ...identity, jobId: "811" },
+      kind: "final", eventId: c.hash("event"), sourceDigest: c.hash("source"), sessionId: c.hash("session"),
+      policyDigest: c.hash("policy"), observedAt: "2026-12-04T00:42:56.000Z", values: counts, delta: counts,
+      accounting: "delta", model: "all", duplicate: false, reportedComplete: true, complete: false,
+      estimatedUsageMicroUsd: 217351,
+    };
+    values.log = end + " " + require("../factory/normal-review-evidence.cjs").encodeNormalReviewUsage({
+      reason: "HOLD_NORMAL_REVIEW_VERDICT", receipts: [receipt],
+    });
+    values.issue = issue;
+    values.pr = { number: pull, user: actor, state: "open", draft: false, merged: false,
+      base: { ref: "main", sha: base, repo }, head: { ref: target.headBranch, sha: head, repo } };
+    values.main = { name: "main", protected: true, commit: { sha: base } };
+    const association = { id: repo.id, url: "https://api.github.com" + ROOT };
+    values.gate = { id: 77, status: "waiting", conclusion: null, head_sha: head, run_attempt: 1,
+      display_title: "Factory review PR #" + pull + " " + head + " opened",
+      repository: repo, head_repository: repo, head_branch: target.headBranch, check_suite_id: 501,
+      pull_requests: [{ number: pull, url: association.url + "/pulls/" + pull,
+        base: { ref: "main", sha: base, repo: association },
+        head: { ref: target.headBranch, sha: head, repo: association } }],
+      workflow_id: 417149120, event: "pull_request", path: gate.WORKFLOW, actor, triggering_actor: actor };
+    values.gateJobs = [{ id: 711, name: "Factory review gate", run_id: 77, run_attempt: 1,
+      head_sha: head, status: "waiting", conclusion: null, completed_at: null, runner_id: null,
+      runner_name: null, runner_group_id: null, runner_group_name: null, labels: ["ubuntu-latest"], steps: [] }];
+    values.gateEnvironments = [{ environment: { id: 29289116929, name: "factory-pr-quota-review-status" } }];
+    values.gateApprovals = [];
+  }
   const deployment = { id: 81, environment: observeEnvironment, sha: base, creator: actor, production_environment: false,
     url: "https://api.github.com" + ROOT + "/deployments/81" };
   const deploymentStatus = { id: 82, environment: observeEnvironment, state: "waiting", creator: actor,
@@ -223,6 +284,24 @@ async function fixture({ heldFailure = false, expiredObserver = false } = {}) {
     assert.equal(method, "GET");
     const path = url.slice(ROOT.length);
     if (path === "/actions/runs/" + runId + "/attempts/1") return values.event;
+    if (verdictFailure) {
+      if (path === "/actions/runs/" + runId) return values.latestAttempt ?? values.event;
+      if (path === "/actions/runs/77") return values.latestGate ?? values.gate;
+      if (path === "/actions/runs/77/attempts/1") return values.gate;
+      if (path === "/actions/runs/77/attempts/1/jobs?per_page=100")
+        return { total_count: values.gateJobs.length, jobs: values.gateJobs };
+      if (path === "/actions/runs/77/pending_deployments") return values.gateEnvironments;
+      if (path === "/actions/runs/77/approvals?per_page=100") return values.gateApprovals;
+      if (path === "/actions/workflows/factory-review-status.yml")
+        return { id: 417149120, path: gate.WORKFLOW, state: "active" };
+      if (path === "/actions/workflows/factory-review-status.yml/runs?event=pull_request&head_sha=" + head + "&per_page=100")
+        return { total_count: 1, workflow_runs: [values.gate] };
+      if ([head, base].some(ref => path === "/contents/" + gate.WORKFLOW + "?ref=" + ref))
+        return { type: "file", path: gate.WORKFLOW, sha: gate.PUBLICATION_REVIEW_WORKFLOW_BLOB };
+      if (path === "/branches/main") return values.main;
+      if (path === "/pulls/" + pull) return values.pr;
+      if (path === "/issues/361") return values.issue;
+    }
     if (expiredObserver && path === "/actions/runs/" + runId) return values.latestAttempt ?? values.event;
     if (path === "/actions/runs/" + runId + "/attempts/1/jobs?per_page=100")
       return { total_count: 2, jobs: values.jobs };
@@ -247,7 +326,7 @@ async function fixture({ heldFailure = false, expiredObserver = false } = {}) {
     if (path.startsWith("/git/commits/")) {
       const sha = path.split("/").pop();
       const commit = s.api.objects.get(sha);
-      return { sha, parents: (values.parents || commit.parents).map((sha) => ({ sha })) };
+      return { sha, tree: { sha: commit.tree }, parents: (values.parents || commit.parents).map((sha) => ({ sha })) };
     }
     assert.fail("Unexpected evidence GET " + path);
   };
@@ -255,6 +334,16 @@ async function fixture({ heldFailure = false, expiredObserver = false } = {}) {
     request: get,
     readPage: async (url) => ({ value: await get("GET", url), link: null }),
   };
+  const admitId = "ordinary-admit:" + c.hash(prior.sourceKey);
+  if (verdictFailure) {
+    const internal = s.api.request.bind(s.api);
+    s.api.request = (method, url, body) => method !== "GET" || url.startsWith(ROOT + "/git/ref/") ||
+      url.startsWith(ROOT + "/contents/") && !url.includes("/.github/workflows/")
+      ? internal(method, url, body) : get(method, url);
+    s.api.readPage = api.readPage;
+    s.api.readJobLog = api.readJobLog = async id => id === "811" ? values.log : null;
+    s.api.authenticatedUser = async () => values.person ?? person;
+  }
   const before = await s.store.read();
   const lifecyclePath = "lifecycles/" + prior.id + ".json";
   const priorContent = c.json(prior);
@@ -263,6 +352,8 @@ async function fixture({ heldFailure = false, expiredObserver = false } = {}) {
       ...before.state,
       stopped: !heldFailure,
       sources: { [prior.sourceKey]: prior.id },
+      ...(verdictFailure ? { mutations: { [admitId]: { lifecycleId: prior.id, operation: "admit",
+        path: "mutations/" + c.hash(admitId) + ".json", digest: c.hash("admit") } } } : {}),
       lifecycleIndex: { [prior.id]: { path: lifecyclePath, digest: c.hash(priorContent) } },
       activeTickets: { [prior.id]: owner },
       nativeCI,
@@ -288,9 +379,26 @@ async function fixture({ heldFailure = false, expiredObserver = false } = {}) {
     assert.equal(released.ok, true, released.reason);
     const snapshot = await s.store.read();
     const { meteredCompletion, ...state } = snapshot.state;
-    const stopped = await s.store.save({ ...state, stopped: true }, {}, snapshot.ref);
+    let accounted = released.lifecycle;
+    const records = {};
+    if (verdictFailure) {
+      const run = { ...companion, runId: "80", runAttempt: 1 };
+      const bound = resource.bindRunnerGrant(accounted, companion.requestKey, run);
+      const final = resource.settleGrant({
+        lifecycle: bound, grantId: companion.requestKey,
+        terminalEvidence: { run, evidenceDigest: c.hash("receiver"), jobs: [{
+          ...run, key: "complete", jobId: "1000", status: "completed", conclusion: "success",
+          startedAt: "2026-12-04T00:43:00Z", completedAt: "2026-12-04T00:43:09Z",
+        }] },
+      });
+      assert.equal(final.settled, true);
+      accounted = final.lifecycle;
+      state.lifecycleIndex[prior.id].digest = c.hash(accounted);
+      records[lifecyclePath] = c.json(accounted);
+    }
+    const stopped = await s.store.save({ ...state, stopped: true }, records, snapshot.ref);
     return { input: { store: s.store, api, lifecycleId: prior.id, releaseRef: released.ref },
-      values, prior, accounted: released.lifecycle, store: s.store, stopped };
+      values, prior, accounted, store: s.store, stopped };
   }
   const observed = await observerTransport.readStoppedStage({
     store: s.store,
@@ -538,11 +646,11 @@ test("authentic stopped settlement queues precisely one retry authorization whil
   assert.equal((await f.store.read()).ref, snapshot.ref);
 });
 
-async function reserveSuccessor(heldFailure) {
-  const f = await fixture({ heldFailure });
+async function reserveSuccessor(heldFailure, verdictFailure = false, t) {
+  const f = await fixture({ heldFailure, verdictFailure, priorVerify: verdictFailure });
   const readEvidence = heldFailure ? readHeldReviewRetryEvidence : readStoppedReviewRetryEvidence;
   const reserve = heldFailure ? f.store.queueHeldReviewRetry.bind(f.store) : f.store.queueStoppedReviewRetry.bind(f.store);
-  const authorized = await readEvidence(f.input);
+  const authorized = await readEvidence({ ...f.input, requireVerdictFailure: verdictFailure });
   assert.equal(authorized.ok, true, authorized.reason);
   const newBase = "d".repeat(40);
   const newHead = "e".repeat(40);
@@ -550,7 +658,7 @@ async function reserveSuccessor(heldFailure) {
   const treeHead = "f".repeat(40);
   const parentMap = new Map([
     [base, []],
-    [head, heldFailure ? [previousHead, base] : [base]],
+    [head, heldFailure && !verdictFailure ? [previousHead, base] : [base]],
     [newBase, [base]],
     [newHead, [head, newBase]],
   ]);
@@ -589,8 +697,8 @@ async function reserveSuccessor(heldFailure) {
         };
       }
       for (const [file, blob] of [
-        [ci.CI_WORKFLOW, ci.CI_WORKFLOW_BLOB],
-        [ciReady.WORKFLOW, ciReady.WORKFLOW_BLOB],
+        [ci.CI_WORKFLOW, verdictFailure ? ci.VERDICT_CI_WORKFLOW_BLOB : ci.CI_WORKFLOW_BLOB],
+        [ciReady.WORKFLOW, verdictFailure ? ciReady.VERDICT_REVIEW_WORKFLOW_BLOB : ciReady.WORKFLOW_BLOB],
       ]) {
         if (
           url === ROOT + "/contents/" + file + "?ref=" + newBase ||
@@ -630,6 +738,28 @@ async function reserveSuccessor(heldFailure) {
       };
     },
   };
+  if (verdictFailure) {
+    const generic = await readEvidence(f.input);
+    assert.ok(generic.ok);
+    assert.equal((await reserve(generic.proof, { newBase, newHead })).ok, false);
+    // A real held verdict plus the right workflow bytes is insufficient.
+    // Do not move the ledger on the setup release without an installed permit.
+    assert.equal((await reserve(authorized.proof, { newBase, newHead })).ok, false);
+    const upgrade = require("../factory/verdict-upgrade.cjs");
+    let active = true;
+    t.mock.method(upgrade, "installedReviewRelease", async ({ base, lifecycle }) =>
+      active && base === newBase && lifecycle.head === head);
+    const hook = f.store.api.request;
+    f.store.api.request = function(method, url, body) {
+      if (url === ROOT + "/contents/" + ciReady.WORKFLOW + "?ref=" + newHead) active = false;
+      return hook.call(this, method, url, body);
+    };
+    const stopped = await f.store.read();
+    await assert.rejects(() => reserve(authorized.proof, { newBase, newHead }), /review source changed/i);
+    assert.equal((await f.store.read()).ref, stopped.ref);
+    active = true;
+    f.store.api.request = hook;
+  }
   const result = await reserve(authorized.proof, { newBase, newHead });
   assert.equal(result.ok, true, result.reason);
   assert.ok(result.mutationId.startsWith(heldFailure ? "held-review-retry:" : "review-retry:"));
@@ -645,7 +775,7 @@ async function reserveSuccessor(heldFailure) {
   for (const [id, grant] of Object.entries(f.accounted.runnerBudget.grants))
     assert.deepEqual(lifecycle.runnerBudget.grants[id], grant);
   const routes = Object.values(snapshot.state.nativeCI);
-  assert.equal(routes.length, heldFailure ? 3 : 2);
+  assert.equal(routes.length, heldFailure && !verdictFailure ? 3 : 2);
   const original = routes.find(({ target }) => target.head === head);
   const successor = routes.find(({ target }) => target.head === newHead);
   assert.deepEqual(successor.publication, original.publication);
@@ -668,6 +798,34 @@ async function reserveSuccessor(heldFailure) {
   }
   const retry = require("../factory/stopped-review-retry.cjs");
   assert.equal(retry.nativeCIReady(snapshot.state, lifecycle), true);
+  if (verdictFailure) {
+    const identity = require("../factory/factory-pr-identity.cjs");
+    assert.equal(successor.target.workflowBlob, ci.VERDICT_CI_WORKFLOW_BLOB);
+    assert.equal(successor.initialReview.workflowBlob, ciReady.VERDICT_REVIEW_WORKFLOW_BLOB);
+    const pr = await f.store.api.request("GET", ROOT + "/pulls/" + pull);
+    pr.head.sha = newHead;
+    assert.equal(identity.normalReviewPublicationMatches(lifecycle, successor, snapshot.state),
+      true, "one protected continuation of a settled bot publication");
+    assert.equal(identity.matchesPublishedPullAuthor(pr, successor, lifecycle, snapshot.state), true);
+    const owner = { id: 101267861, login: "haideearus", type: "User" };
+    assert.equal(identity.matchesPublishedPullAuthor({ ...pr, user: owner }, successor, lifecycle, snapshot.state), false);
+    assert.equal(resource.availableClaudeUsage(lifecycle.runnerBudget, "review"),
+      resource.availableClaudeUsage(f.accounted.runnerBudget, "review"));
+    for (const corrupt of [
+      s => { delete s.mutations[result.mutationId]; },
+      (s, r) => { delete s.nativeCI[r.reviewRetry.priorKey]; },
+      (s, r) => { s.nativeCI[r.reviewRetry.priorKey].target.actorId = String(owner.id); },
+      (s, r) => { s.nativeCI[r.reviewRetry.priorKey].attempts[1].pullRequest++; },
+      (s, r) => { r.target.workflowSha = base; },
+      (s, r) => { r.initialReview.workflowBlob = ciReady.WORKFLOW_BLOB; },
+      (s, r) => { r.reviewRetry.grantId = original.publication.grantId; },
+    ]) {
+      const state = structuredClone(snapshot.state);
+      const changed = state.nativeCI[ci.routeKey(successor.target)];
+      corrupt(state, changed);
+      assert.equal(identity.normalReviewPublicationMatches(lifecycle, changed, state), false);
+    }
+  }
   const noReceipt = structuredClone(snapshot.state);
   delete noReceipt.mutations[result.mutationId];
   assert.equal(retry.nativeCIReady(noReceipt, lifecycle), false);
@@ -703,4 +861,144 @@ async function reserveSuccessor(heldFailure) {
 
 test("prepares the same bot PR on a new protected base and reserves both GitHub jobs under Stop", () => reserveSuccessor(false));
 
+test("a measured review hold accepts a protected refresh of the same bot PR without granting the owner authorship", t => reserveSuccessor(true, true, t));
+
 test("a held executed review reserves the byte-identical next continuation and preserves every prior debit", () => reserveSuccessor(true));
+
+async function verdictFixture(t) {
+  const f = await fixture({ heldFailure: true, verdictFailure: true });
+  const { values, store, input, accounted } = f;
+  assert.equal(resource.hasReportedModelUsage(accounted.runnerBudget.grants[reviewId]), true);
+  const observed = await readHeldReviewRetryEvidence(input);
+  assert.equal(observed.ok, true, observed.reason);
+  assert.equal((await store.queueHeldReviewRetry(observed.proof)).ok, false);
+  const request = { issue: 361, pullRequest: pull, base, head, releaseRef: input.releaseRef,
+    reviewRunId: runId, ciRunId: "73", gateRunId: "77" };
+  // The native CI suite exercises the complete hosted CI roster.
+  values.ci = { ok: true, run: { runId: "73", runAttempt: 1, head }, terminalDigest: c.hash("ci") };
+  t.mock.method(require("../factory/ci-admission.cjs"), "readLatestSettledCI", async () => values.ci);
+  const inspect = () => require("../factory/verdict-retry.cjs").inspectVerdictRetry(store, request);
+  return { ...f, inspect, request };
+}
+
+test("same-head review retry needs a verified unusable verdict and preserves every existing debit", async t => {
+  const { inspect, store, prior, accounted } = await verdictFixture(t);
+  const checked = await inspect();
+  assert.equal(checked.ok, true, checked.reason);
+  const before = await store.read();
+  assert.equal((await store.queueVerdictRetry({}, checked.confirmation)).ok, false);
+  assert.equal((await store.queueVerdictRetry(checked.proof, c.hash("different request"))).ok, false);
+  assert.equal((await store.read()).ref, before.ref);
+  const saved = await store.queueVerdictRetry(checked.proof, checked.confirmation);
+  assert.equal(saved.ok, true, saved.reason);
+  const after = await store.read();
+  const { lifecycle } = await store.load(prior.id, after);
+  assert.deepEqual(lifecycle, { ...accounted, status: "queued", reason: "STOPPED_REVIEW_RETRY" });
+  assert.deepEqual(after.state.nativeCI, before.state.nativeCI);
+  assert.deepEqual(after.state.activeTickets, {});
+  assert.equal(after.state.stopped, true);
+  const retry = require("../factory/stopped-review-retry.cjs");
+  const grant = retry.retryPickupGrant(after.state, lifecycle, base);
+  assert.match(grant, /^pickup:[0-9a-f]{64}$/);
+  assert.notEqual(grant, reviewId);
+  assert.equal(retry.retryPickupGrant(after.state, lifecycle, previousBase), null);
+  assert.equal((await inspect()).ok, false);
+  assert.equal((await store.read()).ref, after.ref);
+});
+
+test("same-head retries fail closed on different source, outcome, authority or run evidence", async t => {
+  for (const [name, change] of Object.entries({
+    "another actor": f => { f.values.person = { ...f.values.issue.user, id: 8 }; },
+    "moved base": f => { f.values.main.commit.sha = previousBase; },
+    "unprotected main": f => { f.values.main.protected = false; },
+    "moved pull": f => { f.values.pr.head.sha = previousHead; },
+    "deleted head repository": f => { f.values.pr.head.repo = null; },
+    "different base repository": f => { f.values.pr.base.repo = { ...f.values.pr.base.repo, id: 44 }; },
+    "wrong bot login": f => { f.values.pr.user = { ...f.values.pr.user, login: "different" }; },
+    draft: f => { f.values.pr.draft = true; },
+    "changed issue": f => { f.values.issue.body += " Updated requirements."; },
+    "paused issue": f => { f.values.issue.labels = []; },
+    "superseded review": f => { f.values.latestAttempt = { ...f.values.event, run_attempt: 2 }; },
+    "CI failure": f => { f.values.ci.ok = false; },
+    "replaced CI": f => { f.values.ci.run.runAttempt = 2; },
+    "wrong release": f => { f.request.releaseRef = previousBase; },
+    "different review": f => { f.request.reviewRunId = "82"; },
+    "changed request": f => { f.request.head = previousHead; },
+    "wrong gate": f => { f.request.gateRunId = "90"; },
+    "check started": f => { f.values.gate.status = "in_progress"; },
+    "replaced check suite": f => { f.values.latestGate = { ...f.values.gate, check_suite_id: 502 }; },
+    "no waiting job": f => { f.values.gateJobs = []; },
+    "runner already allocated": f => { f.values.gateJobs[0].runner_id = 843; },
+    "other pending environment": f => { f.values.gateEnvironments[0].environment.id++; },
+    "already approved": f => { f.values.gateApprovals.push({ state: "approved" }); },
+    "missing usage": f => { f.values.log = ""; },
+    "ambiguous usage": f => { f.values.log += "\n" + f.values.log; },
+    "another failure": f => { f.values.log = f.values.log.replace("_VERDICT", "_SCAN"); },
+    "revised charge": f => { f.values.log = f.values.log.replace("217351", "217352"); },
+    "superseded proof": f => { f.values.wrongAncestor = previousHead; },
+  })) await t.test(name, async sub => {
+    const f = await verdictFixture(sub);
+    change(f);
+    assert.equal((await f.inspect()).ok, false);
+    assert.equal((await f.store.read()).ref, f.stopped);
+  });
+});
+
+test("same-head authorization cannot cross stores or survive a change just before committing", async t => {
+  const { store, inspect, stopped, values } = await verdictFixture(t);
+  const checked = await inspect();
+  assert.equal(checked.ok, true, checked.reason);
+  const another = await setup();
+  assert.equal((await another.store.queueVerdictRetry(checked.proof, checked.confirmation)).ok, false);
+  values.gate.status = "cancelled";
+  await assert.rejects(store.queueVerdictRetry(checked.proof, checked.confirmation),
+    { code: "HOLD_VERDICT_RETRY" });
+  assert.equal((await store.read()).ref, stopped);
+});
+
+test("same-head confirmation binds the exact pending gate job even if its replacement is also waiting", async t => {
+  const { store, inspect, stopped, values } = await verdictFixture(t);
+  const first = await inspect();
+  assert.equal(first.ok, true);
+  values.gateJobs[0].id++;
+  const next = await inspect();
+  assert.equal(next.ok, true);
+  assert.notEqual(first.confirmation, next.confirmation);
+  assert.equal((await store.queueVerdictRetry(next.proof, first.confirmation)).ok, false);
+  await assert.rejects(store.queueVerdictRetry(first.proof, first.confirmation),
+    { code: "HOLD_VERDICT_RETRY" });
+  assert.equal((await store.read()).ref, stopped);
+});
+
+test("same-head retry refuses a resumed or unrelated ledger, even with a genuine preview", async t => {
+  const { store, inspect } = await verdictFixture(t);
+  const checked = await inspect();
+  const before = await store.read();
+  const after = await store.save({ ...before.state, stopped: false }, {}, before.ref);
+  assert.equal((await inspect()).ok, false);
+  assert.equal((await store.queueVerdictRetry(checked.proof, checked.confirmation)).ok, false);
+  assert.equal((await store.read()).ref, after);
+});
+
+test("same-head local review command defaults to preview and requires a pinned confirmation", () => {
+  const { command } = require("../factory/verdict-retry.cjs");
+  const args = ["361", "34", head, base, previousHead, runId, "73", "77"];
+  const digest = c.hash("preview");
+  assert.equal(command(args, {}).confirmation, undefined);
+  assert.equal(command([...args, "--execute", digest], {}).confirmation, digest);
+  for (const extra of [["--execute"], ["--execute", "yes"], ["--execute", digest, "again"], ["--other", digest]])
+    assert.throws(() => command([...args, ...extra], {}));
+  for (const env of [{ CI: "1" }, { GITHUB_RUN_ID: "2" }, { GITHUB_ACTIONS: "true" }])
+    assert.throws(() => command(args, env));
+  assert.throws(() => command(["361.0", ...args.slice(1)], {}));
+});
+
+test("same-head retry respects the V3 resume fence for an unresolved squash", async t => {
+  const { store, prior, inspect } = await verdictFixture(t);
+  const before = await store.read();
+  const merge = { ticketId: prior.id, head, base, actorId: "900", repositoryId: "100",
+    profileId: c.hash("release fixture"), runnerMs: 1000, releaseSha: null, resolution: null };
+  const ref = await store.save({ ...before.state, nativeMerges: { 22: merge } }, {}, before.ref);
+  assert.equal((await inspect()).ok, false);
+  assert.equal((await store.read()).ref, ref);
+});

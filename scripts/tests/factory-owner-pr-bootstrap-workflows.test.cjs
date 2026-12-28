@@ -73,6 +73,8 @@ test("both required workflows select only the named paused bootstrap scopes", ()
       ["codex/v3-417-publication-recovery", 425, "7eeaf60bea3c70fddeb3d514a66d071f825a24df"],
       ["codex/v3-417-live-base", 426, "822f68210f3e99df5395f8f4886d4ae1f9698ab6"],
       ["codex/v3-417-ticket-order", 427, "2c8ceebf864025c3b499c19006d3b91483a49f0b"],
+      ["codex/436-held-verdict-retry", 436, "9f32d56ca0e62364b3e2a486a4bdf4f094f7160e"],
+      ["codex/436-review-measurement", 437, "a".repeat(40)],
       ["codex/v3-418-publication-permit", 428, "b".repeat(40)],
       ["codex/v3-417-regular-roles", 420, "b".repeat(40)],
     ]) {
@@ -82,6 +84,15 @@ test("both required workflows select only the named paused bootstrap scopes", ()
       probe.event.pull_request.number = floor + 1;
       probe.event.pull_request.base.sha = base;
       assert.equal(admits(probe), true, branch);
+      if (floor === 436) {
+        const other = structuredClone(probe);
+        other.ref = "refs/pull/438/merge";
+        other.event.pull_request.number = 438;
+        assert.equal(admits(other), false);
+        probe.event.pull_request.base.sha = "b".repeat(40);
+        assert.equal(admits(probe), false);
+        probe.event.pull_request.base.sha = base;
+      }
       assert.equal(admits({ ...probe, ref: "refs/pull/" + floor + "/merge" }), false);
       assert.equal(admits({ ...probe, run_attempt: 2 }), false);
       assert.equal(admits({ ...probe, actor: "other" }), false);
