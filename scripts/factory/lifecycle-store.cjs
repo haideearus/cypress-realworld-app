@@ -1954,7 +1954,21 @@ class LifecycleStore {
     if (!retry) return { ok: false, reason: "HOLD_VERDICT_RETRY" };
     return this.#queueReviewRetry(retry.evidence, undefined, true, retry.checkRetrySource);
   }
-  async #queueReviewRetry(evidence, targetSource, heldResult, checkRetrySource) {
+  async queuePublishedRework(targetSource, confirmation) {
+    this.assertWritable();
+    const hold = () => ({ ok: false, reason: "HOLD_PUBLISHED_REWORK" });
+    if (!c.exact(targetSource, ["newBase", "newHead"]) || !c.stringMatch(c.SHA, targetSource.newBase) ||
+        !c.stringMatch(c.SHA, targetSource.newHead) || confirmation !==
+          "rework:433:435:" + targetSource.newBase + ":" + targetSource.newHead) return hold();
+    // Do not accept a caller-supplied receipt. Authenticate the settled
+    // negative verdict under the stop and fence the exact read generation.
+    const target = Object.freeze({ ...targetSource });
+    const plan = require("./published-rework.cjs");
+    const evidence = await plan.readRework(this, await this.read());
+    if (!evidence) return hold();
+    return this.#queueReviewRetry(evidence, target, false, undefined, true);
+  }
+  async #queueReviewRetry(evidence, targetSource, heldResult, checkRetrySource, rework = false) {
     this.assertWritable();
     const hold = () => ({ ok: false, reason: "HOLD_STOPPED_REVIEW_RETRY" });
     if (!evidence || (heldResult && targetSource === undefined && !checkRetrySource) || (targetSource !== undefined &&
@@ -1971,17 +1985,20 @@ class LifecycleStore {
     const { lifecycle } = await this.load(evidence.lifecycleId, snapshot);
     const newBase = targetSource?.newBase ?? evidence.base;
     const newHead = targetSource?.newHead ?? evidence.head;
-    const mutationId = (heldResult ? retry.heldRetryMutationId : retry.retryMutationId)(
+    const mutationId = (rework ? retry.reworkMutationId : heldResult ? retry.heldRetryMutationId : retry.retryMutationId)(
       { ...lifecycle, head: newHead }, newBase, evidence.grantId
     );
     const intentDigest = c.hash(targetSource ? { evidence, targetSource } : evidence);
     const replay = await this.replay(snapshot, lifecycle.id, mutationId, "update", intentDigest);
     if (replay) return { ok: true, mutationId, ...replay };
     const grant = lifecycle.runnerBudget?.grants?.[evidence.grantId];
-    const route = require("./normal-review-context.cjs").normalReviewRoute(state, lifecycle);
+    const plan = rework ? require("./published-rework.cjs") : null;
+    const route = rework ? state.nativeCI[plan.priorKey] :
+      require("./normal-review-context.cjs").normalReviewRoute(state, lifecycle);
     if (
       snapshot.ref !== evidence.ref ||
-      !(heldResult ? retry.isHeldReview(lifecycle) : retry.isStoppedReview(lifecycle)) ||
+      !(rework ? c.hash(lifecycle) === plan.ticketDigest && evidence.publicationKey === plan.priorKey :
+        heldResult ? retry.isHeldReview(lifecycle) : retry.isStoppedReview(lifecycle)) ||
       lifecycle.head !== evidence.head ||
       lifecycle.criteriaHash !== evidence.criteriaHash ||
       lifecycle.policyId !== evidence.policyId ||
@@ -2000,7 +2017,10 @@ class LifecycleStore {
 
     const ci = require("./native-ci-index.cjs");
     const nativeCI = require("./ci-admission.cjs");
-    const source = () => require("./stopped-review-retry-source.cjs").readStoppedReviewRetrySource({
+    const sources = require("./stopped-review-retry-source.cjs");
+    const source = () => rework
+      ? sources.readPublishedReworkSource({ api: this.api, newBase, newHead })
+      : sources.readStoppedReviewRetrySource({
       api: this.api, issue: lifecycle.issue, pullRequest: evidence.pullRequest,
       oldBase: evidence.base, oldHead: evidence.head, newBase, newHead,
       ...(heldResult && evidence.continuation ? { previousContinuation: evidence.continuation } : {}),
@@ -2012,9 +2032,19 @@ class LifecycleStore {
     const initialGate = require("./initial-review-check.cjs");
     const combined = ci.isQualificationCI(route.target.workflowBlob);
     const qualified = () => require("./verdict-upgrade.cjs").installedReviewRelease({
-      store: this, snapshot, lifecycle, base: newBase,
+      store: this, snapshot, lifecycle, base: newBase, rework,
     });
-    if (combined) {
+    if (rework) {
+      // Both earlier check reservations stay tied to the superseded heads.
+      // Neither can be used to approve the corrected patch.
+      const prior = state.nativeCI[route.reviewRetry?.priorKey];
+      const gates = [route, prior].map(r => lifecycle.runnerBudget.grants[r?.initialReview?.grantId]);
+      if (!combined || !plan.reviewedPublication(lifecycle, state, evidence.grantId) ||
+          gates[0] === gates[1] ||
+          gates.some(g => g?.phase !== "review-check" || g.status !== "reserved" || g.run !== null) ||
+          Object.values(lifecycle.runnerBudget.grants).some(g => !gates.includes(g) && g.status !== "settled") ||
+          !await qualified()) return hold();
+    } else if (combined) {
       const remaining = resource.availableClaudeUsage(lifecycle.runnerBudget, "review");
       const originalGate = lifecycle.runnerBudget.grants[route.initialReview?.grantId];
       if (!heldResult || evidence.continuation || !c.stringMatch(c.DIGEST, evidence.failureUsageDigest) ||
@@ -2028,7 +2058,7 @@ class LifecycleStore {
     const { OWNER_ID } = require("./wake-contract.cjs");
     const target = {
       ...route.target,
-      ...(combined ? { workflowBlob: ci.VERDICT_CI_WORKFLOW_BLOB } : {}),
+      ...(combined ? { workflowBlob: rework ? ci.REWORK_CI_WORKFLOW_BLOB : ci.VERDICT_CI_WORKFLOW_BLOB } : {}),
       head: newHead,
       pullRequest: evidence.pullRequest,
       actorId: String(OWNER_ID),
@@ -2051,7 +2081,8 @@ class LifecycleStore {
       api: this.api, lifecycle: reservedCI.lifecycle, target, key,
     });
     if (!initial.decision.ok) return initial.decision;
-    if (combined && (initial.initialReview.workflowBlob !== initialGate.VERDICT_REVIEW_WORKFLOW_BLOB ||
+    const expectedGate = rework ? initialGate.REWORK_REVIEW_WORKFLOW_BLOB : initialGate.VERDICT_REVIEW_WORKFLOW_BLOB;
+    if (combined && (initial.initialReview.workflowBlob !== expectedGate ||
         resource.available(initial.lifecycle, "review") <
           resource.stageRunnerMs(lifecycle, "review") + resource.stageRunnerMs(lifecycle, "completion")))
       return hold();
@@ -2062,10 +2093,13 @@ class LifecycleStore {
       lifecycleId: lifecycle.id, target, attempts: {}, publication: route.publication,
       initialReview: initial.initialReview, reviewRetry,
     };
+    const thisStore = this;
     const saved = await this.#persist(snapshot, initial.lifecycle, mutationId, "update", {
       intentDigest, nativeCI: { ...state.nativeCI, [key]: successor }, reviewRetry,
       async checkRetrySource() {
-        if ((combined && !await qualified()) || c.json(await source()) !== c.json(checked))
+        if ((combined && !await qualified()) ||
+            (rework && c.json(await plan.readRework(thisStore, snapshot)) !== c.json(evidence)) ||
+            c.json(await source()) !== c.json(checked))
           c.fail("Stopped review source changed", "HOLD_STOPPED_REVIEW_RETRY");
       },
     });
@@ -3285,6 +3319,7 @@ class LifecycleStore {
     if (mutationId.startsWith(require("./failed-triage-recovery.cjs").retryNamespace))
       c.fail("Failed triage recovery requires protected source proof", "HOLD_FAILED_TRIAGE_RECOVERY");
     if (mutationId.startsWith(reviewRetry.namespace) || mutationId.startsWith(reviewRetry.heldNamespace) ||
+        mutationId.startsWith(reviewRetry.reworkNamespace) ||
         mutationId.startsWith("stage-unsent:") ||
         mutationId.startsWith(require("./successor-recovery.cjs").recoveryNamespace))
       c.fail("Stopped review requires protected retry evidence", "HOLD_STOPPED_REVIEW_RETRY");

@@ -168,7 +168,20 @@ async function comparison(api, base, head, delta) {
 
 // Read-only source evidence. The caller still owns the durable retry authorization,
 // PR synchronization, current native CI reservation, and worker dispatch.
-async function readStoppedReviewRetrySource({
+async function readStoppedReviewRetrySource(options) {
+  return readSource(options, null);
+}
+
+async function readPublishedReworkSource({ api, newBase, newHead, checkpoint }) {
+  const plan = require("./published-rework.cjs");
+  return readSource({
+    api, issue: 433, pullRequest: 435, oldBase: plan.base, oldHead: plan.head,
+    newBase, newHead, checkpoint,
+    previousContinuation: { previousHead: plan.previousHead, patchDigest: plan.previousDigest },
+  }, plan);
+}
+
+async function readSource({
   api,
   issue,
   pullRequest,
@@ -178,7 +191,7 @@ async function readStoppedReviewRetrySource({
   newHead,
   checkpoint = "before-update",
   previousContinuation,
-}) {
+}, rework) {
   if (
     !positive(issue) ||
     !positive(pullRequest) ||
@@ -209,11 +222,15 @@ async function readStoppedReviewRetrySource({
       isFactoryPullForIssue(pull, issue) &&
       pull.head?.sha === currentHead &&
       pull.base?.ref === "main" &&
-      (pull.base.sha === newBase ||
-        (checkpoint === "before-update" && issue === 433 && pullRequest === 435 &&
-          oldBase === "9f32d56ca0e62364b3e2a486a4bdf4f094f7160e" &&
-          oldHead === "0dd4ac58b0d0f28c17b7365f73dec2f031beff1f" &&
-          await require("./verdict-upgrade.cjs").comparisonBase(api, pull.base.sha, newBase, true))) &&
+      (rework
+        ? (checkpoint === "before-update"
+          ? await require("./verdict-upgrade.cjs").comparisonBase(api, pull.base.sha, newBase, true, true)
+          : pull.base.sha === newBase)
+        : pull.base.sha === newBase ||
+          (checkpoint === "before-update" && issue === 433 && pullRequest === 435 &&
+            oldBase === "9f32d56ca0e62364b3e2a486a4bdf4f094f7160e" &&
+            oldHead === "0dd4ac58b0d0f28c17b7365f73dec2f031beff1f" &&
+            await require("./verdict-upgrade.cjs").comparisonBase(api, pull.base.sha, newBase, true))) &&
       publicRepository(pull.base.repo, repositoryId) &&
       publicRepository(pull.head.repo, repositoryId)
     );
@@ -231,14 +248,15 @@ async function readStoppedReviewRetrySource({
     );
     const original = treeDelta(before, repaired);
     const updated = treeDelta(nextBase, nextRepair);
-    if (!same(original, updated)) return hold();
+    if (rework ? !rework.approvedDelta(original, updated) : !same(original, updated)) return hold();
     const [oldPatch, newPatch] = await Promise.all([
       comparison(api, oldBase, oldHead, original),
       comparison(api, newBase, newHead, updated),
     ]);
-    const patchDigest = c.hash(oldPatch);
-    if (!same(oldPatch, newPatch) ||
-        (previousContinuation && previousContinuation.patchDigest !== patchDigest) || !(await current())) return hold();
+    const patchDigest = c.hash(newPatch);
+    if ((!rework && !same(oldPatch, newPatch)) ||
+        (previousContinuation && previousContinuation.patchDigest !== c.hash(oldPatch)) ||
+        !(await current())) return hold();
     return {
       ok: true,
       source: {
@@ -259,4 +277,4 @@ async function readStoppedReviewRetrySource({
   }
 }
 
-module.exports = { readStoppedReviewRetrySource };
+module.exports = { readStoppedReviewRetrySource, readPublishedReworkSource };

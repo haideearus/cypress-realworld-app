@@ -33,16 +33,15 @@ const StyledPaper = styled(Paper)(({ theme }) => ({
 
 const validationSchema = object({
   amount: number()
+    .typeError("Please enter a valid amount")
+    .required("Please enter a valid amount")
     .test(
-      "is-positive-amount",
+      "positive-amount",
       "Please enter an amount greater than 0",
-      // Leave absent/non-numeric values alone so the existing "required" message
-      // (asserted elsewhere) still wins for a missing amount; only reject amounts
-      // that are present but zero or negative (e.g. 0, 0.00, -5).
-      (value) => value === undefined || Number.isNaN(value) || value > 0
-    )
-    .required("Please enter a valid amount"),
-  description: string().trim("Please enter a note").required("Please enter a note"),
+      (value) => value == null || (Number.isFinite(value) && value > 0)
+    ),
+  // Reject blank notes without changing the text submitted by Pay or Request.
+  description: string().required("Please enter a note").matches(/\S/, "Please enter a note"),
   senderId: string(),
   receiverId: string(),
 });

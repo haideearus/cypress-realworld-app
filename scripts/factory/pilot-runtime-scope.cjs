@@ -78,7 +78,8 @@ function exerciseWorkflow(scope) {
 const reviewMeasurement = (scope, hosted) =>
   scope?.issue === 433 && !Object.hasOwn(scope, "codeContinuation") &&
   !Object.hasOwn(scope, "exercise") &&
-  hosted?.workflowBlob === require("./native-ci-index.cjs").VERDICT_CI_WORKFLOW_BLOB;
+  [require("./native-ci-index.cjs").VERDICT_CI_WORKFLOW_BLOB,
+    require("./native-ci-index.cjs").REWORK_CI_WORKFLOW_BLOB].includes(hosted?.workflowBlob);
 
 function validRenewal(scope, hosted, now) {
   if (!Object.hasOwn(scope, "renewal")) return true;

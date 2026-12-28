@@ -153,3 +153,54 @@ describe("TransactionCreateStepTwo amount/note validation", () => {
     }
   );
 });
+
+describe("Transaction note and amount boundary checks", () => {
+  test.each(["request", "payment"])(
+    "allows a note with surrounding spaces on %s",
+    async (transactionType) => {
+      const { createTransaction, showSnackbar } = mount();
+      const description = "  Rent payment ";
+      setAmount("25");
+      setDescription(description);
+      const submit = transactionType === "request" ? getRequestButton() : getPayButton();
+      await waitFor(() => expect(submit).toBeEnabled());
+      fireEvent.click(submit);
+      await waitFor(() => expect(createTransaction).toHaveBeenCalledTimes(1));
+      expect(createTransaction).toHaveBeenCalledWith(
+        expect.objectContaining({ transactionType, description })
+      );
+      expect(showSnackbar).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  test.each(["", "abc", "0.00"])(
+    "blocks an invalid amount after a valid one (%s)",
+    async (amount) => {
+      const { createTransaction, showSnackbar } = mount();
+      setAmount("25");
+      setDescription("Rent payment");
+      await waitFor(() => expect(getPayButton()).toBeEnabled());
+      setAmount(amount);
+      fireEvent.blur(getAmountInput());
+      await expectBothButtonsDisabled();
+      fireEvent.click(getRequestButton());
+      fireEvent.click(getPayButton());
+      expect(createTransaction).not.toHaveBeenCalled();
+      expect(showSnackbar).not.toHaveBeenCalled();
+    }
+  );
+
+  test("invalidates a previously valid note when replaced with spaces", async () => {
+    const { createTransaction, showSnackbar } = mount();
+    setAmount("25");
+    setDescription("test");
+    await waitFor(() => expect(getPayButton()).toBeEnabled());
+    setDescription("    ");
+    fireEvent.blur(getDescriptionInput());
+    await expectBothButtonsDisabled();
+    fireEvent.click(getRequestButton());
+    fireEvent.click(getPayButton());
+    expect(createTransaction).not.toHaveBeenCalled();
+    expect(showSnackbar).not.toHaveBeenCalled();
+  });
+});

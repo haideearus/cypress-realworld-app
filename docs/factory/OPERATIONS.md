@@ -936,6 +936,47 @@ This measurement grants no coding or general review capability. Before
 restoring regular pickup on changed controller code, qualify the exact
 controller and SDK for both roles. Production approval remains manual.
 
+### Correct #435 after a verified request for changes
+
+The [measured review](https://github.com/haideearus/cypress-realworld-app/actions/runs/52210602225)
+on `124ee4c4` requested changes. Its
+[settlement](https://github.com/haideearus/cypress-realworld-app/actions/runs/52211482192)
+returned #433 to coding. It retains all 14 grants, including the two earlier
+check reservations. There are 311,921 micro-USD of API-equivalent usage left
+for review. These are accounting units against the existing subscription.
+
+1. Pause pickup, merging and discovery while idle. Keep a single slot and
+   the production hold. For the controller on `codex/439-published-rework`
+   use the protected owner procedure above with `rework-retry` as the operation
+   suffix. The first head failed the tracked-source scan on a public CI
+   fingerprint. The controller now derives it from the route. Keep the failed
+   job and the cancelled, unstarted gate settled. The one successor needs a
+   fresh independent verdict and both required jobs. Check both and approve
+   main CI on the protected squash.
+2. On that exact checkout use `preparePermit` with `rework: true`, the current
+   no-spend policy and the successful main measurement. Append just the new
+   review-only record on `codex/439-review-measurement`. Independently review
+   that PR and use the same procedure with `rework-measurement`. Require both
+   checks again and verify the new main CI. Never reuse the previous proof.
+3. Prepare the correction off-branch. The two parents, in order, are the
+   current #435 tip and the second protected squash. The only changes from
+   that squash are the two reviewed blobs in `published-rework.cjs`. Verify
+   both trees and comparisons with `readPublishedReworkSource`. The branch
+   must still point at the old tip.
+4. Stop the idle worker. From the trusted owner host with authenticated
+   job-log reads call `queuePublishedRework({ newBase, newHead }, confirmation)`.
+   Confirmation is `rework:433:435:` followed by the two full SHAs separated
+   by a colon, base first. This operation rereads the negative verdict and
+   checks the evidence before the ledger commit. It reserves new CI and
+   review status together. A lost acknowledgement requires inspecting the
+   same reservation before continuing. Never reset a budget or refund a review.
+5. Advance the original branch by fast-forward only after checking the saved
+   target. Confirm the new head, both parents and the post-update source.
+   Resume the scoped worker on #433 alone. Require fresh CI, a new independent
+   approval and the matching green review gate before automated merge.
+   Leave Render approval to its owner. Any mismatch holds the transition.
+   Regular pickup requires separate qualification on the new controller.
+
 ### Lifecycle reservations when the worker has not started
 
 The v3 recovery fixture distinguishes a reserved stage from a dispatch that
