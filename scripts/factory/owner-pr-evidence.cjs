@@ -2019,6 +2019,7 @@ const readBootstrapJob = (api, target, kind, runId, status, options) =>
   readJob(api, target, kind, runId, status, options, true);
 
 module.exports = {
+  reviewedByBootstrapApp,
   specs,
   readOwnerPR,
   readOwnerJob,
