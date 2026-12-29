@@ -25,6 +25,7 @@ const {
 } = require("./observation-trial-policy.cjs");
 const { stageRunnerMs, selectProfile } = require("./resource-policy.cjs");
 const { claimAndApproveWaitingJob } = require("./protected-job-claim.cjs");
+const { isProviderTimestamp } = require("./pr-protection-poll.cjs");
 const installedWitness = require("./trial-provider-witness.json");
 
 const REPO_ID = "1453935262";
@@ -201,9 +202,10 @@ async function approveTrialJob({
       throw error;
     }
   }
-  // Pin the provider's creation time for this decision, including every
-  // recheck after the claim. Preserve the format of existing durable receipts.
+  // GitHub timestamps the run and its first attempt separately. Pin both
+  // during the decision without changing the existing durable claim format.
   let runCreatedAt;
+  let attemptCreatedAt;
   async function observeBound() {
     const snapshot = await store.read();
     if (snapshot.legacy || snapshot.state.stopped) return null;
@@ -384,12 +386,16 @@ async function approveTrialJob({
       (!completing && main.commit?.sha !== run.workflowSha && !merged) ||
       !publicRepository(repository, REPO_ID) ||
       ![latest, attempt].every(match) ||
-      typeof latest.created_at !== "string" ||
-      latest.created_at !== attempt.created_at ||
-      (runCreatedAt !== undefined && latest.created_at !== runCreatedAt)
+      !isProviderTimestamp(latest.created_at) ||
+      !isProviderTimestamp(attempt.created_at) ||
+      Date.parse(attempt.created_at) < Date.parse(latest.created_at) ||
+      !(Date.parse(attempt.created_at) <= store.now()) ||
+      (runCreatedAt !== undefined &&
+        (latest.created_at !== runCreatedAt || attempt.created_at !== attemptCreatedAt))
     )
       return null;
     runCreatedAt = latest.created_at;
+    attemptCreatedAt = attempt.created_at;
     const manualPilot = require("./manual-v3-pilot.cjs").manualPilotMode(ordinaryScopeEnv);
     const scopedCode = lifecycle.phase === "code" &&
       lifecycle.reason === require("./pilot-runtime-scope.cjs").heldCodeQueuedReason;

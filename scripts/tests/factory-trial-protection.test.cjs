@@ -357,13 +357,17 @@ function makeOrdinary(role = "trial-stage") {
 
 function withHistory(role, count = 12) {
   const f = makeOrdinary(role);
-  const path = Object.keys(f.endpoints).find(key => key.includes("/deployments?sha="));
+  const path = Object.keys(f.endpoints).find((key) => key.includes("/deployments?sha="));
   const rows = f.endpoints[path];
   const older = new Date(Date.parse(date) - 1000).toISOString();
   for (let i = 0; i < count; ++i) {
     const id = 100 + i;
-    rows.push({ ...f.deployment, id, url: "https://api.github.com" + ROOT + "/deployments/" + id,
-      created_at: older });
+    rows.push({
+      ...f.deployment,
+      id,
+      url: "https://api.github.com" + ROOT + "/deployments/" + id,
+      created_at: older,
+    });
   }
   return { ...f, rows };
 }
@@ -374,7 +378,7 @@ test("the thirteenth deployment on a controller still needs only the current job
     f.rows.reverse();
     const requested = [];
     const read = f.input.api.readPage.bind(f.input.api);
-    f.input.api.readPage = async path => {
+    f.input.api.readPage = async (path) => {
       if (path.includes("/statuses?")) requested.push(path);
       return read(path);
     };
@@ -388,20 +392,68 @@ test("the thirteenth deployment on a controller still needs only the current job
   }
 });
 
-test("run binding rejects disagreeing timestamps, malformed history and ambiguous same-second routes", async () => {
+function firstAttempt(f, offsetMs) {
+  const attempt = { ...f.rawRun, created_at: new Date(Date.parse(date) + offsetMs).toISOString() };
+  f.endpoints[ROOT + "/actions/runs/" + f.input.runId + "/attempts/1"] = attempt;
+  return attempt;
+}
+
+test("GitHub can create attempt 1 a second later than its run", async () => {
+  for (const role of ["trial-complete", "trial-stage", "trial-observe"]) {
+    for (const count of [0, 12]) {
+      const f = withHistory(role, count);
+      f.behavior.now += 3000;
+      f.rawRun.created_at = date.replace(".000Z", "Z");
+      firstAttempt(f, 1000);
+      f.deployment.created_at =
+        f.status.created_at =
+        f.status.updated_at =
+          new Date(Date.parse(date) + 2000).toISOString();
+      assert.equal((await approveTrialJob(f.input)).code, "APPROVED", role);
+      assert.equal(f.posts.length, 1);
+    }
+  }
+});
+
+test("run binding rejects invalid timestamps, malformed history and ambiguous same-second routes", async () => {
   for (const change of [
-    f => { f.endpoints[ROOT + "/actions/runs/" + f.input.runId + "/attempts/1"] =
-      { ...f.rawRun, created_at: new Date(Date.parse(date) + 1000).toISOString() }; },
-    f => { f.rows[1].created_at = "yesterday"; },
-    f => { f.rows[1].id = f.rows[2].id; f.rows[1].url = f.rows[2].url; },
-    f => { f.rows[1].creator = { ...bot, id: 8 }; },
-    f => { f.rows[1].sha = "f".repeat(40); },
-    f => { f.deployment.created_at = f.rows[1].created_at; },
-    f => { for (const row of f.rows) row.created_at = date; },
-    f => {
+    (f) => {
+      firstAttempt(f, 1000);
+    },
+    (f) => {
+      f.behavior.now += 3000;
+      firstAttempt(f, -1000);
+    },
+    (f) => {
+      firstAttempt(f, 0).created_at = "2026-12-02 10:00:00Z";
+    },
+    (f) => {
+      f.rawRun.created_at = "2026-12-02 10:00:00Z";
+    },
+    (f) => {
+      f.rows[1].created_at = "yesterday";
+    },
+    (f) => {
+      f.rows[1].id = f.rows[2].id;
+      f.rows[1].url = f.rows[2].url;
+    },
+    (f) => {
+      f.rows[1].creator = { ...bot, id: 8 };
+    },
+    (f) => {
+      f.rows[1].sha = "f".repeat(40);
+    },
+    (f) => {
+      f.deployment.created_at = f.rows[1].created_at;
+    },
+    (f) => {
+      for (const row of f.rows) row.created_at = date;
+    },
+    (f) => {
       f.rows[1].created_at = date;
-      f.endpoints[ROOT + "/deployments/100/statuses?per_page=100"] =
-        [{ ...f.status, id: 42, deployment_url: f.rows[1].url }];
+      f.endpoints[ROOT + "/deployments/100/statuses?per_page=100"] = [
+        { ...f.status, id: 42, deployment_url: f.rows[1].url },
+      ];
     },
   ]) {
     const f = withHistory("trial-complete");
@@ -416,7 +468,7 @@ test("incomplete or oversized deployment pages hold before spending a reservatio
   for (const overflow of [false, true]) {
     const f = withHistory("trial-complete", overflow ? 100 : 12);
     const read = f.input.api.readPage.bind(f.input.api);
-    f.input.api.readPage = async path => {
+    f.input.api.readPage = async (path) => {
       const page = await read(path);
       if (!overflow && path.includes("/deployments?")) page.link = '<next>; rel="next"';
       return page;
@@ -427,18 +479,43 @@ test("incomplete or oversized deployment pages hold before spending a reservatio
   }
 });
 
-test("the authoritative run time must remain stable through approval", async () => {
-  const f = makeOrdinary("trial-complete");
-  f.deployment.created_at = f.status.created_at = f.status.updated_at =
-    new Date(Date.parse(date) + 5000).toISOString();
-  const original = f.input.store.save;
-  f.input.store.save = async (...args) => {
-    const ref = await original(...args);
-    f.rawRun.created_at = new Date(Date.parse(date) + 1000).toISOString();
-    return ref;
-  };
-  assert.notEqual((await approveTrialJob(f.input)).code, "APPROVED");
+test("a later attempt time cannot discard an ambiguous route at the run time", async () => {
+  const f = withHistory("trial-complete");
+  f.behavior.now += 3000;
+  firstAttempt(f, 1000);
+  f.deployment.created_at =
+    f.status.created_at =
+    f.status.updated_at =
+      new Date(Date.parse(date) + 2000).toISOString();
+  f.rows[1].created_at = date;
+  f.endpoints[ROOT + "/deployments/100/statuses?per_page=100"] = [
+    { ...f.status, id: 42, deployment_url: f.rows[1].url },
+  ];
+  assert.equal((await approveTrialJob(f.input)).code, "HOLD_PROVIDER_PROOF");
+  assert.equal(f.claimed.size, 0);
   assert.equal(f.posts.length, 0);
+});
+
+test("the run time and first attempt time must each remain stable through approval", async () => {
+  for (const change of ["run", "attempt"]) {
+    const f = makeOrdinary("trial-complete");
+    f.behavior.now += 6000;
+    const attempt = firstAttempt(f, 2000);
+    f.deployment.created_at =
+      f.status.created_at =
+      f.status.updated_at =
+        new Date(Date.parse(date) + 5000).toISOString();
+    const original = f.input.store.save;
+    f.input.store.save = async (...args) => {
+      const ref = await original(...args);
+      const target = change === "run" ? f.rawRun : attempt;
+      target.created_at = new Date(Date.parse(date) + 1000).toISOString();
+      return ref;
+    };
+    assert.notEqual((await approveTrialJob(f.input)).code, "APPROVED");
+    assert.ok(f.claimed.size > 0);
+    assert.equal(f.posts.length, 0);
+  }
 });
 
 async function interruptApproval(f) {
