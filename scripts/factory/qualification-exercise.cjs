@@ -8,14 +8,17 @@ const c = require("./lifecycle-contract.cjs");
 function profile(kind) {
 const label = kind === "label";
 const exactFunds = kind === "balance";
-const singleCheckpoint = label || exactFunds;
-const issue = exactFunds ? 457 : label ? 443 : 418;
-const criteriaHash = exactFunds ? "9207e18a258034bbe706fa8f41cc7c0ed0c21617eb72692fa9ea4c2a133ab68e" :
+const calendar = kind === "calendar";
+const singleCheckpoint = label || exactFunds || calendar;
+const issue = calendar ? 464 : exactFunds ? 457 : label ? 443 : 418;
+const criteriaHash = calendar ? "60594fb8f400e940a352c3767b4583c2e4f474734687ce33ee301c846cda7c5e" :
+  exactFunds ? "9207e18a258034bbe706fa8f41cc7c0ed0c21617eb72692fa9ea4c2a133ab68e" :
   label ? "a4655d2e91e220f95a72f12249fb019090ea45758b1bbd5a70d9cc29c0c846b8" : "35ccd8b0fdddb2279d2350cdf6a86e400d4401c823cd5807aeb777f36c779500";
 const policyId = "bf323cd2965fe13b72ebb3060c2c1f82a78f1b24e092f5f9b0b26627181f7721";
 const lifecycleId = "lc-" + c.hash("issue:" + issue);
-const exercise = exactFunds ? "balance-checkpoint" : label ? "amount-label-checkpoint" : "one-turn-checkpoint";
-const testFile = exactFunds ? "src/utils/__tests__/exactBalance.test.ts" :
+const exercise = calendar ? "calendar-checkpoint" : exactFunds ? "balance-checkpoint" : label ? "amount-label-checkpoint" : "one-turn-checkpoint";
+const testFile = calendar ? "src/utils/__tests__/transactionCalendarYear.test.ts" :
+  exactFunds ? "src/utils/__tests__/exactBalance.test.ts" :
   label ? "src/utils/__tests__/amountRangeLabel.test.ts" : "src/utils/__tests__/amountRangePrecision.test.ts";
 const sourceFile = "src/utils/transactionUtils.ts";
 const interruption = "error_max_turns";
@@ -287,6 +290,15 @@ function role(resuming, available) {
 }
 
 function openingPrompt(root, available) {
+  if (calendar) return [
+    "You have one turn. Immediately call submit_regression once with only a complete Vitest file in the source field.",
+    "Import test and expect from vitest and isoStringToLocalMidnightStart, isoStringToLocalMidnightEnd and isoStringToLocalDateFull from ../transactionUtils.",
+    "Check the local calendar year, month, day and time fields using getFullYear, getMonth, getDate and local time getters.",
+    "Use start for 2026-12-29T16:47:32.123Z, end for 2026-12-31T12:15:40.750Z and full for 2023-12-31T23:59:59.568Z.",
+    "Preserve the UTC calendar dates, with local times 00:00:00.000, 23:59:59.999 and 23:59:59.568 respectively.",
+    "Include controls for full 2027-01-01T04:05:06.876Z and start 2024-02-29T11:22:33.099Z. Month indices start at zero.",
+    "No markdown or file edits. Stay under 8192 UTF-8 bytes. The next session gets the scanned test read-only.",
+  ].join(" ");
   if (exactFunds) return [
     "You have one turn. Immediately call submit_regression once with only a complete Vitest file in the source field.",
     "Import test and expect from vitest and hasSufficientFunds, getChargeAmount and getTransferAmount from ../transactionUtils.",
@@ -346,7 +358,7 @@ function verifyExercise(packet, identity, allowance) {
       typeof file.content === "string" && file.content.trim().length > 0);
 }
 return {
-  label, exactFunds, singleCheckpoint, submits, formats, formatLimit,
+  label, exactFunds, calendarDate: calendar, singleCheckpoint, submits, formats, formatLimit,
   issue, criteriaHash, policyId, lifecycleId, exercise, testFile, sourceFile, interruption,
   recovery, submission, submissionAllowance, validAllowance, secondCharge, priorGrant, priorCharge, priorHead, previousPermit, heldDigest, rebaseId,
   secondHead, secondGrant, secondHeldDigest, secondPermit, submissionRebaseId, verifiedRebase,
@@ -362,9 +374,11 @@ return {
 const original = profile("precision");
 const renewal = Object.freeze(profile("label"));
 const balance = Object.freeze(profile("balance"));
-const forEnv = env => balance.pinned(env) ? balance : renewal.pinned(env) ? renewal : original;
-const forId = id => id === balance.lifecycleId ? balance : id === renewal.lifecycleId ? renewal : original;
-const forIssue = n => n === balance.issue ? balance : n === renewal.issue ? renewal : original;
+const calendar = Object.freeze(profile("calendar"));
+const checkpoints = [calendar, balance, renewal];
+const forEnv = env => checkpoints.find(q => q.pinned(env)) ?? original;
+const forId = id => checkpoints.find(q => q.lifecycleId === id) ?? original;
+const forIssue = n => checkpoints.find(q => q.issue === n) ?? original;
 const reservedIssue = n => forIssue(n).issue === n;
 const reservedId = id => forId(id).lifecycleId === id;
-module.exports = Object.assign(original, { renewal, balance, forEnv, forId, forIssue, reservedId, reservedIssue });
+module.exports = Object.assign(original, { renewal, balance, calendar, forEnv, forId, forIssue, reservedId, reservedIssue });

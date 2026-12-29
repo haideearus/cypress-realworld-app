@@ -48,11 +48,13 @@ function ordinaryReviewInstructions(schema, head) {
     message.maxLength + " characters, at least 5 words, 4 distinct and 3 meaningful.";
   return [
     "Review the supplied evidence without tools. Request changes if the supplied diff cannot establish the acceptance criteria.",
+    "Respond with exactly one JSON object. No tools, Markdown, code fences or commentary. Use each required key exactly once.",
     properties.head.description,
     verdict.description,
     "Summary. " + summary.description,
     "Findings. Return an empty array if none apply. Report at most " + findings.maxItems +
       ". For each finding, choose a severity and write a message. " + message.description,
+    "Required JSON schema: " + JSON.stringify(schema),
   ].join("\n");
 }
 
@@ -311,6 +313,7 @@ async function runDependencyReviewStage({
     if (remaining <= capability.cleanupReserveMs) return hold("RUNNER_RESOURCES_EXHAUSTED");
     const toolPolicy = {
       tools: normal ? [] : ["Read", "Glob", "Grep"],
+      ...(normal ? { terminalReview: true } : {}),
       outputSchema: structuredClone(REVIEW_SCHEMA),
     };
     const instructions = normal && ordinaryReviewInstructions(toolPolicy.outputSchema, lifecycle.head);
@@ -376,6 +379,7 @@ async function runDependencyReviewStage({
       {
         ...runtimeOptions,
         capability,
+        reportReviewRuntime: normal ? reportReviewRejection : undefined,
         env,
         services,
         now,

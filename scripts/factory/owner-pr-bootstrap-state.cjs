@@ -7,6 +7,7 @@ const {
   PUBLICATION_ARCHIVE, PUBLICATION_SETUP_LANE, LIVE_BASE_LANE, ORDER_LANE, PUBLICATION_PERMIT_LANE,
   VERDICT_LANE, VERDICT_PERMIT_LANE,
   RENEW_LANE, RENEW_PERMIT_LANE, RENEW_ROLES_LANE,
+  TERMINAL_LANE, TERMINAL_PERMIT_LANE, TERMINAL_ROLES_LANE,
   PAGINATION_LANE, PAGINATION_PERMIT_LANE, PAGINATION_ROLES_LANE,
   CONTINUOUS_ARCHIVE, CONTINUOUS_LANE, BALANCE_PERMIT_LANE, CONTINUOUS_ROLES_LANE,
   REWORK_LANE, REWORK_RETRY_LANE, REWORK_PERMIT_LANE,
@@ -40,6 +41,9 @@ const bootstrapPaths = Object.freeze({
   [PUBLICATION_SETUP_LANE]: "owner-pr-bootstrap/publication-recheck-417",
   [LIVE_BASE_LANE]: "owner-pr-bootstrap/live-base-417",
   [ORDER_LANE]: "owner-pr-bootstrap/ticket-order-417",
+  [TERMINAL_LANE]: "owner-pr-bootstrap/terminal-setup-463",
+  [TERMINAL_PERMIT_LANE]: "owner-pr-bootstrap/terminal-permit-463",
+  [TERMINAL_ROLES_LANE]: "owner-pr-bootstrap/terminal-install-463",
   [PAGINATION_LANE]: "owner-pr-bootstrap/pagination-setup-459",
   [PAGINATION_PERMIT_LANE]: "owner-pr-bootstrap/pagination-permit-459",
   [PAGINATION_ROLES_LANE]: "owner-pr-bootstrap/pagination-install-459",
@@ -171,7 +175,8 @@ async function reserveBootstrap({
     const { readBootstrapPR, readBootstrapJob, validBootstrapTarget, bootstrapChecksCurrent } =
       bootstrapEvidence();
     const snapshot = await store.read();
-    const queued = [PAGINATION_LANE, PAGINATION_PERMIT_LANE, PAGINATION_ROLES_LANE,
+    const queued = [TERMINAL_LANE, TERMINAL_PERMIT_LANE, TERMINAL_ROLES_LANE,
+      PAGINATION_LANE, PAGINATION_PERMIT_LANE, PAGINATION_ROLES_LANE,
       CONTINUOUS_LANE, BALANCE_PERMIT_LANE, CONTINUOUS_ROLES_LANE].includes(key)
       ? { head: expectedHead, verifyRunId, reviewRunId } : undefined;
     if (!(await checkOwnerMode(api, snapshot, queued))) return hold(queued ? "PAUSED_BEFORE_QUEUE" : "PAUSED");

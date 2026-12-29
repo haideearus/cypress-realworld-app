@@ -43,12 +43,14 @@ function exerciseConfiguration(t, { head, env, services, lifecycle, at, run, rec
     roles: ["code", "review"],
     scope: {
       issue: lifecycle.issue, criteriaHash: lifecycle.criteriaHash, policyId: lifecycle.policyId,
-      exercise: lifecycle.issue === 457 ? "balance-checkpoint" : lifecycle.issue === 443 ? "amount-label-checkpoint" : formatted ? "format-verified-checkpoint" : submission ? "test-submission-checkpoint" : recovery ? "one-turn-checkpoint-recovery" : "one-turn-checkpoint", expiresAt: services.validUntil,
+      ...(lifecycle.issue === 464 ? { measurementHead: "c".repeat(40) } : {}),
+      exercise: lifecycle.issue === 464 ? "calendar-checkpoint" : lifecycle.issue === 457 ? "balance-checkpoint" : lifecycle.issue === 443 ? "amount-label-checkpoint" : formatted ? "format-verified-checkpoint" : submission ? "test-submission-checkpoint" : recovery ? "one-turn-checkpoint-recovery" : "one-turn-checkpoint", expiresAt: services.validUntil,
     },
     hostedEvidence: {
       repositoryId: "1453935262", workflowId: "450", runId: "501", jobId: "502", environmentId: "503",
       protectionRuleId: "504", runAttempt: 1, checkout: "c".repeat(40),
-      workflowBlob: lifecycle.issue === 457 ? require("../factory/native-ci-index.cjs").PAGINATION_CI_BLOB :
+      workflowBlob: lifecycle.issue === 464 ? require("../factory/native-ci-index.cjs").TERMINAL_CI_BLOB :
+        lifecycle.issue === 457 ? require("../factory/native-ci-index.cjs").PAGINATION_CI_BLOB :
         lifecycle.issue === 443 ? require("../factory/native-ci-index.cjs").RENEW_CI_WORKFLOW_BLOB :
         formatted ? require("../factory/native-ci-index.cjs").PUBLICATION_CI_WORKFLOW_BLOB : submission ? require("../factory/native-ci-index.cjs").DURABLE_CI_WORKFLOW_BLOB : recovery ? require("../factory/native-ci-index.cjs").RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB
         : require("../factory/native-ci-index.cjs").QUALIFICATION_CI_WORKFLOW_BLOB,
@@ -116,7 +118,7 @@ function fixture(t, { observerJobId = 61, reason, claudeUsageMicroUsd, sparse = 
     user: { login: "haideearus", type: "User" },
     title: "Synthetic arithmetic contract",
     body: "The result must be one.",
-    ...(exercise === "balance" ? balanceExercise : exercise === "label" ? require("./helpers/label-exercise.cjs") :
+    ...(exercise === "calendar" ? calendarExercise : exercise === "balance" ? balanceExercise : exercise === "label" ? require("./helpers/label-exercise.cjs") :
       exercise ? { number: filterExercise.number, body: filterExercise.body, title: filterExercise.title } : {}),
     labels: [{ name: "factory-ready" }],
   };
@@ -1041,6 +1043,13 @@ const proposalSource = "import { test, expect } from 'vitest';\nimport { amountR
   "test('keeps cents', () => expect(amountRangeValueText(2.007)).toBe('$20.07'));\n";
 
 const canonicalSource = proposalSource.replaceAll("'", '"');
+const calendarExercise = {
+  number: 464,
+  title: "Keep late-December transaction dates in the selected calendar year",
+  body: "## Reproduction\n\nThe transaction date helpers used by the feed checks convert some late-December selections to a date one year later. In an isolated test against `21b5aa7d`, December 29 and 31 of 2026 became dates in 2027, and December 31 of 2023 became a date in 2024. The January and leap-day controls passed.\n\n## Acceptance\n\n- In `src/utils/transactionUtils.ts` make the local start, local end and full-date helpers preserve the calendar year of the UTC timestamp. Preserve local clock fields, milliseconds and existing month and day behavior. Keep the existing timezone convention. Do not change filter UI or backend behavior.\n- Add a focused Vitest regression in `src/utils/__tests__/transactionCalendarYear.test.ts` covering all three year-end cases, a January control and a leap-day control. Use fixed dates and compare the local date parts without assuming the machine runs in UTC.\n- Limit changes to those two files. No changes to dependencies, data, automation or other helpers.\n\nThis is the bounded checkpoint exercise for #463. It is separate from the two ordinary tickets used to demonstrate consecutive merges.",
+};
+const calendarRegression = "import { test, expect } from \"vitest\";\nimport { isoStringToLocalDateFull } from \"../transactionUtils\";\ntest(\"late December\", () => {\n  expect(isoStringToLocalDateFull(\"2026-12-29T11:00:00Z\").getFullYear()).toBe(2026);\n});\n";
+
 const balanceExercise = {
   number: 457,
   title: "Avoid a zero withdrawal when the demo balance covers a payment exactly",
@@ -1052,9 +1061,10 @@ const balanceRegression = 'import { test, expect } from "vitest";\n' +
 
 function proposedTest(t, parameters = {}) {
   const events = [];
-  const path = parameters.balance ? "src/utils/__tests__/exactBalance.test.ts" :
+  const path = parameters.calendar ? "src/utils/__tests__/transactionCalendarYear.test.ts" : parameters.balance ? "src/utils/__tests__/exactBalance.test.ts" :
     parameters.label ? "src/utils/__tests__/amountRangeLabel.test.ts" : exerciseTest;
-  const s = fixture(t, parameters.balance ? { exercise: "balance", claudeUsageMicroUsd: 1200000, sparse: true } :
+  const s = fixture(t, parameters.calendar ? { exercise: "calendar", claudeUsageMicroUsd: 1200000, sparse: true } :
+    parameters.balance ? { exercise: "balance", claudeUsageMicroUsd: 1200000, sparse: true } :
     parameters.label ? { exercise: "label", claudeUsageMicroUsd: 1200000, sparse: true } :
     parameters.formatted
     ? { exercise: "formatted", claudeUsageMicroUsd: 1045339, sparse: true }
@@ -1079,7 +1089,7 @@ function proposedTest(t, parameters = {}) {
           assert.equal(tool.name, "submit_regression");
           if (parameters.other) writeFileSync(join(options.cwd, "extra.file"), "unrelated");
           if (!parameters.none) {
-            const input = parameters.input || { source: parameters.balance ? balanceRegression : proposalSource };
+            const input = parameters.input || { source: parameters.calendar ? calendarRegression : parameters.balance ? balanceRegression : proposalSource };
             // The installed SDK strips unknown keys and rejects invalid strings
             // before the handler sees the call. Witness the original tool use.
             const calls = parameters.calls || (parameters.repeat ? [input, input] : [input]);
@@ -1105,7 +1115,7 @@ function proposedTest(t, parameters = {}) {
           return;
         }
         assert.equal(index, 2);
-        assert.equal(readFileSync(join(options.cwd, path), "utf8"), parameters.balance ?
+        assert.equal(readFileSync(join(options.cwd, path), "utf8"), parameters.calendar ? calendarRegression : parameters.balance ?
           balanceRegression : parameters.label || parameters.formatted ? canonicalSource : proposalSource);
         writeFileSync(join(options.cwd, exerciseSource), parameters.source ?? "export const precision = 1;\n");
         writeFileSync(join(options.cwd, ".factory-output", "evidence.md"), "Scoped change under test.");
@@ -1119,6 +1129,35 @@ function proposedTest(t, parameters = {}) {
   };
   return launch;
 }
+
+test("#464 resumes its isolated calendar regression under the same grant", async t => {
+  const { events, packet } = await proposedTest(t, { calendar: true })();
+  assert.equal(events.length, 2, packet.checkpointReason ?? packet.publicationHold);
+  assert.deepEqual(events[0].allowed, ["mcp__exercise__submit_regression"]);
+  assert.deepEqual(events[0].tools, []);
+  assert.equal(events[0].turns, 1);
+  assert.match(events[0].prompt, /calendar year/);
+  assert.equal(events[0].budget, 0.81);
+  assert.notEqual(events[0].cwd, events[1].cwd);
+  assert.deepEqual(events[1].servers, []);
+  assert.equal(events[1].budget, 0.9675);
+  const resumed = events[1].prompt;
+  assert.match(resumed, /transactionCalendarYear\.test\.ts was restored and is read-only/);
+  assert.match(resumed, /calendar year/);
+  assert.match(resumed, /transactionUtils\.ts/);
+  assert.doesNotMatch(resumed, /hasSufficientFunds|visible label|upward rounding|conversion fix/);
+  assert.ok(packet.progress, packet.checkpointReason ?? packet.publicationHold);
+  assert.equal(packet.progress.firstLimitMicroUsd, 900000);
+  assert.equal(packet.progress.remainingMicroUsd, 1075000);
+  assert.equal(packet.exercise.interruption, "error_max_turns");
+  assert.equal(packet.includedWindow.scope, "five_hour");
+  const path = "src/utils/__tests__/transactionCalendarYear.test.ts";
+  const regression = packet.bundle.files.filter(file => file.path === path);
+  assert.equal(regression.length, 1);
+  assert.equal(packet.exercise.testDigest, c.hash(regression));
+  assert.equal(regression[0].content, calendarRegression);
+  assert.deepEqual(packet.bundle.files.map(f => f.path).sort(), [path, exerciseSource].sort());
+});
 
 test("#457 restores the exact balance regression without inheriting label or rounding instructions", async t => {
   const { events, packet } = await proposedTest(t, { balance: true })();

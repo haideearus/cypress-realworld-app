@@ -109,7 +109,7 @@ test("normal review completion rejects an arbitrary log entry, duplicate marker 
   assert.equal(readNormalReview({ ...inputs, log: marker + "{invalid" }), null);
 });
 
-function normalReviewStageFixture() {
+function normalReviewStageFixture(metered = false) {
   const runtime = require("./helpers/runtime-fixture.cjs");
   const { ROOT } = require("../factory/github.cjs");
   const { runDependencyReviewStage } = require("../factory/stage-child.cjs");
@@ -120,7 +120,7 @@ function normalReviewStageFixture() {
     workflowSha: base,
     head,
   };
-  const normalGrant = { ...grant, run: normalRun };
+  const normalGrant = { ...grant, run: normalRun, ...(metered ? { claudeUsageMicroUsd: 300000 } : {}) };
   const root = {
     ...lifecycle,
     policyId: c.hash("selected"),
@@ -205,6 +205,113 @@ function normalReviewStageFixture() {
   };
 }
 
+// Reproduce both eight-snapshot holds without Claude, a checkout or a network.
+async function terminalCase(build, change = {}) {
+  const { runDependencyReviewStage, runtime, cost, input, review } = normalReviewStageFixture(true);
+  const receipts = [], diagnostics = [], calls = [], scans = [];
+  const decision = await runDependencyReviewStage({
+    ...input,
+    mode: "normal-review",
+    env: { ...cost.env, GITHUB_JOB: "stage" },
+    prepareInput: async () => ({ title: "Synthetic", criteria: "Synthetic", files: [] }),
+    emitNormalUsage(packet) { receipts.push(packet); },
+    reportReviewRejection(line) { diagnostics.push(line); },
+    async scan(files) { scans.push(files[0].path); return { clean: true }; },
+    runtimeOptions: {
+      capability: runtime.capability(),
+      sessionIdFactory: () => runtime.sessionId,
+      async scanOutput(files) { scans.push(files[0].path); return { clean: true }; },
+      async *query({ options, prompt }) {
+        calls.push({ options, prompt });
+        for (let i = 0; i < 8; i++) yield runtime.assistant("snapshot-" + i, 1);
+        const event = build({ ...runtime, result: (n, fields) =>
+          runtime.result(n, { total_cost_usd: 0.02, ...fields }) }, review);
+        if (event) yield event;
+      },
+      ...change,
+    },
+  });
+  assert.equal(calls.length, 1);
+  return { decision, receipts, diagnostics, scans, ...calls[0] };
+}
+
+test("a tool-free ordinary review reads a single metered terminal JSON answer without structured tool retries", async () => {
+  const r = await terminalCase((sdk, review) =>
+    sdk.result(10, { result: JSON.stringify(review, null, 2) }));
+  assert.equal(r.decision.ok, true, r.decision.reason);
+  assert.equal(r.decision.packet.review.verdict, "pass");
+  assert.equal(r.decision.packet.receipts.length, 9);
+  assert.equal(r.decision.packet.receipts[8].reportedComplete, true);
+  assert.deepEqual(r.options.tools, []);
+  assert.deepEqual(r.options.allowedTools, []);
+  assert.equal(r.options.maxTurns, 1);
+  assert.equal(r.options.maxBudgetUsd, 0.27);
+  assert.equal(r.decision.packet.receipts[8].estimatedUsageMicroUsd, 20000);
+  assert.equal(Object.hasOwn(r.options, "outputFormat"), false);
+  assert.match(r.prompt, /one JSON object/);
+  assert.deepEqual(r.scans, ["review-input.json", "structured-result.json", "review.json"]);
+  assert.deepEqual(r.diagnostics, []);
+});
+
+test("an absent, invalid or excessive estimate cannot authorize an otherwise passing review", async () => {
+  for (const amount of [undefined, 0, NaN, -1, 0.300001]) {
+    const r = await terminalCase((sdk, review) =>
+      sdk.result(10, { result: JSON.stringify(review), total_cost_usd: amount }));
+    assert.equal(r.decision.ok, false);
+    assert.equal(r.decision.packet, undefined);
+    assert.equal(r.receipts[0].receipts.at(-1).kind, "final");
+    if (amount === 0.300001) {
+      assert.equal(r.decision.reason, "CLAUDE_RUN_BUDGET_EXHAUSTED");
+      assert.equal(r.receipts[0].receipts.at(-1).estimatedUsageMicroUsd, 300001);
+    } else {
+      assert.equal(r.decision.reason, "USAGE_INCOMPLETE");
+      assert.deepEqual(r.diagnostics, ["Factory review runtime category FINAL_INCOMPLETE"]);
+    }
+  }
+});
+
+test("ordinary review distinguishes missing terminal evidence, stream errors and rejected receipts safely", async () => {
+  for (const [category, build] of [
+    ["NO_TERMINAL", () => null],
+    ["STREAM_ERROR", () => { throw Error("untrusted_exception_text"); }],
+    ["SNAPSHOT_REJECTED", sdk => sdk.assistant("bad", 1, "<synthetic>")],
+    ["FINAL_REJECTED", (sdk, review) => sdk.result(2, { result: JSON.stringify(review) })],
+  ]) {
+    const r = await terminalCase(build);
+    assert.deepEqual(r.decision, { ok: false, reason: "USAGE_INCOMPLETE" });
+    assert.deepEqual(r.diagnostics, ["Factory review runtime category " + category]);
+    assert.equal(r.receipts.length, 1);
+    assert.equal(r.receipts[0].receipts.length, 8);
+    assert.ok(r.receipts[0].receipts.every(row => row.kind === "snapshot"));
+    assert.ok(!JSON.stringify([r.receipts, r.diagnostics]).includes("untrusted_exception_text"));
+  }
+});
+
+test("only unambiguous scanned terminal objects with complete usage can authorize ordinary review", async () => {
+  for (const change of [
+    (review, json) => ({ structured_output: review, result: json }),
+    review => ({ structured_output: review }),
+    (_, json) => ({ result: "preface " + json }),
+    (_, json) => ({ result: json + json }),
+    (_, json) => ({ result: '{"verdict":"changes_requested",' + json.slice(1) }),
+    (_, json) => ({ result: '{"verdi\\u0063t":"changes_requested",' + json.slice(1) }),
+    (_, json) => ({ result: json.replace("[]",
+      '[{"message":"first","message":"Make this button label clearer to help keyboard users navigate the feed.","severity":"minor"}]') }),
+    (_, json) => ({ result: " ".repeat(250001) + json }),
+    (_, json) => ({ result: json, modelUsage: {} }),
+    (_, json) => ({ result: json, is_error: true, subtype: "error_during_execution" }),
+  ]) {
+    const r = await terminalCase((sdk, review) =>
+      sdk.result(10, change(review, JSON.stringify(review))));
+    assert.equal(r.decision.ok, false);
+    assert.equal(r.receipts[0].receipts.at(-1).kind, "final");
+    assert.equal(r.decision.packet, undefined);
+  }
+  const r = await terminalCase((sdk, review) => sdk.result(10, { result: JSON.stringify(review) }),
+    { scanOutput: async () => ({ clean: false }) });
+  assert.equal(r.decision.reason, "HOLD_OUTPUT_EVIDENCE");
+});
+
 test("the protected ordinary producer and credential-free observer bind one included metered review", async () => {
   const { marker, readNormalReview } = require("../factory/normal-review-evidence.cjs");
   const { runtime, runDependencyReviewStage, normalGrant, root, jobs, start, finish, cost, input,
@@ -233,7 +340,7 @@ test("the protected ordinary producer and credential-free observer bind one incl
           );
         assert.ok(prompt.includes("Synthetic exact acceptance"));
         assert.equal(options.env.GH_TOKEN, undefined);
-        yield runtime.result(19, { structured_output: review });
+        yield runtime.result(19, { result: JSON.stringify(review) });
       },
     },
   });
@@ -300,8 +407,10 @@ test("the normal reviewer sees the exact head and the acceptance rules before un
       sessionIdFactory: () => runtime.sessionId,
       scanOutput: async () => ({ clean: true }),
       async *query({ prompt, options }) {
-        contract = { prompt, schema: options.outputFormat.schema };
-        yield runtime.result(19, { structured_output: review });
+        assert.equal(options.outputFormat, undefined);
+        const line = prompt.split("\n").find(text => text.startsWith("Required JSON schema: "));
+        contract = { prompt, schema: JSON.parse(line.slice("Required JSON schema: ".length)) };
+        yield runtime.result(19, { result: JSON.stringify(review) });
       },
     },
   });
@@ -351,7 +460,7 @@ test("rejected normal reviews expose a stable diagnostic only and never replace 
         scanOutput: async () => ({ clean: true }),
         async *query() {
           calls++;
-          yield runtime.result(12, { structured_output: { ...review, ...invalid } });
+          yield runtime.result(12, { result: JSON.stringify({ ...review, ...invalid }) });
         },
       },
     });
@@ -380,12 +489,12 @@ test("valid change requests remain rework and never generate rejection diagnosti
       sessionIdFactory: () => runtime.sessionId,
       scanOutput: async () => ({ clean: true }),
       async *query() {
-        yield runtime.result(12, { structured_output: {
+        yield runtime.result(12, { result: JSON.stringify({
           ...review,
           verdict: "changes_requested",
           summary: "A successful request test still allows a payment to be submitted with a whitespace note.",
           findings: [{ severity: "important", message: "Validate a blank description before calling either callback." }],
-        } });
+        }) });
       },
     },
   });
@@ -413,7 +522,7 @@ test("an ordinary review with no valid verdict emits only authenticated multi-tu
         queries++;
         yield runtime.assistant("first-review-turn", 4);
         yield runtime.assistant("second-review-turn", 9);
-        yield runtime.result(19, { structured_output: { ...review, head: base } });
+        yield runtime.result(19, { result: JSON.stringify({ ...review, head: base }) });
       },
     },
   });
@@ -452,7 +561,7 @@ test("an ordinary review retains valid usage when the post-model scanner throws"
       capability: runtime.capability(),
       sessionIdFactory: () => runtime.sessionId,
       scanOutput: async () => ({ clean: true }),
-      async *query() { yield runtime.result(19, { structured_output: review }); },
+      async *query() { yield runtime.result(19, { result: JSON.stringify(review) }); },
     },
   });
   assert.deepEqual(outcome, { ok: false, reason: "HOLD_NORMAL_REVIEW_SCAN" });

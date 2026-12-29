@@ -293,6 +293,40 @@ function brokerConfiguration(proof, grant) {
     },
   };
 }
+// JSON.parse keeps the last value of duplicate keys. Count actual members,
+// including escaped keys, before accepting a single bounded review object.
+// The ordinary reviewer still applies the full schema and exact-head checks.
+function terminalReviewObject(event) {
+  const raw = event.result;
+  if (event.structured_output !== undefined || typeof raw !== "string" ||
+      Buffer.byteLength(raw) > 250000) return null;
+  let members = 0, depth = 0, quoted = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (quoted && ch === "\\") i++;
+    else if (ch === '"') quoted = !quoted;
+    else if (!quoted) {
+      if (ch === ":") members++;
+      if ((ch === "[" || ch === "{") && ++depth > 3) return null;
+      if (ch === "]" || ch === "}") depth--;
+    }
+  }
+  try {
+    const obj = JSON.parse(raw);
+    if (!c.record(obj)) return null;
+    const pending = [obj];
+    while (pending.length) {
+      const current = pending.pop();
+      if (!Array.isArray(current)) members -= Object.keys(current).length;
+      for (const child of Object.values(current))
+        if (child !== null && typeof child === "object") pending.push(child);
+    }
+    return members === 0 ? obj : null;
+  } catch {
+    return null;
+  }
+}
+
 function createRuntime({
   env = process.env,
   services,
@@ -302,6 +336,7 @@ function createRuntime({
   codeRecovery,
   discoverySetup,
   onStructuredOutput,
+  reportReviewRuntime,
   authorizeLaunch,
   scanOutput = scanFiles,
   now = Date.now,
@@ -319,6 +354,16 @@ function createRuntime({
       usageComplete: false,
       reservedRetained: true,
     });
+    let category = "SETUP";
+    const incomplete = () => {
+      // Only local constants can reach the log, never SDK errors or content.
+      if (toolPolicy?.terminalReview === true && role === "review") {
+        try {
+          reportReviewRuntime?.("Factory review runtime category " + category);
+        } catch { /* Diagnostics cannot change the disposition. */ }
+      }
+      return held("USAGE_INCOMPLETE");
+    };
     const started = elapsedNow();
     let grant,
       toolPolicy,
@@ -596,7 +641,8 @@ function createRuntime({
         checkpoint: null,
         options: {
           model: "claude-sonnet-5",
-          ...(exerciseCode && !request.exerciseResume ? { maxTurns: 1 } : {}),
+          ...((exerciseCode && !request.exerciseResume) || toolPolicy.terminalReview
+            ? { maxTurns: 1 } : {}),
           ...(grant.claudeUsageMicroUsd === undefined ? {} : {
             // The SDK evaluates the threshold after receiving a response.
             maxBudgetUsd: (grant.claudeUsageMicroUsd * 9) / 10000000,
@@ -614,7 +660,7 @@ function createRuntime({
           },
           mcpServers,
           cwd: root,
-          ...(toolPolicy.outputSchema
+          ...(toolPolicy.outputSchema && !toolPolicy.terminalReview
             ? {
                 outputFormat: {
                   type: "json_schema",
@@ -656,10 +702,14 @@ function createRuntime({
       for (;;) {
         checkTime();
         if (stopReason) return outcome(stopReason);
+        category = "STREAM_ERROR";
         const item = await wait(iterator.next());
         checkTime();
         if (stopReason) return outcome(stopReason);
-        if (item.done) return held("USAGE_INCOMPLETE");
+        if (item.done) {
+          category = "NO_TERMINAL";
+          return incomplete();
+        }
         const event = item.value;
         if (event?.type === "conversation_reset" || event?.subtype === "conversation_reset") {
           stop("USAGE_SCOPE_RESET");
@@ -728,6 +778,7 @@ function createRuntime({
         }
         if (!["assistant", "result"].includes(event.type)) continue;
         submission?.observe(event);
+        category = event.type === "result" ? "FINAL_REJECTED" : "SNAPSHOT_REJECTED";
         const receipt = normalizeUsage({
           event,
           scope: { ...grant, sessionId, usageEpoch: epoch, helperCoverage: cap.helperCoverage },
@@ -753,6 +804,7 @@ function createRuntime({
           turnCharge = estimatedUsageMicroUsd;
           stop("QUALIFICATION_TURN_LIMIT");
         } else if (terminal && event.is_error) stop("MODEL_STAGE_FAILED");
+        category = "RECEIPT_WRITE";
         await wait(
           onReceipt({
             ...receipt,
@@ -773,21 +825,29 @@ function createRuntime({
         if (!terminal) continue;
         if (!success) return held("MODEL_STAGE_FAILED");
         if (toolPolicy.outputSchema) {
+          category = "OUTPUT_CHECK";
+          if (toolPolicy.terminalReview &&
+              (!receipt.reportedComplete || (grant.claudeUsageMicroUsd !== undefined && !hasEstimate))) {
+            category = "FINAL_INCOMPLETE";
+            return incomplete();
+          }
+          const output = toolPolicy.terminalReview
+            ? terminalReviewObject(event) : event.structured_output;
           if (
-            !c.record(event.structured_output) ||
-            Buffer.byteLength(c.json(event.structured_output)) > 250000 ||
-            secretLike(c.json(event.structured_output))
+            !c.record(output) ||
+            Buffer.byteLength(c.json(output)) > 250000 ||
+            secretLike(c.json(output))
           )
             return held("HOLD_OUTPUT_EVIDENCE");
           const scan = await wait(
             scanOutput([
-              { path: "structured-result.json", content: c.json(event.structured_output) },
+              { path: "structured-result.json", content: c.json(output) },
             ])
           );
           checkTime();
           if (stopReason) return outcome(stopReason);
           if (scan?.clean !== true) return held("HOLD_OUTPUT_EVIDENCE");
-          await wait(onStructuredOutput(structuredClone(event.structured_output)));
+          await wait(onStructuredOutput(structuredClone(output)));
           checkTime();
           if (stopReason) return outcome(stopReason);
         }
@@ -799,7 +859,7 @@ function createRuntime({
         };
       }
     } catch {
-      return stopReason ? outcome(stopReason) : held("USAGE_INCOMPLETE");
+      return stopReason ? outcome(stopReason) : incomplete();
     } finally {
       cancelDeadline?.();
       signal?.removeEventListener("abort", externalStop);
