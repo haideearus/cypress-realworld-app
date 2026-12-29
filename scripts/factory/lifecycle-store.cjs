@@ -37,6 +37,8 @@ function ordinaryCodeWithoutPublication(state, lifecycle, grantId) {
 // Only trusted controllers may instantiate with writes enabled. No workflow uses
 // this new store until compatible readers, accounting and cutover gates exist.
 class LifecycleStore {
+  #lastParent;
+
   constructor(api, { writeEnabled = false, selectRunnerProfile, now = Date.now } = {}) {
     if (typeof writeEnabled !== "boolean" || typeof now !== "function")
       c.fail("Invalid lifecycle write configuration");
@@ -75,7 +77,12 @@ class LifecycleStore {
     const state = await this.readJson("state.json", ref);
     if ([1, 2].includes(state?.version))
       return { state: legacy.validateState(state), ref, legacy: true };
-    return { state: c.validateLedgerV3(state), ref, legacy: false };
+    const validated = c.validateLedgerV3(state);
+    // Keep an independent copy of the archived pointers even when a caller
+    // mutates its snapshot. The ordinary path needs only a negative cache.
+    const marker = require("./incident-471.cjs").mutation;
+    this.#lastParent = { ref, state: validated.mutations[marker] ? structuredClone(validated) : {} };
+    return { state: validated, ref, legacy: false };
   }
   async beginPickupWindow(proof) {
     this.assertWritable();
@@ -209,9 +216,18 @@ class LifecycleStore {
       c.fail("Weekly planner window closed", "WEEKLY_PLAN_WINDOW_CLOSED");
   }
   async save(state, records, parent, { beforeRef } = {}) {
+    return this.#save(state, records, parent, beforeRef);
+  }
+  async #save(state, records, parent, beforeRef, quarantine = false) {
     this.assertWritable();
     c.validateLedgerV3(state);
     if (!c.stringMatch(c.SHA, parent || "")) c.fail("Expected state reference is required");
+    const incident = require("./incident-471.cjs");
+    const prior = this.#lastParent?.ref === parent
+      ? this.#lastParent.state : await this.readJson("state.json", parent);
+    if (!quarantine && !prior.mutations?.[incident.mutation] && state.mutations[incident.mutation])
+      c.fail("Only a reviewed quarantine may archive the stage");
+    incident.protect(prior, state, records);
     const files = { ...records, "state.json": c.json(state) };
     const next = await writeGitFiles(this.api, {
       parent,
@@ -253,6 +269,10 @@ class LifecycleStore {
       c.fail("REF_CONFLICT: reload and re-evaluate the stage", "REF_CONFLICT");
   }
   async #persist(snapshot, lifecycle, mutationId, operation, extras = {}) {
+    const incident = require("./incident-471.cjs");
+    if (snapshot.state.mutations[incident.mutation]?.lifecycleId === lifecycle.id ||
+        (mutationId === incident.mutation) !== Boolean(extras.quarantine471))
+      c.fail("The quarantined dispatch is immutable", "HOLD_UNCONFIRMED_471");
     const state = structuredClone(snapshot.state),
       files = {};
     c.validateLifecycle(lifecycle);
@@ -316,7 +336,14 @@ class LifecycleStore {
       const owner = state.activeTickets[lifecycle.id];
       const providerPause = next && c.providerPauseReason(state, next.phase, this.now(), lifecycle);
       if (providerPause && !extras.manualDeferral) c.fail("Subscription is waiting for capacity", providerPause);
-      if (extras.manualDeferral) {
+      if (extras.quarantine471) {
+        const held = incident.held(snapshot.state, extras.previousLifecycle);
+        if (next !== null || extras.meteredCompletion !== null ||
+            c.json(lifecycle) !== c.json(held) ||
+            c.json(extras.quarantine471.stageIntent) !== c.json(prior) ||
+            c.json(extras.quarantine471.meteredCompletion) !== c.json(snapshot.state.meteredCompletion))
+          c.fail("Invalid dispatch quarantine");
+      } else if (extras.manualDeferral) {
         // Only parkManualDispatch supplies this proof. No public mutation
         // can remove a dispatch marker or alter the grants it protects.
         if (state.stopped || !prior?.dispatch || prior.lifecycleId !== lifecycle.id ||
@@ -522,6 +549,7 @@ class LifecycleStore {
           mutationId === "stage-dispatch:" + c.hash(extras.stageIntent.grantId)
         ? { exerciseDispatch: extras.stageIntent.dispatch } : {}),
       ...(extras.manualDeferral ? { manualDeferral: extras.manualDeferral } : {}),
+      ...(extras.quarantine471 ? { quarantine471: extras.quarantine471 } : {}),
       ...(extras.completion ? { completion: extras.completion } : {}),
       ...(extras.interruption ? { interruption: extras.interruption } : {}),
       ...(extras.providerResume ? { providerResume: extras.providerResume } : {}),
@@ -598,7 +626,9 @@ class LifecycleStore {
       !snapshot.state.stageIntent;
     try {
       return {
-        ref: await this.save(state, files, snapshot.ref, {
+        ref: extras.quarantine471
+          ? await this.#save(state, files, snapshot.ref, extras.recheck471, true)
+          : await this.save(state, files, snapshot.ref, {
           beforeRef:
             extras.checkOrdinaryAdmission ??
             extras.checkStagedPickup ??
@@ -641,6 +671,26 @@ class LifecycleStore {
       }
       throw error;
     }
+  }
+  // The slot is detached from one frozen uncertain request. Its reservation,
+  // original grant IDs, and token history remain allocated to the held ticket.
+  async quarantine471(subject, { execute = false } = {}) {
+    if (typeof execute !== "boolean" || process.env.GITHUB_ACTIONS === "true" && execute)
+      c.fail("An owner must quarantine locally", "HOLD_UNCONFIRMED_471");
+    if (execute) this.assertWritable();
+    const incident = require("./incident-471.cjs");
+    const snapshot = await this.read();
+    const { next, archive, beforeRef } = await incident.prepare(this, snapshot, subject);
+    const intentDigest = c.hash(archive);
+    if (!execute) return { preview: true, ref: snapshot.ref, intentDigest };
+    if (subject.previewDigest !== intentDigest)
+      c.fail("Quarantine needs a matching owner preview", "HOLD_UNCONFIRMED_471");
+    const { lifecycle } = await this.load(next.id, snapshot);
+    const result = await this.#persist(snapshot, next, incident.mutation, "update", {
+      previousLifecycle: lifecycle, quarantine471: archive, recheck471: beforeRef,
+      intentDigest, stageIntent: null, meteredCompletion: null,
+    });
+    return { preview: false, ref: result.ref, intentDigest };
   }
   async admitDependencyCI({ expectedRef, ...input }) {
     this.assertWritable();
@@ -3314,6 +3364,8 @@ class LifecycleStore {
     const reviewRetry = require("./stopped-review-retry.cjs");
     if (mutationId === require("./manual-v3-pilot.cjs").REBASE_ID)
       c.fail("Manual pilot rebase requires its protected source proof", "HOLD_MANUAL_V3_PILOT");
+    if (mutationId.startsWith("stage-quarantine:"))
+      c.fail("Dispatch quarantine requires its protected evidence", "HOLD_UNCONFIRMED_471");
     if (mutationId.startsWith(require("./pilot-runtime-scope.cjs").codeRebaseNamespace))
       c.fail("Pilot code rebase requires its protected source proof", "HOLD_PILOT_CODE_REBASE");
     if (mutationId.startsWith(require("./failed-triage-recovery.cjs").retryNamespace))
