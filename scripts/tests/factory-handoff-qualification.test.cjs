@@ -15,7 +15,7 @@ const controls = {
   FACTORY_EVENT_PICKUP_ENABLED: "false", FACTORY_DISCOVERY_ENABLED: "false",
 };
 const now = Date.parse("2026-12-29T07:00:00Z");
-const base = "a".repeat(40);
+const base = "3f912500a776b49cd771f10b17111f958c96a357";
 function measurement() {
   const receipt = {
     head: base, base: "7e671cd403d6561b32b310fe530fbfbc4feba350", qualification: true, pull: 456, runAttempt: 1,
@@ -125,6 +125,110 @@ test("the bootstrap recognizes one protected successor and two scoped registry u
     assert.equal(owner.bootstrapKeyFor({ ...target, branch, pull: floor + 1 }), key);
     assert.equal(owner.policyBoundBootstrapKey(key), true);
   }
+});
+
+test("the recovered setup accepts only the new protected base and its two registry branches", () => {
+  const subject = { branch: "codex/459-synchronize-feed-pagination", base: "78ae1082eeb2d01abb3a6928b9ccc485c33f48f9",
+    pull: 460, head: "c".repeat(40) };
+  assert.equal(owner.bootstrapKeyFor(subject), "pagination-setup-459");
+  assert.ok(owner.policyBoundBootstrapKey(owner.bootstrapKeyFor(subject)));
+  for (const change of [{ base }, { pull: 459 }, { pull: 461 }, { branch: "other" }, { head: "" }])
+    assert.equal(owner.bootstrapKeyFor({ ...subject, ...change }), null);
+  for (const [branch, key, floor] of [
+    ["codex/459-bind-balance-measurement", "pagination-permit-459", 460],
+    ["codex/459-install-verified-roles", "pagination-install-459", 461],
+  ]) {
+    assert.equal(owner.bootstrapKeyFor({ ...subject, branch, pull: floor }), null);
+    assert.equal(owner.bootstrapKeyFor({ ...subject, branch, pull: floor + 1 }), key);
+    assert.equal(owner.policyBoundBootstrapKey(key), true);
+  }
+});
+
+test("the failed push cannot authorize a worker and a new measurement cannot use the old workflow", () => {
+  const original = measurement();
+  const current = measurement();
+  current.report.source.commit = "d".repeat(40);
+  Object.assign(current.receipt, { head: current.report.source.commit, base: owner.PAGINATION_BASE,
+    pull: 460, workflowBlob: ix.PAGINATION_CI_BLOB });
+  assert.equal(e.pagination.permitRecord(original), null);
+  assert.equal(e.balance.permitRecord(current), null);
+  const proof = e.pagination.permitRecord(current).proof;
+  assert.equal(proof.scope.issue, 457);
+  assert.equal(proof.scope.criteriaHash, digest);
+  for (const role of ["code", "review"]) {
+    const ticket = { issue: 457, criteriaHash: digest, policyId: profiles.policyId, now };
+    assert.equal(pilot.exactPilot(proof, role, ticket), true);
+    for (const changed of [{ checkout: base }, { workflowBlob: ix.HANDOFF_CI_455_BLOB }])
+      assert.equal(pilot.exactPilot({ ...proof, hostedEvidence: { ...proof.hostedEvidence, ...changed } }, role, ticket), false);
+  }
+  for (const change of [{ base: owner.CONTINUOUS_BASE }, { qualification: false }, { pull: 461 },
+    { pull: 458, runId: "52448660691" }, { runAttempt: 2 }, { workflowBlob: ix.HANDOFF_CI_455_BLOB }])
+    assert.equal(e.pagination.permitRecord({ ...current, receipt: { ...current.receipt, ...change } }), null);
+});
+
+test("a replacement #457 permit preserves the unused record and refuses any prior admission", async t => {
+  const file = "scripts/factory/runtime-capabilities.json";
+  const issue = profiles.balance.issue;
+  const prior = require("../factory/runtime-capabilities.json").records.slice(0, 22);
+  assert.equal(prior.at(-1).digest, "dcbdf9f19ff2cf9fafc780ebeefe8f9a075b564a4389eded5fb4fded97423024");
+  const measured = measurement();
+  const { receipt, report, cost } = measured;
+  const head = "b".repeat(40);
+  const commit = "d".repeat(40);
+  report.source.commit = commit;
+  Object.assign(receipt, { head: commit, base: owner.PAGINATION_BASE, pull: 460, workflowBlob: ix.PAGINATION_CI_BLOB });
+  const result = e.pagination.permitRecord(measured);
+  const candidate = [...prior, result];
+  const snapshot = { ref: base, legacy: false, state: { sources: {}, mutations: {}, activeTickets: {}, stopped: false } };
+  const store = { read: async () => snapshot, now: () => now };
+  const branch = "codex/459-synchronize-feed-pagination";
+  const setup = { plan: { target: { pull: 460, base: owner.PAGINATION_BASE, branch } },
+    receipt: { planDigest: receipt.planDigest, overrun: false,
+      checks: { verify: { conclusion: "success" }, review: { conclusion: "success" } } } };
+  const api = { request: async (method, path) => {
+    assert.equal(method, "GET");
+    if (path.endsWith("/issues/" + issue)) return { number: issue, state: "open", labels: [], user: {
+      id: 101267861, login: "haideearus", type: "User" } };
+    if (path.endsWith("/contents/" + profiles.balance.sourceFile + "?ref=" + commit))
+      return { type: "file", path: profiles.balance.sourceFile, sha: "4388118cfffc8c330f7a6b45915714fb6c979844" };
+    if (!path.includes("/contents/" + file + "?ref=")) throw Error("unexpected request");
+    const original = path.endsWith("?ref=" + commit);
+    return { type: "file", path: file, sha: original ? commit : head, encoding: "base64",
+      content: Buffer.from(JSON.stringify({version: 1, records: original ? prior : candidate})).toString("base64") };
+  }};
+  t.mock.method(require("../factory/controller.cjs"), "criteriaHash", () => digest);
+  t.mock.method(require("../factory/feature-run.cjs"), "verifyWeeklyTestedMain",
+    async (_api, sha) => ({ ok: sha === commit, ciRunId: receipt.runId }));
+  t.mock.method(require("../factory/owner-pr-bootstrap-state.cjs"), "readBootstrap", async (_store, _s, key) =>
+    key === owner.PAGINATION_LANE ? setup : {});
+  t.mock.method(require("../factory/owner-main-ci.cjs"), "readOwnerMainCIReceipt",
+    async args => args.head === commit && args.runId === receipt.runId ? receipt : null);
+  const hosted = require("../factory/manual-v3-pilot-proof.cjs");
+  t.mock.method(hosted, "readManualPilotJobLog", async (_api, job) => job === receipt.jobId ? "probe" : "");
+  t.mock.method(hosted, "verifyManualPilotReport", log => log === "probe" ? report : null);
+  const verify = () => e.pagination.verifyCandidate({ api, subject: { base: commit, head, pull: 461 },
+    files: [{ filename: file, status: "modified", sha: head }], context: { snapshot, store, registryCost: cost },
+    activation: false });
+  assert.equal(await verify(), true);
+  for (const [object, key] of [[snapshot.state.sources, "issue:457"], [snapshot.state.activeTickets, "other"],
+    [snapshot.state.mutations, "ordinary-admit:" + c.hash("issue:457")]]) {
+    object[key] = "prior";
+    assert.equal(await verify(), false);
+    delete object[key];
+  }
+  setup.plan.target.branch = "codex/455-verify-run-deployments";
+  assert.equal(await verify(), false);
+  setup.plan.target.branch = branch;
+  const last = prior.pop();
+  candidate.splice(-2, 1);
+  assert.equal(await verify(), false);
+  const changed = { ...last, digest: c.hash("different") };
+  prior.push(changed);
+  candidate.splice(-1, 0, changed);
+  assert.equal(await verify(), false);
+  prior[prior.length - 1] = last;
+  candidate[candidate.length - 2] = last;
+  assert.equal(await verify(), true);
 });
 
 // Reproduce the actual first reservation without a token, a network call or a mutable registry.

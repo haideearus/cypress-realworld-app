@@ -67,9 +67,14 @@ function pilotCostDigest(proof) {
   return proof?.scope?.renewal?.costPolicyDigest ?? proof?.hostedEvidence?.costPolicyDigest;
 }
 
-function exerciseWorkflow(scope) {
+function exerciseWorkflow(scope, hosted) {
   const exercise = profiles.forIssue(scope.issue);
-  if (exercise.exactFunds) return require("./native-ci-index.cjs").HANDOFF_CI_455_BLOB;
+  if (exercise.exactFunds) {
+    // The superseded measurement is historical. Never accept its workflow on a new release.
+    const index = require("./native-ci-index.cjs");
+    return hosted.checkout === "3f912500a776b49cd771f10b17111f958c96a357"
+      ? index.HANDOFF_CI_455_BLOB : index.PAGINATION_CI_BLOB;
+  }
   if (exercise.label) return require("./native-ci-index.cjs").RENEW_CI_WORKFLOW_BLOB;
   const index = require("./native-ci-index.cjs");
   if (scope.exercise === exercise.formatted) return index.PUBLICATION_CI_WORKFLOW_BLOB;
@@ -89,7 +94,7 @@ function validRenewal(scope, hosted, now) {
   const renewal = scope.renewal;
   const { REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB, PILOT_RENEWAL_CI_WORKFLOW_BLOB } = require("./native-ci-index.cjs");
   const exerciseReceipt = profiles.forIssue(scope.issue).selected(scope) &&
-    hosted.workflowBlob === exerciseWorkflow(scope);
+    hosted.workflowBlob === exerciseWorkflow(scope, hosted);
   const manual = scope.issue === 373 && !Object.hasOwn(scope, "codeContinuation") &&
     [REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB, PILOT_RENEWAL_CI_WORKFLOW_BLOB].includes(hosted.workflowBlob);
   return (manual || exerciseReceipt || reviewMeasurement(scope, hosted)) &&
@@ -184,7 +189,7 @@ function exactPilot(proof, role, { issue, criteriaHash, policyId, now }) {
     sha(hosted.checkout) &&
     sha(hosted.workflowBlob) &&
     (scope.issue !== exercise.issue || (exercise.selected(scope) &&
-      hosted.workflowBlob === exerciseWorkflow(scope))) &&
+      hosted.workflowBlob === exerciseWorkflow(scope, hosted))) &&
     digest(hosted.terminalDigest) &&
     digest(hosted.costPolicyDigest) &&
     utc(hosted.observedAt) &&

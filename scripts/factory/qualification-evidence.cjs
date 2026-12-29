@@ -13,7 +13,7 @@ const registryPath = "scripts/factory/runtime-capabilities.json";
 // Both activation procedures issue the same opaque historical-run binding.
 // The older procedure still authenticates #418 and its exact original grants.
 const archives = new WeakMap();
-function evidenceFor(q) {
+function evidenceFor(q, pagination = false) {
 const sourceBlob = q.exactFunds ? "4388118cfffc8c330f7a6b45915714fb6c979844" :
   q.label ? "d1869c80bee743ea7175f4ecf5c08712e86d2871" : "3a4e727376db25a94cfedf2a303b8491bfcc4d72";
 const same = (left, right) => c.json(left) === c.json(right);
@@ -26,6 +26,11 @@ const idle = snapshot => !snapshot.legacy && snapshot.state.stopped === false &&
 // A later exercise never widens the profile or changes an earlier grant.
 // Each path requires its own setup, policy-bound check pair and consecutive history.
 function profile(recovery, submission, formatted) {
+  if (pagination) return {
+    exercise: q.exercise, base: owner.PAGINATION_BASE, after: 459, workflow: ix.PAGINATION_CI_BLOB,
+    setup: owner.PAGINATION_LANE, permit: owner.PAGINATION_PERMIT_LANE,
+    history: ["dcbdf9f19ff2cf9fafc780ebeefe8f9a075b564a4389eded5fb4fded97423024"],
+  };
   if (q.exactFunds) return {
     exercise: q.exercise, base: owner.CONTINUOUS_BASE, after: 455, workflow: ix.HANDOFF_CI_455_BLOB,
     setup: owner.CONTINUOUS_LANE, permit: owner.BALANCE_PERMIT_LANE, history: [],
@@ -58,7 +63,7 @@ function permitRecord({ receipt, report, cost, verifiedAt, now, recovery = false
   const { base, workflow, after, exercise } = profile(recovery, submission, formatted);
   const cleanupReserveMs = probe.manualPilotCleanupReserve(q.policyId);
   if (!cleanupReserveMs || !receipt?.qualification || receipt.base !== base ||
-      !ix.positive(receipt.pull) || receipt.pull <= after || (q.exactFunds && receipt.pull !== 456) || receipt.runAttempt !== 1 ||
+      !ix.positive(receipt.pull) || receipt.pull <= after || (q.exactFunds && receipt.pull !== (pagination ? 460 : 456)) || receipt.runAttempt !== 1 ||
       receipt.workflowBlob !== workflow ||
       receipt.environmentId !== owner.specs.verify.id || receipt.protectionRuleId !== owner.specs.verify.ruleId ||
       !report || report.modelCalls !== 0 || report.run?.id !== receipt.runId || report.run.attempt !== 1 ||
@@ -98,7 +103,8 @@ async function measuredPermit({ api, store, snapshot, head, runId, cost, verifie
       snapshot.state.mutations["ordinary-admit:" + c.hash("issue:" + q.issue)]) return null;
   const setup = await setupFor(store, snapshot, target.setup);
   if (!setup || setup.target.base !== target.base ||
-      (q.singleCheckpoint && setup.target.branch !== (q.exactFunds ? "codex/455-verify-run-deployments" : "codex/442-restore-regular-pickup")))
+      (q.singleCheckpoint && setup.target.branch !== (pagination ? "codex/459-synchronize-feed-pagination" :
+        q.exactFunds ? "codex/455-verify-run-deployments" : "codex/442-restore-regular-pickup")))
     return null;
   // Only the in-run verify token lacks issues:read. Reservation, both
   // approvals, hosted review and final merge must all recheck the issue.
@@ -155,6 +161,10 @@ async function verifyCandidate({ api, subject, files, context, activation, recov
     if (!base || !candidate || candidate.sha !== files[0].sha || base.sha === candidate.sha ||
         candidate.records.length !== base.records.length + 1 ||
         !same(candidate.records.slice(0, -1), base.records)) return false;
+    // #458 was never exercised. Preserve its permit and all earlier records byte for byte
+    // under the canonical ledger encoding, then append only this controller's new evidence.
+    if (pagination && (base.records.length !== (activation ? 23 : 22) ||
+        c.hash(base.records.slice(0, 22)) !== "3b54dc537128dd107c8f4501f44ac08304a735d2a8821169ec37d1baa99e968f")) return false;
     const record = candidate.records.at(-1), proof = record?.proof;
     if (!c.exact(record, ["digest", "proof"]) || record.digest !== c.hash(proof) ||
         base.records.some(row => row?.digest === record.digest || (row?.proof?.version === 2 &&
@@ -163,7 +173,7 @@ async function verifyCandidate({ api, subject, files, context, activation, recov
     let expected;
     if (activation) {
       if (proof.version !== 2 || (q.singleCheckpoint && (
-          base.records.filter(row => row?.proof?.scope?.issue === q.issue).length !== 1 ||
+          base.records.filter(row => row?.proof?.scope?.issue === q.issue).length !== (pagination ? 2 : 1) ||
           !q.selected(base.records.at(-1)?.proof?.scope)))) return false;
       expected = await activationRecord({ api, store, snapshot, head: subject.base, permit: base.records.at(-1) });
     } else {
@@ -376,7 +386,8 @@ async function activationRecord({ api, store, snapshot, head, permit }) {
     const submission = formatted || permit.proof.scope.exercise === q.submission;
     const recovery = submission || permit.proof.scope.exercise === q.recovery;
     const target = profile(recovery, submission, formatted);
-    if (!q.recoveryMatches(state, lifecycle, permit.proof.scope)) return null;
+    if ((pagination && permit.proof.hostedEvidence?.workflowBlob !== target.workflow) ||
+        !q.recoveryMatches(state, lifecycle, permit.proof.scope)) return null;
     const roles = q.settledRoles(lifecycle);
     if (!roles || lifecycle.phase !== "deployment" || lifecycle.status !== "awaiting-production-approval")
       return null;
@@ -401,7 +412,8 @@ async function activationRecord({ api, store, snapshot, head, permit }) {
       if (!queued || !await require("./qualification-recovery.cjs").validResumption(
         { store, snapshot, head: item.base, permit, queued })) return null;
     }
-    if (!setup || (q.singleCheckpoint && setup.target.branch !== (q.exactFunds ? "codex/455-bind-balance-exercise" : "codex/442-bind-label-exercise")) ||
+    if (!setup || (q.singleCheckpoint && setup.target.branch !== (pagination ? "codex/459-bind-balance-measurement" :
+        q.exactFunds ? "codex/455-bind-balance-exercise" : "codex/442-bind-label-exercise")) ||
         !await permitLanded(api, setup.target, item.base, permit) ||
         !await require("./native-ci-effects.cjs").verifiedSquash({
           api, ticket: lifecycle, pullRequest: number, item, head, workflowBlob: route.target.workflowBlob,
@@ -480,4 +492,5 @@ module.exports = {
   ...evidenceFor(profiles),
   renewal: evidenceFor(profiles.renewal),
   balance: evidenceFor(profiles.balance),
+  pagination: evidenceFor(profiles.balance, true),
 };

@@ -51,6 +51,13 @@ env:
            (github.head_ref == 'codex/v3-417-live-base' &&
             github.event.pull_request.number > 426 &&
             github.event.pull_request.base.sha == '822f68210f3e99df5395f8f4886d4ae1f9698ab6') ||
+           (github.head_ref == 'codex/459-synchronize-feed-pagination' &&
+            github.event.pull_request.base.sha == '78ae1082eeb2d01abb3a6928b9ccc485c33f48f9' &&
+            github.event.pull_request.number == 460) ||
+           (github.head_ref == 'codex/459-bind-balance-measurement' &&
+            github.event.pull_request.number > 460) ||
+           (github.head_ref == 'codex/459-install-verified-roles' &&
+            github.event.pull_request.number > 461) ||
            (github.head_ref == 'codex/455-verify-run-deployments' &&
             github.event.pull_request.base.sha == '7e671cd403d6561b32b310fe530fbfbc4feba350' &&
             github.event.pull_request.number == 456) ||

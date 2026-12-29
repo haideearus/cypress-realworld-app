@@ -821,7 +821,9 @@ test("only the unmodified combined workflow receives its checked verify bounds",
   const actual = workflowBlob(file);
   const index = require("../factory/native-ci-index.cjs");
   const definition = load(file);
-  assert.equal(actual, index.HANDOFF_CI_455_BLOB);
+  assert.equal(actual, index.PAGINATION_CI_BLOB);
+  assert.notEqual(index.PAGINATION_CI_BLOB, index.HANDOFF_CI_455_BLOB);
+  assert.deepEqual(index.ciTimeouts(index.PAGINATION_CI_BLOB), { verify: 57 });
   assert.deepEqual(index.ciTimeouts(index.HANDOFF_CI_455_BLOB), { verify: 57 });
   assert.notEqual(actual, index.RENEW_CI_WORKFLOW_BLOB);
   assert.notEqual(actual, index.REWORK_CI_WORKFLOW_BLOB);
