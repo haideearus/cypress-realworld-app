@@ -40,6 +40,12 @@ const id = "lc-" + c.hash("issue:457");
 test("only #457 can submit the fresh regression and resume in the protected window", () => {
   const q = profiles.forEnv(controls);
   assert.equal(q.issue, 457);
+  assert.equal(q.label, false);
+  assert.equal(q.exactFunds, true);
+  assert.equal(q.singleCheckpoint, true);
+  assert.equal(profiles.renewal.label, true);
+  assert.equal(profiles.renewal.exactFunds, false);
+  assert.equal(profiles.singleCheckpoint, false);
   assert.equal(q.criteriaHash, digest);
   assert.equal(q.lifecycleId, id);
   assert.equal(profiles.forIssue(457), q);

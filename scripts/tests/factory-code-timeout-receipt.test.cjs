@@ -43,12 +43,13 @@ function exerciseConfiguration(t, { head, env, services, lifecycle, at, run, rec
     roles: ["code", "review"],
     scope: {
       issue: lifecycle.issue, criteriaHash: lifecycle.criteriaHash, policyId: lifecycle.policyId,
-      exercise: lifecycle.issue === 443 ? "amount-label-checkpoint" : formatted ? "format-verified-checkpoint" : submission ? "test-submission-checkpoint" : recovery ? "one-turn-checkpoint-recovery" : "one-turn-checkpoint", expiresAt: services.validUntil,
+      exercise: lifecycle.issue === 457 ? "balance-checkpoint" : lifecycle.issue === 443 ? "amount-label-checkpoint" : formatted ? "format-verified-checkpoint" : submission ? "test-submission-checkpoint" : recovery ? "one-turn-checkpoint-recovery" : "one-turn-checkpoint", expiresAt: services.validUntil,
     },
     hostedEvidence: {
       repositoryId: "1453935262", workflowId: "450", runId: "501", jobId: "502", environmentId: "503",
       protectionRuleId: "504", runAttempt: 1, checkout: "c".repeat(40),
-      workflowBlob: lifecycle.issue === 443 ? require("../factory/native-ci-index.cjs").RENEW_CI_WORKFLOW_BLOB :
+      workflowBlob: lifecycle.issue === 457 ? require("../factory/native-ci-index.cjs").HANDOFF_CI_455_BLOB :
+        lifecycle.issue === 443 ? require("../factory/native-ci-index.cjs").RENEW_CI_WORKFLOW_BLOB :
         formatted ? require("../factory/native-ci-index.cjs").PUBLICATION_CI_WORKFLOW_BLOB : submission ? require("../factory/native-ci-index.cjs").DURABLE_CI_WORKFLOW_BLOB : recovery ? require("../factory/native-ci-index.cjs").RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB
         : require("../factory/native-ci-index.cjs").QUALIFICATION_CI_WORKFLOW_BLOB,
       observedAt: new Date(at - 1000).toISOString(), terminalDigest: c.hash("no inference fixture"),
@@ -115,7 +116,7 @@ function fixture(t, { observerJobId = 61, reason, claudeUsageMicroUsd, sparse = 
     user: { login: "haideearus", type: "User" },
     title: "Synthetic arithmetic contract",
     body: "The result must be one.",
-    ...(exercise === "label" ? require("./helpers/label-exercise.cjs") :
+    ...(exercise === "balance" ? balanceExercise : exercise === "label" ? require("./helpers/label-exercise.cjs") :
       exercise ? { number: filterExercise.number, body: filterExercise.body, title: filterExercise.title } : {}),
     labels: [{ name: "factory-ready" }],
   };
@@ -1040,10 +1041,21 @@ const proposalSource = "import { test, expect } from 'vitest';\nimport { amountR
   "test('keeps cents', () => expect(amountRangeValueText(2.007)).toBe('$20.07'));\n";
 
 const canonicalSource = proposalSource.replaceAll("'", '"');
+const balanceExercise = {
+  number: 457,
+  title: "Avoid a zero withdrawal when the demo balance covers a payment exactly",
+  body: "## Reproduction\n\nIn the demo, a balance of 2,500 cents and a payment of 2,500 cents make `hasSufficientFunds` return false. The debit path in `backend/database.ts` then takes the bank withdrawal branch with a computed transfer of zero. I also reproduced this for a balance and payment of one cent. An isolated run against `7e671cd4` failed both equality cases and passed the below-balance, above-balance and zero-difference controls.\n\n## Acceptance\n\n- In `src/utils/transactionUtils.ts`, treat an exact available balance as sufficient for a positive demo payment. The existing debit should leave zero without requesting a withdrawal.\n- A one-cent shortfall still needs funding. A one-cent surplus still leaves one cent. Keep the existing difference calculation, currency and cents precision.\n- Add a focused Vitest regression in `src/utils/__tests__/exactBalance.test.ts` for all four cases with synthetic typed fixtures only. Change just that test and the helper. Leave the backend, dependencies, other helpers and real data alone.\n\nThis is the bounded checkpoint exercise for #455. It is separate from the two ordinary tickets used to demonstrate consecutive merges.",
+};
+const balanceRegression = 'import { test, expect } from "vitest";\n' +
+  'import { hasSufficientFunds } from "../transactionUtils";\n' +
+  'test("exact balance", () => expect(hasSufficientFunds({ balance: 1 }, { amount: 1 })).toBe(true));\n';
+
 function proposedTest(t, parameters = {}) {
   const events = [];
-  const path = parameters.label ? "src/utils/__tests__/amountRangeLabel.test.ts" : exerciseTest;
-  const s = fixture(t, parameters.label ? { exercise: "label", claudeUsageMicroUsd: 1200000, sparse: true } :
+  const path = parameters.balance ? "src/utils/__tests__/exactBalance.test.ts" :
+    parameters.label ? "src/utils/__tests__/amountRangeLabel.test.ts" : exerciseTest;
+  const s = fixture(t, parameters.balance ? { exercise: "balance", claudeUsageMicroUsd: 1200000, sparse: true } :
+    parameters.label ? { exercise: "label", claudeUsageMicroUsd: 1200000, sparse: true } :
     parameters.formatted
     ? { exercise: "formatted", claudeUsageMicroUsd: 1045339, sparse: true }
     : { exercise: "submission", claudeUsageMicroUsd: 1156474, sparse: true });
@@ -1067,7 +1079,7 @@ function proposedTest(t, parameters = {}) {
           assert.equal(tool.name, "submit_regression");
           if (parameters.other) writeFileSync(join(options.cwd, "extra.file"), "unrelated");
           if (!parameters.none) {
-            const input = parameters.input || { source: proposalSource };
+            const input = parameters.input || { source: parameters.balance ? balanceRegression : proposalSource };
             // The installed SDK strips unknown keys and rejects invalid strings
             // before the handler sees the call. Witness the original tool use.
             const calls = parameters.calls || (parameters.repeat ? [input, input] : [input]);
@@ -1093,7 +1105,8 @@ function proposedTest(t, parameters = {}) {
           return;
         }
         assert.equal(index, 2);
-        assert.equal(readFileSync(join(options.cwd, path), "utf8"), parameters.label || parameters.formatted ? canonicalSource : proposalSource);
+        assert.equal(readFileSync(join(options.cwd, path), "utf8"), parameters.balance ?
+          balanceRegression : parameters.label || parameters.formatted ? canonicalSource : proposalSource);
         writeFileSync(join(options.cwd, exerciseSource), parameters.source ?? "export const precision = 1;\n");
         writeFileSync(join(options.cwd, ".factory-output", "evidence.md"), "Scoped change under test.");
         yield runtime.result(15, { session_id: options.sessionId, total_cost_usd: 0.225 });
@@ -1106,6 +1119,34 @@ function proposedTest(t, parameters = {}) {
   };
   return launch;
 }
+
+test("#457 restores the exact balance regression without inheriting label or rounding instructions", async t => {
+  const { events, packet } = await proposedTest(t, { balance: true })();
+  assert.equal(events.length, 2, packet.checkpointReason ?? packet.publicationHold);
+  assert.deepEqual(events[0].allowed, ["mcp__exercise__submit_regression"]);
+  assert.deepEqual(events[0].tools, []);
+  assert.equal(events[0].turns, 1);
+  assert.match(events[0].prompt, /hasSufficientFunds/);
+  assert.equal(events[0].budget, 0.81);
+  assert.notEqual(events[0].cwd, events[1].cwd);
+  assert.deepEqual(events[1].servers, []);
+  assert.equal(events[1].budget, 0.9675);
+  const resumed = events[1].prompt;
+  assert.match(resumed, /exactBalance\.test\.ts was restored and is read-only/);
+  assert.match(resumed, /hasSufficientFunds/);
+  assert.match(resumed, /transactionUtils\.ts/);
+  assert.doesNotMatch(resumed, /visible label|upward rounding|conversion fix/);
+  assert.equal(packet.progress.firstLimitMicroUsd, 900000);
+  assert.equal(packet.progress.remainingMicroUsd, 1075000);
+  assert.equal(packet.exercise.interruption, "error_max_turns");
+  assert.equal(packet.includedWindow.scope, "five_hour");
+  const path = "src/utils/__tests__/exactBalance.test.ts";
+  const regression = packet.bundle.files.filter(file => file.path === path);
+  assert.equal(regression.length, 1);
+  assert.equal(packet.exercise.testDigest, c.hash(regression));
+  assert.equal(regression[0].content, balanceRegression);
+  assert.deepEqual(packet.bundle.files.map(f => f.path).sort(), [path, exerciseSource].sort());
+});
 
 test("#443 has its own one-turn formatted checkpoint and uses the original budget after restore", async t => {
   const { events, packet } = await proposedTest(t, { label: true })();

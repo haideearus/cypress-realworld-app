@@ -54,7 +54,7 @@ function profile(recovery, submission, formatted) {
 }
 
 function permitRecord({ receipt, report, cost, verifiedAt, now, recovery = false, submission = false, formatted = false }) {
-  if ((q.label && recovery) || (formatted && !submission) || (submission && !recovery)) return null;
+  if ((q.singleCheckpoint && recovery) || (formatted && !submission) || (submission && !recovery)) return null;
   const { base, workflow, after, exercise } = profile(recovery, submission, formatted);
   const cleanupReserveMs = probe.manualPilotCleanupReserve(q.policyId);
   if (!cleanupReserveMs || !receipt?.qualification || receipt.base !== base ||
@@ -90,7 +90,7 @@ async function setupFor(store, snapshot, key) {
 
 async function measuredPermit({ api, store, snapshot, head, runId, cost, verifiedAt, restrictedVerify = false,
   recovery = false, submission = false, formatted = false }) {
-  if ((q.label && recovery) || (formatted && !submission) || (submission && !recovery) || !idle(snapshot) || !ix.numericId(runId) || !c.stringMatch(c.SHA, head)) return null;
+  if ((q.singleCheckpoint && recovery) || (formatted && !submission) || (submission && !recovery) || !idle(snapshot) || !ix.numericId(runId) || !c.stringMatch(c.SHA, head)) return null;
   const target = profile(recovery, submission, formatted);
   if (recovery) {
     if (!await require("./qualification-recovery.cjs").readHold(store, snapshot, submission, formatted)) return null;
@@ -98,7 +98,7 @@ async function measuredPermit({ api, store, snapshot, head, runId, cost, verifie
       snapshot.state.mutations["ordinary-admit:" + c.hash("issue:" + q.issue)]) return null;
   const setup = await setupFor(store, snapshot, target.setup);
   if (!setup || setup.target.base !== target.base ||
-      (q.label && setup.target.branch !== (q.exactFunds ? "codex/455-verify-run-deployments" : "codex/442-restore-regular-pickup")))
+      (q.singleCheckpoint && setup.target.branch !== (q.exactFunds ? "codex/455-verify-run-deployments" : "codex/442-restore-regular-pickup")))
     return null;
   // Only the in-run verify token lacks issues:read. Reservation, both
   // approvals, hosted review and final merge must all recheck the issue.
@@ -148,7 +148,7 @@ async function registryAt(api, ref) {
 
 async function verifyCandidate({ api, subject, files, context, activation, recovery = false, submission = false, formatted = false }) {
   try {
-    if ((q.label && (recovery || submission || formatted)) || !context?.store || !context.snapshot || !idle(context.snapshot) ||
+    if ((q.singleCheckpoint && (recovery || submission || formatted)) || !context?.store || !context.snapshot || !idle(context.snapshot) ||
         files.length !== 1 || files[0].filename !== registryPath || files[0].status !== "modified") return false;
     const { store, snapshot, registryCost } = context;
     const [base, candidate] = await Promise.all([registryAt(api, subject.base), registryAt(api, subject.head)]);
@@ -162,7 +162,7 @@ async function verifyCandidate({ api, subject, files, context, activation, recov
             ["code", "review"].includes(role))))) return false;
     let expected;
     if (activation) {
-      if (proof.version !== 2 || (q.label && (
+      if (proof.version !== 2 || (q.singleCheckpoint && (
           base.records.filter(row => row?.proof?.scope?.issue === q.issue).length !== 1 ||
           !q.selected(base.records.at(-1)?.proof?.scope)))) return false;
       expected = await activationRecord({ api, store, snapshot, head: subject.base, permit: base.records.at(-1) });
@@ -401,7 +401,7 @@ async function activationRecord({ api, store, snapshot, head, permit }) {
       if (!queued || !await require("./qualification-recovery.cjs").validResumption(
         { store, snapshot, head: item.base, permit, queued })) return null;
     }
-    if (!setup || (q.label && setup.target.branch !== (q.exactFunds ? "codex/455-bind-balance-exercise" : "codex/442-bind-label-exercise")) ||
+    if (!setup || (q.singleCheckpoint && setup.target.branch !== (q.exactFunds ? "codex/455-bind-balance-exercise" : "codex/442-bind-label-exercise")) ||
         !await permitLanded(api, setup.target, item.base, permit) ||
         !await require("./native-ci-effects.cjs").verifiedSquash({
           api, ticket: lifecycle, pullRequest: number, item, head, workflowBlob: route.target.workflowBlob,

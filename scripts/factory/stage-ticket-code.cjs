@@ -662,9 +662,12 @@ async function runTicketCode({
         if (qualifies) toolPolicy = exercise.role(true);
         const instruction = qualifies
           ? "The accepted regression test at " + exercise.testFile + " was restored and is read-only. " +
-            (exercise.label ? "Implement only the visible label formatting fix in " :
-              "Read it and implement only the conversion fix in ") + exercise.sourceFile +
-            ". Keep real upward rounding. Write the required evidence file."
+            (exercise.exactFunds
+              ? "Read it and fix only hasSufficientFunds in " + exercise.sourceFile +
+                ". An exact balance covers a positive payment. Preserve cents precision and all other helpers."
+              : (exercise.label ? "Implement only the visible label formatting fix in " :
+                "Read it and implement only the conversion fix in ") + exercise.sourceFile +
+                ". Keep real upward rounding.") + " Write the required evidence file."
           : "Inspect the existing uncommitted changes first. Keep valid progress and finish the smallest remaining part of the same ticket.";
         result = await runCode(prompt + "\n" + instruction, remainder, false,
           qualifies ? { outcome: result, restored } : undefined);
