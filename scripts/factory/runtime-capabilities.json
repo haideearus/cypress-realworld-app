@@ -906,6 +906,51 @@
         "verified": true,
         "version": 2
       }
+    },
+    {
+      "digest": "dcbdf9f19ff2cf9fafc780ebeefe8f9a075b564a4389eded5fb4fded97423024",
+      "proof": {
+        "cleanupReserveMs": 300999,
+        "controllerVersion": "6ba2b7785a5ac2edf819147ffe7f51da5047349cc76d21a92318d9e6abba11d5",
+        "helperCoverage": "unknown",
+        "hostedEvidence": {
+          "abortProcessExitMs": 20,
+          "checkout": "3f912500a776b49cd771f10b17111f958c96a357",
+          "costPolicyDigest": "14e85405d27f614cfe63069d31772b87135840219f6083f38e638a8c2686ed00",
+          "environmentId": "29289083488",
+          "jobId": "162226582397",
+          "normalCloseMs": 32,
+          "observedAt": "2026-12-29T03:49:50.000Z",
+          "protectionRuleId": "74884439",
+          "repositoryId": "1453935262",
+          "runAttempt": 1,
+          "runId": "52441853838",
+          "terminalDigest": "387a5e8d929bc4afd8854e2eb0c3a876f89f6601458a4d26c545d08c40cab0dc",
+          "workflowBlob": "87c6430fb989d672c96a5e65c2de507f23d9b1b6",
+          "workflowId": "414781558"
+        },
+        "kind": "ordinary-first-pass-pilot",
+        "roles": [
+          "code",
+          "review"
+        ],
+        "runtime": "factory-supervisor-sdk@0.3.322",
+        "scope": {
+          "criteriaHash": "9207e18a258034bbe706fa8f41cc7c0ed0c21617eb72692fa9ea4c2a133ab68e",
+          "exercise": "balance-checkpoint",
+          "expiresAt": "2026-12-29T07:55:29.380Z",
+          "issue": 457,
+          "policyId": "bf323cd2965fe13b72ebb3060c2c1f82a78f1b24e092f5f9b0b26627181f7721",
+          "renewal": {
+            "costPolicyDigest": "6e89e369c9bb13c5f84d9127ea8643018115712662f5ff5a250ae0ca6dfb44ca",
+            "priorExpiresAt": "2026-12-29T06:04:27.103Z",
+            "verifiedAt": "2026-12-29T03:56:04.897Z"
+          }
+        },
+        "sdkLockDigest": "02ab43dbcff441dd5cf3ce42d26931e64968426e1f3bbd6a567bbaa40e074bdc",
+        "verified": true,
+        "version": 3
+      }
     }
   ]
 }
