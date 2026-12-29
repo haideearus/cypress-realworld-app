@@ -996,6 +996,52 @@
         "verified": true,
         "version": 3
       }
+    },
+    {
+      "digest": "a1254c6d23e85e9fbd1c1d0c96fd7433b06836ff21eafa807521d77e11bfe084",
+      "proof": {
+        "cleanupReserveMs": 300999,
+        "controllerVersion": "da8a773c91143ea69fd236e0c06108559a8ab3d6cbc55e59044cfaad44d6ee90",
+        "helperCoverage": "unknown",
+        "hostedEvidence": {
+          "abortProcessExitMs": 17,
+          "checkout": "6f3d2238ed5a53571d3a88def7d199e34d6abff8",
+          "costPolicyDigest": "d08204e9e7cad703b589b105b2bd5124c19e58af623a05ffc34b706157b82e5f",
+          "environmentId": "29289083488",
+          "jobId": "162391905948",
+          "normalCloseMs": 30,
+          "observedAt": "2026-12-29T09:55:02.000Z",
+          "protectionRuleId": "74884439",
+          "repositoryId": "1453935262",
+          "runAttempt": 1,
+          "runId": "52491907547",
+          "terminalDigest": "63536ee4371609bff1940e0806500e4472c324c8b21709797f8c0436835799cf",
+          "workflowBlob": "7b699b924b3d1ae2c126f176d9763cd41fb54954",
+          "workflowId": "414781558"
+        },
+        "kind": "ordinary-first-pass-pilot",
+        "roles": [
+          "code",
+          "review"
+        ],
+        "runtime": "factory-supervisor-sdk@0.3.322",
+        "scope": {
+          "criteriaHash": "60594fb8f400e940a352c3767b4583c2e4f474734687ce33ee301c846cda7c5e",
+          "exercise": "calendar-checkpoint",
+          "expiresAt": "2026-12-29T13:57:03.759Z",
+          "issue": 464,
+          "measurementHead": "6f3d2238ed5a53571d3a88def7d199e34d6abff8",
+          "policyId": "bf323cd2965fe13b72ebb3060c2c1f82a78f1b24e092f5f9b0b26627181f7721",
+          "renewal": {
+            "costPolicyDigest": "586b5469e526520d3a66c9cf4746158937b6f6a4881299bb8431a37818d6279f",
+            "priorExpiresAt": "2026-12-29T12:53:40.705Z",
+            "verifiedAt": "2026-12-29T09:57:45.299Z"
+          }
+        },
+        "sdkLockDigest": "02ab43dbcff441dd5cf3ce42d26931e64968426e1f3bbd6a567bbaa40e074bdc",
+        "verified": true,
+        "version": 3
+      }
     }
   ]
 }
