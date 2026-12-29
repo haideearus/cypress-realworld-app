@@ -69,7 +69,7 @@ function pilotCostDigest(proof) {
 
 function exerciseWorkflow(scope, hosted) {
   const exercise = profiles.forIssue(scope.issue);
-  if (exercise.calendarDate) return require("./native-ci-index.cjs").TERMINAL_CI_BLOB;
+  if (exercise.calendarDate) return require("./native-ci-index.cjs").MEASURED_CI_BLOB;
   if (exercise.exactFunds) {
     // The superseded measurement is historical. Never accept its workflow on a new release.
     const index = require("./native-ci-index.cjs");

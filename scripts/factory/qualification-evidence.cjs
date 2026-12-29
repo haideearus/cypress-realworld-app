@@ -27,8 +27,8 @@ const idle = snapshot => !snapshot.legacy && snapshot.state.stopped === false &&
 // Each path requires its own setup, policy-bound check pair and consecutive history.
 function profile(recovery, submission, formatted) {
   if (q.calendarDate) return {
-    exercise: q.exercise, base: owner.TERMINAL_BASE, after: q.issue, workflow: ix.TERMINAL_CI_BLOB,
-    setup: owner.TERMINAL_LANE, permit: owner.TERMINAL_PERMIT_LANE, history: [],
+    exercise: q.exercise, base: owner.MEASUREMENT_BASE, after: q.issue, pull: owner.MEASUREMENT_PULL, workflow: ix.MEASURED_CI_BLOB,
+    setup: owner.MEASUREMENT_LANE, permit: owner.TERMINAL_PERMIT_LANE, history: [],
   };
   if (pagination) return {
     exercise: q.exercise, base: owner.PAGINATION_BASE, after: 459, workflow: ix.PAGINATION_CI_BLOB,
@@ -64,10 +64,10 @@ function profile(recovery, submission, formatted) {
 
 function permitRecord({ receipt, report, cost, verifiedAt, now, recovery = false, submission = false, formatted = false }) {
   if ((q.singleCheckpoint && recovery) || (formatted && !submission) || (submission && !recovery)) return null;
-  const { base, workflow, after, exercise } = profile(recovery, submission, formatted);
+  const { base, workflow, after, exercise, pull } = profile(recovery, submission, formatted);
   const cleanupReserveMs = probe.manualPilotCleanupReserve(q.policyId);
   if (!cleanupReserveMs || !receipt?.qualification || receipt.base !== base ||
-      !ix.positive(receipt.pull) || receipt.pull <= after || (q.calendarDate && receipt.pull !== 465) ||
+      !ix.positive(receipt.pull) || receipt.pull <= after || (pull !== undefined && receipt.pull !== pull) ||
       (q.exactFunds && receipt.pull !== (pagination ? 460 : 456)) || receipt.runAttempt !== 1 ||
       receipt.workflowBlob !== workflow ||
       receipt.environmentId !== owner.specs.verify.id || receipt.protectionRuleId !== owner.specs.verify.ruleId ||
@@ -109,7 +109,7 @@ async function measuredPermit({ api, store, snapshot, head, runId, cost, verifie
       snapshot.state.mutations["ordinary-admit:" + c.hash("issue:" + q.issue)]) return null;
   const setup = await setupFor(store, snapshot, target.setup);
   if (!setup || setup.target.base !== target.base ||
-      (q.singleCheckpoint && setup.target.branch !== (q.calendarDate ? "codex/463-terminal-review" :
+      (q.singleCheckpoint && setup.target.branch !== (q.calendarDate ? owner.MEASUREMENT_BRANCH :
         pagination ? "codex/459-synchronize-feed-pagination" :
         q.exactFunds ? "codex/455-verify-run-deployments" : "codex/442-restore-regular-pickup")))
     return null;
@@ -495,7 +495,12 @@ async function prepareActivation({ api, store, head }) {
   return activationRecord({ api, store, snapshot, head, permit: base?.records.at(-1) });
 }
 
-return { registryAt, setupFor, permitLanded, mutation, mergedAssociation, permitRecord, preparePermit, verifyCandidate, exerciseUsage, activationRecord, prepareActivation };
+// Derive the trigger from the same immutable identities as permitRecord.
+const setupMeasurement = q.calendarDate ? (() => {
+  const { base, workflow: workflowBlob, pull } = profile();
+  return Object.freeze({ base, pull, workflowBlob });
+})() : undefined;
+return { setupMeasurement, registryAt, setupFor, permitLanded, mutation, mergedAssociation, permitRecord, preparePermit, verifyCandidate, exerciseUsage, activationRecord, prepareActivation };
 }
 
 module.exports = {

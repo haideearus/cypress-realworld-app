@@ -195,8 +195,8 @@ test("the terminal review setup accepts only the new protected base and its two 
   for (const change of [{ base }, { pull: 463 }, { pull: 466 }, { branch: "other" }, { head: "" }])
     assert.equal(owner.bootstrapKeyFor({ ...subject, ...change }), null);
   for (const [branch, key, floor] of [
-    ["codex/463-bind-calendar-measurement", "terminal-permit-463", 465],
-    ["codex/463-install-verified-roles", "terminal-install-463", 466],
+    ["codex/463-bind-calendar-measurement", "terminal-permit-463", 466],
+    ["codex/463-install-verified-roles", "terminal-install-463", 467],
   ]) {
     assert.equal(owner.bootstrapKeyFor({ ...subject, branch, pull: floor }), null);
     assert.equal(owner.bootstrapKeyFor({ ...subject, branch, pull: floor + 1 }), key);
@@ -204,12 +204,20 @@ test("the terminal review setup accepts only the new protected base and its two 
   }
 });
 
+test("the missing measurement recovery keeps the old setup and requires the exact new subject", () => {
+  const subject = { branch: "codex/463-measure-verified-review", base: "6991b41cc41c4cf34d541d861d5672a47f416e41", pull: 466, head: "c".repeat(40) };
+  assert.equal(owner.bootstrapKeyFor(subject), "terminal-measurement-463");
+  assert.ok(owner.policyBoundBootstrapKey(owner.bootstrapKeyFor(subject)));
+  for (const change of [{ base }, { pull: 465 }, { pull: 467 }, { branch: "other" }, { head: "" }])
+    assert.equal(owner.bootstrapKeyFor({ ...subject, ...change }), null);
+});
+
 test("the new review permit cannot come from the old exercise, base or measurement", () => {
   const original = measurement();
   const current = measurement();
   current.report.source.commit = "d".repeat(40);
-  Object.assign(current.receipt, { head: current.report.source.commit, base: owner.TERMINAL_BASE,
-    pull: 465, workflowBlob: ix.TERMINAL_CI_BLOB });
+  Object.assign(current.receipt, { head: current.report.source.commit, base: owner.MEASUREMENT_BASE,
+    pull: 466, workflowBlob: ix.MEASURED_CI_BLOB });
   assert.equal(e.terminal.permitRecord(original), null);
   assert.equal(e.pagination.permitRecord(current), null);
   const proof = e.terminal.permitRecord(current).proof;
@@ -221,7 +229,9 @@ test("the new review permit cannot come from the old exercise, base or measureme
     for (const changed of [{ checkout: base }, { workflowBlob: ix.PAGINATION_CI_BLOB }])
       assert.equal(pilot.exactPilot({ ...proof, hostedEvidence: { ...proof.hostedEvidence, ...changed } }, role, ticket), false);
   }
-  for (const change of [{ base: owner.CONTINUOUS_BASE }, { qualification: false }, { pull: 466 },
+  for (const change of [{ base: owner.CONTINUOUS_BASE }, { qualification: false }, { pull: 465 },
+    { pull: 465, base: owner.TERMINAL_BASE, workflowBlob: ix.TERMINAL_CI_BLOB },
+    { workflowBlob: ix.TERMINAL_CI_BLOB }, { pull: 467 },
     { pull: 458, runId: "52448660691" }, { runAttempt: 2 }, { workflowBlob: ix.PAGINATION_CI_BLOB }])
     assert.equal(e.terminal.permitRecord({ ...current, receipt: { ...current.receipt, ...change } }), null);
 });
@@ -230,7 +240,7 @@ for (const terminal of [false, true]) test(terminal ? "the calendar permit prese
   "a replacement #457 permit preserves the unused record and refuses any prior admission", async t => {
   const exercise = terminal ? profiles.calendar : profiles.balance;
   const proof = terminal ? e.terminal : e.pagination;
-  const pull = terminal ? 465 : 460, start = terminal ? owner.TERMINAL_BASE : owner.PAGINATION_BASE;
+  const pull = terminal ? 466 : 460, start = terminal ? owner.MEASUREMENT_BASE : owner.PAGINATION_BASE;
   const file = "scripts/factory/runtime-capabilities.json";
   const issue = exercise.issue;
   const prior = require("../factory/runtime-capabilities.json").records.slice(0, terminal ? 23 : 22);
@@ -240,12 +250,12 @@ for (const terminal of [false, true]) test(terminal ? "the calendar permit prese
   const head = "b".repeat(40);
   const commit = "d".repeat(40);
   report.source.commit = commit;
-  Object.assign(receipt, { head: commit, base: start, pull, workflowBlob: terminal ? ix.TERMINAL_CI_BLOB : ix.PAGINATION_CI_BLOB });
+  Object.assign(receipt, { head: commit, base: start, pull, workflowBlob: terminal ? ix.MEASURED_CI_BLOB : ix.PAGINATION_CI_BLOB });
   const result = proof.permitRecord(measured);
   const candidate = [...prior, result];
   const snapshot = { ref: base, legacy: false, state: { sources: {}, mutations: {}, activeTickets: {}, stopped: false } };
   const store = { read: async () => snapshot, now: () => now };
-  const branch = terminal ? "codex/463-terminal-review" : "codex/459-synchronize-feed-pagination";
+  const branch = terminal ? "codex/463-measure-verified-review" : "codex/459-synchronize-feed-pagination";
   const setup = { plan: { target: { pull, base: start, branch } },
     receipt: { planDigest: receipt.planDigest, overrun: false,
       checks: { verify: { conclusion: "success" }, review: { conclusion: "success" } } } };
@@ -264,7 +274,7 @@ for (const terminal of [false, true]) test(terminal ? "the calendar permit prese
   t.mock.method(require("../factory/feature-run.cjs"), "verifyWeeklyTestedMain",
     async (_api, sha) => ({ ok: sha === commit, ciRunId: receipt.runId }));
   t.mock.method(require("../factory/owner-pr-bootstrap-state.cjs"), "readBootstrap", async (_store, _s, key) =>
-    key === (terminal ? owner.TERMINAL_LANE : owner.PAGINATION_LANE) ? setup : {});
+    key === (terminal ? owner.MEASUREMENT_LANE : owner.PAGINATION_LANE) ? setup : {});
   t.mock.method(require("../factory/owner-main-ci.cjs"), "readOwnerMainCIReceipt",
     async args => args.head === commit && args.runId === receipt.runId ? receipt : null);
   const hosted = require("../factory/manual-v3-pilot-proof.cjs");

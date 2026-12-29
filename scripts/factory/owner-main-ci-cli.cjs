@@ -26,6 +26,15 @@ function checkoutMatches(head) {
   }
 }
 
+function gateOutputs(result) {
+  const base = result?.measurementBase;
+  if (result?.ok !== true || result.reason !== "OWNER_MAIN_CI_VERIFIED" ||
+      !numericId(result.runId) || result.attempt !== 1 ||
+      (base !== undefined && !stringMatch(SHA, base))) return "";
+  return "allowed=true\nrun_id=" + result.runId + "\nattempt=1\n" +
+    (base === undefined ? "" : "sdk_base=" + base + "\n");
+}
+
 async function main(args, env = process.env) {
   const [operation, head, runId] = args;
   if (operation === "gate") {
@@ -34,8 +43,9 @@ async function main(args, env = process.env) {
     const api = new GitHub({ token: env.GITHUB_TOKEN });
     const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
     const result = await authorizeOwnerMainCI({ api, store: new LifecycleStore(api), env, event });
-    if (result.ok)
-      appendFileSync(env.GITHUB_OUTPUT, "allowed=true\nrun_id=" + result.runId + "\nattempt=1\n");
+    const outputs = gateOutputs(result);
+    if (result.ok && !outputs) return hold("GATE_OUTPUTS");
+    if (outputs) appendFileSync(env.GITHUB_OUTPUT, outputs);
     return result;
   }
 
@@ -90,4 +100,4 @@ if (require.main === module)
     process.exitCode = 2;
   });
 
-module.exports = { main };
+module.exports = { main, gateOutputs };

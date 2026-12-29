@@ -22,14 +22,16 @@ function loadWorkflow() {
   return yaml.load(fs.readFileSync(workflow, "utf8"));
 }
 test("the first native gate stays required and its reserved job binds the exact workflow bytes", () => {
-  const { TERMINAL_REVIEW_BLOB, PAGINATION_REVIEW_BLOB, HANDOFF_REVIEW_455_BLOB, RENEW_REVIEW_WORKFLOW_BLOB, REWORK_REVIEW_WORKFLOW_BLOB, VERDICT_REVIEW_WORKFLOW_BLOB, PUBLICATION_REVIEW_WORKFLOW_BLOB, protectedWorkflow } = require("../factory/initial-review-check.cjs");
+  const { MEASURED_REVIEW_BLOB, TERMINAL_REVIEW_BLOB, PAGINATION_REVIEW_BLOB, HANDOFF_REVIEW_455_BLOB, RENEW_REVIEW_WORKFLOW_BLOB, REWORK_REVIEW_WORKFLOW_BLOB, VERDICT_REVIEW_WORKFLOW_BLOB, PUBLICATION_REVIEW_WORKFLOW_BLOB, protectedWorkflow } = require("../factory/initial-review-check.cjs");
   const gitBlob = spawnSync("git", ["-c", "core.autocrlf=input", "hash-object", workflow], {
     cwd: root,
     encoding: "utf8",
   });
   assert.equal(gitBlob.status, 0, gitBlob.stderr);
   const gate = loadWorkflow().jobs.gate;
-  assert.equal(gitBlob.stdout.trim(), TERMINAL_REVIEW_BLOB);
+  assert.equal(gitBlob.stdout.trim(), MEASURED_REVIEW_BLOB);
+  assert.notEqual(MEASURED_REVIEW_BLOB, TERMINAL_REVIEW_BLOB);
+  assert.ok(protectedWorkflow(MEASURED_REVIEW_BLOB));
   assert.notEqual(TERMINAL_REVIEW_BLOB, PAGINATION_REVIEW_BLOB);
   assert.ok(protectedWorkflow(TERMINAL_REVIEW_BLOB));
   assert.notEqual(PAGINATION_REVIEW_BLOB, HANDOFF_REVIEW_455_BLOB);

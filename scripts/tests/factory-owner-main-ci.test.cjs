@@ -147,7 +147,7 @@ async function fixture() {
   };
 }
 
-test("owner main CI admits only the protected squash and first attempt against the settled PR", async () => {
+test("owner main CI admits only the protected squash and first attempt against the settled PR", async t => {
   const f = await fixture();
   assert.equal((await f.approve({ inspectOnly: true })).status, 200);
   assert.equal(f.approvals.length, 0);
@@ -161,6 +161,15 @@ test("owner main CI admits only the protected squash and first attempt against t
   Object.assign(f.job, { status: "in_progress", runner_id: 97, runner_group_name: "GitHub Actions" });
   const result = await f.gate();
   assert.deepEqual(result, { ok: true, reason: "OWNER_MAIN_CI_VERIFIED", runId, attempt: 1 });
+  const evidence = require("../factory/qualification-evidence.cjs");
+  const { gateOutputs } = require("../factory/owner-main-ci-cli.cjs");
+  const saved = evidence.terminal;
+  t.after(() => { evidence.terminal = saved; });
+  const workflowBlob = f.f.reads.get("/contents/" + spec.workflow + "?ref=" + mainHead).sha;
+  evidence.terminal = { ...saved, setupMeasurement: { base, pull, workflowBlob } };
+  assert.equal(gateOutputs(await f.gate()), "allowed=true\nrun_id=" + runId + "\nattempt=1\nsdk_base=" + base + "\n");
+  assert.equal(gateOutputs(await f.gate({ event: { ...f.event, before: head } })), "");
+  evidence.terminal = saved;
   assert.equal((await f.gate({ env: { ...f.env, FACTORY_AUTOMATION_ENABLED: "true" } })).status, 503);
   assert.equal((await f.gate({ env: { ...f.env, GITHUB_RUN_ATTEMPT: "2" } })).status, 503);
   assert.equal((await f.gate({ event: { ...f.event, forced: true } })).status, 503);

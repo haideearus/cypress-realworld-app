@@ -281,6 +281,17 @@ async function approveOwnerMainCI({
   }
 }
 
+// The gate has already re-read the merged PR, protected checks, runner claim
+// and workflow blob. Get the parent required by the permit from that same
+// profile so a new setup cannot silently miss a second SHA list in YAML.
+function mainMeasurement(landed) {
+  const profiles = require("./qualification-evidence.cjs");
+  const subject = { base: landed?.base, pull: landed?.pull, workflowBlob: landed?.workflowBlob };
+  if (!sha(subject.base) || !positive(subject.pull) || !sha(subject.workflowBlob)) return {};
+  return Object.values(profiles).some(profile => profile?.setupMeasurement &&
+    same(profile.setupMeasurement, subject)) ? { measurementBase: subject.base } : {};
+}
+
 async function authorizeOwnerMainCI({ api, store, env, event }) {
   const head = env.GITHUB_SHA;
   const runId = env.GITHUB_RUN_ID;
@@ -307,10 +318,10 @@ async function authorizeOwnerMainCI({ api, store, env, event }) {
     if (!landed || !job || landed.base !== event.before ||
         !matchesMainClaim({ claim, delivery, landed, job, runId }) ||
         (await store.read()).ref !== snapshot.ref || !(store.now() < claim.validUntil)) return hold();
-    return { ok: true, reason: "OWNER_MAIN_CI_VERIFIED", runId, attempt: 1 };
+    return { ok: true, reason: "OWNER_MAIN_CI_VERIFIED", runId, attempt: 1, ...mainMeasurement(landed) };
   } catch {
     return hold();
   }
 }
 
-module.exports = { approveOwnerMainCI, authorizeOwnerMainCI, readLandedOwnerPR, readOwnerMainCIReceipt, verifiedPaginationFailure };
+module.exports = { mainMeasurement, approveOwnerMainCI, authorizeOwnerMainCI, readLandedOwnerPR, readOwnerMainCIReceipt, verifiedPaginationFailure };
