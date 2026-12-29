@@ -43,10 +43,18 @@ const StyledContainer = styled(Container)(({ theme }) => ({
   },
 })) as typeof Container;
 
+const isNotBlank = (value?: string) => typeof value === "string" && value.trim().length > 0;
+
 const validationSchema = object({
-  firstName: string().required("First Name is required"),
-  lastName: string().required("Last Name is required"),
-  username: string().required("Username is required"),
+  firstName: string()
+    .required("First Name is required")
+    .test("not-blank", "First Name is required", isNotBlank),
+  lastName: string()
+    .required("Last Name is required")
+    .test("not-blank", "Last Name is required", isNotBlank),
+  username: string()
+    .required("Username is required")
+    .test("not-blank", "Username is required", isNotBlank),
   password: string()
     .min(4, "Password must contain at least 4 characters")
     .required("Enter your password"),
