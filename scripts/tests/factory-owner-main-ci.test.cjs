@@ -516,6 +516,16 @@ test("the successful owner main receipt retains the exact App decision and trust
   const terminal = await receipt();
   assert.equal(terminal.runnerMs, 120000);
   assert.equal(terminal.qualification, true);
+  const failed = () => require("../factory/owner-main-ci.cjs").verifiedPaginationFailure({
+    api: f.api, store: f.store, snapshot, head: mainHead, runId,
+  });
+  assert.equal(await failed(), false);
+  f.job.conclusion = f.run.conclusion = "failure";
+  const regression = f.job.steps.find(step => step.name === "API and browser regression tests without cloud recording");
+  regression.conclusion = "failure";
+  assert.equal(await receipt(), null);
+  assert.equal(await failed(), false);
+  f.job.conclusion = f.run.conclusion = regression.conclusion = "success";
   assert.equal(terminal.jobId, f.job.id);
   assert.equal(terminal.costPolicyDigest, costAuthorization.costPolicyDigest);
   assert.equal(terminal.costPolicyExpiresAt, costAuthorization.costPolicyExpiresAt);

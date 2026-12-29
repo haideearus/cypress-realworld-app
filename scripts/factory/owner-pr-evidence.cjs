@@ -16,7 +16,7 @@ const {
   RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB, DURABLE_CI_WORKFLOW_BLOB,
   PREVIOUS_PUBLICATION_CI_WORKFLOW_BLOB, LIVE_BASE_CI_WORKFLOW_BLOB, PUBLICATION_CI_WORKFLOW_BLOB,
   VERDICT_CI_WORKFLOW_BLOB,
-  REWORK_CI_WORKFLOW_BLOB, RENEW_CI_WORKFLOW_BLOB, HANDOFF_CI_455_BLOB,
+  REWORK_CI_WORKFLOW_BLOB, RENEW_CI_WORKFLOW_BLOB, HANDOFF_CI_455_BLOB, PAGINATION_CI_BLOB,
   CHECKPOINT_CI_WORKFLOW_BLOB,
   PILOT_RENEWAL_CI_WORKFLOW_BLOB,
   CI_WORKFLOW,
@@ -34,7 +34,7 @@ const {
   RECOVERY_QUALIFICATION_REVIEW_WORKFLOW_BLOB, DURABLE_REVIEW_WORKFLOW_BLOB,
   PREVIOUS_PUBLICATION_REVIEW_WORKFLOW_BLOB, LIVE_BASE_REVIEW_WORKFLOW_BLOB, PUBLICATION_REVIEW_WORKFLOW_BLOB,
   VERDICT_REVIEW_WORKFLOW_BLOB,
-  REWORK_REVIEW_WORKFLOW_BLOB, RENEW_REVIEW_WORKFLOW_BLOB, HANDOFF_REVIEW_455_BLOB,
+  REWORK_REVIEW_WORKFLOW_BLOB, RENEW_REVIEW_WORKFLOW_BLOB, HANDOFF_REVIEW_455_BLOB, PAGINATION_REVIEW_BLOB,
   CHECKPOINT_REVIEW_WORKFLOW_BLOB,
   PILOT_RENEWAL_REVIEW_WORKFLOW_BLOB,
 } = require("./initial-review-check.cjs");
@@ -134,6 +134,38 @@ const CONTINUOUS_ROLES_LANE = "continuous-install-455";
 const continuousWorkflowBlobs = Object.freeze({
   verify: HANDOFF_CI_455_BLOB, review: HANDOFF_REVIEW_455_BLOB,
 });
+const PAGINATION_BASE = "78ae1082eeb2d01abb3a6928b9ccc485c33f48f9";
+const PAGINATION_LANE = "pagination-setup-459";
+const PAGINATION_PERMIT_LANE = "pagination-permit-459";
+const PAGINATION_ROLES_LANE = "pagination-install-459";
+const paginationWorkflowBlobs = Object.freeze({
+  verify: PAGINATION_CI_BLOB, review: PAGINATION_REVIEW_BLOB,
+});
+const paginationPaths = new Set([
+  ".github/workflows/factory-ci.yml",
+  ".github/workflows/factory-review-status.yml",
+  "cypress/global.d.ts",
+  "cypress/support/commands.ts",
+  "cypress/tests/ui/transaction-feed-command.spec.ts",
+  "cypress/tests/ui/transaction-feeds.spec.ts",
+  "docs/factory/CONTINUOUS-PICKUP.md",
+  "scripts/factory/factory-pr-identity.cjs",
+  "scripts/factory/initial-review-check.cjs",
+  "scripts/factory/native-ci-index.cjs",
+  "scripts/factory/owner-main-ci.cjs",
+  "scripts/factory/owner-pr-bootstrap-cli.cjs",
+  "scripts/factory/owner-pr-bootstrap-state.cjs",
+  "scripts/factory/owner-pr-evidence.cjs",
+  "scripts/factory/pilot-runtime-scope.cjs",
+  "scripts/factory/qualification-evidence.cjs",
+  "scripts/tests/factory-code-timeout-receipt.test.cjs",
+  "scripts/tests/factory-gate-status.test.cjs",
+  "scripts/tests/factory-handoff-qualification.test.cjs",
+  "scripts/tests/factory-native-ci-gate.test.cjs",
+  "scripts/tests/factory-owner-main-ci.test.cjs",
+  "scripts/tests/factory-owner-pr-bootstrap-workflows.test.cjs",
+  "scripts/tests/factory-qualification-evidence.test.cjs",
+]);
 const continuousPaths = new Set([
   ".github/workflows/factory-ci.yml",
   ".github/workflows/factory-review-status.yml",
@@ -366,6 +398,7 @@ const policyBoundBootstrapKey = (key) => registryCandidateKey(key) ||
   key === QUALIFICATION_LANE || key === RECOVERY_SETUP_LANE || key === DURABLE_SETUP_LANE ||
   key === PUBLICATION_ARCHIVE || key === PUBLICATION_SETUP_LANE || key === LIVE_BASE_LANE ||
   key === ORDER_LANE || key === VERDICT_LANE || key === VERDICT_PERMIT_LANE ||
+  key === PAGINATION_LANE || key === PAGINATION_PERMIT_LANE || key === PAGINATION_ROLES_LANE ||
   key === CONTINUOUS_ARCHIVE || key === CONTINUOUS_LANE || key === BALANCE_PERMIT_LANE || key === CONTINUOUS_ROLES_LANE ||
   key === RENEW_LANE || key === RENEW_PERMIT_LANE || key === RENEW_ROLES_LANE ||
   key === REWORK_LANE || key === REWORK_RETRY_LANE || key === REWORK_PERMIT_LANE || registryExercise(key);
@@ -382,6 +415,9 @@ const pinnedBootstrapWorkflows = {
   [ORDER_LANE]: publicationWorkflowBlobs,
   [VERDICT_LANE]: verdictWorkflowBlobs,
   [VERDICT_PERMIT_LANE]: verdictWorkflowBlobs,
+  [PAGINATION_LANE]: paginationWorkflowBlobs,
+  [PAGINATION_PERMIT_LANE]: paginationWorkflowBlobs,
+  [PAGINATION_ROLES_LANE]: paginationWorkflowBlobs,
   [CONTINUOUS_ARCHIVE]: continuousWorkflowBlobs,
   [CONTINUOUS_LANE]: continuousWorkflowBlobs,
   [BALANCE_PERMIT_LANE]: continuousWorkflowBlobs,
@@ -423,6 +459,12 @@ function bootstrapKeyFor(target) {
   if (bootstrapScope(target)) return "initial";
   if (trialBootstrapScope(target)) return TRIAL_BOOTSTRAP_KEY;
   if (!positive(target?.pull) || target.pull <= BOOTSTRAP_PULL || !sha(target.base)) return null;
+  if (target.branch === "codex/459-synchronize-feed-pagination")
+    return target.pull === 460 && target.base === PAGINATION_BASE && sha(target.head) ? PAGINATION_LANE : null;
+  if (target.branch === "codex/459-bind-balance-measurement")
+    return target.pull > 460 ? PAGINATION_PERMIT_LANE : null;
+  if (target.branch === "codex/459-install-verified-roles")
+    return target.pull > 461 ? PAGINATION_ROLES_LANE : null;
   if (target.branch === "codex/455-verify-run-deployments") {
     if (target.pull !== 456 || target.base !== CONTINUOUS_BASE || !sha(target.head)) return null;
     return target.head === CONTINUOUS_FAILED_HEAD ? CONTINUOUS_ARCHIVE : CONTINUOUS_LANE;
@@ -861,7 +903,7 @@ const knownWorkflows = (blobs) =>
   [workflowBlobs, bootstrapWorkflowBlobs, manualTrialWorkflowBlobs, registryRecoveryWorkflowBlobs,
     registryRequalificationWorkflowBlobs, pilotRenewalWorkflowBlobs, handoffWorkflowBlobs, checkpointWorkflowBlobs,
     qualificationWorkflowBlobs, recoveryWorkflowBlobs, durableWorkflowBlobs, originalPublicationWorkflowBlobs,
-    liveBaseWorkflowBlobs, publicationWorkflowBlobs, verdictWorkflowBlobs, reworkWorkflowBlobs, renewalWorkflowBlobs, continuousWorkflowBlobs]
+    liveBaseWorkflowBlobs, publicationWorkflowBlobs, verdictWorkflowBlobs, reworkWorkflowBlobs, renewalWorkflowBlobs, continuousWorkflowBlobs, paginationWorkflowBlobs]
     .some(expected => same(blobs, expected));
 const isOwner = (user) => user?.id === OWNER_ID && user.login === OWNER && user.type === "User";
 const isRepository = (repo) =>
@@ -955,6 +997,10 @@ function permittedFile(file, bootstrapKey) {
   )
     return false;
   if (bootstrapKey === ORDER_LANE) return file.status === "modified" && orderPaths.has(path);
+  if (bootstrapKey === PAGINATION_LANE)
+    return paginationPaths.has(path) && file.status === (path === "cypress/tests/ui/transaction-feed-command.spec.ts" ? "added" : "modified");
+  if ([PAGINATION_PERMIT_LANE, PAGINATION_ROLES_LANE].includes(bootstrapKey))
+    return path === registryPath && file.status === "modified";
   if (bootstrapKey === CONTINUOUS_LANE) return continuousPaths.has(path);
   if ([BALANCE_PERMIT_LANE, CONTINUOUS_ROLES_LANE].includes(bootstrapKey))
     return path === registryPath && file.status === "modified";
@@ -1201,6 +1247,20 @@ async function settledReworkRelease({ store, snapshot }) {
 
 // The setup must start on the exact protected installation. Never replay a
 // historical role or issue against the proposed controller.
+async function settledPaginationBase(api, { store, snapshot }) {
+  try {
+    const { state, ref } = snapshot;
+    if (snapshot.legacy || state.stopped !== false || state.stageIntent || state.meteredCompletion ||
+        Object.keys(state.activeTickets).length || state.sources["issue:457"] ||
+        state.mutations["ordinary-admit:" + c.hash("issue:457")]) return false;
+    return await require("./owner-main-ci.cjs").verifiedPaginationFailure({
+      api, store, snapshot, head: PAGINATION_BASE, runId: "52448660691",
+    }) && (await store.read()).ref === ref;
+  } catch {
+    return false;
+  }
+}
+
 async function settledContinuousBase(api, { store, snapshot }) {
   try {
     const { state, ref } = snapshot;
@@ -1471,6 +1531,7 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
         : bootstrapKey === TRIAL_BOOTSTRAP_KEY ? bootstrapWorkflowBlobs[kind]
         : bootstrapKey === REGISTRY_RECOVERY_BOOTSTRAP_KEY ? manualTrialWorkflowBlobs[kind]
         : bootstrapKey === ORDER_LANE ? liveBaseWorkflowBlobs[kind]
+        : bootstrapKey === PAGINATION_LANE ? continuousWorkflowBlobs[kind]
         : bootstrapKey === CONTINUOUS_LANE ? renewalWorkflowBlobs[kind]
         : bootstrapKey === RENEW_LANE ? reworkWorkflowBlobs[kind]
         : bootstrapKey === REWORK_RETRY_LANE ? verdictWorkflowBlobs[kind]
@@ -1488,6 +1549,7 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
         ([TRIAL_BOOTSTRAP_KEY, REGISTRY_RECOVERY_BOOTSTRAP_KEY, REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY,
           PILOT_RENEWAL_LANE, HANDOFF_LANE, CHECKPOINT_LANE, QUALIFICATION_LANE,
           DURABLE_SETUP_LANE, DURABLE_PERMIT_LANE, PUBLICATION_SETUP_LANE, LIVE_BASE_LANE, ORDER_LANE, PUBLICATION_PERMIT_LANE,
+          PAGINATION_LANE, PAGINATION_PERMIT_LANE, PAGINATION_ROLES_LANE,
           CONTINUOUS_LANE, BALANCE_PERMIT_LANE, CONTINUOUS_ROLES_LANE,
           RENEW_LANE, RENEW_PERMIT_LANE, RENEW_ROLES_LANE,
           VERDICT_LANE, VERDICT_PERMIT_LANE, REWORK_LANE, REWORK_RETRY_LANE, REWORK_PERMIT_LANE,
@@ -1498,6 +1560,12 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
     !diffMatches(files, comparison, directory, subject, tree, bootstrapKey) ||
     !review ||
     (bootstrapKey === ORDER_LANE && !(await settledOrder(context))) ||
+    (bootstrapKey === PAGINATION_LANE && (files.length !== paginationPaths.size ||
+      !(await settledPaginationBase(api, context)))) ||
+    ([PAGINATION_PERMIT_LANE, PAGINATION_ROLES_LANE].includes(bootstrapKey) &&
+      !(await require("./qualification-evidence.cjs").pagination.verifyCandidate({
+        api, subject, files, context, activation: bootstrapKey === PAGINATION_ROLES_LANE,
+      }))) ||
     (bootstrapKey === CONTINUOUS_LANE && !(await settledContinuousBase(api, context))) ||
     ([BALANCE_PERMIT_LANE, CONTINUOUS_ROLES_LANE].includes(bootstrapKey) &&
       !(await require("./qualification-evidence.cjs").balance.verifyCandidate({
@@ -1837,6 +1905,7 @@ module.exports = {
   LIVE_BASE_LANE, LIVE_BASE_START, LIVE_BASE_BRANCH,
   ORDER_LANE, ORDER_START, ORDER_BRANCH,
   VERDICT_LANE, VERDICT_PERMIT_LANE,
+  PAGINATION_BASE, PAGINATION_LANE, PAGINATION_PERMIT_LANE, PAGINATION_ROLES_LANE,
   CONTINUOUS_BASE, CONTINUOUS_ARCHIVE, CONTINUOUS_LANE, BALANCE_PERMIT_LANE, CONTINUOUS_ROLES_LANE,
   RENEW_BASE, RENEW_LANE, RENEW_PERMIT_LANE, RENEW_ROLES_LANE,
   REWORK_LANE, REWORK_RETRY_LANE, REWORK_PERMIT_LANE,

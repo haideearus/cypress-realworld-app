@@ -93,7 +93,7 @@ declare namespace Cypress {
     /**
      * Paginate to the next page in transaction infinite-scroll pagination view
      */
-    nextTransactionFeedPage(service: string, page: number): Chainable<any>;
+    nextTransactionFeedPage(service: string, page: number, fromPage: number): Chainable<any>;
 
     /**
      * Logs-in user by using UI

@@ -92,14 +92,15 @@ async function readLandedOwnerPR(api, store, snapshot, head) {
   };
 }
 
-async function readMainJob(api, head, runId, status) {
+const paginationStep = "API and browser regression tests without cloud recording";
+async function readMainJob(api, head, runId, status, paginationFailure = false) {
   const runPath = ROOT + "/actions/runs/" + runId;
   const [run, page] = await Promise.all([
     api.request("GET", runPath),
     api.readPage(runPath + "/attempts/1/jobs?per_page=100"),
   ]);
   const job = page?.value?.jobs?.[0];
-  const conclusion = status === "completed" ? "success" : null;
+  const conclusion = status === "completed" ? (paginationFailure ? "failure" : "success") : null;
   if (run?.id !== Number(runId) || run.run_attempt !== 1 || run.status !== status ||
       run.conclusion !== conclusion || run.workflow_id !== spec.workflowId || run.event !== "push" ||
       run.path !== CI_WORKFLOW || run.head_branch !== "main" || run.head_sha !== head ||
@@ -123,7 +124,17 @@ async function readMainJob(api, head, runId, status) {
     const steps = job.steps.filter((step) => step.name === name);
     return steps.length === 1 && steps[0].status === "completed" && steps[0].conclusion === "success";
   };
-  if (!positive(runnerMs) || runnerMs > spec.runnerMs || !spec.requiredSteps.every(successful)) return null;
+  if (!positive(runnerMs) || runnerMs > spec.runnerMs) return null;
+  if (paginationFailure) {
+    const failed = job.steps.filter(step => step.conclusion === "failure");
+    if (job.id !== 162249064853 || failed.length !== 1 || failed[0].name !== paginationStep ||
+        failed[0].status !== "completed" || job.steps.filter(step => step.name === paginationStep).length !== 1 ||
+        job.steps.some(step => !["success", "failure", "skipped"].includes(step.conclusion)) ||
+        !spec.requiredSteps.every(name => name === paginationStep || successful(name))) return null;
+    return { ...identity, startedAt: job.started_at, completedAt: job.completed_at, runnerMs,
+      qualification: false, failedStep: paginationStep };
+  }
+  if (!spec.requiredSteps.every(successful)) return null;
   return {
     ...identity, startedAt: job.started_at, completedAt: job.completed_at, runnerMs,
     qualification: successful("Run protected model-free SDK qualification"),
@@ -161,11 +172,26 @@ function matchesMainClaim({ claim, delivery, landed, job, runId }) {
     same(delivery, { version: 1, claimDigest: c.hash(claim), status: "sending", sendId: delivery.sendId });
 }
 
-async function readOwnerMainCIReceipt({ api, store, snapshot, head, runId }) {
+// Failure evidence can admit a repair of this single base, never a successful receipt.
+async function verifiedPaginationFailure({ api, store, snapshot, head, runId }) {
+  if (head !== "78ae1082eeb2d01abb3a6928b9ccc485c33f48f9" || runId !== "52448660691") return false;
+  const failed = await readBoundMainResult({ api, store, snapshot, head, runId }, true);
+  return failed?.pull === 458 && failed.tree === "106b0c7164ffa398753f0f423040ff6256d17174" &&
+    failed.base === "3f912500a776b49cd771f10b17111f958c96a357" && failed.jobId === 162249064853 &&
+    failed.failedStep === paginationStep && failed.qualification === false &&
+    failed.policyReceiptDigest === "08d0d49c946ed2ec741105cda09b823d806ad535e236cb68cff5d1d9767e15bc" &&
+    failed.terminalDigest === "b04d295fe14401ac59023f25c45be1a8278883c73ffc7c8837c92a4cd4437086";
+}
+
+async function readOwnerMainCIReceipt(input) {
+  return readBoundMainResult(input, false);
+}
+
+async function readBoundMainResult({ api, store, snapshot, head, runId }, paginationFailure) {
   if (!sha(head) || !numericId(runId) || snapshot.legacy) return null;
   const [landed, job, claim, delivery, approvals] = await Promise.all([
     readLandedOwnerPR(api, store, snapshot, head),
-    readMainJob(api, head, runId, "completed"),
+    readMainJob(api, head, runId, "completed", paginationFailure),
     optional(() => store.readJson(claimPath(head), snapshot.ref)),
     optional(() => store.readJson(deliveryPath(head), snapshot.ref)),
     api.request("GET", ROOT + "/actions/runs/" + runId + "/approvals"),
@@ -287,4 +313,4 @@ async function authorizeOwnerMainCI({ api, store, env, event }) {
   }
 }
 
-module.exports = { approveOwnerMainCI, authorizeOwnerMainCI, readLandedOwnerPR, readOwnerMainCIReceipt };
+module.exports = { approveOwnerMainCI, authorizeOwnerMainCI, readLandedOwnerPR, readOwnerMainCIReceipt, verifiedPaginationFailure };

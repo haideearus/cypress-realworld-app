@@ -70,6 +70,13 @@ env:
          (github.head_ref == 'codex/v3-417-live-base' &&
           github.event.pull_request.base.sha == '822f68210f3e99df5395f8f4886d4ae1f9698ab6' &&
           github.event.pull_request.number > 426 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
+         (github.head_ref == 'codex/459-synchronize-feed-pagination' &&
+          github.event.pull_request.base.sha == '78ae1082eeb2d01abb3a6928b9ccc485c33f48f9' &&
+          github.event.pull_request.number == 460 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
+         (github.head_ref == 'codex/459-bind-balance-measurement' &&
+          github.event.pull_request.number > 460 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
+         (github.head_ref == 'codex/459-install-verified-roles' &&
+          github.event.pull_request.number > 461 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
          (github.head_ref == 'codex/455-verify-run-deployments' &&
           github.event.pull_request.base.sha == '7e671cd403d6561b32b310fe530fbfbc4feba350' &&
           github.event.pull_request.number == 456 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
@@ -373,6 +380,7 @@ jobs:
                github.event.before == '822f68210f3e99df5395f8f4886d4ae1f9698ab6' ||
                github.event.before == '9f32d56ca0e62364b3e2a486a4bdf4f094f7160e' ||
                github.event.before == '2b06ad9e82a0186565d3e9e94155e01328191f3f' ||
+               github.event.before == '78ae1082eeb2d01abb3a6928b9ccc485c33f48f9' ||
                github.event.before == '7e671cd403d6561b32b310fe530fbfbc4feba350' ||
                github.event.before == '2b584bfcd784b0fd0a7fb865f57bca9cda57adc9' ||
                github.event.before == '2c8ceebf864025c3b499c19006d3b91483a49f0b' ||

@@ -208,7 +208,7 @@ describe("Transaction Feed", function () {
             expect(results).have.length(Cypress.expose("paginationPageSize"));
             expect(pageData.page).to.equal(2);
             cy.visualSnapshot(`Paginate ${feedName} Next Page`);
-            cy.nextTransactionFeedPage(feed.service, pageData.totalPages);
+            cy.nextTransactionFeedPage(feed.service, pageData.totalPages, pageData.page);
           });
 
         cy.wait(`@${feed.routeAlias}`)

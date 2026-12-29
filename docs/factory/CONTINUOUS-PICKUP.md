@@ -61,6 +61,34 @@ for audit. It cannot authorize changed controller bytes.
    `continuous-install` with fresh independent review and both checks. Verify the installed
    roles and the zero-spend controls after main CI. The owner approves Render manually.
 
+## Recovery after the failed push of #458
+
+The two protected checks on #458 passed. Its push to `main` then failed the browser
+suite in [run 52448660691](https://github.com/haideearus/cypress-realworld-app/actions/runs/52448660691).
+Cypress observed page two before the feed actor had applied it. Wait for the actor to
+report success on the same page and total page count. Send the final request once,
+outside the retrying assertion. Keep the network and last-page checks.
+
+The original measurement remains in the registry. Do not retry the failed push or
+start #457 on that release. The following sequence replaces steps 1 to 5 above for
+this incident. Each maintenance PR requires a separate independent review, a fresh
+reservation with pickup paused, both required checks, and successful CI on its squash.
+
+1. Use `pagination-setup` on `codex/459-synchronize-feed-pagination` only for #460 on
+   `78ae1082`. Authenticate the original PR checks, failure, approval and ledger.
+   A failed check can identify the incident but cannot provide a successful CI receipt.
+2. On the new green main commit use `pagination.preparePermit` with that push's
+   model-free SDK report and verified zero-spend controls. Preserve all 22 earlier
+   records. Append the new scoped permit using `pagination-permit` on
+   `codex/459-bind-balance-measurement`. Refuse any earlier admission of #457.
+3. Only after the permit's own green main CI, perform the original #457 exercise
+   in step 4 with the same ticket, scope, stop controls and single shared allowance.
+   The earlier permit was never spent and cannot authorize the new controller.
+4. After the protected bot merge and green main CI, pause and clear the selector.
+   Use `pagination.prepareActivation` and `pagination-install` on
+   `codex/459-install-verified-roles` to append the independently verified result.
+   Recheck both installed roles and obtain the owner's manual Render approval.
+
 ## Evidence for regular pickup
 
 Once the owner-approved release is live, verify two ordinary tickets with confirmed regressions.

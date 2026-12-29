@@ -16,6 +16,7 @@ const {
   PUBLICATION_SETUP_LANE, LIVE_BASE_LANE, ORDER_LANE, PUBLICATION_PERMIT_LANE,
   VERDICT_LANE, VERDICT_PERMIT_LANE,
   RENEW_LANE, RENEW_PERMIT_LANE, RENEW_ROLES_LANE,
+  PAGINATION_LANE, PAGINATION_PERMIT_LANE, PAGINATION_ROLES_LANE,
   CONTINUOUS_LANE, BALANCE_PERMIT_LANE, CONTINUOUS_ROLES_LANE,
   REWORK_RETRY_LANE, REWORK_PERMIT_LANE,
   CHECKPOINT_LANE,
@@ -96,6 +97,9 @@ const registryOperations = Object.freeze(Object.fromEntries([
   ["publication", PUBLICATION_SETUP_LANE],
   ["live-base", LIVE_BASE_LANE],
   ["ticket-order", ORDER_LANE],
+  ["pagination-setup", PAGINATION_LANE],
+  ["pagination-permit", PAGINATION_PERMIT_LANE],
+  ["pagination-install", PAGINATION_ROLES_LANE],
   ["continuous-setup", CONTINUOUS_LANE],
   ["balance-permit", BALANCE_PERMIT_LANE],
   ["continuous-install", CONTINUOUS_ROLES_LANE],
@@ -185,9 +189,9 @@ async function main(args, env = process.env) {
     const result = await checkBootstrapMergeReady({ api, store, key });
     return result.ok && result.head !== expectedHead ? hold("REVIEWED_CHECKOUT") : result;
   }
-  const authorizeCost = (now) => [REGISTRY_RETRY_BOOTSTRAP_KEY, EXERCISE_PERMIT_LANE, RECOVERY_PERMIT_LANE, DURABLE_PERMIT_LANE, PUBLICATION_PERMIT_LANE, VERDICT_PERMIT_LANE, REWORK_PERMIT_LANE, RENEW_PERMIT_LANE, BALANCE_PERMIT_LANE].includes(key)
+  const authorizeCost = (now) => [REGISTRY_RETRY_BOOTSTRAP_KEY, EXERCISE_PERMIT_LANE, RECOVERY_PERMIT_LANE, DURABLE_PERMIT_LANE, PUBLICATION_PERMIT_LANE, VERDICT_PERMIT_LANE, REWORK_PERMIT_LANE, RENEW_PERMIT_LANE, BALANCE_PERMIT_LANE, PAGINATION_PERMIT_LANE].includes(key)
     ? retryCostAuthorization(require("./runtime-capabilities.json").records.at(-1)?.proof, env, now,
-        key === BALANCE_PERMIT_LANE ? 457 : key === RENEW_PERMIT_LANE ? 443 : key === REGISTRY_RETRY_BOOTSTRAP_KEY ? 373 : [VERDICT_PERMIT_LANE, REWORK_PERMIT_LANE].includes(key) ? 433 : require("./qualification-exercise.cjs").issue)
+        [BALANCE_PERMIT_LANE, PAGINATION_PERMIT_LANE].includes(key) ? 457 : key === RENEW_PERMIT_LANE ? 443 : key === REGISTRY_RETRY_BOOTSTRAP_KEY ? 373 : [VERDICT_PERMIT_LANE, REWORK_PERMIT_LANE].includes(key) ? 433 : require("./qualification-exercise.cjs").issue)
     : ordinaryCostAuthorization(env, now);
   const costDeadline = (now) => {
     const cost = authorizeCost(now);

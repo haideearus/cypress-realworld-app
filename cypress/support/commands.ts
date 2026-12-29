@@ -249,7 +249,7 @@ Cypress.Commands.add("createTransaction", (payload) => {
     });
 });
 
-Cypress.Commands.add("nextTransactionFeedPage", (service, page) => {
+Cypress.Commands.add("nextTransactionFeedPage", (service, page, fromPage) => {
   const log = Cypress.log({
     name: "nextTransactionFeedPage",
     displayName: "NEXT TRANSACTION FEED PAGE",
@@ -266,10 +266,16 @@ Cypress.Commands.add("nextTransactionFeedPage", (service, page) => {
 
   return cy
     .window({ log: false })
-    .then((win) => {
+    .its(service)
+    .should((actor) => {
+      // cy.wait observes the HTTP response before the actor necessarily leaves loading.
+      const state = actor.getSnapshot();
+      expect(state.matches("success"), `${service} settled`).to.equal(true);
+      expect(state.context.pageData).to.include({ page: fromPage, totalPages: page });
+    })
+    .then((actor) => {
       log.snapshot("before");
-      // @ts-ignore
-      return win[service].send("FETCH", { page });
+      actor.send("FETCH", { page });
     })
     .then(() => {
       log.snapshot("after");
