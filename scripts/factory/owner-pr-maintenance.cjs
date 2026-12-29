@@ -72,14 +72,33 @@ async function readOwnerPlan(store, snapshot) {
   return active;
 }
 
-async function checkOwnerMode(api, snapshot) {
+async function checkOwnerMode(api, snapshot, queued) {
   if (snapshot.state.stageIntent || snapshot.state.meteredCompletion) return false;
-  return checkPausedControls(api, snapshot);
+  if (queued === undefined) return checkPausedControls(api, snapshot);
+  // Actions captures repository variables at queue time. A later pause does
+  // not retroactively put a waiting run into owner mode. Reject ties, too.
+  try {
+    const ids = [queued.verifyRunId, queued.reviewRunId];
+    if (!ids.every(numericId) || ids[0] === ids[1] || !c.stringMatch(c.SHA, queued.head))
+      return false;
+    const starts = await Promise.all(ids.map(async id => {
+      const row = await api.request("GET", ROOT + "/actions/runs/" + id);
+      if (String(row?.id) !== id || row?.run_attempt !== 1 || row.event !== "pull_request" ||
+          row.head_sha !== queued.head || typeof row.created_at !== "string") return NaN;
+      return Date.parse(row.created_at);
+    }));
+    if (!starts.every(Number.isFinite)) return false;
+    return checkPausedControls(api, snapshot, Math.min(...starts));
+  } catch {
+    return false;
+  }
 }
 
 // Renewing an existing unsent pilot pair may leave it pending. All owner PR
 // operations still require the completely idle ledger in checkOwnerMode.
-async function checkPausedControls(api, snapshot) {
+async function checkPausedControls(api, snapshot, earliestRun) {
+  const prior = row => earliestRun === undefined ||
+    (typeof row?.updated_at === "string" && Date.parse(row.updated_at) < earliestRun);
   const { state } = snapshot;
   if (
     snapshot.legacy ||
@@ -100,7 +119,7 @@ async function checkPausedControls(api, snapshot) {
       Promise.all(
         Object.entries(requiredVariables).map(async ([name, value]) => {
           const row = await read(`/actions/variables/${name}`);
-          return row?.name === name && row.value === value;
+          return row?.name === name && row.value === value && prior(row);
         })
       ),
       optional(() => read(`/actions/variables/${ordinaryName}`)),
@@ -109,7 +128,7 @@ async function checkPausedControls(api, snapshot) {
     ]);
     return (
       variables.every(Boolean) &&
-      (ordinary === undefined || (ordinary?.name === ordinaryName && ordinary.value === "false")) &&
+      prior(ordinary) && (ordinary === undefined || (ordinary?.name === ordinaryName && ordinary.value === "false")) &&
       protection?.strict === true &&
       same(
         protection.checks?.map(({ context, app_id }) => [context, app_id]).sort(),

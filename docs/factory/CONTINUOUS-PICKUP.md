@@ -31,7 +31,15 @@ for audit. It cannot authorize changed controller bytes.
    Check the protected parent `7e671cd403d6561b32b310fe530fbfbc4feba350` and the original
    [main verification](https://github.com/haideearus/cypress-realworld-app/actions/runs/52271761812).
    Keep [#457](https://github.com/haideearus/cypress-realworld-app/issues/457) open and unlabeled.
-2. Use the reviewed `continuous-setup` operation for PR #456 on
+2. Check the original [failed CI](https://github.com/haideearus/cypress-realworld-app/actions/runs/52436138720)
+   and the [cancelled waiting job](https://github.com/haideearus/cypress-realworld-app/actions/runs/52436821679).
+   The failed pair captured different settings. The old reservation is read-only and accounts
+   for 72,999 ms. Only its exact settlement opens one replacement slot on the same PR.
+   Pause all three controls **before** queuing either replacement job. Set ordinary pickup,
+   automation and merging explicitly to false. Keep the controls unchanged until both checks
+   finish. For this upgrade and both registry steps, both jobs must be newer than every mode
+   variable. A timestamp tie, missing timestamp or an old queue entry blocks reservation.
+   Use the reviewed `continuous-setup` operation for PR #456 on
    `codex/455-verify-run-deployments`. Use the separate Bootstrap Review App verdict on that
    commit, both protected checks and a protected merge. The owner-main job must produce a
    fresh report on the merged controller with zero model calls.

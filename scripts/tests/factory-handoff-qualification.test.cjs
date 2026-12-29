@@ -111,10 +111,10 @@ test("the measured permit binds both roles to the one real issue and setup PR", 
   }
 });
 
-test("the bootstrap recognizes the original draft once and two scoped registry updates", () => {
+test("the bootstrap recognizes one protected successor and two scoped registry updates", () => {
   const base = "7e671cd403d6561b32b310fe530fbfbc4feba350";
   const target = { base, head: "c".repeat(40), pull: 456, branch: "codex/455-verify-run-deployments" };
-  assert.equal(owner.bootstrapKeyFor(target), "continuous-setup-455");
+  assert.equal(owner.bootstrapKeyFor(target), "continuous-setup-retry-455");
   for (const change of [{ pull: 455 }, { pull: 457 }, { branch: "other" }, { base: owner.RENEW_BASE }])
     assert.equal(owner.bootstrapKeyFor({ ...target, ...change }), null);
   for (const [branch, key, floor] of [
@@ -125,4 +125,100 @@ test("the bootstrap recognizes the original draft once and two scoped registry u
     assert.equal(owner.bootstrapKeyFor({ ...target, branch, pull: floor + 1 }), key);
     assert.equal(owner.policyBoundBootstrapKey(key), true);
   }
+});
+
+// Reproduce the actual first reservation without a token, a network call or a mutable registry.
+const previousHead = "a879f541778939d8899536e6e6be0c0dad64e02f";
+const previousPlan = {
+  version: 1, issuedAt: "2026-12-29T02:55:49.989Z", expiresAt: "2026-12-29T06:04:27.103Z",
+  target: {
+    head: previousHead, branch: "codex/455-verify-run-deployments", pull: 456,
+    base: "7e671cd403d6561b32b310fe530fbfbc4feba350", merge: "4b77f1bf44ce9396e35440584bda9413d47c56ed",
+    tree: "f75565a608ad1de943a0b9ad8ba9ee4923576c53", reviewId: 162209789584, reviewerId: 6022589,
+    reviewSource: "codex-check", reviewDigest: "68bce1491757d2d1e8865ed84a6645c2cba83007a8a11942d1325d776ade0fb7",
+    workflowBlobs: { review: "9c395d88196d9985c170e46ac6bbdbb60882ad14", verify: "87c6430fb989d672c96a5e65c2de507f23d9b1b6" },
+  },
+  jobs: {
+    verify: { kind: "verify", head: previousHead, status: "waiting", conclusion: null,
+      runId: "52436138720", jobId: 162207586497, checkSuiteId: 141794261962 },
+    review: { kind: "review", head: previousHead, status: "waiting", conclusion: null,
+      runId: "52436821679", jobId: 162209866974, checkSuiteId: 141796140902, action: "ready_for_review" },
+  },
+};
+const previousReceipt = {
+  version: 1, actualRunnerMs: 72999, overrun: false, planDigest: c.hash(previousPlan),
+  checks: {
+    verify: { ...previousPlan.jobs.verify, status: "completed", conclusion: "failure", runnerMs: 72999 },
+    review: { ...previousPlan.jobs.review, status: "completed", conclusion: "cancelled", runnerMs: 0 },
+  },
+};
+
+test("the stale #456 pair is immutable and only its exact failed settlement permits a replacement", async () => {
+  const b = require("../factory/owner-pr-bootstrap-state.cjs");
+  const original = owner.bootstrapKeyFor(previousPlan.target);
+  assert.equal(original, "continuous-setup-455");
+  assert.notEqual(original, owner.CONTINUOUS_LANE);
+  assert.equal(owner.validBootstrapTarget(previousPlan.target), true);
+  const rejected = await b.reserveBootstrap({
+    key: original, store: {}, pull: 456, expectedHead: previousHead, reviewSource: "codex-check",
+    reviewId: previousPlan.target.reviewId, now: Date.now, authorizeRegistryCost: () => null,
+    verifyRunId: previousPlan.jobs.verify.runId, reviewRunId: previousPlan.jobs.review.runId,
+  });
+  assert.equal(rejected.reason, "HOLD_OWNER_PR_BOOTSTRAP_INPUT");
+  assert.equal(c.hash(previousPlan), "77850d395b0711736b7a808b0da9d49a4d3207f26a41736f2372f8511c59dcca");
+  assert.equal(c.hash(previousReceipt), "a27393fbe9daeeaeab17bea1be9e2853f830837c118effccfbaac9c6b1fa9afb");
+  const snapshot = { ref: "d".repeat(40) };
+  const make = (plan, receipt) => ({ async readJson(path, ref) {
+    assert.equal(ref, snapshot.ref);
+    if (path === "owner-pr-bootstrap/continuous-setup-455/reservation.json") return plan;
+    if (path === "owner-pr-bootstrap/continuous-setup-455/settled.json") return receipt;
+    throw Object.assign(Error("absent"), { status: 404 });
+  } });
+  const store = make(previousPlan, previousReceipt);
+  assert.equal(await b.readBootstrapPlan(store, snapshot, original), null);
+  assert.deepEqual(await b.readBootstrap(store, snapshot, owner.CONTINUOUS_LANE), {});
+  assert.equal(await b.settledFirstHandoff(store, snapshot), true);
+  for (const edit of [
+    x => { delete x.receipt; },
+    x => { x.receipt.checks.verify.conclusion = "success"; },
+    x => { x.receipt.actualRunnerMs++; x.receipt.checks.verify.runnerMs++; },
+    x => { x.receipt.checks.review.conclusion = "failure"; },
+    x => { x.plan.target.reviewId++; x.receipt.planDigest = c.hash(x.plan); },
+  ]) {
+    const row = structuredClone({ plan: previousPlan, receipt: previousReceipt });
+    edit(row);
+    assert.equal(await b.settledFirstHandoff(make(row.plan, row.receipt), snapshot), false);
+  }
+  assert.equal(await b.settledFirstHandoff(make(undefined, undefined), snapshot), false);
+});
+
+test("reject either job queued before pickup paused, even if the settings are now correct", async () => {
+  const { checkOwnerMode } = require("../factory/owner-pr-maintenance.cjs");
+  const { ROOT } = require("../factory/github.cjs");
+  const snapshot = { state: { version: 3, stopped: false, activeTickets: {} } };
+  const queue = { head: "e".repeat(40), verifyRunId: "52436138720", reviewRunId: "52436821679" };
+  const early = "2026-12-29T02:50:05Z", paused = "2026-12-29T02:55:00Z", fresh = "2026-12-29T02:55:16Z";
+  const switches = { ...controls, FACTORY_LIFECYCLE_MODE: "runner-time", FACTORY_AUTOMATION_ENABLED: "false" };
+  const check = (v, r, change = {}) => checkOwnerMode({ async request(method, uri) {
+    assert.equal(method, "GET");
+    const id = uri.split("/").pop();
+    if (uri.includes("/actions/runs/"))
+      return { id: Number(id), head_sha: queue.head, run_attempt: 1, event: "pull_request",
+        created_at: id === queue.verifyRunId ? v : r };
+    if (uri.includes("/actions/variables/"))
+      return { name: id, value: switches[id], updated_at: paused, ...change[id] };
+    if (uri.endsWith("/required_status_checks"))
+      return { strict: true, checks: ["verify", "Factory review gate"].map(context => ({ context, app_id: 15368 })) };
+    if (uri.endsWith("/actions/cache/usage"))
+      return { full_name: ROOT.slice(7), active_caches_count: 0, active_caches_size_in_bytes: 0 };
+    assert.fail(uri);
+  } }, snapshot, queue);
+  assert.equal(await check(fresh, fresh), true);
+  for (const date of [early, paused, undefined, "invalid"]) {
+    assert.equal(await check(date, fresh), false);
+    assert.equal(await check(fresh, date), false);
+  }
+  assert.equal(await check(fresh, fresh, { FACTORY_AUTOMERGE_ENABLED: { updated_at: fresh } }), false);
+  assert.equal(await check(fresh, fresh, { FACTORY_ORDINARY_PICKUP_ENABLED: { updated_at: undefined } }), false);
+  assert.equal(await check(fresh, fresh, { FACTORY_AUTOMATION_ENABLED: { value: "true" } }), false);
 });

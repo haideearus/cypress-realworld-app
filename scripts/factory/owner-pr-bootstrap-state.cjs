@@ -7,7 +7,7 @@ const {
   PUBLICATION_ARCHIVE, PUBLICATION_SETUP_LANE, LIVE_BASE_LANE, ORDER_LANE, PUBLICATION_PERMIT_LANE,
   VERDICT_LANE, VERDICT_PERMIT_LANE,
   RENEW_LANE, RENEW_PERMIT_LANE, RENEW_ROLES_LANE,
-  CONTINUOUS_LANE, BALANCE_PERMIT_LANE, CONTINUOUS_ROLES_LANE,
+  CONTINUOUS_ARCHIVE, CONTINUOUS_LANE, BALANCE_PERMIT_LANE, CONTINUOUS_ROLES_LANE,
   REWORK_LANE, REWORK_RETRY_LANE, REWORK_PERMIT_LANE,
   CHECKPOINT_LANE,
   HANDOFF_LANE,
@@ -39,7 +39,8 @@ const bootstrapPaths = Object.freeze({
   [PUBLICATION_SETUP_LANE]: "owner-pr-bootstrap/publication-recheck-417",
   [LIVE_BASE_LANE]: "owner-pr-bootstrap/live-base-417",
   [ORDER_LANE]: "owner-pr-bootstrap/ticket-order-417",
-  [CONTINUOUS_LANE]: "owner-pr-bootstrap/continuous-setup-455",
+  [CONTINUOUS_ARCHIVE]: "owner-pr-bootstrap/continuous-setup-455",
+  [CONTINUOUS_LANE]: "owner-pr-bootstrap/continuous-setup-retry-455",
   [BALANCE_PERMIT_LANE]: "owner-pr-bootstrap/balance-permit-455",
   [CONTINUOUS_ROLES_LANE]: "owner-pr-bootstrap/continuous-install-455",
   [RENEW_LANE]: "owner-pr-bootstrap/regular-setup-442",
@@ -109,6 +110,19 @@ async function readBootstrap(store, snapshot, key = "initial") {
   return { plan, receipt };
 }
 
+// Match both records. A successful attempt, a changed charge or an unsettled
+// job cannot open the recovery reservation.
+async function settledFirstHandoff(store, snapshot) {
+  try {
+    const { plan, receipt } = await readBootstrap(store, snapshot, CONTINUOUS_ARCHIVE);
+    return Boolean(plan && receipt &&
+      c.hash(plan) === "77850d395b0711736b7a808b0da9d49a4d3207f26a41736f2372f8511c59dcca" &&
+      c.hash(receipt) === "a27393fbe9daeeaeab17bea1be9e2853f830837c118effccfbaac9c6b1fa9afb");
+  } catch {
+    return false;
+  }
+}
+
 async function readBootstrapPlan(store, snapshot, key) {
   const { plan, receipt } = await readBootstrap(store, snapshot, key);
   return plan && !receipt ? plan : null;
@@ -138,7 +152,7 @@ async function reserveBootstrap({
   if (
     !c.stringMatch(c.SHA, expectedHead) ||
     !positive(reviewId) ||
-    key === PUBLICATION_ARCHIVE || !Object.hasOwn(bootstrapPaths, key) ||
+    key === CONTINUOUS_ARCHIVE || key === PUBLICATION_ARCHIVE || !Object.hasOwn(bootstrapPaths, key) ||
     !positive(pull) ||
     (key === "initial" ? pull !== BOOTSTRAP_PULL : pull <= BOOTSTRAP_PULL || reviewSource !== "codex-check") ||
     !["github-review", "codex-check"].includes(reviewSource) ||
@@ -153,7 +167,9 @@ async function reserveBootstrap({
     const { readBootstrapPR, readBootstrapJob, validBootstrapTarget, bootstrapChecksCurrent } =
       bootstrapEvidence();
     const snapshot = await store.read();
-    if (!(await checkOwnerMode(api, snapshot))) return hold("PAUSED");
+    const queued = [CONTINUOUS_LANE, BALANCE_PERMIT_LANE, CONTINUOUS_ROLES_LANE].includes(key)
+      ? { head: expectedHead, verifyRunId, reviewRunId } : undefined;
+    if (!(await checkOwnerMode(api, snapshot, queued))) return hold(queued ? "PAUSED_BEFORE_QUEUE" : "PAUSED");
     if (await readOwnerPlan(store, snapshot)) return hold("ACTIVE");
     if ((await readBootstrap(store, snapshot, key)).plan) return hold("USED");
     if (await hasActiveBootstrap(store, snapshot)) return hold("ACTIVE");
@@ -206,7 +222,7 @@ async function reserveBootstrap({
         if (
           fresh.ref !== snapshot.ref ||
           !same(await currentCost(), cost) ||
-          !(await checkOwnerMode(api, fresh)) ||
+          !(await checkOwnerMode(api, fresh, queued)) ||
           !same(await readEvidence(), current) ||
           (await store.read()).ref !== fresh.ref ||
           now() + reservedMs >= Date.parse(plan.expiresAt)
@@ -310,6 +326,7 @@ async function checkBootstrapMergeReady({ api, store, key = "initial" }) {
 
 module.exports = {
   reserveBootstrap,
+  settledFirstHandoff,
   readBootstrap,
   readBootstrapPlan,
   hasActiveBootstrap,

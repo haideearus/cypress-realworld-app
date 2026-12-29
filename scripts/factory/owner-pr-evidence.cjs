@@ -125,7 +125,10 @@ const renewalWorkflowBlobs = Object.freeze({
   verify: RENEW_CI_WORKFLOW_BLOB, review: RENEW_REVIEW_WORKFLOW_BLOB,
 });
 const CONTINUOUS_BASE = "7e671cd403d6561b32b310fe530fbfbc4feba350";
-const CONTINUOUS_LANE = "continuous-setup-455";
+// The first CI job captured pickup before it was paused. Its record is read-only.
+const CONTINUOUS_ARCHIVE = "continuous-setup-455";
+const CONTINUOUS_FAILED_HEAD = "a879f541778939d8899536e6e6be0c0dad64e02f";
+const CONTINUOUS_LANE = "continuous-setup-retry-455";
 const BALANCE_PERMIT_LANE = "balance-permit-455";
 const CONTINUOUS_ROLES_LANE = "continuous-install-455";
 const continuousWorkflowBlobs = Object.freeze({
@@ -146,6 +149,7 @@ const continuousPaths = new Set([
   "scripts/factory/owner-pr-bootstrap-cli.cjs",
   "scripts/factory/owner-pr-bootstrap-state.cjs",
   "scripts/factory/owner-pr-evidence.cjs",
+  "scripts/factory/owner-pr-maintenance.cjs",
   "scripts/factory/pilot-runtime-scope.cjs",
   "scripts/factory/pr-protection-poll.cjs",
   "scripts/factory/qualification-evidence.cjs",
@@ -362,7 +366,7 @@ const policyBoundBootstrapKey = (key) => registryCandidateKey(key) ||
   key === QUALIFICATION_LANE || key === RECOVERY_SETUP_LANE || key === DURABLE_SETUP_LANE ||
   key === PUBLICATION_ARCHIVE || key === PUBLICATION_SETUP_LANE || key === LIVE_BASE_LANE ||
   key === ORDER_LANE || key === VERDICT_LANE || key === VERDICT_PERMIT_LANE ||
-  key === CONTINUOUS_LANE || key === BALANCE_PERMIT_LANE || key === CONTINUOUS_ROLES_LANE ||
+  key === CONTINUOUS_ARCHIVE || key === CONTINUOUS_LANE || key === BALANCE_PERMIT_LANE || key === CONTINUOUS_ROLES_LANE ||
   key === RENEW_LANE || key === RENEW_PERMIT_LANE || key === RENEW_ROLES_LANE ||
   key === REWORK_LANE || key === REWORK_RETRY_LANE || key === REWORK_PERMIT_LANE || registryExercise(key);
 const pinnedBootstrapWorkflows = {
@@ -378,6 +382,7 @@ const pinnedBootstrapWorkflows = {
   [ORDER_LANE]: publicationWorkflowBlobs,
   [VERDICT_LANE]: verdictWorkflowBlobs,
   [VERDICT_PERMIT_LANE]: verdictWorkflowBlobs,
+  [CONTINUOUS_ARCHIVE]: continuousWorkflowBlobs,
   [CONTINUOUS_LANE]: continuousWorkflowBlobs,
   [BALANCE_PERMIT_LANE]: continuousWorkflowBlobs,
   [CONTINUOUS_ROLES_LANE]: continuousWorkflowBlobs,
@@ -418,8 +423,10 @@ function bootstrapKeyFor(target) {
   if (bootstrapScope(target)) return "initial";
   if (trialBootstrapScope(target)) return TRIAL_BOOTSTRAP_KEY;
   if (!positive(target?.pull) || target.pull <= BOOTSTRAP_PULL || !sha(target.base)) return null;
-  if (target.branch === "codex/455-verify-run-deployments")
-    return target.pull === 456 && target.base === CONTINUOUS_BASE ? CONTINUOUS_LANE : null;
+  if (target.branch === "codex/455-verify-run-deployments") {
+    if (target.pull !== 456 || target.base !== CONTINUOUS_BASE || !sha(target.head)) return null;
+    return target.head === CONTINUOUS_FAILED_HEAD ? CONTINUOUS_ARCHIVE : CONTINUOUS_LANE;
+  }
   if (target.branch === "codex/455-bind-balance-exercise")
     return target.pull > 457 ? BALANCE_PERMIT_LANE : null;
   if (target.branch === "codex/455-install-regular-evidence")
@@ -1200,14 +1207,15 @@ async function settledContinuousBase(api, { store, snapshot }) {
     if (snapshot.legacy || state.stopped !== false || state.stageIntent || state.meteredCompletion ||
         Object.keys(state.activeTickets).length || state.sources["issue:457"] ||
         state.mutations["ordinary-admit:" + c.hash("issue:457")]) return false;
-    const [setup, release, original] = await Promise.all([
+    const [firstSettled, setup, release, original] = await Promise.all([
+      require("./owner-pr-bootstrap-state.cjs").settledFirstHandoff(store, snapshot),
       require("./qualification-evidence.cjs").setupFor(store, snapshot, RENEW_ROLES_LANE),
       require("./owner-main-ci.cjs").readOwnerMainCIReceipt({
         api, store, snapshot, head: CONTINUOUS_BASE, runId: "52271761812",
       }),
       store.load(state.sources["issue:443"], snapshot),
     ]);
-    return setup?.target.pull === 447 &&
+    return firstSettled && setup?.target.pull === 447 &&
       c.hash(setup.receipt) === "00fca81cccec920940205a9d0daacb461d80bb32ddabd84d16e4e891c69a83eb" &&
       release?.terminalDigest === "b7327c392b103228242a102b036477df7a4da4aeda53323f3c12c7d39287c213" &&
       release.head === CONTINUOUS_BASE && release.planDigest === setup.receipt.planDigest &&
@@ -1409,7 +1417,7 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
   const readPull = () => Promise.all([get(api, `/pulls/${number}`), get(api, "/branches/main")]);
   const [pull, main] = await readPull();
   const subject = pullSubject(pull, main, number);
-  if (!subject || bootstrapKey === PUBLICATION_ARCHIVE || bootstrapKey === REWORK_LANE ||
+  if (!subject || bootstrapKey === CONTINUOUS_ARCHIVE || bootstrapKey === PUBLICATION_ARCHIVE || bootstrapKey === REWORK_LANE ||
       (bootstrapKey && bootstrapKeyFor(subject) !== bootstrapKey)) return null;
   const { base, head, merge, branch } = subject;
   const [headCommit, mergeCommit] = await Promise.all([
@@ -1829,7 +1837,7 @@ module.exports = {
   LIVE_BASE_LANE, LIVE_BASE_START, LIVE_BASE_BRANCH,
   ORDER_LANE, ORDER_START, ORDER_BRANCH,
   VERDICT_LANE, VERDICT_PERMIT_LANE,
-  CONTINUOUS_BASE, CONTINUOUS_LANE, BALANCE_PERMIT_LANE, CONTINUOUS_ROLES_LANE,
+  CONTINUOUS_BASE, CONTINUOUS_ARCHIVE, CONTINUOUS_LANE, BALANCE_PERMIT_LANE, CONTINUOUS_ROLES_LANE,
   RENEW_BASE, RENEW_LANE, RENEW_PERMIT_LANE, RENEW_ROLES_LANE,
   REWORK_LANE, REWORK_RETRY_LANE, REWORK_PERMIT_LANE,
   RECOVERY_SETUP_LANE, RECOVERY_PERMIT_LANE,
