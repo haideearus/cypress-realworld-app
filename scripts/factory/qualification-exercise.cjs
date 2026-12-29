@@ -3,13 +3,20 @@
 const c = require("./lifecycle-contract.cjs");
 // Each profile is constructed here, never from a workflow input. Earlier
 // exercises must still verify under their original limits and history.
-function profile(label) {
-const issue = label ? 443 : 418;
-const criteriaHash = label ? "a4655d2e91e220f95a72f12249fb019090ea45758b1bbd5a70d9cc29c0c846b8" : "35ccd8b0fdddb2279d2350cdf6a86e400d4401c823cd5807aeb777f36c779500";
+// The later exercises share an isolated two-session submission protocol.
+// Only the original #418 profile can select any historical recovery.
+function profile(kind) {
+const label = kind === "label";
+const exactFunds = kind === "balance";
+const singleCheckpoint = label || exactFunds;
+const issue = exactFunds ? 457 : label ? 443 : 418;
+const criteriaHash = exactFunds ? "9207e18a258034bbe706fa8f41cc7c0ed0c21617eb72692fa9ea4c2a133ab68e" :
+  label ? "a4655d2e91e220f95a72f12249fb019090ea45758b1bbd5a70d9cc29c0c846b8" : "35ccd8b0fdddb2279d2350cdf6a86e400d4401c823cd5807aeb777f36c779500";
 const policyId = "bf323cd2965fe13b72ebb3060c2c1f82a78f1b24e092f5f9b0b26627181f7721";
 const lifecycleId = "lc-" + c.hash("issue:" + issue);
-const exercise = label ? "amount-label-checkpoint" : "one-turn-checkpoint";
-const testFile = label ? "src/utils/__tests__/amountRangeLabel.test.ts" : "src/utils/__tests__/amountRangePrecision.test.ts";
+const exercise = exactFunds ? "balance-checkpoint" : label ? "amount-label-checkpoint" : "one-turn-checkpoint";
+const testFile = exactFunds ? "src/utils/__tests__/exactBalance.test.ts" :
+  label ? "src/utils/__tests__/amountRangeLabel.test.ts" : "src/utils/__tests__/amountRangePrecision.test.ts";
 const sourceFile = "src/utils/transactionUtils.ts";
 const interruption = "error_max_turns";
 const codingLimit = 1200000;
@@ -35,7 +42,7 @@ const thirdGrants = [
   "native-ci:" + failedRoute + ":1", "native-review-initial:" + failedRoute,
 ];
 const secondCharge = 21746;
-const validAllowance = value => label ? value === codingLimit : [codingLimit, codingLimit - priorCharge, submissionAllowance, formattedAllowance].includes(value);
+const validAllowance = value => singleCheckpoint ? value === codingLimit : [codingLimit, codingLimit - priorCharge, submissionAllowance, formattedAllowance].includes(value);
 const priorGrant = "pickup:560b3bce47ff245e7851f99582284473beb173784516dbf20d3632027dfe7ec5";
 const priorCharge = 21780;
 const submissionAllowance = codingLimit - priorCharge - secondCharge;
@@ -70,7 +77,7 @@ function publicationRecovery(state, lifecycle) {
 }
 
 function allowance(scope) {
-  if (label) return codingLimit;
+  if (singleCheckpoint) return codingLimit;
   if (scope?.exercise === formatted) return formattedAllowance;
   if (scope?.exercise === submission) return submissionAllowance;
   return scope?.exercise === recovery ? codingLimit - priorCharge : codingLimit;
@@ -85,7 +92,7 @@ function firstAllocation(scope) {
 // validate on their original controller. They cannot consume this permit.
 function debit(lifecycle) {
   const grants = lifecycle?.runnerBudget?.grants ?? {};
-  if (label) return Object.keys(grants).some(historic) ? null : 0;
+  if (singleCheckpoint) return Object.keys(grants).some(historic) ? null : 0;
   const published = thirdGrants.some(id => Object.hasOwn(grants, id));
   if (published && (!Object.hasOwn(grants, priorGrant) || !Object.hasOwn(grants, secondGrant))) return null;
   if (!Object.hasOwn(grants, priorGrant)) return Object.hasOwn(grants, secondGrant) ? null : 0;
@@ -100,7 +107,7 @@ function debit(lifecycle) {
 }
 
 function requeue(before, head) {
-  if (label) return null;
+  if (singleCheckpoint) return null;
   if (!matchesTicket(before) || !c.stringMatch(c.SHA, head) || head === before.head || head === priorHead)
     return null;
   if (c.hash(before) === thirdHeldDigest) {
@@ -118,7 +125,7 @@ function requeue(before, head) {
 }
 
 function recoveryMatches(state, lifecycle, scope) {
-  if (label) return selected(scope) && matchesTicket(lifecycle) && debit(lifecycle) === 0 &&
+  if (singleCheckpoint) return selected(scope) && matchesTicket(lifecycle) && debit(lifecycle) === 0 &&
     state.sources?.["issue:" + issue] === lifecycleId;
   const has = id => Object.hasOwn(state.mutations ?? {}, id);
   if (scope?.exercise === formatted) return selected(scope) && publicationRecovery(state, lifecycle) &&
@@ -135,7 +142,7 @@ function recoveryMatches(state, lifecycle, scope) {
 }
 
 function selected(scope) {
-  return (label ? scope?.exercise === exercise : [exercise, recovery, submission, formatted].includes(scope?.exercise)) && scope.issue === issue && scope.criteriaHash === criteriaHash &&
+  return (singleCheckpoint ? scope?.exercise === exercise : [exercise, recovery, submission, formatted].includes(scope?.exercise)) && scope.issue === issue && scope.criteriaHash === criteriaHash &&
     scope.policyId === policyId && !Object.hasOwn(scope, "codeContinuation");
 }
 
@@ -265,10 +272,10 @@ function canClaim(lifecycle, current) {
     : code.length === 0);
 }
 
-const submits = value => label ? value === exercise : [submission, formatted].includes(value);
-const submitsAt = available => label ? available === codingLimit : [submissionAllowance, formattedAllowance].includes(available);
-const formats = value => label ? value === exercise : value === formatted;
-const formatLimit = firstAllocation({ exercise: label ? exercise : formatted });
+const submits = value => singleCheckpoint ? value === exercise : [submission, formatted].includes(value);
+const submitsAt = available => singleCheckpoint ? available === codingLimit : [submissionAllowance, formattedAllowance].includes(available);
+const formats = value => singleCheckpoint ? value === exercise : value === formatted;
+const formatLimit = firstAllocation({ exercise: singleCheckpoint ? exercise : formatted });
 
 function role(resuming, available) {
   if (!resuming && submitsAt(available))
@@ -280,6 +287,14 @@ function role(resuming, available) {
 }
 
 function openingPrompt(root, available) {
+  if (exactFunds) return [
+    "You have one turn. Immediately call submit_regression once with only a complete Vitest file in the source field.",
+    "Import test and expect from vitest and hasSufficientFunds, getChargeAmount and getTransferAmount from ../transactionUtils.",
+    "Import type { User, Transaction } from ../../models. Use synthetic fixtures { balance } as User and { amount } as Transaction.",
+    "Expect balances 2500 and 1 to cover payments of exactly 2500 and 1 cents respectively. The exact charge leaves zero.",
+    "For a payment of 2500, expect 2499 to be insufficient with a transfer of 1, and 2501 to be sufficient with 1 left.",
+    "No markdown, file edits or other actions. Stay under 8192 UTF-8 bytes. A new session gets the scanned test read-only.",
+  ].join(" ");
   if (label) return [
     "You have one turn. Immediately call submit_regression once with only a complete Vitest file in the source field.",
     "Import test and expect from vitest and the named helpers from ../transactionUtils. Use exact string equality.",
@@ -331,7 +346,7 @@ function verifyExercise(packet, identity, allowance) {
       typeof file.content === "string" && file.content.trim().length > 0);
 }
 return {
-  label, submits, formats, formatLimit,
+  label, exactFunds, singleCheckpoint, submits, formats, formatLimit,
   issue, criteriaHash, policyId, lifecycleId, exercise, testFile, sourceFile, interruption,
   recovery, submission, submissionAllowance, validAllowance, secondCharge, priorGrant, priorCharge, priorHead, previousPermit, heldDigest, rebaseId,
   secondHead, secondGrant, secondHeldDigest, secondPermit, submissionRebaseId, verifiedRebase,
@@ -344,11 +359,12 @@ return {
 };
 }
 
-const original = profile(false);
-const renewal = Object.freeze(profile(true));
-const forEnv = env => renewal.pinned(env) ? renewal : original;
-const forId = id => id === renewal.lifecycleId ? renewal : original;
-const forIssue = n => n === renewal.issue ? renewal : original;
+const original = profile("precision");
+const renewal = Object.freeze(profile("label"));
+const balance = Object.freeze(profile("balance"));
+const forEnv = env => balance.pinned(env) ? balance : renewal.pinned(env) ? renewal : original;
+const forId = id => id === balance.lifecycleId ? balance : id === renewal.lifecycleId ? renewal : original;
+const forIssue = n => n === balance.issue ? balance : n === renewal.issue ? renewal : original;
 const reservedIssue = n => forIssue(n).issue === n;
 const reservedId = id => forId(id).lifecycleId === id;
-module.exports = Object.assign(original, { renewal, forEnv, forId, forIssue, reservedId, reservedIssue });
+module.exports = Object.assign(original, { renewal, balance, forEnv, forId, forIssue, reservedId, reservedIssue });

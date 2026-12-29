@@ -1,0 +1,71 @@
+# Verify one repair at a time
+
+[Maintenance #455](https://github.com/haideearus/cypress-realworld-app/issues/455)
+covers the stalled handoffs after [release #447](https://github.com/haideearus/cypress-realworld-app/pull/447).
+The runtime authority hashes the controller sources. The old role evidence stays in the registry
+for audit. It cannot authorize changed controller bytes.
+
+## Failure boundaries
+
+- [#449](https://github.com/haideearus/cypress-realworld-app/issues/449) exhausted its coding allowance.
+  A scheduled retry cannot consume the amount reserved for independent review. An unaffordable
+  attempt yields to another funded repair. Preserve its balance and its history.
+- On [#451](https://github.com/haideearus/cypress-realworld-app/issues/451), triage timing had
+  settled before completion failed. Only replay the exact matching non-model timing for the
+  bound completion retry. A second charge, changed job, or missing proof must hold.
+- Give pending PR CI a position in the bounded scan ahead of old terminal results. The
+  remaining slots still rotate. The scan does not authorize another run.
+- For protected trial jobs, verify the run and its first attempt separately. Check the
+  deployment metadata before excluding entries that predate the run. A tie still counts.
+  Never truncate an ambiguous list of possible matches. Retain the 12-status limit.
+- On [#453](https://github.com/haideearus/cypress-realworld-app/pull/453) and
+  [#454](https://github.com/haideearus/cypress-realworld-app/pull/454) a funding reservation
+  coincided with the final gate. Discard the first reading and verify all evidence once more
+  only for a matching signed funding commit with unchanged state. Reject a second change.
+  Earlier failed checks remain failures. No passing verdict alone grants a merge.
+
+## Protected installation
+
+1. Settle current workers first. Pause automatic pickup and merging. Leave one slot, required
+   CI, independent review, a human production decision and zero additional spend in place.
+   Check the protected parent `7e671cd403d6561b32b310fe530fbfbc4feba350` and the original
+   [main verification](https://github.com/haideearus/cypress-realworld-app/actions/runs/52271761812).
+   Keep [#457](https://github.com/haideearus/cypress-realworld-app/issues/457) open and unlabeled.
+2. Check the original [failed CI](https://github.com/haideearus/cypress-realworld-app/actions/runs/52436138720)
+   and the [cancelled waiting job](https://github.com/haideearus/cypress-realworld-app/actions/runs/52436821679).
+   The failed pair captured different settings. The old reservation is read-only and accounts
+   for 72,999 ms. Only its exact settlement opens one replacement slot on the same PR.
+   Pause all three controls **before** queuing either replacement job. Set ordinary pickup,
+   automation and merging explicitly to false. Keep the controls unchanged until both checks
+   finish. For this upgrade and both registry steps, both jobs must be newer than every mode
+   variable. A timestamp tie, missing timestamp or an old queue entry blocks reservation.
+   Use the reviewed `continuous-setup` operation for PR #456 on
+   `codex/455-verify-run-deployments`. Use the separate Bootstrap Review App verdict on that
+   commit, both protected checks and a protected merge. The owner-main job must produce a
+   fresh report on the merged controller with zero model calls.
+3. On that exact main commit, use `qualification-evidence.cjs` and
+   `balance.preparePermit` with its measured run, original ticket, current policy and ledger.
+   Append just that record on `codex/455-bind-balance-exercise`. Use `balance-permit`,
+   independent review, both checks, protected merge and main CI. Do not copy a previous
+   worker's permit. Stop if model roles are already active for this controller.
+4. Use only #457 as the selected pilot under the [single-exercise controls](V3-QUALIFICATION.md#restore-regular-pickup-after-433).
+   Scope the regression to `src/utils/__tests__/exactBalance.test.ts` and the correction to
+   `src/utils/transactionUtils.ts`. Preserve the test through the single-turn interruption.
+   Share the original 1,500,000 units across sessions, including at most 900,000 for the first
+   session and 1,200,000 for all coding. Independently replay the exact, short and surplus
+   demo balances before and after the change. Verify the separate review, both required checks,
+   protected merge and main CI. The merge-only window cannot start coding or review.
+5. Pause again and clear the selector. On the landed release ask `balance.prepareActivation`
+   to reconstruct both observers, usage, checkpoint, patch, checks, merge and main CI.
+   Append only the resulting record on `codex/455-install-regular-evidence`. Use
+   `continuous-install` with fresh independent review and both checks. Verify the installed
+   roles and the zero-spend controls after main CI. The owner approves Render manually.
+
+## Evidence for regular pickup
+
+Once the owner-approved release is live, verify two ordinary tickets with confirmed regressions.
+Check that the bot selected and repaired each one, the checks passed on its current commit,
+and the bot merged the first before admitting the second. Inspect every ledger revision for
+overlap and preserve every debit. A manual approval, rerun or recovery of an individual
+ticket invalidates the unattended demonstration. Record that assistance separately.
+A merge can release the slot while its production deployment awaits the owner.

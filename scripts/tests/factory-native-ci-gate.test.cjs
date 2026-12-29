@@ -168,6 +168,91 @@ async function setup({
   };
 }
 
+for (const miss of ["binding", "settlement"]) {
+  test("prioritize CI " + miss + " without charging earlier tickets again", async () => {
+    const s = await setup();
+    const api = s.nativeAPI;
+    const store = s.store;
+    const completedJobs = (id) => Object.keys(CI_TIMEOUTS).map((name, i) => ({
+      id: id * 10 + i, name, run_id: id, run_attempt: 1, head_sha: head,
+      status: "completed", conclusion: "success",
+      started_at: "2026-11-29T21:00:00.000Z",
+      completed_at: "2026-11-29T21:00:02.000Z",
+    }));
+    // Give each historical route its own ticket, PR, run, budget and settlement.
+    for (let i = 12; i < 19; i++) {
+      const old = r.initializeRunnerBudget(fixtures.lifecycle("issue:" + i), s.first.runnerBudget.profile);
+      await fixtures.admit(store, old, "admit-" + i);
+      const number = 100 + i;
+      const branch = "agent/factory-" + i;
+      const oldPR = { ...pr, number, head: { ...pr.head, ref: branch } };
+      const id = 1000 + i;
+      const prior = { ...run, id, head_branch: branch, pull_requests: [oldPR] };
+      const reader = {
+        async request(method, url) {
+          assert.equal(method, "GET");
+          if (url === ROOT + "/pulls/" + number) return structuredClone(oldPR);
+          const first = ROOT + "/actions/runs/" + id;
+          if (url === first || url === first + "/attempts/1") return structuredClone(prior);
+          if (url === first + "/attempts/1/jobs?per_page=100") {
+            const jobs = completedJobs(id);
+            return { jobs, total_count: jobs.length };
+          }
+          return api.request(method, url);
+        },
+      };
+      const options = { store, api: reader, runId: String(id), runAttempt: 1 };
+      const reserved = await s.reserve(old, { ...target, headBranch: branch, pullRequest: number });
+      assert.ok(reserved.ok, reserved.reason);
+      const bound = await current().bindNativeCI(options);
+      assert.ok(bound.ok, bound.reason);
+      prior.status = "completed";
+      prior.conclusion = "success";
+      const done = await current().settleNativeCI(options);
+      assert.ok(done.ok, done.reason);
+    }
+    assert.equal((await s.reserve()).ok, true);
+    const { ref } = await s.observe();
+    await store.mutateLifecycle(
+      { expectedRef: ref, id: s.first.id, mutationId: "fixture-code-finished" },
+      ({ lifecycle }) => ({ lifecycle: { ...lifecycle, phase: "ci", status: "waiting-ci" } })
+    );
+    const before = await store.read();
+    const index = require("../factory/native-ci-index.cjs");
+    const keys = Object.keys(before.state.nativeCI).sort();
+    assert.equal(keys.length, 8);
+    const targetKey = index.routeKey(target);
+    const { PICKUP_WINDOW_MS, pickupWindowStart } = require("../factory/wake-contract.cjs");
+    const time = pickupWindowStart(store.now());
+    const coldPage = keys.indexOf(targetKey) < 6 ? 1 : 0;
+    let clock = time + (Math.floor(time / PICKUP_WINDOW_MS) % 2 === coldPage ? 0 : PICKUP_WINDOW_MS);
+    if (miss === "settlement") clock -= PICKUP_WINDOW_MS;
+    store.now = () => clock;
+    s.data.request = { ...run, status: "waiting", conclusion: null };
+    s.data.jobs = [{ id: 200, name: "admission", run_id: 123, run_attempt: 1, head_sha: head,
+      status: "waiting", conclusion: null, runner_id: null, started_at: null, completed_at: null }];
+    const scan = () => current().reconcileNativeCI({ store, api, bindWaiting: true });
+    const result = await scan();
+    assert.equal(result.bound, 1, "find the first runner on its next scan");
+    clock += PICKUP_WINDOW_MS;
+    s.data.request = { ...run, status: "completed", conclusion: "success" };
+    s.data.jobs = completedJobs(123);
+    const paid = await scan();
+    assert.equal(paid.settled, 1, "settle the result on its next scan");
+    const after = await s.observe();
+    assert.equal(after.lifecycle.phase, "review");
+    assert.equal(after.lifecycle.consumed.runnerMs, 8000);
+    clock += PICKUP_WINDOW_MS;
+    await scan();
+    const again = await s.observe();
+    assert.equal(again.ref, after.ref);
+    assert.equal(again.lifecycle.consumed.runnerMs, 8000);
+    for (const [id, row] of Object.entries(before.state.lifecycleIndex)) {
+      if (id !== s.first.id) assert.deepEqual((await store.read()).state.lifecycleIndex[id], row);
+    }
+  });
+}
+
 test("normal ticket enters review once whether CI settles before or after code releases", async () => {
   for (const ciFinishesFirst of [false, true]) {
     const s = await setup();
@@ -736,7 +821,9 @@ test("only the unmodified combined workflow receives its checked verify bounds",
   const actual = workflowBlob(file);
   const index = require("../factory/native-ci-index.cjs");
   const definition = load(file);
-  assert.equal(actual, index.RENEW_CI_WORKFLOW_BLOB);
+  assert.equal(actual, index.HANDOFF_CI_455_BLOB);
+  assert.deepEqual(index.ciTimeouts(index.HANDOFF_CI_455_BLOB), { verify: 57 });
+  assert.notEqual(actual, index.RENEW_CI_WORKFLOW_BLOB);
   assert.notEqual(actual, index.REWORK_CI_WORKFLOW_BLOB);
   assert.deepEqual(index.ciTimeouts(index.RENEW_CI_WORKFLOW_BLOB), { verify: 57 });
   assert.notEqual(actual, index.VERDICT_CI_WORKFLOW_BLOB);

@@ -355,6 +355,169 @@ function makeOrdinary(role = "trial-stage") {
   return f;
 }
 
+function withHistory(role, count = 12) {
+  const f = makeOrdinary(role);
+  const path = Object.keys(f.endpoints).find((key) => key.includes("/deployments?sha="));
+  const rows = f.endpoints[path];
+  const older = new Date(Date.parse(date) - 1000).toISOString();
+  for (let i = 0; i < count; ++i) {
+    const id = 100 + i;
+    rows.push({
+      ...f.deployment,
+      id,
+      url: "https://api.github.com" + ROOT + "/deployments/" + id,
+      created_at: older,
+    });
+  }
+  return { ...f, rows };
+}
+
+test("the thirteenth deployment on a controller still needs only the current job's history", async () => {
+  for (const role of ["trial-complete", "trial-stage", "trial-observe"]) {
+    const f = withHistory(role, role === "trial-observe" ? 99 : 12);
+    f.rows.reverse();
+    const requested = [];
+    const read = f.input.api.readPage.bind(f.input.api);
+    f.input.api.readPage = async (path) => {
+      if (path.includes("/statuses?")) requested.push(path);
+      return read(path);
+    };
+    const result = await approveTrialJob({ ...f.input, inspectOnly: true });
+    assert.equal(result.code, "READY", role);
+    assert.deepEqual(requested, [ROOT + "/deployments/22/statuses?per_page=100"]);
+    assert.equal(f.claimed.size, 0);
+    assert.equal((await approveTrialJob(f.input)).code, "APPROVED");
+    assert.equal(f.posts.length, 1);
+    assert.equal((await approveTrialJob(f.input)).code, "HOLD_RESERVATION");
+  }
+});
+
+function firstAttempt(f, offsetMs) {
+  const attempt = { ...f.rawRun, created_at: new Date(Date.parse(date) + offsetMs).toISOString() };
+  f.endpoints[ROOT + "/actions/runs/" + f.input.runId + "/attempts/1"] = attempt;
+  return attempt;
+}
+
+test("GitHub can create attempt 1 a second later than its run", async () => {
+  for (const role of ["trial-complete", "trial-stage", "trial-observe"]) {
+    for (const count of [0, 12]) {
+      const f = withHistory(role, count);
+      f.behavior.now += 3000;
+      f.rawRun.created_at = date.replace(".000Z", "Z");
+      firstAttempt(f, 1000);
+      f.deployment.created_at =
+        f.status.created_at =
+        f.status.updated_at =
+          new Date(Date.parse(date) + 2000).toISOString();
+      assert.equal((await approveTrialJob(f.input)).code, "APPROVED", role);
+      assert.equal(f.posts.length, 1);
+    }
+  }
+});
+
+test("run binding rejects invalid timestamps, malformed history and ambiguous same-second routes", async () => {
+  for (const change of [
+    (f) => {
+      firstAttempt(f, 1000);
+    },
+    (f) => {
+      f.behavior.now += 3000;
+      firstAttempt(f, -1000);
+    },
+    (f) => {
+      firstAttempt(f, 0).created_at = "2026-12-02 10:00:00Z";
+    },
+    (f) => {
+      f.rawRun.created_at = "2026-12-02 10:00:00Z";
+    },
+    (f) => {
+      f.rows[1].created_at = "yesterday";
+    },
+    (f) => {
+      f.rows[1].id = f.rows[2].id;
+      f.rows[1].url = f.rows[2].url;
+    },
+    (f) => {
+      f.rows[1].creator = { ...bot, id: 8 };
+    },
+    (f) => {
+      f.rows[1].sha = "f".repeat(40);
+    },
+    (f) => {
+      f.deployment.created_at = f.rows[1].created_at;
+    },
+    (f) => {
+      for (const row of f.rows) row.created_at = date;
+    },
+    (f) => {
+      f.rows[1].created_at = date;
+      f.endpoints[ROOT + "/deployments/100/statuses?per_page=100"] = [
+        { ...f.status, id: 42, deployment_url: f.rows[1].url },
+      ];
+    },
+  ]) {
+    const f = withHistory("trial-complete");
+    change(f);
+    assert.notEqual((await approveTrialJob(f.input)).code, "APPROVED", change.toString());
+    assert.equal(f.claimed.size, 0);
+    assert.equal(f.posts.length, 0);
+  }
+});
+
+test("incomplete or oversized deployment pages hold before spending a reservation", async () => {
+  for (const overflow of [false, true]) {
+    const f = withHistory("trial-complete", overflow ? 100 : 12);
+    const read = f.input.api.readPage.bind(f.input.api);
+    f.input.api.readPage = async (path) => {
+      const page = await read(path);
+      if (!overflow && path.includes("/deployments?")) page.link = '<next>; rel="next"';
+      return page;
+    };
+    assert.notEqual((await approveTrialJob(f.input)).code, "APPROVED");
+    assert.equal(f.claimed.size, 0);
+    assert.equal(f.posts.length, 0);
+  }
+});
+
+test("a later attempt time cannot discard an ambiguous route at the run time", async () => {
+  const f = withHistory("trial-complete");
+  f.behavior.now += 3000;
+  firstAttempt(f, 1000);
+  f.deployment.created_at =
+    f.status.created_at =
+    f.status.updated_at =
+      new Date(Date.parse(date) + 2000).toISOString();
+  f.rows[1].created_at = date;
+  f.endpoints[ROOT + "/deployments/100/statuses?per_page=100"] = [
+    { ...f.status, id: 42, deployment_url: f.rows[1].url },
+  ];
+  assert.equal((await approveTrialJob(f.input)).code, "HOLD_PROVIDER_PROOF");
+  assert.equal(f.claimed.size, 0);
+  assert.equal(f.posts.length, 0);
+});
+
+test("the run time and first attempt time must each remain stable through approval", async () => {
+  for (const change of ["run", "attempt"]) {
+    const f = makeOrdinary("trial-complete");
+    f.behavior.now += 6000;
+    const attempt = firstAttempt(f, 2000);
+    f.deployment.created_at =
+      f.status.created_at =
+      f.status.updated_at =
+        new Date(Date.parse(date) + 5000).toISOString();
+    const original = f.input.store.save;
+    f.input.store.save = async (...args) => {
+      const ref = await original(...args);
+      const target = change === "run" ? f.rawRun : attempt;
+      target.created_at = new Date(Date.parse(date) + 1000).toISOString();
+      return ref;
+    };
+    assert.notEqual((await approveTrialJob(f.input)).code, "APPROVED");
+    assert.ok(f.claimed.size > 0);
+    assert.equal(f.posts.length, 0);
+  }
+});
+
 async function interruptApproval(f) {
   const result = await approveTrialJob({
     ...f.input,
@@ -719,6 +882,77 @@ test("#418 approves just the bound completion retry after a cancelled receiver",
     assert.equal(JSON.parse(claim[1]).grantId, f.entry.grantId);
     assert.notEqual((await approveTrialJob(f.input)).code, "APPROVED");
     assert.equal(f.posts.length, 1);
+  }
+});
+
+// A receiver can fail after stage-timing is durable but before stage-release.
+// Build a real metered lifecycle so the retry has to replay that exact timing.
+function interruptedTriage() {
+  const f = completionRetry();
+  const res = require("../factory/resource-policy.cjs");
+  const { lifecycle } = require("./helpers/lifecycle-fixture.cjs");
+  const selected = res.selectProfile("ticket");
+  let l = res.initializeRunnerBudget({ ...lifecycle("issue:44"), phase: "triage" }, selected.profile);
+  l.status = "running";
+  const record = (key, completed) => {
+    const { phase, identity, run } = f.grants[key];
+    const claim = res.reserveStage({ lifecycle: l, phase, grantId: key, identity });
+    assert.ok(claim.decision.ok, claim.decision.reason);
+    l = res.bindRunnerGrant(claim.lifecycle, key, run);
+    if (!completed) return;
+    const jobs = selected.profile.jobs[phase].map(({ key }, i) => ({
+      ...run, key, jobId: String(1000 + i + Number(run.runId)), status: "completed",
+      conclusion: phase === "triage" ? "success" : "failure", startedAt: date,
+      completedAt: "2026-12-02T10:00:01.000Z",
+    }));
+    const evidence = { run, jobs, evidenceDigest: c.hash({ run, jobs }) };
+    const result = res.settleGrant({ lifecycle: l, grantId: key, terminalEvidence: evidence });
+    assert.equal(result.settled, true);
+    l = result.lifecycle;
+    return evidence;
+  };
+  const evidence = record(grantId, true);
+  record(completionId, true);
+  record(f.entry.grantId, false);
+  const owner = f.snapshot.state.activeTickets[lifecycleId];
+  owner.lifecycleId = f.entry.lifecycleId = l.id;
+  f.snapshot.state.activeTickets = { [l.id]: owner };
+  Object.assign(f.lifecycle, l);
+  f.input.store.selectRunnerProfile = () => selected;
+  f.input.readTerminal = async () => ({ ok: true, evidence });
+  return { ...f, evidence, stage: l.runnerBudget.grants[grantId] };
+}
+
+test("a completion retry can finish an already timed ordinary triage exactly once", async () => {
+  const f = interruptedTriage();
+  const before = c.hash(f.lifecycle);
+  const first = await approveTrialJob(f.input);
+  assert.equal(first.code, "APPROVED");
+  assert.notEqual((await approveTrialJob(f.input)).code, "APPROVED");
+  assert.equal(f.posts.length, 1);
+  assert.equal(c.hash(f.lifecycle), before);
+  const claim = [...f.claimed].find(([name]) => !name.endsWith("-delivery.json"));
+  assert.equal(JSON.parse(claim[1]).grantId, f.entry.grantId);
+});
+
+test("timed triage never authorizes a different job, changed receipt or new model work", async () => {
+  for (const change of [
+    f => { f.evidence.evidenceDigest = c.hash("other receipt"); },
+    f => { f.evidence.jobs[0].jobId = "8888"; },
+    f => { f.evidence.jobs.pop(); },
+    f => { f.stage.terminalDigest = null; },
+    f => { f.stage.status = "overrun"; },
+    f => { delete f.entry.attempt; },
+    f => { f.lifecycle.runnerBudget.grants[completionId].status = "reserved"; },
+    f => { f.input.role = "trial-stage"; f.input.runId = "91"; },
+    f => { f.lifecycle.phase = f.stage.phase = "code"; },
+    f => { f.snapshot.state.stopped = true; },
+    f => { f.behavior.now = costDeadline; },
+  ]) {
+    const f = interruptedTriage();
+    change(f);
+    assert.notEqual((await approveTrialJob(f.input)).code, "APPROVED", change.toString());
+    assert.equal(f.posts.length, 0);
   }
 });
 

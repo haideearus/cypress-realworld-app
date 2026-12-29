@@ -23,8 +23,9 @@ const {
   parseObservationTrialPolicy,
   observationTrialWindowOpen,
 } = require("./observation-trial-policy.cjs");
-const { stageRunnerMs, selectProfile } = require("./resource-policy.cjs");
+const { stageRunnerMs, selectProfile, settleGrant } = require("./resource-policy.cjs");
 const { claimAndApproveWaitingJob } = require("./protected-job-claim.cjs");
+const { isProviderTimestamp } = require("./pr-protection-poll.cjs");
 const installedWitness = require("./trial-provider-witness.json");
 
 const REPO_ID = "1453935262";
@@ -201,6 +202,10 @@ async function approveTrialJob({
       throw error;
     }
   }
+  // GitHub timestamps the run and its first attempt separately. Pin both
+  // during the decision without changing the existing durable claim format.
+  let runCreatedAt;
+  let attemptCreatedAt;
   async function observeBound() {
     const snapshot = await store.read();
     if (snapshot.legacy || snapshot.state.stopped) return null;
@@ -315,8 +320,14 @@ async function approveTrialJob({
       entry.stageGrantId === owner.grantId &&
       entry.grantId === companionId(owner.grantId, entry.attempt) &&
       grants[entry.grantId];
+    // A previous receiver can record timing and then fail before releasing the slot.
+    // Only its bound, model-free triage completion retry may replay that evidence.
+    const timedTriage = completing && !scopedTrial && !scopedQualification &&
+      entry?.attempt > 1 && stage?.status === "settled" && stage.phase === "triage" &&
+      profile.jobs.triage?.every(job => job.recordsTokens === false) &&
+      profile.jobs.completion?.every(job => job.recordsTokens === false);
     if (
-      stage?.status !== "reserved" ||
+      (stage?.status !== "reserved" && !timedTriage) ||
       stage.phase !== lifecycle.phase ||
       stage.run?.runId !== owner.runId ||
       stage.run.runAttempt !== 1 ||
@@ -380,9 +391,17 @@ async function approveTrialJob({
       main.protected !== true ||
       (!completing && main.commit?.sha !== run.workflowSha && !merged) ||
       !publicRepository(repository, REPO_ID) ||
-      ![latest, attempt].every(match)
+      ![latest, attempt].every(match) ||
+      !isProviderTimestamp(latest.created_at) ||
+      !isProviderTimestamp(attempt.created_at) ||
+      Date.parse(attempt.created_at) < Date.parse(latest.created_at) ||
+      !(Date.parse(attempt.created_at) <= store.now()) ||
+      (runCreatedAt !== undefined &&
+        (latest.created_at !== runCreatedAt || attempt.created_at !== attemptCreatedAt))
     )
       return null;
+    runCreatedAt = latest.created_at;
+    attemptCreatedAt = attempt.created_at;
     const manualPilot = require("./manual-v3-pilot.cjs").manualPilotMode(ordinaryScopeEnv);
     const scopedCode = lifecycle.phase === "code" &&
       lifecycle.reason === require("./pilot-runtime-scope.cjs").heldCodeQueuedReason;
@@ -421,6 +440,10 @@ async function approveTrialJob({
         scopedTrial ? variable("FACTORY_OBSERVATION_TRIAL_POLICY") : "",
       ]);
       if (!terminal.ok || !terminal.evidence) return null;
+      if (timedTriage) {
+        const replay = settleGrant({ lifecycle, grantId: owner.grantId, terminalEvidence: terminal.evidence });
+        if (!replay.settled || !replay.replayed || replay.lifecycle !== lifecycle) return null;
+      }
       if (scopedTrial) {
         const deadline = Date.parse(arm?.deadlineAt);
         if (
@@ -553,6 +576,7 @@ async function approveTrialJob({
       runId: Number(runId),
       runPath,
       runHead: identity.head,
+      runCreatedAt,
       isPr: false,
       environments: { [spec.environment]: spec.id },
       creators,

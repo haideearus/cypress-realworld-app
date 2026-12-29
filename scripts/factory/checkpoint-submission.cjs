@@ -25,8 +25,8 @@ async function createSubmission(grant, signal) {
   const q = profiles.forId(grant.lifecycleId);
   if (grant.role !== "code" || grant.lifecycleId !== q.lifecycleId ||
       grant.policyId !== q.policyId || grant.acceptanceDigest !== q.criteriaHash ||
-      grant.toolPolicyDigest !== c.hash(q.role(false, q.label ? q.codingLimit : q.submissionAllowance)) ||
-      !(q.label ? [q.exercise] : [q.submission, q.formatted]).some(exercise =>
+      grant.toolPolicyDigest !== c.hash(q.role(false, q.singleCheckpoint ? q.codingLimit : q.submissionAllowance)) ||
+      !(q.singleCheckpoint ? [q.exercise] : [q.submission, q.formatted]).some(exercise =>
         grant.claudeUsageMicroUsd === q.firstAllocation({ exercise })))
     throw Error("CHECKPOINT_UNTRUSTED");
   const sdk = await module.exports.loadSdk();

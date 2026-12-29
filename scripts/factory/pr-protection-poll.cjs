@@ -13,6 +13,14 @@ const digest = (value) => createHash("sha256").update(JSON.stringify(value)).dig
 const result = (status, code) => ({ status, code });
 const displayPath = (scope, jobId) => JOB_PATH + scope.runId + "/job/" + jobId;
 
+function isProviderTimestamp(value) {
+  return (
+    typeof value === "string" &&
+    Number.isFinite(Date.parse(value)) &&
+    new Date(value).toISOString() === value.replace(/(\d\d:\d\d:\d\d)Z$/, "$1.000Z")
+  );
+}
+
 function isJobPath(value) {
   if (typeof value !== "string" || !value.startsWith(JOB_PATH)) return false;
   const ids = /^([1-9]\d*)\/job\/([1-9]\d*)$/.exec(value.slice(JOB_PATH.length));
@@ -68,6 +76,7 @@ async function findWaitingDeployment(read, scope, role, jobId) {
     deploymentPages(scope, environment).map(async ([sha, endpoint]) => {
       const rows = await read(endpoint);
       return Array.isArray(rows) &&
+        rows.length <= 100 &&
         rows.every((row) =>
           matchedDeployment(
             row,
@@ -82,15 +91,22 @@ async function findWaitingDeployment(read, scope, role, jobId) {
     })
   );
   if (pages.includes(null)) return null;
-  const candidates = pages.flat();
-  // A protected controller revision can dispatch several jobs with the same
-  // SHA and environment. Resolve the one run/job route within a complete,
-  // bounded history rather than assuming the deployment list has one row.
-  if (
-    candidates.length > MAX_DEPLOYMENT_STATUS_READS ||
-    new Set(candidates.map(({ id }) => id)).size !== candidates.length
-  )
-    return null;
+  const rows = pages.flat();
+  if (new Set(rows.map(({ id }) => id)).size !== rows.length) return null;
+  // Several protected jobs can share a controller SHA and environment. Only
+  // callers with a verified run time may exclude older deployments. Include
+  // ties, check the entire page first, and never truncate possible matches.
+  let candidates = rows;
+  if (Object.hasOwn(scope, "runCreatedAt")) {
+    if (
+      !isProviderTimestamp(scope.runCreatedAt) ||
+      !rows.every((row) => isProviderTimestamp(row.created_at))
+    )
+      return null;
+    const earliest = Date.parse(scope.runCreatedAt);
+    candidates = rows.filter((row) => Date.parse(row.created_at) >= earliest);
+  }
+  if (candidates.length > MAX_DEPLOYMENT_STATUS_READS) return null;
   const histories = await Promise.all(
     candidates.map((deployment) =>
       readDeploymentJob(read, deployment, scope.creators?.status ?? correctOwner)
@@ -179,4 +195,9 @@ async function approveWaitingProtection({
   return result(204, "APPROVED");
 }
 
-module.exports = { approveWaitingProtection, deploymentPages, findWaitingDeployment };
+module.exports = {
+  approveWaitingProtection,
+  deploymentPages,
+  findWaitingDeployment,
+  isProviderTimestamp,
+};

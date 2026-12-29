@@ -170,6 +170,8 @@ function fixture({ helperComplete = true, finalPresent = true } = {}) {
   const api = {
     async request(method, path) {
       assert.equal(method, "GET");
+      if (trace.readCommit && path.startsWith(`${ROOT}/commits/`))
+        return trace.readCommit(path.slice(`${ROOT}/commits/`.length));
       if (path === `${ROOT}/pulls/${context.number}`) return structuredClone(trace.pr);
       if (path === `${ROOT}/branches/main`) {
         trace.afterMainRead();
@@ -381,6 +383,104 @@ test("the original publisher and exact CI proof must still match after the final
     const sample = fixture();
     change(sample);
     assert.equal((await sample.check()).ok, false);
+  }
+});
+
+// PR #453 had passing model evidence. The funding bot advanced factory/state
+// during the gate's final reads without changing the state.json blob.
+function accountingFixture() {
+  const x = fixture({ helperComplete: false });
+  const { trace } = x;
+  const row = Object.values(trace.state.nativeCI)[0];
+  row.target.actorId = String(factoryAuthor.id);
+  trace.pr.user = { ...factoryAuthor };
+  const id = trace.lifecycle.id, source = trace.lifecycle.sourceKey;
+  trace.state.sources = { [source]: id };
+  trace.state.mutations["ordinary-admit:" + c.hash(source)] = { lifecycleId: id };
+  const to = "f".repeat(40);
+  const commit = {
+    sha: to,
+    parents: [{ sha: ref }],
+    author: { ...factoryAuthor },
+    commit: { verification: { verified: true, reason: "valid" } },
+    files: [
+      { status: "added", filename: "supervision-funding/2026-12-28/1798492380000.json" },
+      { status: "modified", filename: "supervision-funding/2026-12-28/meter.json" },
+      { status: "modified", filename: "supervision-funding/2026-12-28/pending.json" },
+      { status: "modified", filename: "supervision-funding/pending-weeks.json" },
+    ],
+  };
+  trace.readCommit = (sha) => {
+    assert.equal(sha, to);
+    return structuredClone(commit);
+  };
+  trace.duringFinalCI = () => { trace.ref = to; };
+  return { ...x, to, commit };
+}
+
+test("#453 repeats the entire gate once after the verified funding-only commit", async () => {
+  for (const shift of ["duringFinalCI", "afterCheck", "afterMainRead", "duringCIRead"]) {
+    const { trace, check, to } = accountingFixture();
+    trace.duringFinalCI = () => {};
+    if (shift === "duringCIRead") {
+      trace.afterCheck = () => {
+        if (trace.ref === ref) {
+          trace.ref = to;
+          trace.ci = { ok: false, reason: "HOLD_CI_LEDGER_CHANGED" };
+        } else trace.ci = ci;
+      };
+    } else trace[shift] = () => { trace.ref = to; };
+    assert.equal((await check()).ok, true, shift);
+    assert.deepEqual(trace.reads.map(r => r.sha), [ref, to]);
+  }
+});
+
+test("#453 never treats a changed state, unverifiable sponsor or different files as accounting", async () => {
+  for (const tamper of [
+    ({ trace }) => { trace.readCommit = () => { throw Error("offline"); }; },
+    ({ commit }) => { commit.sha = base; },
+    ({ commit }) => { commit.parents = [{ sha: head }]; },
+    ({ commit }) => { commit.parents.push({ sha: ref }); },
+    ({ commit }) => { commit.author.id++; },
+    ({ commit }) => { commit.author.login = "other[bot]"; },
+    ({ commit }) => { commit.author.type = "User"; },
+    ({ commit }) => { commit.commit.verification.verified = false; },
+    ({ commit }) => { commit.files = []; },
+    ({ commit }) => { commit.files[0].status = "removed"; },
+    ({ commit }) => { commit.files[0].filename = "state.json"; },
+    ({ commit }) => { commit.files.push({ status: "modified", filename: "metadata.json" }); },
+    ({ commit }) => { commit.files[1].previous_filename = "state.json"; },
+    ({ trace }) => { trace.state.sources = {}; },
+    ({ trace, to }) => { trace.duringFinalCI = () => { trace.ref = to; trace.state.stopped = true; }; },
+    ({ trace, to }) => { trace.duringFinalCI = () => { trace.ref = to; trace.state.extra = 1; }; },
+  ]) {
+    const x = accountingFixture();
+    tamper(x);
+    assert.equal((await x.check()).ok, false);
+    assert.equal(x.trace.reads.length, 1);
+  }
+});
+
+test("#453 rejects a second change, a rerun or stale issue, release, receipt or PR on replay", async () => {
+  for (const change of [
+    trace => { trace.afterMainRead = () => { trace.ref = "e".repeat(40); }; },
+    trace => { trace.ci.runAttempt++; },
+    trace => { trace.ciIsCurrent = false; },
+    trace => { trace.issueCurrent = false; },
+    trace => { trace.main.commit.sha = head; },
+    trace => { trace.pr.head.sha = base; },
+    trace => { trace.receipt.normalReview.reviewDigest = c.hash("changed"); },
+    trace => { trace.pr.user.id++; },
+  ]) {
+    const { trace, check, to } = accountingFixture();
+    const read = trace.readCommit;
+    trace.readCommit = (sha) => {
+      const result = read(sha);
+      change(trace);
+      return result;
+    };
+    assert.equal((await check()).ok, false);
+    assert.ok(trace.reads.length <= 2 && trace.reads.every(x => [ref, to].includes(x.sha)));
   }
 });
 
