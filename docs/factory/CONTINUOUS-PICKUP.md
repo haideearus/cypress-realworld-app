@@ -89,6 +89,46 @@ reservation with pickup paused, both required checks, and successful CI on its s
    `codex/459-install-verified-roles` to append the independently verified result.
    Recheck both installed roles and obtain the owner's manual Render approval.
 
+## Recovery after an incomplete independent review
+
+The reviews of [#450](https://github.com/haideearus/cypress-realworld-app/actions/runs/52304859741)
+and [#462](https://github.com/haideearus/cypress-realworld-app/actions/runs/52473165098)
+each recorded eight partial usage observations. Neither run saved a final receipt or a
+verdict. The old diagnostic cannot distinguish a dropped stream from rejected evidence.
+Both original reservations stay charged. No prior attempt becomes a pass.
+
+The ordinary reviewer receives the exact head, rules, schema and read-only evidence.
+It gets one turn, no tools and no [SDK structured-output retries](https://code.claude.com/docs/en/agent-sdk/structured-outputs).
+Only the successful terminal event can supply the JSON. Ambiguous or duplicated fields,
+missing accounting, an invalid head, a failed scan and conflicting findings all block
+publication. A credential-free observer still validates the independent verdict against
+the measured CI job. Dependency reviews retain their existing reader tools.
+
+When the log reports `USAGE_INCOMPLETE`, read the fixed runtime category. `NO_TERMINAL`
+means that the stream ended. `STREAM_ERROR` indicates an error reading the stream.
+`SNAPSHOT_REJECTED` and `FINAL_REJECTED` flag invalid usage records. `FINAL_INCOMPLETE`
+means required totals or the estimate are missing. `SETUP`, `RECEIPT_WRITE` and
+`OUTPUT_CHECK` identify failures in other parts of the runtime. Never infer a provider
+reset or issue a refund from one of these categories.
+
+1. With pickup and merging paused before queueing, use `terminal-setup` on
+   `codex/463-terminal-review` for #465 at the protected base `21b5aa7d`.
+   Confirm the existing main receipt, the prior reservation and the held #457 record.
+   The new controller needs its own successful main CI and model-free measurement.
+2. On `codex/463-bind-calendar-measurement`, use `terminal.preparePermit` and
+   `terminal-permit`. Preserve the 23 registry entries and append only the signed,
+   measured scope for the untouched calendar regression [#464](https://github.com/haideearus/cypress-realworld-app/issues/464).
+   Both registry changes require their own review and both protected checks.
+3. After the permit lands with successful main CI, select only #464. Prove a one-turn
+   interruption, a byte-identical read-only test in the resumed session, and use of
+   just the remaining budget. Compare the same tests on both revisions. Check the
+   independent review, required gate, protected merge and landing CI. Stop on missing
+   evidence. Clear the selector and pause pickup once the exercise settles.
+4. Only after those checks can `terminal.prepareActivation` and `terminal-install`
+   on `codex/463-install-verified-roles` install regular roles. Wait for successful
+   release CI and the owner's manual Render approval. Confirm the live version before
+   resuming regular pickup. This qualification is a supervised exercise.
+
 ## Evidence for regular pickup
 
 Once the owner-approved release is live, verify two ordinary tickets with confirmed regressions.

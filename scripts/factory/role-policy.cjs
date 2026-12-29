@@ -7,14 +7,15 @@ function validateToolPolicy(role, value) {
     const exercise = require("./qualification-exercise.cjs");
     if (c.json(value) !== c.json(exercise.role(false, exercise.submissionAllowance)) &&
         c.json(value) !== c.json(exercise.renewal.role(false, exercise.renewal.codingLimit)) &&
-        c.json(value) !== c.json(exercise.balance.role(false, exercise.balance.codingLimit)))
+        c.json(value) !== c.json(exercise.balance.role(false, exercise.balance.codingLimit)) &&
+        c.json(value) !== c.json(exercise.calendar.role(false, exercise.calendar.codingLimit)))
       c.fail("HOLD_TOOL_POLICY", "HOLD_TOOL_POLICY");
     return value;
   }
   if (
     !c.record(value) ||
     Object.keys(value).some(
-      (k) => !["tools", "editablePaths", "outputSchema", "discoveryMcp"].includes(k)
+      (k) => !["tools", "editablePaths", "outputSchema", "discoveryMcp", "terminalReview"].includes(k)
     ) ||
     !Array.isArray(value.tools) ||
     new Set(value.tools).size !== value.tools.length ||
@@ -28,6 +29,9 @@ function validateToolPolicy(role, value) {
         ? FILE_TOOLS.slice(0, 3)
         : [];
   if (
+    (Object.hasOwn(value, "terminalReview") &&
+      (value.terminalReview !== true || role !== "review" || value.tools.length !== 0 ||
+        !c.record(value.outputSchema))) ||
     value.tools.length !== expected.length ||
     expected.some((t) => !value.tools.includes(t)) ||
     (role === "discover" && value.discoveryMcp !== true) ||

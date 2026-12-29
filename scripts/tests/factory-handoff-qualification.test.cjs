@@ -37,6 +37,27 @@ function measurement() {
 const digest = "9207e18a258034bbe706fa8f41cc7c0ed0c21617eb72692fa9ea4c2a133ab68e";
 const id = "lc-" + c.hash("issue:457");
 
+test("the calendar checkpoint has its own identity and cannot spend any earlier allowance", () => {
+  const q = profiles.forEnv({ ...controls, FACTORY_ORDINARY_PILOT_ISSUE: "464" });
+  assert.equal(q, profiles.calendar);
+  assert.equal(q.issue, 464);
+  assert.equal(q.testFile, "src/utils/__tests__/transactionCalendarYear.test.ts");
+  assert.equal(profiles.forId("lc-" + c.hash("issue:464")), q);
+  assert.equal(profiles.forIssue(464), q);
+  assert.equal(q.criteriaHash, "60594fb8f400e940a352c3767b4583c2e4f474734687ce33ee301c846cda7c5e");
+  assert.equal(q.singleCheckpoint, true);
+  assert.equal(q.codingLimit, 1200000);
+  assert.equal(q.firstAllocation({exercise:q.exercise}), 900000);
+  assert.equal(q.controls(controls), false);
+  assert.equal(q.selected({ ...q, exercise: profiles.balance.exercise }), false);
+  assert.equal(q.validTest([{ path: profiles.balance.testFile, content: "x", mode: "100644" }]), false);
+  const roles = require("../factory/role-policy.cjs");
+  roles.validateToolPolicy("code", q.role(false, q.codingLimit));
+  assert.throws(() => roles.validateToolPolicy("review", q.role(false, q.codingLimit)));
+  for (const name of ["submit_regression", "2026-12-29", "2023-12-31", "2024-02-29"])
+    assert.ok(q.openingPrompt("/tmp/test", q.codingLimit).includes(name));
+});
+
 test("only #457 can submit the fresh regression and resume in the protected window", () => {
   const q = profiles.forEnv(controls);
   assert.equal(q.issue, 457);
@@ -166,52 +187,95 @@ test("the failed push cannot authorize a worker and a new measurement cannot use
     assert.equal(e.pagination.permitRecord({ ...current, receipt: { ...current.receipt, ...change } }), null);
 });
 
-test("a replacement #457 permit preserves the unused record and refuses any prior admission", async t => {
+test("the terminal review setup accepts only the new protected base and its two registry branches", () => {
+  const subject = { branch: "codex/463-terminal-review", base: "21b5aa7df5eb9a646411cb0198b87d29044e30d4",
+    pull: 465, head: "c".repeat(40) };
+  assert.equal(owner.bootstrapKeyFor(subject), "terminal-setup-463");
+  assert.ok(owner.policyBoundBootstrapKey(owner.bootstrapKeyFor(subject)));
+  for (const change of [{ base }, { pull: 463 }, { pull: 466 }, { branch: "other" }, { head: "" }])
+    assert.equal(owner.bootstrapKeyFor({ ...subject, ...change }), null);
+  for (const [branch, key, floor] of [
+    ["codex/463-bind-calendar-measurement", "terminal-permit-463", 465],
+    ["codex/463-install-verified-roles", "terminal-install-463", 466],
+  ]) {
+    assert.equal(owner.bootstrapKeyFor({ ...subject, branch, pull: floor }), null);
+    assert.equal(owner.bootstrapKeyFor({ ...subject, branch, pull: floor + 1 }), key);
+    assert.equal(owner.policyBoundBootstrapKey(key), true);
+  }
+});
+
+test("the new review permit cannot come from the old exercise, base or measurement", () => {
+  const original = measurement();
+  const current = measurement();
+  current.report.source.commit = "d".repeat(40);
+  Object.assign(current.receipt, { head: current.report.source.commit, base: owner.TERMINAL_BASE,
+    pull: 465, workflowBlob: ix.TERMINAL_CI_BLOB });
+  assert.equal(e.terminal.permitRecord(original), null);
+  assert.equal(e.pagination.permitRecord(current), null);
+  const proof = e.terminal.permitRecord(current).proof;
+  assert.equal(proof.scope.issue, 464);
+  assert.equal(proof.scope.criteriaHash, profiles.calendar.criteriaHash);
+  for (const role of ["code", "review"]) {
+    const ticket = { issue: 464, criteriaHash: profiles.calendar.criteriaHash, policyId: profiles.policyId, now };
+    assert.equal(pilot.exactPilot(proof, role, ticket), true);
+    for (const changed of [{ checkout: base }, { workflowBlob: ix.PAGINATION_CI_BLOB }])
+      assert.equal(pilot.exactPilot({ ...proof, hostedEvidence: { ...proof.hostedEvidence, ...changed } }, role, ticket), false);
+  }
+  for (const change of [{ base: owner.CONTINUOUS_BASE }, { qualification: false }, { pull: 466 },
+    { pull: 458, runId: "52448660691" }, { runAttempt: 2 }, { workflowBlob: ix.PAGINATION_CI_BLOB }])
+    assert.equal(e.terminal.permitRecord({ ...current, receipt: { ...current.receipt, ...change } }), null);
+});
+
+for (const terminal of [false, true]) test(terminal ? "the calendar permit preserves all 23 old proofs and requires an unused scope" :
+  "a replacement #457 permit preserves the unused record and refuses any prior admission", async t => {
+  const exercise = terminal ? profiles.calendar : profiles.balance;
+  const proof = terminal ? e.terminal : e.pagination;
+  const pull = terminal ? 465 : 460, start = terminal ? owner.TERMINAL_BASE : owner.PAGINATION_BASE;
   const file = "scripts/factory/runtime-capabilities.json";
-  const issue = profiles.balance.issue;
-  const prior = require("../factory/runtime-capabilities.json").records.slice(0, 22);
-  assert.equal(prior.at(-1).digest, "dcbdf9f19ff2cf9fafc780ebeefe8f9a075b564a4389eded5fb4fded97423024");
+  const issue = exercise.issue;
+  const prior = require("../factory/runtime-capabilities.json").records.slice(0, terminal ? 23 : 22);
+  assert.equal(prior[21].digest, "dcbdf9f19ff2cf9fafc780ebeefe8f9a075b564a4389eded5fb4fded97423024");
   const measured = measurement();
   const { receipt, report, cost } = measured;
   const head = "b".repeat(40);
   const commit = "d".repeat(40);
   report.source.commit = commit;
-  Object.assign(receipt, { head: commit, base: owner.PAGINATION_BASE, pull: 460, workflowBlob: ix.PAGINATION_CI_BLOB });
-  const result = e.pagination.permitRecord(measured);
+  Object.assign(receipt, { head: commit, base: start, pull, workflowBlob: terminal ? ix.TERMINAL_CI_BLOB : ix.PAGINATION_CI_BLOB });
+  const result = proof.permitRecord(measured);
   const candidate = [...prior, result];
   const snapshot = { ref: base, legacy: false, state: { sources: {}, mutations: {}, activeTickets: {}, stopped: false } };
   const store = { read: async () => snapshot, now: () => now };
-  const branch = "codex/459-synchronize-feed-pagination";
-  const setup = { plan: { target: { pull: 460, base: owner.PAGINATION_BASE, branch } },
+  const branch = terminal ? "codex/463-terminal-review" : "codex/459-synchronize-feed-pagination";
+  const setup = { plan: { target: { pull, base: start, branch } },
     receipt: { planDigest: receipt.planDigest, overrun: false,
       checks: { verify: { conclusion: "success" }, review: { conclusion: "success" } } } };
   const api = { request: async (method, path) => {
     assert.equal(method, "GET");
     if (path.endsWith("/issues/" + issue)) return { number: issue, state: "open", labels: [], user: {
       id: 101267861, login: "haideearus", type: "User" } };
-    if (path.endsWith("/contents/" + profiles.balance.sourceFile + "?ref=" + commit))
-      return { type: "file", path: profiles.balance.sourceFile, sha: "4388118cfffc8c330f7a6b45915714fb6c979844" };
+    if (path.endsWith("/contents/" + exercise.sourceFile + "?ref=" + commit))
+      return { type: "file", path: exercise.sourceFile, sha: "4388118cfffc8c330f7a6b45915714fb6c979844" };
     if (!path.includes("/contents/" + file + "?ref=")) throw Error("unexpected request");
     const original = path.endsWith("?ref=" + commit);
     return { type: "file", path: file, sha: original ? commit : head, encoding: "base64",
       content: Buffer.from(JSON.stringify({version: 1, records: original ? prior : candidate})).toString("base64") };
   }};
-  t.mock.method(require("../factory/controller.cjs"), "criteriaHash", () => digest);
+  t.mock.method(require("../factory/controller.cjs"), "criteriaHash", () => exercise.criteriaHash);
   t.mock.method(require("../factory/feature-run.cjs"), "verifyWeeklyTestedMain",
     async (_api, sha) => ({ ok: sha === commit, ciRunId: receipt.runId }));
   t.mock.method(require("../factory/owner-pr-bootstrap-state.cjs"), "readBootstrap", async (_store, _s, key) =>
-    key === owner.PAGINATION_LANE ? setup : {});
+    key === (terminal ? owner.TERMINAL_LANE : owner.PAGINATION_LANE) ? setup : {});
   t.mock.method(require("../factory/owner-main-ci.cjs"), "readOwnerMainCIReceipt",
     async args => args.head === commit && args.runId === receipt.runId ? receipt : null);
   const hosted = require("../factory/manual-v3-pilot-proof.cjs");
   t.mock.method(hosted, "readManualPilotJobLog", async (_api, job) => job === receipt.jobId ? "probe" : "");
   t.mock.method(hosted, "verifyManualPilotReport", log => log === "probe" ? report : null);
-  const verify = () => e.pagination.verifyCandidate({ api, subject: { base: commit, head, pull: 461 },
+  const verify = () => proof.verifyCandidate({ api, subject: { base: commit, head, pull: pull + 1 },
     files: [{ filename: file, status: "modified", sha: head }], context: { snapshot, store, registryCost: cost },
     activation: false });
   assert.equal(await verify(), true);
-  for (const [object, key] of [[snapshot.state.sources, "issue:457"], [snapshot.state.activeTickets, "other"],
-    [snapshot.state.mutations, "ordinary-admit:" + c.hash("issue:457")]]) {
+  for (const [object, key] of [[snapshot.state.sources, "issue:" + issue], [snapshot.state.activeTickets, "other"],
+    [snapshot.state.mutations, "ordinary-admit:" + c.hash("issue:" + issue)]]) {
     object[key] = "prior";
     assert.equal(await verify(), false);
     delete object[key];

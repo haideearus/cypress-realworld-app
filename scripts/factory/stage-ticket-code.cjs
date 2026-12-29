@@ -662,7 +662,10 @@ async function runTicketCode({
         if (qualifies) toolPolicy = exercise.role(true);
         const instruction = qualifies
           ? "The accepted regression test at " + exercise.testFile + " was restored and is read-only. " +
-            (exercise.exactFunds
+            (exercise.calendarDate
+              ? "Read it and fix just the calendar year in getDateParts in " + exercise.sourceFile +
+                ". Preserve the existing timezone and local clock fields."
+              : exercise.exactFunds
               ? "Read it and fix only hasSufficientFunds in " + exercise.sourceFile +
                 ". An exact balance covers a positive payment. Preserve cents precision and all other helpers."
               : (exercise.label ? "Implement only the visible label formatting fix in " :

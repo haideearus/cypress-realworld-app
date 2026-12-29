@@ -68,11 +68,14 @@ test("regular pickup on the handoff controller requires every authentic #457 rec
 test("regular pickup after the pagination fix still requires the complete #457 review and both CI receipts", t =>
   replayActivation(t, "opened", false, true, true));
 
-async function replayActivation(t, action, renewed = false, balance = false, pagination = false) {
+test("calendar recovery activation requires a complete new checkpoint, review, protected merge and landing", t =>
+  replayActivation(t, "opened", false, false, false, true));
+
+async function replayActivation(t, action, renewed = false, balance = false, pagination = false, terminal = false) {
   const profiles = require("../factory/qualification-exercise.cjs");
-  const q = balance ? profiles.balance : renewed ? profiles.renewal : profiles;
+  const q = terminal ? profiles.calendar : balance ? profiles.balance : renewed ? profiles.renewal : profiles;
   const receipts = require("../factory/qualification-evidence.cjs");
-  const evidence = pagination ? receipts.pagination : balance ? receipts.balance : renewed ? receipts.renewal : receipts;
+  const evidence = terminal ? receipts.terminal : pagination ? receipts.pagination : balance ? receipts.balance : renewed ? receipts.renewal : receipts;
   const updating = action === "synchronize";
   const prior = updating ? require("./helpers/qualification-publication.cjs")() : null;
   const { companionId } = require("../factory/metered-completion-contract.cjs");
@@ -82,11 +85,11 @@ async function replayActivation(t, action, renewed = false, balance = false, pag
   const initial = require("../factory/initial-review-check.cjs");
   const transport = require("../factory/stage-transport.cjs");
   const resource = require("../factory/resource-policy.cjs");
-  const workflowBlob = pagination ? ix.PAGINATION_CI_BLOB : balance ? ix.HANDOFF_CI_455_BLOB : renewed ? ix.RENEW_CI_WORKFLOW_BLOB : updating ? ix.PUBLICATION_CI_WORKFLOW_BLOB : ix.QUALIFICATION_CI_WORKFLOW_BLOB;
-  const permit = evidence.permitRecord(balance ? {
-    ...input, report: { ...report, source: { ...report.source, commit: pagination ? base : "3f912500a776b49cd771f10b17111f958c96a357" } },
-    receipt: { ...receipt, head: pagination ? base : "3f912500a776b49cd771f10b17111f958c96a357",
-      base: pagination ? owner.PAGINATION_BASE : owner.CONTINUOUS_BASE, pull: pagination ? 460 : 456, workflowBlob },
+  const workflowBlob = terminal ? ix.TERMINAL_CI_BLOB : pagination ? ix.PAGINATION_CI_BLOB : balance ? ix.HANDOFF_CI_455_BLOB : renewed ? ix.RENEW_CI_WORKFLOW_BLOB : updating ? ix.PUBLICATION_CI_WORKFLOW_BLOB : ix.QUALIFICATION_CI_WORKFLOW_BLOB;
+  const permit = evidence.permitRecord(terminal || balance ? {
+    ...input, report: { ...report, source: { ...report.source, commit: terminal || pagination ? base : "3f912500a776b49cd771f10b17111f958c96a357" } },
+    receipt: { ...receipt, head: terminal || pagination ? base : "3f912500a776b49cd771f10b17111f958c96a357",
+      base: terminal ? owner.TERMINAL_BASE : pagination ? owner.PAGINATION_BASE : owner.CONTINUOUS_BASE, pull: terminal ? 465 : pagination ? 460 : 456, workflowBlob },
   } : renewed ? {
     ...input, receipt: { ...receipt, base: owner.RENEW_BASE, pull: 444, workflowBlob },
   } : updating ? {
@@ -110,7 +113,7 @@ async function replayActivation(t, action, renewed = false, balance = false, pag
     grants.code.claudeUsageMicroUsd = q.formattedAllowance;
     grants.review.claudeUsageMicroUsd -= q.debit(ticket);
   }
-  const number = updating ? q.failedPull : pagination ? 462 : balance ? 459 : renewed ? 446 : 421, request = { event: "pull_request", head, headBranch: "agent/factory-" + q.issue };
+  const number = updating ? q.failedPull : terminal ? 467 : pagination ? 462 : balance ? 459 : renewed ? 446 : 421, request = { event: "pull_request", head, headBranch: "agent/factory-" + q.issue };
   const key = ix.routeKey(request), mainKey = ix.routeKey({ event: "push", head: merged, headBranch: "main" });
   const work = (id, phase, runId, source) => {
     const identity = { head: source, workflowSha: tested, requestKey: id, workflowPath: STAGE_WORKFLOW };
@@ -135,7 +138,7 @@ async function replayActivation(t, action, renewed = false, balance = false, pag
   const route = {
     target: { ...request, actorId: app, repositoryId, workflowSha: tested, workflowBlob, pullRequest: updating ? number : null },
     lifecycleId: q.lifecycleId, publication: { grantId: "code", base: tested },
-    initialReview: { workflowBlob: pagination ? initial.PAGINATION_REVIEW_BLOB : balance ? initial.HANDOFF_REVIEW_455_BLOB : renewed ? initial.RENEW_REVIEW_WORKFLOW_BLOB : updating ? initial.PUBLICATION_REVIEW_WORKFLOW_BLOB : initial.QUALIFICATION_REVIEW_WORKFLOW_BLOB, grantId: "gate" },
+    initialReview: { workflowBlob: terminal ? initial.TERMINAL_REVIEW_BLOB : pagination ? initial.PAGINATION_REVIEW_BLOB : balance ? initial.HANDOFF_REVIEW_455_BLOB : renewed ? initial.RENEW_REVIEW_WORKFLOW_BLOB : updating ? initial.PUBLICATION_REVIEW_WORKFLOW_BLOB : initial.QUALIFICATION_REVIEW_WORKFLOW_BLOB, grantId: "gate" },
     attempts: { 1: { pullRequest: number, runId: "202" } },
   };
   const main = { lifecycleId: release.id, attempts: { 1: { runId: "204" } },
@@ -195,8 +198,8 @@ async function replayActivation(t, action, renewed = false, balance = false, pag
     c.hash({ kind: "merged", pullRequest: number, head, release: merged })) });
   const pairedId = "completion-settle:" + c.hash(pair);
   record(pairedId, {});
-  const setup = { pull: updating ? 429 : pagination ? 461 : balance ? 458 : renewed ? 445 : 420,
-    branch: pagination ? "codex/459-bind-balance-measurement" : balance ? "codex/455-bind-balance-exercise" : renewed ? "codex/442-bind-label-exercise" : updating ? owner.PUBLICATION_PERMIT_BRANCH : owner.EXERCISE_PERMIT_BRANCH,
+  const setup = { pull: updating ? 429 : terminal ? 466 : pagination ? 461 : balance ? 458 : renewed ? 445 : 420,
+    branch: terminal ? "codex/463-bind-calendar-measurement" : pagination ? "codex/459-bind-balance-measurement" : balance ? "codex/455-bind-balance-exercise" : renewed ? "codex/442-bind-label-exercise" : updating ? owner.PUBLICATION_PERMIT_BRANCH : owner.EXERCISE_PERMIT_BRANCH,
     base: permit.proof.hostedEvidence.checkout, head: "e".repeat(40), tree: "f".repeat(40) };
   const repo = { id: Number(repositoryId), private: false, full_name: "haideearus/cypress-realworld-app",
     url: "https://api.github.com/repos/haideearus/cypress-realworld-app" };

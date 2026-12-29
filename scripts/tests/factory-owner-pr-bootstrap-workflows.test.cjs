@@ -80,6 +80,9 @@ test("both required workflows select only the named paused bootstrap scopes", ()
       ["codex/442-restore-regular-pickup", 443, "2b584bfcd784b0fd0a7fb865f57bca9cda57adc9"],
       ["codex/442-bind-label-exercise", 444, "b".repeat(40)],
       ["codex/442-install-regular-evidence", 445, "b".repeat(40)],
+      ["codex/463-terminal-review", 464, "21b5aa7df5eb9a646411cb0198b87d29044e30d4"],
+      ["codex/463-bind-calendar-measurement", 465, "a".repeat(40)],
+      ["codex/463-install-verified-roles", 466, "a".repeat(40)],
       ["codex/459-synchronize-feed-pagination", 459, "78ae1082eeb2d01abb3a6928b9ccc485c33f48f9"],
       ["codex/459-bind-balance-measurement", 460, "a".repeat(40)],
       ["codex/459-install-verified-roles", 461, "a".repeat(40)],
@@ -95,7 +98,7 @@ test("both required workflows select only the named paused bootstrap scopes", ()
       probe.event.pull_request.number = floor + 1;
       probe.event.pull_request.base.sha = base;
       assert.equal(admits(probe), true, branch);
-      if (floor === 436 || floor === 439 || floor === 455 || floor === 459) {
+      if (floor === 436 || floor === 439 || floor === 455 || floor === 459 || floor === 464) {
         const other = structuredClone(probe);
         other.ref = "refs/pull/" + (floor + 2) + "/merge";
         other.event.pull_request.number = floor + 2;
