@@ -885,6 +885,77 @@ test("#418 approves just the bound completion retry after a cancelled receiver",
   }
 });
 
+// A receiver can fail after stage-timing is durable but before stage-release.
+// Build a real metered lifecycle so the retry has to replay that exact timing.
+function interruptedTriage() {
+  const f = completionRetry();
+  const res = require("../factory/resource-policy.cjs");
+  const { lifecycle } = require("./helpers/lifecycle-fixture.cjs");
+  const selected = res.selectProfile("ticket");
+  let l = res.initializeRunnerBudget({ ...lifecycle("issue:44"), phase: "triage" }, selected.profile);
+  l.status = "running";
+  const record = (key, completed) => {
+    const { phase, identity, run } = f.grants[key];
+    const claim = res.reserveStage({ lifecycle: l, phase, grantId: key, identity });
+    assert.ok(claim.decision.ok, claim.decision.reason);
+    l = res.bindRunnerGrant(claim.lifecycle, key, run);
+    if (!completed) return;
+    const jobs = selected.profile.jobs[phase].map(({ key }, i) => ({
+      ...run, key, jobId: String(1000 + i + Number(run.runId)), status: "completed",
+      conclusion: phase === "triage" ? "success" : "failure", startedAt: date,
+      completedAt: "2026-12-02T10:00:01.000Z",
+    }));
+    const evidence = { run, jobs, evidenceDigest: c.hash({ run, jobs }) };
+    const result = res.settleGrant({ lifecycle: l, grantId: key, terminalEvidence: evidence });
+    assert.equal(result.settled, true);
+    l = result.lifecycle;
+    return evidence;
+  };
+  const evidence = record(grantId, true);
+  record(completionId, true);
+  record(f.entry.grantId, false);
+  const owner = f.snapshot.state.activeTickets[lifecycleId];
+  owner.lifecycleId = f.entry.lifecycleId = l.id;
+  f.snapshot.state.activeTickets = { [l.id]: owner };
+  Object.assign(f.lifecycle, l);
+  f.input.store.selectRunnerProfile = () => selected;
+  f.input.readTerminal = async () => ({ ok: true, evidence });
+  return { ...f, evidence, stage: l.runnerBudget.grants[grantId] };
+}
+
+test("a completion retry can finish an already timed ordinary triage exactly once", async () => {
+  const f = interruptedTriage();
+  const before = c.hash(f.lifecycle);
+  const first = await approveTrialJob(f.input);
+  assert.equal(first.code, "APPROVED");
+  assert.notEqual((await approveTrialJob(f.input)).code, "APPROVED");
+  assert.equal(f.posts.length, 1);
+  assert.equal(c.hash(f.lifecycle), before);
+  const claim = [...f.claimed].find(([name]) => !name.endsWith("-delivery.json"));
+  assert.equal(JSON.parse(claim[1]).grantId, f.entry.grantId);
+});
+
+test("timed triage never authorizes a different job, changed receipt or new model work", async () => {
+  for (const change of [
+    f => { f.evidence.evidenceDigest = c.hash("other receipt"); },
+    f => { f.evidence.jobs[0].jobId = "8888"; },
+    f => { f.evidence.jobs.pop(); },
+    f => { f.stage.terminalDigest = null; },
+    f => { f.stage.status = "overrun"; },
+    f => { delete f.entry.attempt; },
+    f => { f.lifecycle.runnerBudget.grants[completionId].status = "reserved"; },
+    f => { f.input.role = "trial-stage"; f.input.runId = "91"; },
+    f => { f.lifecycle.phase = f.stage.phase = "code"; },
+    f => { f.snapshot.state.stopped = true; },
+    f => { f.behavior.now = costDeadline; },
+  ]) {
+    const f = interruptedTriage();
+    change(f);
+    assert.notEqual((await approveTrialJob(f.input)).code, "APPROVED", change.toString());
+    assert.equal(f.posts.length, 0);
+  }
+});
+
 test("#418 rejects missing or mismatched completion history and unauthorized retry approval", async () => {
   for (const change of [
     f => { delete f.grants[completionId]; },

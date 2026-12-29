@@ -14,7 +14,8 @@ const registryPath = "scripts/factory/runtime-capabilities.json";
 // The older procedure still authenticates #418 and its exact original grants.
 const archives = new WeakMap();
 function evidenceFor(q) {
-const sourceBlob = q.label ? "d1869c80bee743ea7175f4ecf5c08712e86d2871" : "3a4e727376db25a94cfedf2a303b8491bfcc4d72";
+const sourceBlob = q.exactFunds ? "4388118cfffc8c330f7a6b45915714fb6c979844" :
+  q.label ? "d1869c80bee743ea7175f4ecf5c08712e86d2871" : "3a4e727376db25a94cfedf2a303b8491bfcc4d72";
 const same = (left, right) => c.json(left) === c.json(right);
 const get = (api, path) => api.request("GET", ROOT + path);
 const seal = proof => ({ proof, digest: c.hash(proof) });
@@ -25,6 +26,10 @@ const idle = snapshot => !snapshot.legacy && snapshot.state.stopped === false &&
 // A later exercise never widens the profile or changes an earlier grant.
 // Each path requires its own setup, policy-bound check pair and consecutive history.
 function profile(recovery, submission, formatted) {
+  if (q.exactFunds) return {
+    exercise: q.exercise, base: owner.CONTINUOUS_BASE, after: 455, workflow: ix.HANDOFF_CI_455_BLOB,
+    setup: owner.CONTINUOUS_LANE, permit: owner.BALANCE_PERMIT_LANE, history: [],
+  };
   if (q.label) return {
     exercise: q.exercise, base: owner.RENEW_BASE, after: q.issue, workflow: ix.RENEW_CI_WORKFLOW_BLOB,
     setup: owner.RENEW_LANE, permit: owner.RENEW_PERMIT_LANE, history: [],
@@ -53,7 +58,7 @@ function permitRecord({ receipt, report, cost, verifiedAt, now, recovery = false
   const { base, workflow, after, exercise } = profile(recovery, submission, formatted);
   const cleanupReserveMs = probe.manualPilotCleanupReserve(q.policyId);
   if (!cleanupReserveMs || !receipt?.qualification || receipt.base !== base ||
-      !ix.positive(receipt.pull) || receipt.pull <= after || receipt.runAttempt !== 1 ||
+      !ix.positive(receipt.pull) || receipt.pull <= after || (q.exactFunds && receipt.pull !== 456) || receipt.runAttempt !== 1 ||
       receipt.workflowBlob !== workflow ||
       receipt.environmentId !== owner.specs.verify.id || receipt.protectionRuleId !== owner.specs.verify.ruleId ||
       !report || report.modelCalls !== 0 || report.run?.id !== receipt.runId || report.run.attempt !== 1 ||
@@ -93,7 +98,7 @@ async function measuredPermit({ api, store, snapshot, head, runId, cost, verifie
       snapshot.state.mutations["ordinary-admit:" + c.hash("issue:" + q.issue)]) return null;
   const setup = await setupFor(store, snapshot, target.setup);
   if (!setup || setup.target.base !== target.base ||
-      (q.label && setup.target.branch !== "codex/442-restore-regular-pickup"))
+      (q.label && setup.target.branch !== (q.exactFunds ? "codex/455-verify-run-deployments" : "codex/442-restore-regular-pickup")))
     return null;
   // Only the in-run verify token lacks issues:read. Reservation, both
   // approvals, hosted review and final merge must all recheck the issue.
@@ -396,7 +401,7 @@ async function activationRecord({ api, store, snapshot, head, permit }) {
       if (!queued || !await require("./qualification-recovery.cjs").validResumption(
         { store, snapshot, head: item.base, permit, queued })) return null;
     }
-    if (!setup || (q.label && setup.target.branch !== "codex/442-bind-label-exercise") ||
+    if (!setup || (q.label && setup.target.branch !== (q.exactFunds ? "codex/455-bind-balance-exercise" : "codex/442-bind-label-exercise")) ||
         !await permitLanded(api, setup.target, item.base, permit) ||
         !await require("./native-ci-effects.cjs").verifiedSquash({
           api, ticket: lifecycle, pullRequest: number, item, head, workflowBlob: route.target.workflowBlob,
@@ -471,4 +476,8 @@ async function prepareActivation({ api, store, head }) {
 return { registryAt, setupFor, permitLanded, mutation, mergedAssociation, permitRecord, preparePermit, verifyCandidate, exerciseUsage, activationRecord, prepareActivation };
 }
 
-module.exports = { ...evidenceFor(profiles), renewal: evidenceFor(profiles.renewal) };
+module.exports = {
+  ...evidenceFor(profiles),
+  renewal: evidenceFor(profiles.renewal),
+  balance: evidenceFor(profiles.balance),
+};

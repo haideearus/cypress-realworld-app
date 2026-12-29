@@ -6,7 +6,8 @@ function validateToolPolicy(role, value) {
   if (role === "code" && value?.testSubmission === true) {
     const exercise = require("./qualification-exercise.cjs");
     if (c.json(value) !== c.json(exercise.role(false, exercise.submissionAllowance)) &&
-        c.json(value) !== c.json(exercise.renewal.role(false, exercise.renewal.codingLimit)))
+        c.json(value) !== c.json(exercise.renewal.role(false, exercise.renewal.codingLimit)) &&
+        c.json(value) !== c.json(exercise.balance.role(false, exercise.balance.codingLimit)))
       c.fail("HOLD_TOOL_POLICY", "HOLD_TOOL_POLICY");
     return value;
   }

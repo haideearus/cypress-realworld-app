@@ -33,7 +33,9 @@ const ready = (lifecycle, now) =>
 function stageFits(lifecycle) {
   return (
     resource.stageRunnerMs(lifecycle, lifecycle.phase) <=
-    resource.available(lifecycle, lifecycle.phase)
+      resource.available(lifecycle, lifecycle.phase) &&
+    // Older queued retries may only have their protected review reserve left.
+    resource.availableClaudeUsage(lifecycle.runnerBudget, lifecycle.phase) !== 0
   );
 }
 

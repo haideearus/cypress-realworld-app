@@ -5,7 +5,7 @@ const { PICKUP_WINDOW_MS } = require("./wake-contract.cjs");
 const hold = (reason) => ({ ok: false, reason });
 const ERROR_CODES = ["CHECK_FAILED", "INFRASTRUCTURE_UNAVAILABLE"];
 // Delays use the existing ten-minute supervision cadence. The maximum
-// delay is a scheduling bound; the runner balance alone limits retries.
+// delay is a scheduling bound; both runner and model balances limit retries.
 const RETRY_WINDOWS = [1, 2, 4];
 
 function validStageFailure(failure, { codeRunnerTimeout = false } = {}) {
@@ -98,6 +98,8 @@ function planRecovery({ lifecycle, grantId, failure, workflowBlob, sourceCurrent
     return { ...next, status: "held-evidence", reason: "NO_PROGRESS" };
   if (resource.stageRunnerMs(lifecycle, phase) > resource.available(lifecycle, phase))
     return { ...next, status: "held-resources", reason: "RUN_RESOURCES_EXHAUSTED" };
+  if (resource.availableClaudeUsage(lifecycle.runnerBudget, phase) === 0)
+    return { ...next, status: "held-resources", reason: "CLAUDE_RUN_BUDGET_EXHAUSTED" };
   const jitter =
     Number.parseInt(c.hash([lifecycle.id, grantId]).slice(0, 8), 16) % (PICKUP_WINDOW_MS / 10);
   const due = new Date(now + PICKUP_WINDOW_MS * RETRY_WINDOWS[delayTier] + jitter);

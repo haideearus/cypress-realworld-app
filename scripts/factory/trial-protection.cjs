@@ -23,7 +23,7 @@ const {
   parseObservationTrialPolicy,
   observationTrialWindowOpen,
 } = require("./observation-trial-policy.cjs");
-const { stageRunnerMs, selectProfile } = require("./resource-policy.cjs");
+const { stageRunnerMs, selectProfile, settleGrant } = require("./resource-policy.cjs");
 const { claimAndApproveWaitingJob } = require("./protected-job-claim.cjs");
 const { isProviderTimestamp } = require("./pr-protection-poll.cjs");
 const installedWitness = require("./trial-provider-witness.json");
@@ -320,8 +320,14 @@ async function approveTrialJob({
       entry.stageGrantId === owner.grantId &&
       entry.grantId === companionId(owner.grantId, entry.attempt) &&
       grants[entry.grantId];
+    // A previous receiver can record timing and then fail before releasing the slot.
+    // Only its bound, model-free triage completion retry may replay that evidence.
+    const timedTriage = completing && !scopedTrial && !scopedQualification &&
+      entry?.attempt > 1 && stage?.status === "settled" && stage.phase === "triage" &&
+      profile.jobs.triage?.every(job => job.recordsTokens === false) &&
+      profile.jobs.completion?.every(job => job.recordsTokens === false);
     if (
-      stage?.status !== "reserved" ||
+      (stage?.status !== "reserved" && !timedTriage) ||
       stage.phase !== lifecycle.phase ||
       stage.run?.runId !== owner.runId ||
       stage.run.runAttempt !== 1 ||
@@ -434,6 +440,10 @@ async function approveTrialJob({
         scopedTrial ? variable("FACTORY_OBSERVATION_TRIAL_POLICY") : "",
       ]);
       if (!terminal.ok || !terminal.evidence) return null;
+      if (timedTriage) {
+        const replay = settleGrant({ lifecycle, grantId: owner.grantId, terminalEvidence: terminal.evidence });
+        if (!replay.settled || !replay.replayed || replay.lifecycle !== lifecycle) return null;
+      }
       if (scopedTrial) {
         const deadline = Date.parse(arm?.deadlineAt);
         if (

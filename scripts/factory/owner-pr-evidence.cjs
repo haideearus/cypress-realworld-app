@@ -16,7 +16,7 @@ const {
   RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB, DURABLE_CI_WORKFLOW_BLOB,
   PREVIOUS_PUBLICATION_CI_WORKFLOW_BLOB, LIVE_BASE_CI_WORKFLOW_BLOB, PUBLICATION_CI_WORKFLOW_BLOB,
   VERDICT_CI_WORKFLOW_BLOB,
-  REWORK_CI_WORKFLOW_BLOB, RENEW_CI_WORKFLOW_BLOB,
+  REWORK_CI_WORKFLOW_BLOB, RENEW_CI_WORKFLOW_BLOB, HANDOFF_CI_455_BLOB,
   CHECKPOINT_CI_WORKFLOW_BLOB,
   PILOT_RENEWAL_CI_WORKFLOW_BLOB,
   CI_WORKFLOW,
@@ -34,7 +34,7 @@ const {
   RECOVERY_QUALIFICATION_REVIEW_WORKFLOW_BLOB, DURABLE_REVIEW_WORKFLOW_BLOB,
   PREVIOUS_PUBLICATION_REVIEW_WORKFLOW_BLOB, LIVE_BASE_REVIEW_WORKFLOW_BLOB, PUBLICATION_REVIEW_WORKFLOW_BLOB,
   VERDICT_REVIEW_WORKFLOW_BLOB,
-  REWORK_REVIEW_WORKFLOW_BLOB, RENEW_REVIEW_WORKFLOW_BLOB,
+  REWORK_REVIEW_WORKFLOW_BLOB, RENEW_REVIEW_WORKFLOW_BLOB, HANDOFF_REVIEW_455_BLOB,
   CHECKPOINT_REVIEW_WORKFLOW_BLOB,
   PILOT_RENEWAL_REVIEW_WORKFLOW_BLOB,
 } = require("./initial-review-check.cjs");
@@ -124,6 +124,43 @@ const RENEW_ROLES_LANE = "regular-install-442";
 const renewalWorkflowBlobs = Object.freeze({
   verify: RENEW_CI_WORKFLOW_BLOB, review: RENEW_REVIEW_WORKFLOW_BLOB,
 });
+const CONTINUOUS_BASE = "7e671cd403d6561b32b310fe530fbfbc4feba350";
+const CONTINUOUS_LANE = "continuous-setup-455";
+const BALANCE_PERMIT_LANE = "balance-permit-455";
+const CONTINUOUS_ROLES_LANE = "continuous-install-455";
+const continuousWorkflowBlobs = Object.freeze({
+  verify: HANDOFF_CI_455_BLOB, review: HANDOFF_REVIEW_455_BLOB,
+});
+const continuousPaths = new Set([
+  ".github/workflows/factory-ci.yml",
+  ".github/workflows/factory-review-status.yml",
+  "docs/factory/CONTINUOUS-PICKUP.md",
+  "scripts/factory/ci-admission.cjs",
+  "scripts/factory/factory-pr-identity.cjs",
+  "scripts/factory/initial-review-check.cjs",
+  "scripts/factory/lifecycle-engine.cjs",
+  "scripts/factory/lifecycle-recovery.cjs",
+  "scripts/factory/native-ci-index.cjs",
+  "scripts/factory/normal-review-gate.cjs",
+  "scripts/factory/owner-pr-bootstrap-cli.cjs",
+  "scripts/factory/owner-pr-bootstrap-state.cjs",
+  "scripts/factory/owner-pr-evidence.cjs",
+  "scripts/factory/pilot-runtime-scope.cjs",
+  "scripts/factory/pr-protection-poll.cjs",
+  "scripts/factory/qualification-evidence.cjs",
+  "scripts/factory/qualification-exercise.cjs",
+  "scripts/factory/role-policy.cjs",
+  "scripts/factory/trial-protection.cjs",
+  "scripts/tests/factory-gate-status.test.cjs",
+  "scripts/tests/factory-handoff-qualification.test.cjs",
+  "scripts/tests/factory-native-ci-gate.test.cjs",
+  "scripts/tests/factory-native-ci-priority.test.cjs",
+  "scripts/tests/factory-owner-pr-bootstrap-workflows.test.cjs",
+  "scripts/tests/factory-qualification-evidence.test.cjs",
+  "scripts/tests/factory-resource-policy.test.cjs",
+  "scripts/tests/factory-trial-protection.test.cjs",
+  "scripts/tests/factory-v3-normal-review-gate.test.cjs",
+]);
 const renewalPaths = new Set([
   "scripts/tests/factory-code-timeout-receipt.test.cjs",
   "scripts/tests/factory-runtime-first-pass-stage.test.cjs",
@@ -322,6 +359,7 @@ const policyBoundBootstrapKey = (key) => registryCandidateKey(key) ||
   key === QUALIFICATION_LANE || key === RECOVERY_SETUP_LANE || key === DURABLE_SETUP_LANE ||
   key === PUBLICATION_ARCHIVE || key === PUBLICATION_SETUP_LANE || key === LIVE_BASE_LANE ||
   key === ORDER_LANE || key === VERDICT_LANE || key === VERDICT_PERMIT_LANE ||
+  key === CONTINUOUS_LANE || key === BALANCE_PERMIT_LANE || key === CONTINUOUS_ROLES_LANE ||
   key === RENEW_LANE || key === RENEW_PERMIT_LANE || key === RENEW_ROLES_LANE ||
   key === REWORK_LANE || key === REWORK_RETRY_LANE || key === REWORK_PERMIT_LANE || registryExercise(key);
 const pinnedBootstrapWorkflows = {
@@ -337,6 +375,9 @@ const pinnedBootstrapWorkflows = {
   [ORDER_LANE]: publicationWorkflowBlobs,
   [VERDICT_LANE]: verdictWorkflowBlobs,
   [VERDICT_PERMIT_LANE]: verdictWorkflowBlobs,
+  [CONTINUOUS_LANE]: continuousWorkflowBlobs,
+  [BALANCE_PERMIT_LANE]: continuousWorkflowBlobs,
+  [CONTINUOUS_ROLES_LANE]: continuousWorkflowBlobs,
   [RENEW_LANE]: renewalWorkflowBlobs,
   [RENEW_PERMIT_LANE]: renewalWorkflowBlobs,
   [RENEW_ROLES_LANE]: renewalWorkflowBlobs,
@@ -374,6 +415,12 @@ function bootstrapKeyFor(target) {
   if (bootstrapScope(target)) return "initial";
   if (trialBootstrapScope(target)) return TRIAL_BOOTSTRAP_KEY;
   if (!positive(target?.pull) || target.pull <= BOOTSTRAP_PULL || !sha(target.base)) return null;
+  if (target.branch === "codex/455-verify-run-deployments")
+    return target.pull === 456 && target.base === CONTINUOUS_BASE ? CONTINUOUS_LANE : null;
+  if (target.branch === "codex/455-bind-balance-exercise")
+    return target.pull > 457 ? BALANCE_PERMIT_LANE : null;
+  if (target.branch === "codex/455-install-regular-evidence")
+    return target.pull > 458 ? CONTINUOUS_ROLES_LANE : null;
   if (target.branch === "codex/442-restore-regular-pickup")
     return target.pull > 443 && target.base === RENEW_BASE ? RENEW_LANE : null;
   if (target.branch === "codex/442-bind-label-exercise")
@@ -804,7 +851,7 @@ const knownWorkflows = (blobs) =>
   [workflowBlobs, bootstrapWorkflowBlobs, manualTrialWorkflowBlobs, registryRecoveryWorkflowBlobs,
     registryRequalificationWorkflowBlobs, pilotRenewalWorkflowBlobs, handoffWorkflowBlobs, checkpointWorkflowBlobs,
     qualificationWorkflowBlobs, recoveryWorkflowBlobs, durableWorkflowBlobs, originalPublicationWorkflowBlobs,
-    liveBaseWorkflowBlobs, publicationWorkflowBlobs, verdictWorkflowBlobs, reworkWorkflowBlobs, renewalWorkflowBlobs]
+    liveBaseWorkflowBlobs, publicationWorkflowBlobs, verdictWorkflowBlobs, reworkWorkflowBlobs, renewalWorkflowBlobs, continuousWorkflowBlobs]
     .some(expected => same(blobs, expected));
 const isOwner = (user) => user?.id === OWNER_ID && user.login === OWNER && user.type === "User";
 const isRepository = (repo) =>
@@ -898,6 +945,9 @@ function permittedFile(file, bootstrapKey) {
   )
     return false;
   if (bootstrapKey === ORDER_LANE) return file.status === "modified" && orderPaths.has(path);
+  if (bootstrapKey === CONTINUOUS_LANE) return continuousPaths.has(path);
+  if ([BALANCE_PERMIT_LANE, CONTINUOUS_ROLES_LANE].includes(bootstrapKey))
+    return path === registryPath && file.status === "modified";
   if (bootstrapKey === RENEW_LANE) return renewalPaths.has(path);
   if ([RENEW_PERMIT_LANE, RENEW_ROLES_LANE].includes(bootstrapKey))
     return path === registryPath && file.status === "modified";
@@ -1134,6 +1184,33 @@ async function settledReworkRelease({ store, snapshot }) {
       c.hash(ticket.lifecycle) === "5ce47de160ad8268b87e2556fd71478d0a92faae4534f407d460cc497874b962" &&
       ticket.lifecycle.status === "awaiting-production-approval" && first.status === "settled" &&
       c.hash(first) === "ace727e05bb63f31faa6282e31dd1ba67575a91230a2cea5192fe6efeaa64aae" && (await store.read()).ref === ref;
+  } catch {
+    return false;
+  }
+}
+
+// The setup must start on the exact protected installation. Never replay a
+// historical role or issue against the proposed controller.
+async function settledContinuousBase(api, { store, snapshot }) {
+  try {
+    const { state, ref } = snapshot;
+    if (snapshot.legacy || state.stopped !== false || state.stageIntent || state.meteredCompletion ||
+        Object.keys(state.activeTickets).length || state.sources["issue:457"] ||
+        state.mutations["ordinary-admit:" + c.hash("issue:457")]) return false;
+    const [setup, release, original] = await Promise.all([
+      require("./qualification-evidence.cjs").setupFor(store, snapshot, RENEW_ROLES_LANE),
+      require("./owner-main-ci.cjs").readOwnerMainCIReceipt({
+        api, store, snapshot, head: CONTINUOUS_BASE, runId: "52271761812",
+      }),
+      store.load(state.sources["issue:443"], snapshot),
+    ]);
+    return setup?.target.pull === 447 &&
+      c.hash(setup.receipt) === "00fca81cccec920940205a9d0daacb461d80bb32ddabd84d16e4e891c69a83eb" &&
+      release?.terminalDigest === "b7327c392b103228242a102b036477df7a4da4aeda53323f3c12c7d39287c213" &&
+      release.head === CONTINUOUS_BASE && release.planDigest === setup.receipt.planDigest &&
+      c.hash(state.nativeMerges[446]) === "885c767b9e57951959c7b52d06e0caf71a7f2405aaba82ca584c43bd143e0c7f" &&
+      c.hash(original.lifecycle) === "88ab460945cef497665dd21178d9930546981822a172d7f92abb2174d20a79ef" &&
+      (await store.read()).ref === ref;
   } catch {
     return false;
   }
@@ -1383,6 +1460,7 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
         : bootstrapKey === TRIAL_BOOTSTRAP_KEY ? bootstrapWorkflowBlobs[kind]
         : bootstrapKey === REGISTRY_RECOVERY_BOOTSTRAP_KEY ? manualTrialWorkflowBlobs[kind]
         : bootstrapKey === ORDER_LANE ? liveBaseWorkflowBlobs[kind]
+        : bootstrapKey === CONTINUOUS_LANE ? renewalWorkflowBlobs[kind]
         : bootstrapKey === RENEW_LANE ? reworkWorkflowBlobs[kind]
         : bootstrapKey === REWORK_RETRY_LANE ? verdictWorkflowBlobs[kind]
         : bootstrapKey === VERDICT_LANE ? publicationWorkflowBlobs[kind]
@@ -1399,6 +1477,7 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
         ([TRIAL_BOOTSTRAP_KEY, REGISTRY_RECOVERY_BOOTSTRAP_KEY, REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY,
           PILOT_RENEWAL_LANE, HANDOFF_LANE, CHECKPOINT_LANE, QUALIFICATION_LANE,
           DURABLE_SETUP_LANE, DURABLE_PERMIT_LANE, PUBLICATION_SETUP_LANE, LIVE_BASE_LANE, ORDER_LANE, PUBLICATION_PERMIT_LANE,
+          CONTINUOUS_LANE, BALANCE_PERMIT_LANE, CONTINUOUS_ROLES_LANE,
           RENEW_LANE, RENEW_PERMIT_LANE, RENEW_ROLES_LANE,
           VERDICT_LANE, VERDICT_PERMIT_LANE, REWORK_LANE, REWORK_RETRY_LANE, REWORK_PERMIT_LANE,
           RECOVERY_SETUP_LANE, RECOVERY_PERMIT_LANE, EXERCISE_PERMIT_LANE, REGULAR_ROLES_LANE].includes(bootstrapKey) && !directory?.tree?.some(entry =>
@@ -1408,6 +1487,11 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
     !diffMatches(files, comparison, directory, subject, tree, bootstrapKey) ||
     !review ||
     (bootstrapKey === ORDER_LANE && !(await settledOrder(context))) ||
+    (bootstrapKey === CONTINUOUS_LANE && !(await settledContinuousBase(api, context))) ||
+    ([BALANCE_PERMIT_LANE, CONTINUOUS_ROLES_LANE].includes(bootstrapKey) &&
+      !(await require("./qualification-evidence.cjs").balance.verifyCandidate({
+        api, subject, files, context, activation: bootstrapKey === CONTINUOUS_ROLES_LANE,
+      }))) ||
     (bootstrapKey === RENEW_LANE && !(await settledReworkRelease(context))) ||
     ([RENEW_PERMIT_LANE, RENEW_ROLES_LANE].includes(bootstrapKey) &&
       !(await require("./qualification-evidence.cjs").renewal.verifyCandidate({
@@ -1742,6 +1826,7 @@ module.exports = {
   LIVE_BASE_LANE, LIVE_BASE_START, LIVE_BASE_BRANCH,
   ORDER_LANE, ORDER_START, ORDER_BRANCH,
   VERDICT_LANE, VERDICT_PERMIT_LANE,
+  CONTINUOUS_BASE, CONTINUOUS_LANE, BALANCE_PERMIT_LANE, CONTINUOUS_ROLES_LANE,
   RENEW_BASE, RENEW_LANE, RENEW_PERMIT_LANE, RENEW_ROLES_LANE,
   REWORK_LANE, REWORK_RETRY_LANE, REWORK_PERMIT_LANE,
   RECOVERY_SETUP_LANE, RECOVERY_PERMIT_LANE,

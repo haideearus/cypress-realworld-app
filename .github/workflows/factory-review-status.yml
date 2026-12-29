@@ -51,6 +51,13 @@ env:
            (github.head_ref == 'codex/v3-417-live-base' &&
             github.event.pull_request.number > 426 &&
             github.event.pull_request.base.sha == '822f68210f3e99df5395f8f4886d4ae1f9698ab6') ||
+           (github.head_ref == 'codex/455-verify-run-deployments' &&
+            github.event.pull_request.base.sha == '7e671cd403d6561b32b310fe530fbfbc4feba350' &&
+            github.event.pull_request.number == 456) ||
+           (github.head_ref == 'codex/455-bind-balance-exercise' &&
+            github.event.pull_request.number > 457) ||
+           (github.head_ref == 'codex/455-install-regular-evidence' &&
+            github.event.pull_request.number > 458) ||
            (github.head_ref == 'codex/442-restore-regular-pickup' &&
             github.event.pull_request.base.sha == '2b584bfcd784b0fd0a7fb865f57bca9cda57adc9' &&
             github.event.pull_request.number > 443) ||

@@ -1315,6 +1315,30 @@ async function settleUnrecordedSquash({ store, api, number, claim, bindWaiting }
   return settleReservedAttempt({ store, api, runId, runAttempt: 1, bindWaiting });
 }
 
+// A reservation can wait behind hours of settled history. Nominate one outstanding
+// route first, within the same six routes. Mutation keys only guide scan order.
+// The lifecycle, run, stop and approval checks in settleIndexedRoute still decide.
+function nativeCIBatch(routes, state, window) {
+  const size = 6;
+  const pending = state.stopped || routes.length <= size ? [] : routes.filter(([key, route]) => {
+    const last = Math.max(0, ...Object.keys(route.attempts).map(Number));
+    const marked = (action, attempt) =>
+      state.mutations?.[action + "-" + index.runnerGrantId(key, attempt)]?.lifecycleId === route.lifecycleId;
+    return (last > 0 && !marked("settle", last)) ||
+      (marked("reserve", last + 1) && !marked("settle", last + 1));
+  });
+  if (!pending.length) {
+    const offset = (window % Math.max(1, Math.ceil(routes.length / size))) * size;
+    return routes.slice(offset, offset + size);
+  }
+  const first = pending[window % pending.length];
+  // Rotate across the complete, scoped index so even a missing or stale marker
+  // cannot exclude a route. Never scan the priority route twice.
+  const width = size - 1;
+  const offset = (window % Math.ceil(routes.length / width)) * width;
+  return [first, ...routes.slice(offset, offset + width).filter(row => row !== first)];
+}
+
 async function reconcileNativeCI({ store, api, bindWaiting = false, lifecycleIds }) {
   try {
     const snapshot = await store.read();
@@ -1323,10 +1347,8 @@ async function reconcileNativeCI({ store, api, bindWaiting = false, lifecycleIds
       .filter(([, route]) => !lifecycleIds || lifecycleIds.has(route.lifecycleId))
       .sort(([a], [b]) => a.localeCompare(b));
     const { pickupWindowStart, PICKUP_WINDOW_MS } = require("./wake-contract.cjs");
-    const batchSize = 6;
     const window = Math.floor(pickupWindowStart(store.now()) / PICKUP_WINDOW_MS);
-    const batches = Math.max(1, Math.ceil(routes.length / batchSize));
-    const offset = (window % batches) * batchSize;
+    const batch = nativeCIBatch(routes, snapshot.state, window);
     const deadline = performance.now() + 25000;
     let settled = 0;
     let advanced = 0;
@@ -1350,7 +1372,7 @@ async function reconcileNativeCI({ store, api, bindWaiting = false, lifecycleIds
         await settle(settleUnrecordedSquash({ store, api, number, claim, bindWaiting }));
       }
     }
-    for (const [key, route] of routes.slice(offset, offset + batchSize)) {
+    for (const [key, route] of batch) {
       if (performance.now() >= deadline) break;
       await settle(settleIndexedRoute({ store, api, snapshot, key, route, bindWaiting }));
     }

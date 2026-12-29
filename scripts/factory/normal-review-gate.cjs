@@ -5,7 +5,7 @@ const { routeKey, numericId, positive } = require("./native-ci-index.cjs");
 const { STAGE_WORKFLOW } = require("./stage-dispatch-contract.cjs");
 const { validCompletion } = require("./stage-outcome-evidence.cjs");
 const { hasReportedModelUsage } = require("./resource-policy.cjs");
-const { matchesPublishedPullAuthor, normalReviewPublicationMatches } = require("./factory-pr-identity.cjs");
+const { admittedTicket, isFactoryPullForIssue, matchesPublishedPullAuthor, normalReviewPublicationMatches } = require("./factory-pr-identity.cjs");
 
 const hold = () => ({ ok: false, reason: "Exact current v3 independent review is unavailable" });
 const receiptKeys = [
@@ -79,14 +79,47 @@ function validReviewReceipt(receipt, mutationId, lifecycle, context, grant) {
   );
 }
 
-async function verifyNormalPRReview({
+// A scheduler reservation commits four funding files on the same ref as
+// the review ledger. A ref race must discard all reads. Only replay from a
+// single, signed accounting change with an identical validated state.
+async function fundingOnly(api, before, after) {
+  if (
+    before.ref === after.ref || !c.stringMatch(c.SHA, after.ref) ||
+    after.legacy || after.state.stopped || c.json(before.state) !== c.json(after.state)
+  ) return false;
+  const change = await api.request("GET", `${ROOT}/commits/${after.ref}`);
+  const { FACTORY_APP, FACTORY_APP_ID } = require("./discovery-contract.cjs");
+  if (
+    change?.sha !== after.ref || change.parents?.length !== 1 ||
+    change.parents[0].sha !== before.ref || change.author?.type !== "Bot" ||
+    change.author.id !== FACTORY_APP_ID || change.author.login !== FACTORY_APP ||
+    change.commit?.verification?.verified !== true ||
+    change.commit.verification.reason !== "valid" ||
+    !Array.isArray(change.files) || change.files.length !== 4 ||
+    change.files.some(f => f.previous_filename !== undefined ||
+      !["added", "modified"].includes(f.status))
+  ) return false;
+  const stamp = change.files.find(f => f.status === "added" &&
+    /^supervision-funding\/\d{4}-\d{2}-\d{2}\/\d{13}\.json$/.test(f.filename));
+  if (!stamp) return false;
+  const day = stamp.filename.split("/")[1];
+  const required = new Set([stamp.filename, "supervision-funding/pending-weeks.json",
+    "supervision-funding/" + day + "/meter.json", "supervision-funding/" + day + "/pending.json"]);
+  return change.files.every(f => required.delete(f.filename));
+}
+
+async function verifyNormalPRReview(input) {
+  return verifyOnce(input);
+}
+
+async function verifyOnce({
   api,
   store,
   context,
   acceptedIssue = require("./feature-origin.cjs").acceptedTicketIssue,
   readCI = require("./ci-admission.cjs").currentPullCI,
   currentCICheck = require("./ci-admission.cjs").currentReviewCICheck,
-}) {
+}, replay = null) {
   const { number, head, base } = context;
   if (
     !positive(number) ||
@@ -98,6 +131,8 @@ async function verifyNormalPRReview({
   try {
     const readPull = () => api.request("GET", `${ROOT}/pulls/${number}`);
     const [pr, snapshot] = await Promise.all([readPull(), store.read()]);
+    if (replay && (snapshot.ref !== replay.ref || !isFactoryPullForIssue(pr, replay.issue)))
+      return hold();
     if (require("./protected-job-claim.cjs").owner(pr?.user)) {
       const decision = await require("./owner-pr-protection.cjs")
         .verifyOwnerReview({ api, store, snapshot, context });
@@ -160,6 +195,14 @@ async function verifyNormalPRReview({
       return issue?.state === "open" && (await acceptedIssue({ api, store, lifecycle, issue }));
     };
     if (!(await issueIsCurrent())) return hold();
+    const retryFundingRace = async (after) => {
+      if (replay || !admittedTicket(lifecycle, snapshot.state) ||
+          !isFactoryPullForIssue(pr, lifecycle.issue)) return hold();
+      const current = after ?? await store.read();
+      if (!await fundingOnly(api, snapshot, current)) return hold();
+      return verifyOnce({ api, store, context, acceptedIssue, readCI, currentCICheck },
+        { ref: current.ref, issue: lifecycle.issue });
+    };
     const ci = await readCI({
       store,
       api,
@@ -169,6 +212,8 @@ async function verifyNormalPRReview({
       pullRequest: number,
     });
     const recheckCI = currentCICheck(ci, store, snapshot, lifecycle.id);
+    if (ci.reason === "HOLD_CI_LEDGER_CHANGED" || (ci.ok && !recheckCI))
+      return await retryFundingRace();
     const review = receipt.normalReview;
     if (
       !recheckCI ||
@@ -179,6 +224,7 @@ async function verifyNormalPRReview({
       ci.terminalDigest !== review.ciTerminalDigest
     )
       return hold();
+    let changed;
     const scopeCurrent = async () => {
       const [main, latestPR, currentIssue] = await Promise.all([
         api.request("GET", `${ROOT}/branches/main`),
@@ -186,7 +232,7 @@ async function verifyNormalPRReview({
         issueIsCurrent(),
       ]);
       const fresh = await store.read();
-      return (
+      const current =
         main?.name === "main" &&
         main.protected === true &&
         main.commit?.sha === base &&
@@ -194,14 +240,14 @@ async function verifyNormalPRReview({
         matchesPull(latestPR, context, route.target, branch) &&
         latestPR.user?.id === pr.user?.id &&
         matchesPublishedPullAuthor(latestPR, route, lifecycle, fresh.state) &&
-        fresh.ref === snapshot.ref &&
         !fresh.legacy &&
-        !fresh.state.stopped
-      );
+        !fresh.state.stopped;
+      if (current && fresh.ref !== snapshot.ref) changed = fresh;
+      return current && fresh.ref === snapshot.ref;
     };
-    if (!(await scopeCurrent())) return hold();
+    if (!(await scopeCurrent())) return changed ? await retryFundingRace(changed) : hold();
     await recheckCI();
-    if (!(await scopeCurrent())) return hold();
+    if (!(await scopeCurrent())) return changed ? await retryFundingRace(changed) : hold();
     return { ok: true, reason: "Exact current v3 independent review verified" };
   } catch {
     return hold();

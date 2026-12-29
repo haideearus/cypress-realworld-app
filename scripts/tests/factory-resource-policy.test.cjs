@@ -144,6 +144,56 @@ const settle = (root, id, jobs, receipts = []) => {
     : result;
 };
 
+function interruptedCoding(capped) {
+  const grantId = "interrupted-code";
+  const claimed = reserve(makeRoot({ capped }), "code", grantId);
+  const bound = get().bindRunnerGrant(claimed.lifecycle, grantId, run(grantId));
+  const { lifecycle } = settle(bound, grantId, [terminal(grantId, "model", "501", 0, 1000)]);
+  assert.ok(get().available(lifecycle, "code") >= get().stageRunnerMs(lifecycle, "code"));
+  return {
+    lifecycle, grantId, workflowBlob: sha, sourceCurrent: true, now: Date.parse(time(1000)),
+    failure: { errorCode: "CODE_RUNNER_TIMEOUT", evidenceDigest: digest },
+  };
+}
+
+test("a timeout without final usage holds an exhausted coding stage and protects its review reserve", () => {
+  const { planRecovery } = require("../factory/lifecycle-recovery.cjs");
+  const input = interruptedCoding(true);
+  const before = structuredClone(input.lifecycle.runnerBudget);
+  const result = planRecovery(input);
+  c.validateLifecycle(result);
+  assert.equal(result.status, "held-resources");
+  assert.equal(result.reason, "CLAUDE_RUN_BUDGET_EXHAUSTED");
+  assert.equal(result.nextEligibleAt, null);
+  assert.equal(result.stageFailure.grantId, input.grantId);
+  assert.deepEqual(result.runnerBudget, before);
+  assert.equal(get().availableClaudeUsage(result.runnerBudget, "review"), 300000);
+  assert.equal(planRecovery(interruptedCoding(false)).reason, "STAGE_RETRY_SCHEDULED");
+});
+
+test("a previously scheduled unfunded retry cannot monopolize the queue after its deadline", () => {
+  const { selectNextStage } = require("../factory/lifecycle-engine.cjs");
+  const { planRecovery } = require("../factory/lifecycle-recovery.cjs");
+  const retry = {
+    ...planRecovery(interruptedCoding(true)),
+    status: "queued", reason: "STAGE_RETRY_SCHEDULED", nextEligibleAt: time(700000),
+  };
+  const before = structuredClone(retry);
+  const next = { ...makeRoot({ capped: true }), id: fixtures.lifecycle("issue:11").id,
+    issue: 11, sourceKey: "issue:11" };
+  const state = { version: 3, stopped: false, activeTickets: {} };
+  const choose = (queue) => selectNextStage({ state, queue, now: time(701000) });
+  assert.equal(reserve(retry, "code", "unfunded").decision.reason, "CLAUDE_RUN_BUDGET_EXHAUSTED");
+  assert.equal(choose([retry]).reason, "NO_ELIGIBLE_STAGE");
+  assert.equal(choose([retry, next]).lifecycleId, next.id);
+  assert.deepEqual(retry, before);
+  const otherPhase = { ...retry, reason: null, nextEligibleAt: null };
+  assert.equal(choose([{ ...otherPhase, phase: "review" }]).phase, "review");
+  assert.equal(choose([{ ...otherPhase, phase: "merge" }]).phase, "merge");
+  state.activeTickets[retry.id] = { grantId: "bound" };
+  assert.equal(choose([retry, next]).reason, "WORKER_BUSY");
+});
+
 test("parallel work reserves the sum and leaves the entire review allowance untouched", () => {
   const root = makeRoot();
   const ci = reserve(root, "ci", "ci-1");

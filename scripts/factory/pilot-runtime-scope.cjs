@@ -69,6 +69,7 @@ function pilotCostDigest(proof) {
 
 function exerciseWorkflow(scope) {
   const exercise = profiles.forIssue(scope.issue);
+  if (exercise.exactFunds) return require("./native-ci-index.cjs").HANDOFF_CI_455_BLOB;
   if (exercise.label) return require("./native-ci-index.cjs").RENEW_CI_WORKFLOW_BLOB;
   const index = require("./native-ci-index.cjs");
   if (scope.exercise === exercise.formatted) return index.PUBLICATION_CI_WORKFLOW_BLOB;

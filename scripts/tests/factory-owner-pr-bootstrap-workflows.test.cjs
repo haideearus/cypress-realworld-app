@@ -80,6 +80,9 @@ test("both required workflows select only the named paused bootstrap scopes", ()
       ["codex/442-restore-regular-pickup", 443, "2b584bfcd784b0fd0a7fb865f57bca9cda57adc9"],
       ["codex/442-bind-label-exercise", 444, "b".repeat(40)],
       ["codex/442-install-regular-evidence", 445, "b".repeat(40)],
+      ["codex/455-verify-run-deployments", 455, "7e671cd403d6561b32b310fe530fbfbc4feba350"],
+      ["codex/455-bind-balance-exercise", 457, "b".repeat(40)],
+      ["codex/455-install-regular-evidence", 458, "b".repeat(40)],
       ["codex/v3-418-publication-permit", 428, "b".repeat(40)],
       ["codex/v3-417-regular-roles", 420, "b".repeat(40)],
     ]) {
@@ -89,7 +92,7 @@ test("both required workflows select only the named paused bootstrap scopes", ()
       probe.event.pull_request.number = floor + 1;
       probe.event.pull_request.base.sha = base;
       assert.equal(admits(probe), true, branch);
-      if (floor === 436 || floor === 439) {
+      if (floor === 436 || floor === 439 || floor === 455) {
         const other = structuredClone(probe);
         other.ref = "refs/pull/" + (floor + 2) + "/merge";
         other.event.pull_request.number = floor + 2;
@@ -288,6 +291,13 @@ test("owner-main SDK qualification remains confined to admitted setup and recove
   const checkpointBase = "731e679d82712374b9bb9a22f13f9eca073681ce";
   const qualificationBase = "4fa4f99badfbbe4a9d7af4d8cfb406167043a1a5";
   const renewedRoleBase = "2b584bfcd784b0fd0a7fb865f57bca9cda57adc9";
+  const continuousSetupBase = "7e671cd403d6561b32b310fe530fbfbc4feba350";
+  assert.equal(qualifies(continuousSetupBase), true);
+  assert.equal(qualifies(continuousSetupBase, "false"), false);
+  assert.equal(qualifies(continuousSetupBase, "true", "false"), false);
+  assert.equal(qualifies(continuousSetupBase, "true", "true", "18"), false);
+  assert.equal(qualifies(continuousSetupBase, "true", "true", "17", "2"), false);
+  assert.equal(qualifies(continuousSetupBase.slice(0, -1) + "f"), false);
   assert.equal(qualifies(renewedRoleBase), true);
   assert.equal(qualifies(renewedRoleBase, "false"), false);
   assert.equal(qualifies(renewedRoleBase, "true", "false"), false);
