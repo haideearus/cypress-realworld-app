@@ -201,6 +201,9 @@ async function approveTrialJob({
       throw error;
     }
   }
+  // Pin the provider's creation time for this decision, including every
+  // recheck after the claim. Preserve the format of existing durable receipts.
+  let runCreatedAt;
   async function observeBound() {
     const snapshot = await store.read();
     if (snapshot.legacy || snapshot.state.stopped) return null;
@@ -380,9 +383,13 @@ async function approveTrialJob({
       main.protected !== true ||
       (!completing && main.commit?.sha !== run.workflowSha && !merged) ||
       !publicRepository(repository, REPO_ID) ||
-      ![latest, attempt].every(match)
+      ![latest, attempt].every(match) ||
+      typeof latest.created_at !== "string" ||
+      latest.created_at !== attempt.created_at ||
+      (runCreatedAt !== undefined && latest.created_at !== runCreatedAt)
     )
       return null;
+    runCreatedAt = latest.created_at;
     const manualPilot = require("./manual-v3-pilot.cjs").manualPilotMode(ordinaryScopeEnv);
     const scopedCode = lifecycle.phase === "code" &&
       lifecycle.reason === require("./pilot-runtime-scope.cjs").heldCodeQueuedReason;
@@ -553,6 +560,7 @@ async function approveTrialJob({
       runId: Number(runId),
       runPath,
       runHead: identity.head,
+      runCreatedAt,
       isPr: false,
       environments: { [spec.environment]: spec.id },
       creators,
