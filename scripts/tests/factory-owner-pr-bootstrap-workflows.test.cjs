@@ -81,8 +81,9 @@ test("both required workflows select only the named paused bootstrap scopes", ()
       ["codex/442-bind-label-exercise", 444, "b".repeat(40)],
       ["codex/442-install-regular-evidence", 445, "b".repeat(40)],
       ["codex/463-terminal-review", 464, "21b5aa7df5eb9a646411cb0198b87d29044e30d4"],
-      ["codex/463-bind-calendar-measurement", 465, "a".repeat(40)],
-      ["codex/463-install-verified-roles", 466, "a".repeat(40)],
+      ["codex/463-measure-verified-review", 465, "6991b41cc41c4cf34d541d861d5672a47f416e41"],
+      ["codex/463-bind-calendar-measurement", 466, "a".repeat(40)],
+      ["codex/463-install-verified-roles", 467, "a".repeat(40)],
       ["codex/459-synchronize-feed-pagination", 459, "78ae1082eeb2d01abb3a6928b9ccc485c33f48f9"],
       ["codex/459-bind-balance-measurement", 460, "a".repeat(40)],
       ["codex/459-install-verified-roles", 461, "a".repeat(40)],
@@ -98,7 +99,7 @@ test("both required workflows select only the named paused bootstrap scopes", ()
       probe.event.pull_request.number = floor + 1;
       probe.event.pull_request.base.sha = base;
       assert.equal(admits(probe), true, branch);
-      if (floor === 436 || floor === 439 || floor === 455 || floor === 459 || floor === 464) {
+      if (floor === 436 || floor === 439 || floor === 455 || floor === 459 || floor === 464 || floor === 465) {
         const other = structuredClone(probe);
         other.ref = "refs/pull/" + (floor + 2) + "/merge";
         other.event.pull_request.number = floor + 2;
@@ -279,6 +280,50 @@ test("bootstrap keeps both quota environments and real verification, with a read
     gate.steps.find((step) => step.id === "verify").if,
     new RegExp(`env\\.${boot} != 'true'`)
   );
+});
+
+test("the approved setup must actually run the SDK measurement required by its permit", () => {
+  const { mainMeasurement } = require("../factory/owner-main-ci.cjs");
+  const { gateOutputs } = require("../factory/owner-main-ci-cli.cjs");
+  const staged = require("../factory/qualification-evidence.cjs");
+  const { steps } = workflow("factory-ci").jobs.verify;
+  const step = steps.find(({ name }) => name === "Run protected model-free SDK qualification");
+  const expression = step.if.replace(/^\$\{\{\s*|\s*\}\}$/g, "");
+  const before = "6991b41cc41c4cf34d541d861d5672a47f416e41";
+  const landed = { base: before, pull: 466, workflowBlob: require("../factory/native-ci-index.cjs").MEASURED_CI_BLOB };
+  const admission = { ok: true, reason: "OWNER_MAIN_CI_VERIFIED", runId: "17", attempt: 1 };
+  const runs = (result, parent = before, mode = "true", run = "17") => {
+    const outputs = Object.fromEntries(gateOutputs(result).trim().split("\n").filter(Boolean).map(s => s.split("=")));
+    return !!vm.runInNewContext(expression, {
+      github: { event: { before: parent }, run_id: run },
+      steps: { gate: { outputs } }, env: { FACTORY_OWNER_MAIN_CI: mode },
+    });
+  };
+  // Replay the missing-measurement condition from #465. A generic approval alone is insufficient.
+  assert.equal(runs(admission), false);
+  const passed = { ...admission, ...mainMeasurement(landed) };
+  assert.equal(runs(passed), true);
+  assert.equal(runs(passed, "a".repeat(40)), false);
+  assert.equal(runs(passed, before, "false"), false);
+  assert.equal(runs(passed, before, "true", "18"), false);
+  for (const patch of [{ ok: false }, { attempt: 2 }, { reason: "HOLD" }, { measurementBase: "bad\nallowed=true" }])
+    assert.equal(runs({ ...passed, ...patch }), false);
+  for (const patch of [{ pull: 465 }, { pull: 467 }, { base: "a".repeat(40) }, { workflowBlob: "b".repeat(40) }])
+    assert.equal(runs({ ...admission, ...mainMeasurement({ ...landed, ...patch }) }), false);
+  for (const entry of Object.values(staged)) {
+    if (!entry?.setupMeasurement) continue;
+    const expected = entry.setupMeasurement;
+    assert.equal(runs({ ...admission, ...mainMeasurement(expected) }, expected.base), true, expected.base);
+  }
+  assert.deepEqual(staged.terminal.setupMeasurement, landed);
+  const seal = steps.find(s => s.name === "Require the admitted SDK measurement before application tests");
+  assert.equal(step.id, "sdk_measurement");
+  assert.ok(steps.indexOf(seal) === steps.indexOf(step) + 1);
+  assert.equal(seal.env.MEASUREMENT_RESULT, "${{ steps.sdk_measurement.outcome }}");
+  assert.equal(seal.env.REQUESTED_PARENT, "${{ steps.gate.outputs.sdk_base }}");
+  assert.equal(seal.env.PUSH_PARENT, "${{ github.event.before }}");
+  assert.ok(seal.if.includes("always()") && seal.if.includes("steps.gate.outputs.sdk_base != ''"));
+  assert.equal(seal.run.trim(), '[[ "$REQUESTED_PARENT" == "$PUSH_PARENT" && "$MEASUREMENT_RESULT" == success ]]');
 });
 
 test("owner-main SDK qualification remains confined to admitted setup and recovery parents", () => {

@@ -111,10 +111,19 @@ means required totals or the estimate are missing. `SETUP`, `RECEIPT_WRITE` and
 `OUTPUT_CHECK` identify failures in other parts of the runtime. Never infer a provider
 reset or issue a refund from one of these categories.
 
-1. With pickup and merging paused before queueing, use `terminal-setup` on
-   `codex/463-terminal-review` for #465 at the protected base `21b5aa7d`.
-   Confirm the existing main receipt, the prior reservation and the held #457 record.
-   The new controller needs its own successful main CI and model-free measurement.
+The [first setup CI](https://github.com/haideearus/cypress-realworld-app/actions/runs/52482805690/job/162361363180)
+passed application checks on `6991b41c` but skipped **Run protected model-free SDK
+qualification**. The parent of #465 was missing from the workflow condition.
+That release stays recorded as unmeasured. It cannot grant an exercise.
+
+1. Keep pickup and merging paused before queueing. Use `terminal-measurement` on
+   `codex/463-measure-verified-review` for #466 based on `6991b41c`. Check the
+   original receipt for #465, the unchanged hold on #457 and the absence of an
+   admission for #464. Only a verified first attempt on the protected main
+   branch can request the measurement. The gate derives the request from the
+   same parent, PR number and workflow bytes used for the permit. CI checks the
+   requested parent and the outcome before application tests. Inspect the
+   completed SDK step and the report with zero model calls. Stop on any mismatch.
 2. On `codex/463-bind-calendar-measurement`, use `terminal.preparePermit` and
    `terminal-permit`. Preserve the 23 registry entries and append only the signed,
    measured scope for the untouched calendar regression [#464](https://github.com/haideearus/cypress-realworld-app/issues/464).
