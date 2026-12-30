@@ -220,8 +220,17 @@ async function checkTrialJob({
     const scopedTrial = trial(lifecycle);
     const scopedQualification = qualification(store, lifecycle);
     if (!scopedTrial && !scopedQualification && !ordinary(store, snapshot, lifecycle)) return null;
-    if (queued && (!completing || scopedTrial || scopedQualification || lifecycle.observationTrial ||
-        Object.keys(snapshot.state.activeTickets).length !== 1)) return null;
+    if (queued) {
+      // A switched-off pin does not turn an already admitted pilot or
+      // qualification exercise into a regular ticket.
+      const exercise = require("./qualification-exercise.cjs");
+      if (!completing || scopedTrial || scopedQualification || lifecycle.observationTrial ||
+          Object.keys(snapshot.state.activeTickets).length !== 1 ||
+          exercise.reservedIssue(lifecycle.issue) || exercise.reservedId(lifecycle.id) ||
+          lifecycle.issue === require("./manual-v3-pilot.cjs").MANUAL_PILOT_ISSUE ||
+          lifecycle.reason === require("./pilot-runtime-scope.cjs").heldCodeQueuedReason)
+        return null;
+    }
     const policy = scopedTrial ? parseObservationTrialPolicy(lifecycle.observationTrial) : null;
     let approvalDeadlineMs;
     let ordinaryDeadlineMs;
@@ -546,7 +555,7 @@ async function checkTrialJob({
       return null;
     return {
       snapshot,
-      ...(queued ? { updatedAt: latest.updated_at, checkSuiteId: latest.check_suite_id } : {}),
+      ...(queued ? { latest, attempt, match } : {}),
       ordinaryDeadlineMs,
       identity: {
         lifecycleId: lifecycle.id,
@@ -641,7 +650,7 @@ async function checkTrialJob({
     if (queued) {
       const job = await readWaitingJob();
       return job && approvalWindowOpen()
-        ? { ...first, scope, job, claimPath, attemptCreatedAt, spec }
+        ? { ...first, scope, job, claimPath, spec, readWaitingJob, approvalWindowOpen }
         : null;
     }
     return await claimAndApproveWaitingJob({

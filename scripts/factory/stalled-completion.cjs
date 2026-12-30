@@ -27,7 +27,7 @@ async function absent(store, path, ref) {
 // GitHub can leave a deployment marked waiting while the run, check and only
 // job stay queued and the custom rule sees no pending deployment. An ordinary
 // wait, a runner backlog, or a temporarily missing jobs page is insufficient.
-async function observe(input, ref) {
+async function observe(input, ref, final = false) {
   const { store, api, current, entry, signal, grant } = input;
   const { runId } = grant.run;
   const now = store.now();
@@ -35,12 +35,20 @@ async function observe(input, ref) {
   signal?.throwIfAborted();
   const bound = await readQueuedCompletion({ ...input, runId });
   if (!bound?.identity || bound.snapshot.ref !== ref) return null;
-  const { scope, job, spec, identity, claimPath, checkSuiteId } = bound;
+  const { scope, job, spec, identity, claimPath, latest, attempt } = bound;
+  const checkSuiteId = latest.check_suite_id;
   if (!positive(checkSuiteId) ||
-      ![scope.runCreatedAt, bound.attemptCreatedAt, bound.updatedAt, job.created_at]
+      (attempt.check_suite_id !== undefined && attempt.check_suite_id !== checkSuiteId) ||
+      ![scope.runCreatedAt, attempt.created_at, latest.updated_at, job.created_at]
         .every(value => old(value, now)) ||
-      Date.parse(job.created_at) < Date.parse(scope.runCreatedAt) ||
-      (job.started_at !== null && !old(job.started_at, now))) return null;
+      Date.parse(job.created_at) < Date.parse(scope.runCreatedAt)) return null;
+
+  // API versions can omit some dates. New, changed or malformed evidence
+  // cannot be treated as an old, idle signal.
+  const times = {
+    runStartedAt: latest.run_started_at, attemptStartedAt: attempt.run_started_at,
+    attemptUpdatedAt: attempt.updated_at, jobUpdatedAt: job.updated_at, startedAt: job.started_at,
+  };
 
   const read = async path => {
     signal?.throwIfAborted();
@@ -69,15 +77,39 @@ async function observe(input, ref) {
       deployment.id !== link.id || deployment.url !== link.url ||
       !old(deployment.created_at, now) || Date.parse(deployment.created_at) < Date.parse(job.created_at))
     return null;
+  Object.assign(times, {
+    checkStartedAt: check.started_at, checkUpdatedAt: check.updated_at,
+    deploymentUpdatedAt: deployment.updated_at,
+  });
+  for (const [key, value] of Object.entries(times)) {
+    if (value === undefined) delete times[key];
+    else if (value === null && (key === "startedAt" || key.endsWith("StartedAt"))) continue;
+    else if (!old(value, now)) return null;
+  }
   const row = await readDeploymentJob(read, deployment, scope.creators.status);
   if (row?.jobPath !== url || !same(row.history.map(it => it.state), ["waiting", "queued", "waiting"]) ||
       !row.history.every(it => old(it.created_at, now)) || !current()) return null;
 
+  if (final) {
+    // Re-read volatile signals AFTER the last deployment lookup. A run can
+    // still report "queued" while a runner or review has appeared.
+    const [active, first, roster, pendingNow, approvalsNow] = await Promise.all([
+      read(scope.runPath), read(scope.runPath + "/attempts/1"), bound.readWaitingJob(),
+      read(scope.runPath + "/pending_deployments"), read(scope.runPath + "/approvals"),
+    ]);
+    const unchanged = (a, b) => bound.match(b) &&
+      ["check_suite_id", "created_at", "updated_at", "run_started_at", "path"]
+        .every(key => a[key] === b[key]);
+    if (!unchanged(latest, active) || !unchanged(attempt, first) || !roster || !same(job, roster) ||
+        !empty(pendingNow) || !empty(approvalsNow) || !bound.approvalWindowOpen()) return null;
+  }
+
   return {
     claimPath, identity, jobId: job.id, checkSuiteId, deploymentId: deployment.id,
     statusIds: row.history.map(it => it.id), requestedAt: entry.dispatch.requestedAt,
-    runCreatedAt: scope.runCreatedAt, attemptCreatedAt: bound.attemptCreatedAt, updatedAt: bound.updatedAt,
-    jobCreatedAt: job.created_at, startedAt: job.started_at, deploymentCreatedAt: deployment.created_at,
+    runCreatedAt: scope.runCreatedAt, attemptCreatedAt: attempt.created_at, updatedAt: latest.updated_at,
+    attemptCheckSuite: attempt.check_suite_id ?? null, jobCreatedAt: job.created_at,
+    deploymentCreatedAt: deployment.created_at, times,
     latestStatusAt: row.status.created_at,
   };
 }
@@ -128,16 +160,13 @@ async function authorizeStalledCancellation(proof, reader) {
   const { input, evidence, ref, digest } = saved;
   const { store, signal, current } = input;
   await store.readJson(evidence.claimPath, ref, digest);
-  if (!same(evidence, await observe(input, ref))) return null;
+  if (!same(evidence, await observe(input, ref, true))) return null;
+  // Only read the ledger after the final provider lookup. A stop or a new
+  // reservation always invalidates this exact claim.
   const latest = await store.read();
-  if (latest.ref !== ref || latest.state.stopped || !current()) return null;
-  // Cancellation is addressed to a run ID, never a historical attempt.
-  const raw = await reader.request("GET", ROOT + "/actions/runs/" + proof.runId);
   signal?.throwIfAborted();
-  return current() && raw?.id === Number(proof.runId) && raw.run_attempt === 1 &&
-    raw.status === "queued" && raw.conclusion === null && raw.updated_at === evidence.updatedAt &&
-    raw.check_suite_id === evidence.checkSuiteId && raw.head_sha === evidence.identity.head
-    ? proof.runId : null;
+  return latest.ref === ref && !latest.state.stopped && current() &&
+    store.now() < evidence.identity.approvalDeadlineMs ? proof.runId : null;
 }
 
 module.exports = { recoverStalledCompletion, authorizeStalledCancellation };

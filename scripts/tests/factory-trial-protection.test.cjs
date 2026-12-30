@@ -1162,6 +1162,11 @@ test("#481 an earlier claim or delivery and every uncertain ledger write preclud
     f => { f.snapshot.state.stopped = true; },
     f => { f.rawRun.status = "in_progress"; },
     f => { f.status.id++; },
+    f => { f.deployment.updated_at = date; },
+    f => { f.check.started_at = date; },
+    f => { f.endpoints[f.path + "/attempts/1"] = {
+      ...f.rawRun, updated_at: new Date(Date.parse(date) + 1000).toISOString(),
+    }; },
     f => { f.snapshot.ref = "concurrent"; },
     () => { throw Error("unconfirmed write"); },
   ]) {
@@ -1229,4 +1234,92 @@ test("#481 the cancellation claim cannot be turned into a runner approval", asyn
   assert.notEqual((await approveTrialJob(f.input)).code, "APPROVED");
   assert.deepEqual(f.posts, []);
   assert.deepEqual([...f.claimed], claim);
+});
+
+test("#481 a released pin never converts a pilot or qualification receipt to ordinary work", async () => {
+  for (const issue of [373, 418, 443, 457, 464, 483]) {
+    const f = stalledReceiver();
+    const sourceKey = "issue:" + issue;
+    Object.assign(f.lifecycle, { issue, sourceKey });
+    f.snapshot.state.mutations["ordinary-admit:" + c.hash(sourceKey)] = true;
+    await f.recover();
+    assert.equal(f.claimed.size, 0, String(issue));
+    assert.deepEqual(f.sent, [], String(issue));
+  }
+  const f = stalledReceiver();
+  f.lifecycle.reason = require("../factory/pilot-runtime-scope.cjs").heldCodeQueuedReason;
+  await f.recover();
+  assert.equal(f.claimed.size, 0);
+  assert.deepEqual(f.sent, []);
+});
+
+test("#481 attempt, deployment and check dates and identities must agree with a stale queue", async () => {
+  for (const update of [
+    (f, t, attempt) => { attempt.updated_at = t; },
+    (f, t, attempt) => { attempt.updated_at = ""; },
+    (f, t, attempt) => { attempt.check_suite_id++; },
+    (f, t, attempt) => { attempt.run_started_at = t; },
+    (f, t) => { f.rawRun.run_started_at = t; },
+    (f, t) => { f.check.started_at = t; },
+    f => { f.check.started_at = "unknown"; },
+    (f, t) => { f.deployment.updated_at = t; },
+    f => { f.deployment.updated_at = "unknown"; },
+    (f, t) => { f.job.updated_at = t; },
+  ]) {
+    const f = stalledReceiver();
+    const attempt = { ...f.rawRun };
+    f.endpoints[f.path + "/attempts/1"] = attempt;
+    update(f, new Date(f.behavior.now - 5000).toISOString(), attempt);
+    await f.recover();
+    assert.deepEqual(f.sent, [], String(update));
+    assert.equal(f.claimed.size, 0, String(update));
+  }
+});
+
+test("#481 the last status lookup cannot hide a new runner, permission, or different run identity", async () => {
+  for (const change of [
+    f => { f.job.runner_id = 12; },
+    f => { f.job.started_at = new Date(f.behavior.now).toISOString(); },
+    f => { f.endpoints[f.path + "/pending_deployments"].push({}); },
+    f => { f.endpoints[f.path + "/approvals"].push({}); },
+    f => { f.rawRun.workflow_id++; },
+    f => { f.rawRun.actor = { ...bot, login: "changed" }; },
+    f => { f.rawRun.head_branch = "different"; },
+    f => { f.rawRun.display_title += "a"; },
+    f => { f.endpoints[f.path + "/attempts/1"] = { ...f.rawRun, check_suite_id: 1 }; },
+  ]) {
+    const f = stalledReceiver();
+    const original = f.input.api.request.bind(f.input.api);
+    let injected = false;
+    f.input.api.request = async (method, key) => {
+      const row = await original(method, key);
+      if (f.claimed.size && key.endsWith("/statuses?per_page=100")) {
+        injected = true;
+        change(f);
+      }
+      return row;
+    };
+    assert.equal((await f.recover()).reason, "HOLD_STALLED_COMPLETION_RECOVERY", String(change));
+    assert.equal(injected, true);
+    assert.deepEqual(f.sent, [], String(change));
+  }
+});
+
+test("#481 stop arriving during the last run lookup still prevents the POST", async () => {
+  const f = stalledReceiver();
+  const original = f.input.api.request.bind(f.input.api);
+  let finishing = false, injected = false;
+  f.input.api.request = async (method, key) => {
+    const row = await original(method, key);
+    if (f.claimed.size && key.endsWith("/statuses?per_page=100")) finishing = true;
+    if (finishing && key === f.path) {
+      f.snapshot.ref = "concurrent-stop";
+      f.snapshot.state.stopped = true;
+      injected = true;
+    }
+    return row;
+  };
+  assert.equal((await f.recover()).reason, "HOLD_STALLED_COMPLETION_RECOVERY");
+  assert.equal(injected, true);
+  assert.deepEqual(f.sent, []);
 });
