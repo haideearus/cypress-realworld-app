@@ -1062,6 +1062,52 @@
         "verified": true,
         "version": 2
       }
+    },
+    {
+      "digest": "f58f215dda944632d94df223ca1ecc33bd422405e81b453764e088f45b9b267b",
+      "proof": {
+        "cleanupReserveMs": 300999,
+        "controllerVersion": "6598046946d81c1e90d53e36518b9bed7416f7b374812a17e3ad81b3fbfb1560",
+        "helperCoverage": "unknown",
+        "hostedEvidence": {
+          "abortProcessExitMs": 19,
+          "checkout": "d2fe303a9ddca35c37b27326dbba9c63559e1c40",
+          "costPolicyDigest": "c04083181a354900510a6867e38a516b45f7849abddcdc1bb1efac5ef6969178",
+          "environmentId": "29289083488",
+          "jobId": "163047282235",
+          "normalCloseMs": 31,
+          "observedAt": "2026-12-30T05:27:16.000Z",
+          "protectionRuleId": "74884439",
+          "repositoryId": "1453935262",
+          "runAttempt": 1,
+          "runId": "52684811305",
+          "terminalDigest": "c251c6fde93ba2ab937e662cf0b5640d2880979d3d9de380cd61eb9a868db752",
+          "workflowBlob": "67def364e0869cab3ac12f10beb6e1a66d9eb87f",
+          "workflowId": "414781558"
+        },
+        "kind": "ordinary-first-pass-pilot",
+        "roles": [
+          "code",
+          "review"
+        ],
+        "runtime": "factory-supervisor-sdk@0.3.322",
+        "scope": {
+          "criteriaHash": "f62e24480c7576729ebee2712d7f58d7a6c024687a3ccf21087e4d460b599e7e",
+          "exercise": "amount-bounds-checkpoint",
+          "expiresAt": "2026-12-30T09:26:39.076Z",
+          "issue": 483,
+          "measurementHead": "d2fe303a9ddca35c37b27326dbba9c63559e1c40",
+          "policyId": "bf323cd2965fe13b72ebb3060c2c1f82a78f1b24e092f5f9b0b26627181f7721",
+          "renewal": {
+            "costPolicyDigest": "d75cb666aa988f212fb43cf1a68c01241cad58039652672c635ae9e841694515",
+            "priorExpiresAt": "2026-12-30T08:03:22.797Z",
+            "verifiedAt": "2026-12-30T05:27:35.067Z"
+          }
+        },
+        "sdkLockDigest": "02ab43dbcff441dd5cf3ce42d26931e64968426e1f3bbd6a567bbaa40e074bdc",
+        "verified": true,
+        "version": 3
+      }
     }
   ]
 }
