@@ -281,6 +281,30 @@ or a second accounting attempt. Installing a changed controller still requires
 fresh runtime evidence, independent review, both protected checks and named
 approval for production.
 
+## An approved accounting job can still have no runner
+
+[The coding stage for #491](https://github.com/haideearus/cypress-realworld-app/actions/runs/52818354779)
+passed. GitHub recorded the quota app's approval for the
+[accounting job](https://github.com/haideearus/cypress-realworld-app/actions/runs/52823087259).
+The worker could see a queued check, no steps and no runner. This is a separate
+case from #481. A queued job alone never authorizes intervention.
+
+- Apply the same restrictions on the original stage, first model-free job,
+  protected environment, control switches and stop. Require an initial wait
+  followed by a single queue event, and at least 90 minutes since the last
+  signal. The 90 minutes are a factory threshold. GitHub can assign a runner
+  later, and delay alone does not establish a provider outage.
+- Require exactly one recorded approval from the quota app for this environment,
+  no pending approval, a matching original claim and a matching record that the
+  send began. A send marker without a matching approval is ambiguous.
+- Preserve both records. Bind a new `-runner-wait-cancel.json` record to their
+  digests and the exact job. Verify the decision again before the one ordinary
+  cancellation request. No second request follows a lost response. If the
+  runner starts during the request, use the actual terminal results for usage.
+- The cancellation never finishes the stage or reserves another grant. Only
+  the normal supervisor can settle the old job from a provider receipt, then
+  request a bounded accounting retry under the ticket's existing allowance.
+
 ## Resume the first required review check after a worker interruption
 
 The bot stored a claim for [the review check on PR #495](https://github.com/haideearus/cypress-realworld-app/actions/runs/52773567155).

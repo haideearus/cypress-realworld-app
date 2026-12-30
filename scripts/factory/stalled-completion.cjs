@@ -7,9 +7,12 @@ const { quotaRuleMatches } = require("./protected-job-claim.cjs");
 const { isProviderTimestamp, matchedDeployment, readDeploymentJob } = require("./pr-protection-poll.cjs");
 
 const WAIT_MS = 30 * 60 * 1000;
+// A local recovery threshold, independent of any provider scheduling guarantee.
+const RUNNER_WAIT_MS = 90 * 60 * 1000;
+const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const held = () => ({ ok: false, reason: "HOLD_STALLED_COMPLETION_RECOVERY" });
 const cancellations = new WeakMap();
-const old = (value, now) => isProviderTimestamp(value) && Date.parse(value) <= now - WAIT_MS;
+const old = (value, now, delay = WAIT_MS) => isProviderTimestamp(value) && Date.parse(value) <= now - delay;
 const empty = value => Array.isArray(value) && value.length === 0;
 const positive = value => Number.isSafeInteger(value) && value > 0;
 const same = (left, right) => c.json(left) === c.json(right);
@@ -22,6 +25,36 @@ async function absent(store, path, ref) {
     if (error?.status !== 404) throw error;
     return true;
   }
+}
+
+// An approval is positive evidence only if the quota app approved this exact
+// environment AND both immutable records agree with the provider's original
+// wait. A "sending" marker on its own cannot establish delivery.
+function exactApproval(approvals, spec) {
+  if (!Array.isArray(approvals) || approvals.length !== 1) return false;
+  const item = approvals[0], user = item?.user, environments = item?.environments;
+  return item?.state === "approved" && user?.type === "Bot" &&
+    user.login === "haide-factory-quota[bot]" && user.id === 363868726 &&
+    Array.isArray(environments) && environments.length === 1 &&
+    environments[0]?.id === spec.id && environments[0].name === spec.environment;
+}
+
+async function verifiedDelivery(store, ref, bound, row) {
+  const { claimPath, identity, job } = bound;
+  const deliveryPath = claimPath.replace(/\.json$/, "-delivery.json");
+  const [approval, delivery] = await Promise.all([
+    store.readJson(claimPath, ref), store.readJson(deliveryPath, ref),
+  ]);
+  if (!c.stringMatch(UUID, approval?.claimId) || !c.stringMatch(UUID, delivery?.sendId) ||
+      !same(approval, {
+        version: 1, claimId: approval.claimId, ...identity, jobId: job.id,
+        deploymentId: row.deployment.id, deploymentStatusId: row.history[1].id,
+        authorizationSource: "github-rest",
+      })) return null;
+  const claimDigest = c.hash(c.json(approval));
+  if (!same(delivery, { version: 1, claimDigest, status: "sending", sendId: delivery.sendId }))
+    return null;
+  return { claimDigest, deliveryDigest: c.hash(c.json(delivery)) };
 }
 
 // GitHub can leave a deployment marked waiting while the run, check and only
@@ -83,7 +116,8 @@ async function observe(input, ref, final = false) {
   ]);
   const url = "https://github.com" + ROOT.slice("/repos".length) + "/actions/runs/" + runId + "/job/" + job.id;
   const link = check?.deployment;
-  if (!rule || !policyAt || !empty(pending) || !empty(approvals) ||
+  const approved = exactApproval(approvals, spec);
+  if (!rule || !policyAt || !empty(pending) || (!approved && !empty(approvals)) ||
       job.check_run_url !== "https://api.github.com" + checkPath ||
       (link?.sha !== undefined && link.sha !== identity.head) ||
       (link?.original_environment !== undefined && link.original_environment !== spec.environment) ||
@@ -111,8 +145,25 @@ async function observe(input, ref, final = false) {
     else if (!old(value, now)) return null;
   }
   const row = await readDeploymentJob(read, deployment, scope.creators.status);
-  if (row?.jobPath !== url || !same(row.history.map(it => it.state), ["waiting", "queued", "waiting"]) ||
+  const states = approved ? ["queued", "waiting"] : ["waiting", "queued", "waiting"];
+  if (row?.jobPath !== url || !same(row.history.map(it => it.state), states) ||
       !row.history.every(it => it.description === "" && old(it.created_at, now)) || !current()) return null;
+  let delivery;
+  if (approved) {
+    // #491 has a different signature. GitHub stamped the original empty job
+    // and check at creation. Its one later queue transition coincided with
+    // the approval. Wait the full longer interval from every signal.
+    const [queued, waiting] = row.history;
+    if (queued.id <= waiting.id || Date.parse(queued.created_at) <= Date.parse(waiting.created_at) ||
+        deployment.updated_at !== queued.created_at || latest.updated_at !== queued.created_at ||
+        job.started_at !== job.created_at || check.started_at !== job.created_at ||
+        job.runner_id !== 0 || job.runner_group_id !== 0 || job.runner_name !== "" || job.runner_group_name !== "" ||
+        ![entry.dispatch.requestedAt, scope.runCreatedAt, attempt.created_at, job.created_at,
+          deployment.created_at, latest.updated_at, policyAt, ...Object.values(times)]
+          .every(value => value === null || old(value, now, RUNNER_WAIT_MS))) return null;
+    delivery = await verifiedDelivery(store, ref, bound, row);
+    if (!delivery) return null;
+  }
 
   if (final) {
     // Re-read volatile signals AFTER the last deployment lookup. A run can
@@ -127,11 +178,13 @@ async function observe(input, ref, final = false) {
         .every(key => a[key] === b[key]);
     if (!controls || !gate || !same(check, currentCheck) ||
         !unchanged(latest, active) || !unchanged(attempt, first) || !roster || !same(job, roster) ||
-        !empty(pendingNow) || !empty(approvalsNow) || !bound.approvalWindowOpen()) return null;
+        !empty(pendingNow) || !same(approvals, approvalsNow) || !bound.approvalWindowOpen()) return null;
   }
 
   return {
-    claimPath, identity, jobId: job.id, checkSuiteId, deploymentId: deployment.id,
+    claimPath: approved ? claimPath.replace(/\.json$/, "-runner-wait-cancel.json") : claimPath,
+    ...(approved ? { approval: { ...delivery, providerDigest: c.hash(c.json(approvals)) } } : {}),
+    identity, jobId: job.id, checkSuiteId, deploymentId: deployment.id,
     statusIds: row.history.map(it => it.id), requestedAt: entry.dispatch.requestedAt,
     runCreatedAt: scope.runCreatedAt, attemptCreatedAt: attempt.created_at, updatedAt: latest.updated_at,
     attemptCheckSuite: attempt.check_suite_id ?? null, jobCreatedAt: job.created_at,
@@ -147,8 +200,8 @@ async function recoverStalledCompletion(input) {
         !old(entry?.dispatch?.requestedAt, store.now()) || typeof cancel !== "function") return null;
     const evidence = await observe(input, snapshot.ref);
     if (!evidence) return null;
-    // The approval and cancellation use the SAME exclusive claim slot. Neither
-    // can overwrite the other, even if a second observer races the final read.
+    // Without an approval, its slot is the exclusive cancellation slot. After
+    // verified approval, use a separate slot and preserve the original pair.
     const { claimPath } = evidence;
     const delivery = claimPath.replace(/\.json$/, "-delivery.json");
     if (!(await absent(store, claimPath, snapshot.ref)) ||

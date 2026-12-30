@@ -1361,3 +1361,143 @@ test("#481 the custom app must be the only waiting gate and the check must point
     assert.equal(f.claimed.size, 0, String(change));
   }
 });
+
+const runnerQueueDelay = 90 * 60 * 1000;
+
+async function approvedReceiver() {
+  const f = stalledReceiver();
+  const queued = new Date(Date.parse(date) + 10 * 60000).toISOString();
+  f.behavior.now = Date.parse(queued) + runnerQueueDelay;
+  Object.assign(f.job, { runner_id: 0, runner_group_id: 0, runner_name: "", runner_group_name: "" });
+  f.deployment.updated_at = f.rawRun.updated_at = queued;
+  f.check.started_at = date;
+  f.statuses.splice(0, 3,
+    { ...f.status, id: 24, state: "queued", created_at: queued, updated_at: queued }, f.status);
+  const binding = await require("../factory/trial-protection.cjs").readQueuedCompletion(f.input);
+  assert.ok(binding?.identity);
+  const { claimPath, identity, spec } = binding;
+  const deliveryPath = claimPath.replace(/\.json$/, "-delivery.json");
+  const claimId = "dc4b7323-ee80-42b9-873f-7320216afad4";
+  const claim = {
+    version: 1, claimId, ...identity, jobId: f.job.id, deploymentId: f.deployment.id,
+    authorizationSource: "github-rest", deploymentStatusId: f.status.id,
+  };
+  const delivery = { version: 1, claimDigest: c.hash(c.json(claim)), status: "sending", sendId: claimId };
+  const save = () => {
+    f.claimed.set(claimPath, c.json(claim));
+    f.claimed.set(deliveryPath, c.json(delivery));
+  };
+  save();
+  const approvals = f.endpoints[f.path + "/approvals"] = [{
+    user: { login: "haide-factory-quota[bot]", type: "Bot", id: 363868726 },
+    state: "approved",
+    environments: [{ id: spec.id, name: spec.environment }],
+  }];
+  return { ...f, claimPath, deliveryPath, claim, delivery, save, approvals };
+}
+
+test("#491 a verified approval followed by 90 minutes without a runner permits one accounting cancellation", async () => {
+  const f = await approvedReceiver();
+  const before = structuredClone([f.lifecycle, f.snapshot.state]);
+  const originals = [...f.claimed];
+  f.behavior.now--;
+  assert.equal((await f.recover()).reason, "HOLD_COMPLETION_RUNNING");
+  assert.deepEqual([...f.claimed], originals);
+  f.behavior.now++;
+  assert.equal((await f.recover()).reason, "STALLED_COMPLETION_CANCEL_REQUESTED");
+  assert.deepEqual(f.sent, ["92"]);
+  assert.deepEqual(f.posts, []);
+  assert.equal(f.claimed.size, 3);
+  assert.deepEqual([...f.claimed].slice(0, 2), originals);
+  assert.deepEqual([f.lifecycle, f.snapshot.state], before);
+  assert.equal((await f.recover()).reason, "HOLD_STALLED_COMPLETION_RECOVERY");
+  assert.deepEqual(f.sent, ["92"]);
+});
+
+test("#491 the exact approval, authorization, sent record and two deployment states must all agree", async () => {
+  for (const change of [
+    f => { f.approvals.length = 0; },
+    f => { f.approvals.push(f.approvals[0]); },
+    f => { f.approvals[0].user.id++; },
+    f => { f.approvals[0].user.type = "User"; },
+    f => { f.approvals[0].user.login = "different[bot]"; },
+    f => { f.approvals[0].state = "rejected"; },
+    f => { f.approvals[0].environments[0].id++; },
+    f => { f.approvals[0].environments[0].name += "-other"; },
+    f => { f.approvals[0].environments.push({}); },
+    f => { f.endpoints[f.path + "/pending_deployments"].push({}); },
+    f => { f.claimed.delete(f.claimPath); },
+    f => { f.claimed.delete(f.deliveryPath); },
+    f => { f.delivery.status = "pending"; f.save(); },
+    f => { f.delivery.sendId = "invalid"; f.save(); },
+    f => { f.delivery.claimDigest = "0".repeat(64); f.save(); },
+    f => { f.status.id--; },
+    f => { f.statuses[0].id = 20; },
+    f => { f.statuses[0].description = "Waiting for review"; },
+    f => { f.statuses.push({ ...f.status, id: 13 }); },
+    f => { f.statuses[0].state = "in_progress"; },
+    f => { f.rawRun.updated_at = date; },
+    f => { f.deployment.updated_at = date; },
+    f => { f.job.runner_id = 12; },
+    f => { f.job.runner_name = "runner"; },
+    f => { f.job.steps.push({}); },
+    f => { f.job.updated_at = new Date(f.behavior.now - runnerQueueDelay + 1).toISOString(); },
+    f => { f.job.started_at = f.rawRun.updated_at; },
+    f => { f.check.started_at = f.rawRun.updated_at; },
+    f => { f.snapshot.state.stopped = true; },
+    f => { f.behavior.terminal = false; },
+    f => { f.snapshot.state.meteredCompletion.attempt = 2; },
+  ]) {
+    const f = await approvedReceiver();
+    change(f);
+    const before = [...f.claimed];
+    await f.recover();
+    assert.deepEqual(f.sent, [], String(change));
+    assert.deepEqual([...f.claimed], before, String(change));
+  }
+  for (const key of ["jobId", "deploymentId", "runId", "approvalDeadlineMs", "head",
+    "grantId", "authorizationSource", "claimId", "deploymentStatusId", "environmentId"]) {
+    const f = await approvedReceiver();
+    f.claim[key] = "mismatch";
+    f.delivery.claimDigest = c.hash(c.json(f.claim));
+    f.save();
+    await f.recover();
+    assert.deepEqual(f.sent, [], key);
+    assert.equal(f.claimed.size, 2, key);
+  }
+});
+
+test("#491 recheck before sending even after a durable record and never repeat an uncertain cancellation", async () => {
+  for (const change of [
+    f => { f.claimed.delete(f.deliveryPath); },
+    f => { f.claimed.delete(f.claimPath); },
+    f => { f.approvals[0].user.id++; },
+    f => { f.statuses[0].state = "in_progress"; },
+    f => { f.snapshot.state.stopped = true; },
+    f => { f.job.runner_id++; },
+    f => { f.behavior.terminal = false; },
+  ]) {
+    const f = await approvedReceiver();
+    const save = f.input.store.save;
+    f.input.store.save = async (...args) => {
+      const next = await save(...args);
+      change(f);
+      return next;
+    };
+    assert.equal((await f.recover()).reason, "HOLD_STALLED_COMPLETION_RECOVERY", String(change));
+    assert.deepEqual(f.sent, []);
+  }
+  const f = await approvedReceiver();
+  await Promise.all([f.recover(), f.recover()]);
+  assert.deepEqual(f.sent, ["92"]);
+  const x = await approvedReceiver();
+  const { authorizeStalledCancellation } = require("../factory/stalled-completion.cjs");
+  const calls = [];
+  await x.recover({ async cancel(proof) {
+    calls.push(await authorizeStalledCancellation(proof, x.input.api));
+    throw Error("No response");
+  } });
+  assert.deepEqual(calls, ["92"]);
+  await x.recover();
+  assert.deepEqual(x.sent, []);
+});
