@@ -23,10 +23,11 @@ function validSource(input) {
 
 async function createSubmission(grant, signal) {
   const q = profiles.forId(grant.lifecycleId);
+  const table = q.amountBounds && grant.claudeUsageMicroUsd === q.firstAllocation({ exercise: q.correction });
   if (grant.role !== "code" || grant.lifecycleId !== q.lifecycleId ||
       grant.policyId !== q.policyId || grant.acceptanceDigest !== q.criteriaHash ||
       grant.toolPolicyDigest !== c.hash(q.role(false, q.singleCheckpoint ? q.codingLimit : q.submissionAllowance)) ||
-      !(q.singleCheckpoint ? [q.exercise] : [q.submission, q.formatted]).some(exercise =>
+      !(q.singleCheckpoint ? [table ? q.correction : q.exercise] : [q.submission, q.formatted]).some(exercise =>
         grant.claudeUsageMicroUsd === q.firstAllocation({ exercise })))
     throw Error("CHECKPOINT_UNTRUSTED");
   const sdk = await module.exports.loadSdk();
@@ -40,7 +41,9 @@ async function createSubmission(grant, signal) {
     patch = [{ path: q.testFile, mode: "100644", content: input.source }];
     return { content: [{ type: "text", text: "Test received for screening." }] };
   };
-  const submit = sdk.tool(action, "Submit a single Vitest regression file as source.",
+  const submit = sdk.tool(action, table
+    ? "Submit the requested JSON table as a string in source for the typed amount filter test."
+    : "Submit a single Vitest regression file as source.",
     { source: sdk.source }, collect);
   const server = sdk.createSdkMcpServer({ name: "exercise", tools: [submit] });
   return {
@@ -62,6 +65,10 @@ async function createSubmission(grant, signal) {
       if (closed) throw Error("CHECKPOINT_UNTRUSTED");
       closed = true;
       if (!witnessed || !original || original !== patch?.[0]?.content) patch = undefined;
+      if (table && patch) {
+        const content = require("./bounds-checkpoint.cjs").compileCases(original);
+        patch = content ? [{ path: q.testFile, mode: "100644", content }] : undefined;
+      }
       submissions.set(outcome, { digest: c.hash(grant), called: called || witnessed, patch });
       original = undefined;
       patch = undefined;

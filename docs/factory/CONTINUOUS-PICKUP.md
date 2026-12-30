@@ -209,3 +209,32 @@ and the bot merged the first before admitting the second. Inspect every ledger r
 overlap and preserve every debit. A manual approval, rerun or recovery of an individual
 ticket invalidates the unattended demonstration. Record that assistance separately.
 A merge can release the slot while its production deployment awaits the owner.
+
+## Recovering the failed amount filter exercise
+
+The first run for [#483](https://github.com/haideearus/cypress-realworld-app/issues/483)
+submitted a test with the list of transactions in the first position. The function expects
+the minimum and maximum first. TypeScript rejected nine calls and the actual image build
+reported failing tests. [PR #486](https://github.com/haideearus/cypress-realworld-app/pull/486)
+stays open on the original branch. The first verification failed and its waiting review
+gate was cancelled before it used a runner.
+
+The correction worker accepts a bounded JSON table of example inputs and expected results.
+It validates types, multiplicity, inclusive endpoints, zero, reversed limits, numeric strings
+and missing bounds before writing a typed Vitest file. It restores that file read-only for
+the second session. It never evaluates model-supplied test source for this correction.
+
+| Point | Required evidence |
+|---|---|
+| Before recovery | All six original grants settled, matching issue, original failed PR head, exact CI and cancelled review checks, no active worker |
+| New permission | A fresh protected measurement of the controller and a separate append to the capability registry for #483 only |
+| Requeue | Paused pickup, the original issue selected, current main CI, a single-use proof from `prepareBoundsCorrection` and the matching `recordQualificationRecovery` write |
+| Publication | A new commit fast-forwards the existing PR branch. Its first parent is the tested main commit and its second parent is the original failed submission. |
+| Completion | Fresh verification and independent review, required status checks, protected merge, landing CI, then authenticated installation evidence |
+
+The original charge was 264,896 estimated usage units. The new coding allocation is at
+most 935,104 units, leaving the 300,000 review reserve inside the original 1,500,000 cap.
+The first turn receives at most 701,328 of those coding units. A failed, altered or
+replayed authorization cannot reset this budget. The stop switch and production approval
+still apply. An unsuccessful new attempt stays visible and cannot authorize another retry
+through this path. This supervised exercise does not count toward the two unattended merges.

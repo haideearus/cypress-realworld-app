@@ -13,7 +13,8 @@ const registryPath = "scripts/factory/runtime-capabilities.json";
 // Both activation procedures issue the same opaque historical-run binding.
 // The older procedure still authenticates #418 and its exact original grants.
 const archives = new WeakMap();
-function evidenceFor(q, pagination = false) {
+function evidenceFor(q, pagination = false, correcting = false) {
+const retry = correcting ? require("./bounds-recovery.cjs") : null;
 const sourceBlob = q.amountBounds ? "8c1122537b9815b163c4dd6ecf32810978e1c2e2" :
   q.exactFunds || q.calendarDate ? "4388118cfffc8c330f7a6b45915714fb6c979844" :
   q.label ? "d1869c80bee743ea7175f4ecf5c08712e86d2871" : "3a4e727376db25a94cfedf2a303b8491bfcc4d72";
@@ -27,6 +28,10 @@ const idle = snapshot => !snapshot.legacy && snapshot.state.stopped === false &&
 // A later exercise never widens the profile or changes an earlier grant.
 // Each path requires its own setup, policy-bound check pair and consecutive history.
 function profile(recovery, submission, formatted) {
+  if (correcting) return {
+    exercise: q.correction, base: owner.BOUNDS_BASE, after: q.issue, pull: owner.BOUNDS_PULL, workflow: ix.BOUNDS_CI_BLOB,
+    setup: owner.BOUNDS_LANE, permit: owner.BOUNDS_PERMIT_LANE, history: [retry.priorPermit],
+  };
   if (q.amountBounds) return {
     exercise: q.exercise, base: owner.WEEKLY_BASE, after: q.issue, pull: owner.WEEKLY_PULL, workflow: ix.WEEKLY_CI_BLOB,
     setup: owner.WEEKLY_LANE, permit: owner.WEEKLY_PERMIT_LANE, history: [],
@@ -108,13 +113,15 @@ async function measuredPermit({ api, store, snapshot, head, runId, cost, verifie
   recovery = false, submission = false, formatted = false }) {
   if ((q.singleCheckpoint && recovery) || (formatted && !submission) || (submission && !recovery) || !idle(snapshot) || !ix.numericId(runId) || !c.stringMatch(c.SHA, head)) return null;
   const target = profile(recovery, submission, formatted);
-  if (recovery) {
+  if (correcting) {
+    if (!await retry.readHold(store, snapshot)) return null;
+  } else if (recovery) {
     if (!await require("./qualification-recovery.cjs").readHold(store, snapshot, submission, formatted)) return null;
   } else if (snapshot.state.sources["issue:" + q.issue] ||
       snapshot.state.mutations["ordinary-admit:" + c.hash("issue:" + q.issue)]) return null;
   const setup = await setupFor(store, snapshot, target.setup);
   if (!setup || setup.target.base !== target.base ||
-      (q.singleCheckpoint && setup.target.branch !== (q.amountBounds ? owner.WEEKLY_BRANCH :
+      (q.singleCheckpoint && setup.target.branch !== (correcting ? owner.BOUNDS_BRANCH : q.amountBounds ? owner.WEEKLY_BRANCH :
         q.calendarDate ? owner.MEASUREMENT_BRANCH :
         pagination ? "codex/459-synchronize-feed-pagination" :
         q.exactFunds ? "codex/455-verify-run-deployments" : "codex/442-restore-regular-pickup")))
@@ -128,7 +135,7 @@ async function measuredPermit({ api, store, snapshot, head, runId, cost, verifie
   if (!tested.ok || String(tested.ciRunId) !== runId) return null;
   if (!restrictedVerify && (issue?.number !== q.issue || issue.state !== "open" || issue.pull_request ||
       issue.user?.id !== 101267861 || issue.user.login !== "haideearus" || issue.user.type !== "User" ||
-      !Array.isArray(issue.labels) || (recovery ? issue.labels.length !== 1 || issue.labels[0]?.name !== "factory-ready"
+      !Array.isArray(issue.labels) || ((correcting || recovery) ? issue.labels.length !== 1 || issue.labels[0]?.name !== "factory-ready"
         : issue.labels.length !== 0) ||
       require("./controller.cjs").criteriaHash(issue) !== q.criteriaHash)) return null;
   const [receipt, file] = await Promise.all([
@@ -176,7 +183,9 @@ async function verifyCandidate({ api, subject, files, context, activation, recov
         !same(candidate.records.slice(0, -1), base.records)) return false;
     // #458 was never exercised. Preserve its permit and all earlier records byte for byte
     // under the canonical ledger encoding, then append only this controller's new evidence.
-    if (q.amountBounds && (base.records.length !== (activation ? 26 : 25) ||
+    if (correcting && (base.records.length !== (activation ? 27 : 26) ||
+        c.hash(base.records.slice(0, 26)) !== "62311db2f1acefd12b15e4d9db3548d53c4fbc10bf68f1a78fa371e9b0ee72ba")) return false;
+    if (!correcting && q.amountBounds && (base.records.length !== (activation ? 26 : 25) ||
         c.hash(base.records.slice(0, 25)) !== "255a6dbe3b9348572b0f357005bdd48a095493f0c0d3cd104854ec5f92636894")) return false;
     if (q.calendarDate && (base.records.length !== (activation ? 24 : 23) ||
         c.hash(base.records.slice(0, 23)) !== "f7350fa6748479f0809e52a65f182a4cb8bf66e367f72dfee3ab5ca8594e2571")) return false;
@@ -190,7 +199,7 @@ async function verifyCandidate({ api, subject, files, context, activation, recov
     let expected;
     if (activation) {
       if (proof.version !== 2 || (q.singleCheckpoint && (
-          base.records.filter(row => row?.proof?.scope?.issue === q.issue).length !== (pagination ? 2 : 1) ||
+          base.records.filter(row => row?.proof?.scope?.issue === q.issue).length !== (pagination || correcting ? 2 : 1) ||
           !q.selected(base.records.at(-1)?.proof?.scope)))) return false;
       expected = await activationRecord({ api, store, snapshot, head: subject.base, permit: base.records.at(-1) });
     } else {
@@ -199,7 +208,7 @@ async function verifyCandidate({ api, subject, files, context, activation, recov
       if ((formatted && !submission) || (submission && !recovery) || proof.version !== 3 || !q.selected(proof.scope) ||
           proof.scope.exercise !== target.exercise || prior.length !== target.history.length ||
           target.history.some((digest, i) => prior[i].digest !== digest || c.hash(prior[i].proof) !== digest) ||
-          (recovery && base.records.at(-1) !== prior.at(-1))) return false;
+          ((recovery || correcting) && base.records.at(-1) !== prior.at(-1))) return false;
       const cost = { costPolicyDigest: pilot.pilotCostDigest(proof), costPolicyExpiresAt: proof.scope.expiresAt };
       if (registryCost !== undefined && !same(cost, registryCost)) return false;
       expected = await measuredPermit({ api, store, snapshot, head: subject.base, runId: proof.hostedEvidence.runId,
@@ -399,6 +408,7 @@ async function activationRecord({ api, store, snapshot, head, permit }) {
         permit.proof.sdkLockDigest !== authority.sdkLockDigest() ||
         permit.proof.cleanupReserveMs !== probe.manualPilotCleanupReserve(q.policyId)) return null;
     const { lifecycle } = await store.load(q.lifecycleId, snapshot);
+    if (q.amountBounds && correcting !== (permit.proof.scope.exercise === q.correction)) return null;
     const formatted = permit.proof.scope.exercise === q.formatted;
     const submission = formatted || permit.proof.scope.exercise === q.submission;
     const recovery = submission || permit.proof.scope.exercise === q.recovery;
@@ -412,8 +422,8 @@ async function activationRecord({ api, store, snapshot, head, permit }) {
     const route = state.nativeCI[key];
     const number = route?.attempts?.[1]?.pullRequest;
     const item = state.nativeMerges?.[number];
-    if (!ix.positive(number) || (formatted && number !== q.failedPull) ||
-        route.target.pullRequest !== (formatted ? number : null) ||
+    if (!ix.positive(number) || ((correcting || formatted) && number !== q.failedPull) ||
+        route.target.pullRequest !== (correcting || formatted ? number : null) ||
         item?.releaseSha !== head || item.resolution !== null ||
         route.target.workflowBlob !== target.workflow ||
         !require("./factory-pr-identity.cjs").normalReviewPublicationMatches(lifecycle, route, state) ||
@@ -424,12 +434,15 @@ async function activationRecord({ api, store, snapshot, head, permit }) {
         !ix.protectedMergeOrigin(lifecycle, item) || !ix.protectedFirstMainReserve(lifecycle, item) ||
         lifecycle.runnerBudget.grants[item.mergeGrantId]?.status !== "settled") return null;
     const setup = await setupFor(store, snapshot, target.permit);
-    if (recovery) {
+    if (correcting) {
+      const queued = await mutation(store, snapshot, q.publicationRebaseId);
+      if (!queued || !await retry.validResumption({ store, snapshot, head: item.base, permit, queued })) return null;
+    } else if (recovery) {
       const queued = await mutation(store, snapshot, formatted ? q.publicationRebaseId : submission ? q.submissionRebaseId : q.rebaseId);
       if (!queued || !await require("./qualification-recovery.cjs").validResumption(
         { store, snapshot, head: item.base, permit, queued })) return null;
     }
-    if (!setup || (q.singleCheckpoint && setup.target.branch !== (q.amountBounds ? owner.WEEKLY_PERMIT_BRANCH :
+    if (!setup || (q.singleCheckpoint && setup.target.branch !== (correcting ? owner.BOUNDS_PERMIT_BRANCH : q.amountBounds ? owner.WEEKLY_PERMIT_BRANCH :
         q.calendarDate ? "codex/463-bind-calendar-measurement" :
         pagination ? "codex/459-bind-balance-measurement" :
         q.exactFunds ? "codex/455-bind-balance-exercise" : "codex/442-bind-label-exercise")) ||
@@ -474,6 +487,8 @@ async function activationRecord({ api, store, snapshot, head, permit }) {
         !await publishedFiles(api, code.bundle?.files, lifecycle.head, head) ||
         (await store.read()).ref !== snapshot.ref) return null;
     const evidenceDigest = c.hash({
+      ...(correcting ? { original: retry.held, priorPermit: retry.priorPermit, priorCharge: retry.charge,
+        failedHead: retry.head, publicationRebase: state.mutations[q.publicationRebaseId].digest } : {}),
       ...(recovery ? { priorGrant: q.priorGrant, priorPermit: q.previousPermit, priorCharge: q.priorCharge,
         rebase: state.mutations[q.rebaseId].digest } : {}),
       ...(submission ? { secondGrant: q.secondGrant, secondPermit: q.secondPermit, secondCharge: q.secondCharge,
@@ -519,4 +534,5 @@ module.exports = {
   pagination: evidenceFor(profiles.balance, true),
   terminal: evidenceFor(profiles.calendar),
   weekly: evidenceFor(profiles.bounds),
+  corrective: evidenceFor(profiles.bounds, false, true),
 };

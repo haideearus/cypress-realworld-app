@@ -81,22 +81,34 @@ async function validResumption({ store, snapshot, head, permit, queued }) {
     await historyIntact(store, snapshot, submission);
 }
 
-async function prepareRecovery({ api, store, head, env }) {
+// The correction entry point selects a fixed, reviewed profile. No input
+// can supply a ticket, prior grant, authority, branch, charge or callback.
+function prepareRecovery(args) {
+  return prepare(args, false);
+}
+function prepareBoundsCorrection(args) {
+  return prepare(args, true);
+}
+async function prepare({ api, store, head, env }, correcting) {
+  const profiles = require("./qualification-exercise.cjs");
+  const q = correcting ? profiles.bounds : profiles;
+  const retry = correcting ? require("./bounds-recovery.cjs") : null;
   if (!api || api !== store?.api || !c.stringMatch(c.SHA, head) || head === q.priorHead) return hold();
-  const evidence = require("./qualification-evidence.cjs");
+  const evidence = correcting ? require("./qualification-evidence.cjs").corrective
+    : require("./qualification-evidence.cjs");
   const owner = require("./owner-pr-evidence.cjs");
   const snapshot = await store.read();
-  const submission = Object.hasOwn(snapshot.state.mutations, q.rebaseId);
-  const formatted = Object.hasOwn(snapshot.state.mutations, q.submissionRebaseId);
-  const before = await readHold(store, snapshot, submission, formatted);
+  const submission = !correcting && Object.hasOwn(snapshot.state.mutations, q.rebaseId);
+  const formatted = !correcting && Object.hasOwn(snapshot.state.mutations, q.submissionRebaseId);
+  const before = correcting ? await retry.readHold(store, snapshot) : await readHold(store, snapshot, submission, formatted);
   const lifecycle = before && q.requeue(before, head);
   if (!lifecycle) return hold();
   const setup = await evidence.setupFor(store, snapshot,
-    formatted ? owner.PUBLICATION_PERMIT_LANE : submission ? owner.DURABLE_PERMIT_LANE : owner.RECOVERY_PERMIT_LANE);
-  if (!setup || setup.target.branch !== (formatted ? owner.PUBLICATION_PERMIT_BRANCH : submission ? owner.DURABLE_PERMIT_BRANCH : owner.RECOVERY_PERMIT_BRANCH))
+    correcting ? owner.BOUNDS_PERMIT_LANE : formatted ? owner.PUBLICATION_PERMIT_LANE : submission ? owner.DURABLE_PERMIT_LANE : owner.RECOVERY_PERMIT_LANE);
+  if (!setup || setup.target.branch !== (correcting ? owner.BOUNDS_PERMIT_BRANCH : formatted ? owner.PUBLICATION_PERMIT_BRANCH : submission ? owner.DURABLE_PERMIT_BRANCH : owner.RECOVERY_PERMIT_BRANCH))
     return hold();
   const ix = require("./native-ci-index.cjs");
-  const workflow = formatted ? ix.PUBLICATION_CI_WORKFLOW_BLOB : submission ? ix.DURABLE_CI_WORKFLOW_BLOB : ix.RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB;
+  const workflow = correcting ? ix.BOUNDS_CI_BLOB : formatted ? ix.PUBLICATION_CI_WORKFLOW_BLOB : submission ? ix.DURABLE_CI_WORKFLOW_BLOB : ix.RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB;
   const get = path => api.request("GET", ROOT + path);
   const configuration = (key, optional) => get("/actions/variables/" + key)
     .then(row => row?.name === key && typeof row.value === "string" ? row.value : null)
@@ -107,7 +119,7 @@ async function prepareRecovery({ api, store, head, env }) {
   const observe = async () => {
     const [main, checks, controls, issue, activity, tested] = await Promise.all([
       get("/branches/main"), get("/branches/main/protection/required_status_checks"),
-      q.readControls(configuration), get("/issues/418"), configuration("FACTORY_ACTIVITY_ISSUE_NUMBER"),
+      q.readControls(configuration), get("/issues/" + q.issue), configuration("FACTORY_ACTIVITY_ISSUE_NUMBER"),
       require("./feature-run.cjs").verifyWeeklyTestedMain(api, head),
     ]);
     if (!q.controls(controls, { preparing: true }) || main?.name !== "main" || main.protected !== true ||
@@ -118,7 +130,7 @@ async function prepareRecovery({ api, store, head, env }) {
         issue?.number !== q.issue || !require("./ordinary-admission.cjs").ownerIssue(issue, Number(activity)) ||
         issue.labels.length !== 1 || issue.labels[0]?.name !== "factory-ready" ||
         require("./controller.cjs").criteriaHash(issue) !== q.criteriaHash || !tested.ok) return null;
-    if (formatted && !await require("./publication-recovery.cjs").verifyFailedPublication(api, snapshot.state, head))
+    if ((correcting || formatted) && !await require("./publication-recovery.cjs").verifyFailedPublication(api, snapshot.state, head, q))
       return null;
     const receipt = await require("./owner-main-ci.cjs").readOwnerMainCIReceipt({
       api, store, snapshot, head, runId: String(tested.ciRunId),
@@ -130,7 +142,7 @@ async function prepareRecovery({ api, store, head, env }) {
     const now = store.now();
     const cost = require("./pr-protection-host.cjs").ordinaryCostAuthorization(env, now);
     const code = cost && q.permitAt(now, cost);
-    if (!code || code.scope.exercise !== (formatted ? q.formatted : submission ? q.submission : q.recovery)) return null;
+    if (!code || code.scope.exercise !== (correcting ? q.correction : formatted ? q.formatted : submission ? q.submission : q.recovery)) return null;
     const review = require("./runtime-authority.cjs").installedPilotCapability("review",
       { issue: q.issue, criteriaHash: q.criteriaHash, policyId: q.policyId, now });
     const permit = { proof: code, digest: c.hash(code) };
@@ -143,8 +155,9 @@ async function prepareRecovery({ api, store, head, env }) {
   if (!verified || (await store.read()).ref !== snapshot.ref) return hold();
   const proof = Object.freeze({});
   proofs.set(proof, {
-    store, expectedRef: snapshot.ref, lifecycle, intentDigest: intent(head, verified.permit, submission, formatted),
-    submission, formatted, mutationId: formatted ? q.publicationRebaseId : submission ? q.submissionRebaseId : q.rebaseId,
+    store, expectedRef: snapshot.ref, lifecycle, correcting,
+    intentDigest: correcting ? retry.intent(head, verified.permit) : intent(head, verified.permit, submission, formatted),
+    submission, formatted, mutationId: correcting || formatted ? q.publicationRebaseId : submission ? q.submissionRebaseId : q.rebaseId,
     async check() {
       const current = await observe();
       if (!current || c.json(current) !== c.json(verified) || (await store.read()).ref !== snapshot.ref)
@@ -161,4 +174,4 @@ function consume(proof, store) {
   return data;
 }
 
-module.exports = { prepareRecovery, readHold, validResumption, consume };
+module.exports = { prepareRecovery, prepareBoundsCorrection, readHold, validResumption, consume };

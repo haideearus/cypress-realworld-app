@@ -76,7 +76,8 @@ async function restoreBudgetProgress({
     patch = require("./checkpoint-submission.cjs").take(interruption, grant);
     // Compare the actual SDK tool invocation first. Scan the source and its
     // canonical form before freezing the exact test used during recovery.
-    if (grant.claudeUsageMicroUsd === trial.formatLimit)
+    if (grant.claudeUsageMicroUsd === trial.formatLimit ||
+        (trial.amountBounds && grant.claudeUsageMicroUsd === trial.firstAllocation({ exercise: trial.correction })))
       patch = await require("./publication-format.cjs").formatFiles(patch, scan, signal);
     // This turn received no editor. Refuse even a valid submission if
     // anything else wrote files, or if the test would replace a base file.
@@ -90,7 +91,9 @@ async function restoreBudgetProgress({
       throw Object.assign(Error("CHECKPOINT_UNTRUSTED"), { code: "INVALID_EXERCISE_TEST" });
     patch = collectCodeChanges({ cwd: source, head: base });
   }
-  if (grant.lifecycleId === trial.lifecycleId && !trial.validTest(patch))
+  if (grant.lifecycleId === trial.lifecycleId && (!trial.validTest(patch) ||
+      (trial.amountBounds && grant.claudeUsageMicroUsd === trial.firstAllocation({ exercise: trial.correction }) &&
+        patch[0].content !== require("./bounds-checkpoint.cjs").approved)))
     throw Object.assign(Error("CHECKPOINT_UNTRUSTED"), { code: "INVALID_EXERCISE_TEST" });
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "factory-restore-"));
   const cwd = path.join(root, "checkout");

@@ -23,6 +23,27 @@ const report = { source: { commit: base, controllerDigest: a.controllerVersion()
   run: { id: receipt.runId, attempt: 1 }, sdk: { normalCloseMs: 21, abortProcessExitMs: 23 }, modelCalls: 0 };
 const input = { receipt, report, cost, verifiedAt, now };
 
+test("#487 binds both roles to a fresh measurement, preserving the original #483 scope", () => {
+  const change = { ...input, receipt: { ...receipt, base: owner.BOUNDS_BASE, pull: 488,
+    workflowBlob: ix.BOUNDS_CI_BLOB } };
+  const proposal = evidence.corrective.permitRecord(change);
+  assert.equal(proposal.proof.scope.issue, 483);
+  assert.equal(proposal.proof.scope.exercise, "amount-bounds-correction");
+  assert.equal(proposal.proof.scope.measurementHead, base);
+  assert.equal(proposal.proof.scope.expiresAt, cost.costPolicyExpiresAt);
+  for (const role of ["code", "review"]) {
+    assert.equal(pilot.exactPilot(proposal.proof, role, { ...proposal.proof.scope, now }), true);
+    const stale = structuredClone(proposal.proof);
+    stale.scope.exercise = q.bounds.exercise;
+    assert.equal(pilot.exactPilot(stale, role, { ...stale.scope, now }), false);
+  }
+  for (const patch of [{ pull: 484 }, { pull: 489 }, { workflowBlob: ix.WEEKLY_CI_BLOB },
+    { base: owner.WEEKLY_BASE }, { qualification: false }, { runAttempt: 2 }])
+    assert.equal(evidence.corrective.permitRecord({ ...change, receipt: { ...change.receipt, ...patch } }), null);
+  assert.equal(evidence.weekly.permitRecord(change), null);
+  assert.equal(evidence.corrective.permitRecord({ ...change, recovery: true }), null);
+});
+
 test("a fresh permit uses the tested controller, exact ticket, current cost and original cleanup allocation", () => {
   const { proof, digest } = evidence.permitRecord(input);
   assert.equal(digest, c.hash(proof));

@@ -7,6 +7,7 @@ const {
   PUBLICATION_ARCHIVE, PUBLICATION_SETUP_LANE, LIVE_BASE_LANE, ORDER_LANE, PUBLICATION_PERMIT_LANE,
   VERDICT_LANE, VERDICT_PERMIT_LANE,
   RENEW_LANE, RENEW_PERMIT_LANE, RENEW_ROLES_LANE,
+  BOUNDS_LANE, BOUNDS_PERMIT_LANE, BOUNDS_ROLES_LANE,
   WEEKLY_LANE, WEEKLY_PERMIT_LANE, WEEKLY_ROLES_LANE,
   MEASUREMENT_LANE, TERMINAL_LANE, TERMINAL_PERMIT_LANE, TERMINAL_ROLES_LANE,
   PAGINATION_LANE, PAGINATION_PERMIT_LANE, PAGINATION_ROLES_LANE,
@@ -42,6 +43,9 @@ const bootstrapPaths = Object.freeze({
   [PUBLICATION_SETUP_LANE]: "owner-pr-bootstrap/publication-recheck-417",
   [LIVE_BASE_LANE]: "owner-pr-bootstrap/live-base-417",
   [ORDER_LANE]: "owner-pr-bootstrap/ticket-order-417",
+  [BOUNDS_LANE]: "owner-pr-bootstrap/bounds-setup-487",
+  [BOUNDS_PERMIT_LANE]: "owner-pr-bootstrap/bounds-permit-487",
+  [BOUNDS_ROLES_LANE]: "owner-pr-bootstrap/bounds-install-487",
   [WEEKLY_LANE]: "owner-pr-bootstrap/weekly-setup-482",
   [WEEKLY_PERMIT_LANE]: "owner-pr-bootstrap/weekly-permit-482",
   [WEEKLY_ROLES_LANE]: "owner-pr-bootstrap/weekly-install-482",
@@ -180,7 +184,8 @@ async function reserveBootstrap({
     const { readBootstrapPR, readBootstrapJob, validBootstrapTarget, bootstrapChecksCurrent } =
       bootstrapEvidence();
     const snapshot = await store.read();
-    const queued = [WEEKLY_LANE, WEEKLY_PERMIT_LANE, WEEKLY_ROLES_LANE,
+    const queued = [BOUNDS_LANE, BOUNDS_PERMIT_LANE, BOUNDS_ROLES_LANE,
+      WEEKLY_LANE, WEEKLY_PERMIT_LANE, WEEKLY_ROLES_LANE,
       MEASUREMENT_LANE, TERMINAL_LANE, TERMINAL_PERMIT_LANE, TERMINAL_ROLES_LANE,
       PAGINATION_LANE, PAGINATION_PERMIT_LANE, PAGINATION_ROLES_LANE,
       CONTINUOUS_LANE, BALANCE_PERMIT_LANE, CONTINUOUS_ROLES_LANE].includes(key)
