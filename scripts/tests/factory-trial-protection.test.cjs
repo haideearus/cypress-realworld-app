@@ -1031,7 +1031,7 @@ function stalledReceiver() {
     recoverQueued: async bound => {
       const stalled = require("../factory/stalled-completion.cjs");
       return stalled.recoverStalledCompletion({
-        ...f.input, ...bound, current: () => true,
+        ...f.input, ...bound, current: () => true, confirmAuthorization: async () => true,
         async cancel(proof) {
           const id = await stalled.authorizeStalledCancellation(proof, f.input.api);
           if (!id) throw Error("No cancellation authority");
@@ -1500,4 +1500,72 @@ test("#491 recheck before sending even after a durable record and never repeat a
   assert.deepEqual(calls, ["92"]);
   await x.recover();
   assert.deepEqual(x.sent, []);
+});
+
+test("#491 and #481 require fresh single-slot, deployment and cost policy evidence before claiming and sending", async () => {
+  const { currentReviewAuthorization } = require("../factory/hosted-reserved-supervision.cjs");
+  const live = {
+    FACTORY_ENABLED: "true", FACTORY_AUTOMATION_ENABLED: "true",
+    FACTORY_MAX_CONCURRENT_TICKETS: "1", FACTORY_DEPLOYMENT_HOLD: "true",
+  };
+  const policy = { controls: { cloudflare: { status: "not-used" } }, additionalSpendUsd: 0 };
+  for (const fixture of [approvedReceiver, stalledReceiver]) {
+    const noProof = await fixture();
+    await noProof.recover({ confirmAuthorization: undefined });
+    assert.equal(noProof.claimed.size, fixture === approvedReceiver ? 2 : 0);
+    assert.deepEqual(noProof.sent, []);
+    for (const [key, changed] of Object.entries({
+      FACTORY_MAX_CONCURRENT_TICKETS: "2",
+      FACTORY_DEPLOYMENT_HOLD: "false",
+      FACTORY_SHARED_ZERO_COST_POLICY: "{}",
+    })) {
+      for (const when of ["before", "after"]) {
+        const f = await fixture();
+        const original = [...f.claimed];
+        const rows = { ...live, FACTORY_SHARED_ZERO_COST_POLICY_ENABLED: "true",
+          FACTORY_SHARED_ZERO_COST_POLICY: JSON.stringify(policy) };
+        const configApi = { async request(method, path) {
+          const name = path.split("/").pop();
+          assert.equal(method, "GET");
+          return { name, value: rows[name] };
+        } };
+        if (when === "before") rows[key] = changed;
+        const save = f.input.store.save;
+        f.input.store.save = async (...args) => {
+          const ref = await save(...args);
+          rows[key] = changed;
+          return ref;
+        };
+        const confirmAuthorization = () => currentReviewAuthorization({
+          live, policy, configApi, legacyPolicy: null, current: () => true,
+        });
+        await f.recover({ confirmAuthorization });
+        assert.deepEqual(f.sent, [], key + " " + when);
+        assert.equal(f.claimed.size, original.length + Number(when === "after"), key + " " + when);
+        assert.deepEqual([...f.claimed].slice(0, original.length), original);
+      }
+    }
+  }
+});
+
+test("#491 rejects incomplete approval and pending histories, even on the last read", async () => {
+  for (const fixture of [approvedReceiver, stalledReceiver]) {
+    for (const endpoint of ["/approvals", "/pending_deployments"]) {
+      for (const at of [1, 4]) {
+        const f = await fixture();
+        const original = f.claimed.size;
+        const read = f.input.api.readPage.bind(f.input.api);
+        let observations = 0;
+        f.input.api.readPage = async key => {
+          const page = await read(key);
+          if (key === f.path + endpoint && ++observations === at) page.link = "next";
+          return page;
+        };
+        await f.recover();
+        assert.equal(observations, at);
+        assert.deepEqual(f.sent, []);
+        assert.equal(f.claimed.size, original + Number(at === 4));
+      }
+    }
+  }
 });

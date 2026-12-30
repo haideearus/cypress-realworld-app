@@ -369,9 +369,11 @@ function createHostedSupervisor(host) {
     const decisionApi = { ...reader, request(method, path, body) {
       return method === "GET" ? reader.request(method, path, body) : api.request(method, path, body);
     } };
+    const confirmAuthorization = () =>
+      currentReviewAuthorization({ configApi, live, policy, legacyPolicy, current });
     const decision = ({ runId, role }) => decideProtection({
       api: decisionApi, store, runId, role, mode: "approve", env, signal,
-      confirmReviewApproval: () => currentReviewAuthorization({ configApi, live, policy, legacyPolicy, current }),
+      confirmReviewApproval: confirmAuthorization,
       async openApproval() {
         if (!(await scopedForward()) || !current()) throw Error("Hosted approval authorization ended");
         const approve = await openApproval({ runId, environment: scopes.get(role) });
@@ -456,7 +458,7 @@ function createHostedSupervisor(host) {
             (accountingOnly || (active && freshCost && await scopedForward(view)))) {
           const recoverQueued = !staged && !qualification && active && freshCost && accountingOnly
             ? bound => require("./stalled-completion.cjs").recoverStalledCompletion({
-                ...bound, store, api: reader, signal, current, cancel: cancelStalledCompletion,
+                ...bound, store, api: reader, signal, current, confirmAuthorization, cancel: cancelStalledCompletion,
                 ordinaryCostDeadline: () => current() ? costDeadline : null,
               })
             : undefined;

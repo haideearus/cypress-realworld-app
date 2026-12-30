@@ -85,7 +85,8 @@ async function observe(input, ref, final = false) {
 
   const read = async path => {
     signal?.throwIfAborted();
-    if (!path.includes("?")) return api.request("GET", path);
+    if (!path.includes("?") && !path.endsWith("/approvals") && !path.endsWith("/pending_deployments"))
+      return api.request("GET", path);
     const page = await api.readPage(path);
     if (page.link !== null) throw Error("Incomplete stalled job evidence");
     return page.value;
@@ -168,15 +169,15 @@ async function observe(input, ref, final = false) {
   if (final) {
     // Re-read volatile signals AFTER the last deployment lookup. A run can
     // still report "queued" while a runner or review has appeared.
-    const [active, first, roster, pendingNow, approvalsNow, currentCheck, controls, gate] = await Promise.all([
+    const [active, first, roster, pendingNow, approvalsNow, currentCheck, controls, gate, permission] = await Promise.all([
       read(scope.runPath), read(scope.runPath + "/attempts/1"), bound.readWaitingJob(),
       read(scope.runPath + "/pending_deployments"), read(scope.runPath + "/approvals"),
-      read(checkPath), bound.unchangedSwitches(), soleQuotaRule(),
+      read(checkPath), bound.unchangedSwitches(), soleQuotaRule(), input.confirmAuthorization(),
     ]);
     const unchanged = (a, b) => bound.match(b) &&
       ["check_suite_id", "created_at", "updated_at", "run_started_at", "path"]
         .every(key => a[key] === b[key]);
-    if (!controls || !gate || !same(check, currentCheck) ||
+    if (permission !== true || !controls || !gate || !same(check, currentCheck) ||
         !unchanged(latest, active) || !unchanged(attempt, first) || !roster || !same(job, roster) ||
         !empty(pendingNow) || !same(approvals, approvalsNow) || !bound.approvalWindowOpen()) return null;
   }
@@ -200,6 +201,7 @@ async function recoverStalledCompletion(input) {
         !old(entry?.dispatch?.requestedAt, store.now()) || typeof cancel !== "function") return null;
     const evidence = await observe(input, snapshot.ref);
     if (!evidence) return null;
+    if (typeof input.confirmAuthorization !== "function") return held();
     // Without an approval, its slot is the exclusive cancellation slot. After
     // verified approval, use a separate slot and preserve the original pair.
     const { claimPath } = evidence;
@@ -214,6 +216,7 @@ async function recoverStalledCompletion(input) {
       async beforeRef() {
         signal?.throwIfAborted();
         if (!same(evidence, await observe(input, snapshot.ref)) ||
+            (await input.confirmAuthorization()) !== true ||
             (await store.read()).ref !== snapshot.ref || !current())
           throw Error("Stalled completion changed");
       },
