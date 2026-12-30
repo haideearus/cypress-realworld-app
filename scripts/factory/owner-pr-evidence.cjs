@@ -16,7 +16,7 @@ const {
   RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB, DURABLE_CI_WORKFLOW_BLOB,
   PREVIOUS_PUBLICATION_CI_WORKFLOW_BLOB, LIVE_BASE_CI_WORKFLOW_BLOB, PUBLICATION_CI_WORKFLOW_BLOB,
   VERDICT_CI_WORKFLOW_BLOB,
-  REWORK_CI_WORKFLOW_BLOB, RENEW_CI_WORKFLOW_BLOB, HANDOFF_CI_455_BLOB, PAGINATION_CI_BLOB, TERMINAL_CI_BLOB, MEASURED_CI_BLOB,
+  REWORK_CI_WORKFLOW_BLOB, RENEW_CI_WORKFLOW_BLOB, HANDOFF_CI_455_BLOB, PAGINATION_CI_BLOB, TERMINAL_CI_BLOB, MEASURED_CI_BLOB, WEEKLY_CI_BLOB,
   CHECKPOINT_CI_WORKFLOW_BLOB,
   PILOT_RENEWAL_CI_WORKFLOW_BLOB,
   CI_WORKFLOW,
@@ -34,7 +34,7 @@ const {
   RECOVERY_QUALIFICATION_REVIEW_WORKFLOW_BLOB, DURABLE_REVIEW_WORKFLOW_BLOB,
   PREVIOUS_PUBLICATION_REVIEW_WORKFLOW_BLOB, LIVE_BASE_REVIEW_WORKFLOW_BLOB, PUBLICATION_REVIEW_WORKFLOW_BLOB,
   VERDICT_REVIEW_WORKFLOW_BLOB,
-  REWORK_REVIEW_WORKFLOW_BLOB, RENEW_REVIEW_WORKFLOW_BLOB, HANDOFF_REVIEW_455_BLOB, PAGINATION_REVIEW_BLOB, TERMINAL_REVIEW_BLOB, MEASURED_REVIEW_BLOB,
+  REWORK_REVIEW_WORKFLOW_BLOB, RENEW_REVIEW_WORKFLOW_BLOB, HANDOFF_REVIEW_455_BLOB, PAGINATION_REVIEW_BLOB, TERMINAL_REVIEW_BLOB, MEASURED_REVIEW_BLOB, WEEKLY_REVIEW_BLOB,
   CHECKPOINT_REVIEW_WORKFLOW_BLOB,
   PILOT_RENEWAL_REVIEW_WORKFLOW_BLOB,
 } = require("./initial-review-check.cjs");
@@ -141,6 +141,48 @@ const PAGINATION_ROLES_LANE = "pagination-install-459";
 const paginationWorkflowBlobs = Object.freeze({
   verify: PAGINATION_CI_BLOB, review: PAGINATION_REVIEW_BLOB,
 });
+// Start the new measurement only from the verified landing of #480.
+// The two subsequent registry branches may append one independently checked record each.
+const WEEKLY_BASE = "b398c4b41a70b4f986a9a7877c4f701b3abf4f90";
+const WEEKLY_PULL = 484;
+const WEEKLY_BRANCH = "codex/482-sustain-weekly-pickup";
+const WEEKLY_PERMIT_BRANCH = "codex/482-bind-pickup-measurement";
+const WEEKLY_LANE = "weekly-setup-482";
+const WEEKLY_PERMIT_LANE = "weekly-permit-482";
+const WEEKLY_ROLES_LANE = "weekly-install-482";
+const weeklyWorkflowBlobs = Object.freeze({ verify: WEEKLY_CI_BLOB, review: WEEKLY_REVIEW_BLOB });
+const weeklyPaths = new Set([
+  ".github/workflows/factory-ci.yml",
+  ".github/workflows/factory-review-status.yml",
+  "docs/factory/CONTINUOUS-PICKUP.md",
+  "docs/factory/supervision-calibration.json",
+  "scripts/factory/factory-pr-identity.cjs",
+  "scripts/factory/hosted-reserved-supervision.cjs",
+  "scripts/factory/initial-review-check.cjs",
+  "scripts/factory/lifecycle-store.cjs",
+  "scripts/factory/native-ci-index.cjs",
+  "scripts/factory/owner-pr-bootstrap-cli.cjs",
+  "scripts/factory/owner-pr-bootstrap-state.cjs",
+  "scripts/factory/owner-pr-evidence.cjs",
+  "scripts/factory/pilot-runtime-scope.cjs",
+  "scripts/factory/qualification-evidence.cjs",
+  "scripts/factory/qualification-exercise.cjs",
+  "scripts/factory/resource-profiles.json",
+  "scripts/factory/role-policy.cjs",
+  "scripts/factory/stage-ticket-code.cjs",
+  "scripts/factory/supervision-authority.json",
+  "scripts/factory/supervision-funding.cjs",
+  "scripts/tests/factory-code-timeout-receipt.test.cjs",
+  "scripts/tests/factory-gate-status.test.cjs",
+  "scripts/tests/factory-handoff-qualification.test.cjs",
+  "scripts/tests/factory-hosted-reserved-supervision.test.cjs",
+  "scripts/tests/factory-native-ci-effects.test.cjs",
+  "scripts/tests/factory-native-ci-gate.test.cjs",
+  "scripts/tests/factory-owner-pr-bootstrap-workflows.test.cjs",
+  "scripts/tests/factory-qualification-evidence.test.cjs",
+  "scripts/tests/factory-supervision-funding.test.cjs",
+]);
+
 const TERMINAL_BASE = "21b5aa7df5eb9a646411cb0198b87d29044e30d4";
 const TERMINAL_LANE = "terminal-setup-463";
 const TERMINAL_PERMIT_LANE = "terminal-permit-463";
@@ -457,6 +499,7 @@ const policyBoundBootstrapKey = (key) => registryCandidateKey(key) ||
   key === QUALIFICATION_LANE || key === RECOVERY_SETUP_LANE || key === DURABLE_SETUP_LANE ||
   key === PUBLICATION_ARCHIVE || key === PUBLICATION_SETUP_LANE || key === LIVE_BASE_LANE ||
   key === ORDER_LANE || key === VERDICT_LANE || key === VERDICT_PERMIT_LANE ||
+  key === WEEKLY_LANE || key === WEEKLY_PERMIT_LANE || key === WEEKLY_ROLES_LANE ||
   key === MEASUREMENT_LANE || key === TERMINAL_LANE || key === TERMINAL_PERMIT_LANE || key === TERMINAL_ROLES_LANE ||
   key === PAGINATION_LANE || key === PAGINATION_PERMIT_LANE || key === PAGINATION_ROLES_LANE ||
   key === CONTINUOUS_ARCHIVE || key === CONTINUOUS_LANE || key === BALANCE_PERMIT_LANE || key === CONTINUOUS_ROLES_LANE ||
@@ -475,6 +518,9 @@ const pinnedBootstrapWorkflows = {
   [ORDER_LANE]: publicationWorkflowBlobs,
   [VERDICT_LANE]: verdictWorkflowBlobs,
   [VERDICT_PERMIT_LANE]: verdictWorkflowBlobs,
+  [WEEKLY_LANE]: weeklyWorkflowBlobs,
+  [WEEKLY_PERMIT_LANE]: weeklyWorkflowBlobs,
+  [WEEKLY_ROLES_LANE]: weeklyWorkflowBlobs,
   [TERMINAL_LANE]: terminalWorkflowBlobs,
   [MEASUREMENT_LANE]: measuredWorkflowBlobs,
   [TERMINAL_PERMIT_LANE]: measuredWorkflowBlobs,
@@ -523,6 +569,12 @@ function bootstrapKeyFor(target) {
   if (bootstrapScope(target)) return "initial";
   if (trialBootstrapScope(target)) return TRIAL_BOOTSTRAP_KEY;
   if (!positive(target?.pull) || target.pull <= BOOTSTRAP_PULL || !sha(target.base)) return null;
+  if (target.branch === WEEKLY_BRANCH)
+    return target.pull === WEEKLY_PULL && target.base === WEEKLY_BASE && sha(target.head) ? WEEKLY_LANE : null;
+  if (target.branch === WEEKLY_PERMIT_BRANCH)
+    return target.pull > WEEKLY_PULL && sha(target.head) ? WEEKLY_PERMIT_LANE : null;
+  if (target.branch === "codex/482-install-pickup-roles")
+    return target.pull > WEEKLY_PULL + 1 && sha(target.head) ? WEEKLY_ROLES_LANE : null;
   if (target.branch === MEASUREMENT_BRANCH)
     return target.pull === MEASUREMENT_PULL && target.base === MEASUREMENT_BASE && sha(target.head) ? MEASUREMENT_LANE : null;
   if (target.branch === "codex/463-terminal-review")
@@ -975,7 +1027,7 @@ const knownWorkflows = (blobs) =>
   [workflowBlobs, bootstrapWorkflowBlobs, manualTrialWorkflowBlobs, registryRecoveryWorkflowBlobs,
     registryRequalificationWorkflowBlobs, pilotRenewalWorkflowBlobs, handoffWorkflowBlobs, checkpointWorkflowBlobs,
     qualificationWorkflowBlobs, recoveryWorkflowBlobs, durableWorkflowBlobs, originalPublicationWorkflowBlobs,
-    liveBaseWorkflowBlobs, publicationWorkflowBlobs, verdictWorkflowBlobs, reworkWorkflowBlobs, renewalWorkflowBlobs, continuousWorkflowBlobs, paginationWorkflowBlobs, terminalWorkflowBlobs, measuredWorkflowBlobs]
+    liveBaseWorkflowBlobs, publicationWorkflowBlobs, verdictWorkflowBlobs, reworkWorkflowBlobs, renewalWorkflowBlobs, continuousWorkflowBlobs, paginationWorkflowBlobs, terminalWorkflowBlobs, measuredWorkflowBlobs, weeklyWorkflowBlobs]
     .some(expected => same(blobs, expected));
 const isOwner = (user) => user?.id === OWNER_ID && user.login === OWNER && user.type === "User";
 const isRepository = (repo) =>
@@ -1069,6 +1121,10 @@ function permittedFile(file, bootstrapKey) {
   )
     return false;
   if (bootstrapKey === ORDER_LANE) return file.status === "modified" && orderPaths.has(path);
+  if (bootstrapKey === WEEKLY_LANE)
+    return weeklyPaths.has(path) && file.status === (path === "docs/factory/supervision-calibration.json" ? "added" : "modified");
+  if ([WEEKLY_PERMIT_LANE, WEEKLY_ROLES_LANE].includes(bootstrapKey))
+    return path === registryPath && file.status === "modified";
   if (bootstrapKey === MEASUREMENT_LANE) return measurementPaths.has(path) && file.status === "modified";
   if (bootstrapKey === TERMINAL_LANE) return terminalPaths.has(path) && file.status === "modified";
   if ([TERMINAL_PERMIT_LANE, TERMINAL_ROLES_LANE].includes(bootstrapKey))
@@ -1292,6 +1348,33 @@ async function reviewedByBootstrapApp(api, subject, tree, reviewId) {
     reviewerId: BOOTSTRAP_REVIEW_APP_ID,
     reviewDigest: c.hash({ subject, tree, review }),
   };
+}
+
+// A supervised setup is separate from unattended ticket evidence. Preserve
+// the settled ticket, merge and landing receipts. Reject any earlier use of
+// the proposed exercise, even if its label has since been removed.
+async function settledWeeklyBase({ store, snapshot }) {
+  try {
+    const { state, ref } = snapshot;
+    if (snapshot.legacy || state.stopped !== false || state.stageIntent || state.meteredCompletion ||
+        Object.keys(state.activeTickets).length || state.sources["issue:483"] ||
+        state.mutations["ordinary-admit:" + c.hash("issue:483")]) return false;
+    const ix = require("./native-ci-index.cjs");
+    const route = ix.routeKey({ event: "push", head: WEEKLY_BASE, headBranch: "main" });
+    const [ticket, release] = await Promise.all([
+      store.load(state.sources["issue:478"], snapshot),
+      store.load(state.sources["release:" + WEEKLY_BASE], snapshot),
+    ]);
+    const first = release.lifecycle.runnerBudget.grants[ix.runnerGrantId(route, 1)];
+    return c.hash(state.nativeMerges[480]) === "4b26a43d964b5a8e0ee7e9936fa38d95acfe7ffba429dbc9bc11c3f392af2aab" &&
+      c.hash(state.nativeCI[route]) === "fc37589254bd0c8922cf8df8f2a8f54bf21374cf99fb4f92c7ff3101d6b43875" &&
+      c.hash(ticket.lifecycle) === "571847ff42c689f2fe5485b320a89d36e7ca460b598d2e9bec3a0500028f5dad" &&
+      ticket.lifecycle.status === "awaiting-production-approval" && first.status === "settled" &&
+      c.hash(first) === "48fb2fa320bd2aae0c3f6fa4ca23ed0e6e911975304f16fc5728a74fcc235ef6" &&
+      (await store.read()).ref === ref;
+  } catch {
+    return false;
+  }
 }
 
 // Bind the setup to the already protected, settled release. A PR merge
@@ -1660,6 +1743,7 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
         : bootstrapKey === TRIAL_BOOTSTRAP_KEY ? bootstrapWorkflowBlobs[kind]
         : bootstrapKey === REGISTRY_RECOVERY_BOOTSTRAP_KEY ? manualTrialWorkflowBlobs[kind]
         : bootstrapKey === ORDER_LANE ? liveBaseWorkflowBlobs[kind]
+        : bootstrapKey === WEEKLY_LANE ? measuredWorkflowBlobs[kind]
         : bootstrapKey === MEASUREMENT_LANE ? terminalWorkflowBlobs[kind]
         : bootstrapKey === TERMINAL_LANE ? paginationWorkflowBlobs[kind]
         : bootstrapKey === PAGINATION_LANE ? continuousWorkflowBlobs[kind]
@@ -1680,6 +1764,7 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
         ([TRIAL_BOOTSTRAP_KEY, REGISTRY_RECOVERY_BOOTSTRAP_KEY, REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY,
           PILOT_RENEWAL_LANE, HANDOFF_LANE, CHECKPOINT_LANE, QUALIFICATION_LANE,
           DURABLE_SETUP_LANE, DURABLE_PERMIT_LANE, PUBLICATION_SETUP_LANE, LIVE_BASE_LANE, ORDER_LANE, PUBLICATION_PERMIT_LANE,
+          WEEKLY_LANE, WEEKLY_PERMIT_LANE, WEEKLY_ROLES_LANE,
           MEASUREMENT_LANE, TERMINAL_LANE, TERMINAL_PERMIT_LANE, TERMINAL_ROLES_LANE,
           PAGINATION_LANE, PAGINATION_PERMIT_LANE, PAGINATION_ROLES_LANE,
           CONTINUOUS_LANE, BALANCE_PERMIT_LANE, CONTINUOUS_ROLES_LANE,
@@ -1692,6 +1777,11 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
     !diffMatches(files, comparison, directory, subject, tree, bootstrapKey) ||
     !review ||
     (bootstrapKey === ORDER_LANE && !(await settledOrder(context))) ||
+    (bootstrapKey === WEEKLY_LANE && (files.length !== weeklyPaths.size || !(await settledWeeklyBase(context)))) ||
+    ([WEEKLY_PERMIT_LANE, WEEKLY_ROLES_LANE].includes(bootstrapKey) &&
+      !(await require("./qualification-evidence.cjs").weekly.verifyCandidate({
+        api, subject, files, context, activation: bootstrapKey === WEEKLY_ROLES_LANE,
+      }))) ||
     (bootstrapKey === MEASUREMENT_LANE && (files.length !== measurementPaths.size ||
       !(await settledMeasurementBase(api, context)))) ||
     (bootstrapKey === TERMINAL_LANE && (files.length !== terminalPaths.size ||
@@ -2045,6 +2135,8 @@ module.exports = {
   LIVE_BASE_LANE, LIVE_BASE_START, LIVE_BASE_BRANCH,
   ORDER_LANE, ORDER_START, ORDER_BRANCH,
   VERDICT_LANE, VERDICT_PERMIT_LANE,
+  WEEKLY_BASE, WEEKLY_PULL, WEEKLY_BRANCH, WEEKLY_PERMIT_BRANCH,
+  WEEKLY_LANE, WEEKLY_PERMIT_LANE, WEEKLY_ROLES_LANE, settledWeeklyBase,
   MEASUREMENT_BASE, MEASUREMENT_PULL, MEASUREMENT_BRANCH, MEASUREMENT_LANE, settledMeasurementBase,
   TERMINAL_BASE, TERMINAL_LANE, TERMINAL_PERMIT_LANE, TERMINAL_ROLES_LANE, settledTerminalBase,
   PAGINATION_BASE, PAGINATION_LANE, PAGINATION_PERMIT_LANE, PAGINATION_ROLES_LANE,

@@ -80,6 +80,9 @@ test("both required workflows select only the named paused bootstrap scopes", ()
       ["codex/442-restore-regular-pickup", 443, "2b584bfcd784b0fd0a7fb865f57bca9cda57adc9"],
       ["codex/442-bind-label-exercise", 444, "b".repeat(40)],
       ["codex/442-install-regular-evidence", 445, "b".repeat(40)],
+      ["codex/482-sustain-weekly-pickup", 483, "b398c4b41a70b4f986a9a7877c4f701b3abf4f90"],
+      ["codex/482-bind-pickup-measurement", 484, "c".repeat(40)],
+      ["codex/482-install-pickup-roles", 485, "d".repeat(40)],
       ["codex/463-terminal-review", 464, "21b5aa7df5eb9a646411cb0198b87d29044e30d4"],
       ["codex/463-measure-verified-review", 465, "6991b41cc41c4cf34d541d861d5672a47f416e41"],
       ["codex/463-bind-calendar-measurement", 466, "a".repeat(40)],
@@ -99,7 +102,7 @@ test("both required workflows select only the named paused bootstrap scopes", ()
       probe.event.pull_request.number = floor + 1;
       probe.event.pull_request.base.sha = base;
       assert.equal(admits(probe), true, branch);
-      if (floor === 436 || floor === 439 || floor === 455 || floor === 459 || floor === 464 || floor === 465) {
+      if (floor === 436 || floor === 439 || floor === 455 || floor === 459 || floor === 464 || floor === 465 || floor === 483) {
         const other = structuredClone(probe);
         other.ref = "refs/pull/" + (floor + 2) + "/merge";
         other.event.pull_request.number = floor + 2;
@@ -316,6 +319,13 @@ test("the approved setup must actually run the SDK measurement required by its p
     assert.equal(runs({ ...admission, ...mainMeasurement(expected) }, expected.base), true, expected.base);
   }
   assert.deepEqual(staged.terminal.setupMeasurement, landed);
+  const weekly = { base: "b398c4b41a70b4f986a9a7877c4f701b3abf4f90", pull: 484,
+    workflowBlob: require("../factory/native-ci-index.cjs").WEEKLY_CI_BLOB };
+  assert.deepEqual(staged.weekly.setupMeasurement, weekly);
+  const measure = require("../factory/owner-main-ci.cjs").mainMeasurement;
+  assert.deepEqual(measure(weekly), { measurementBase: weekly.base });
+  for (const patch of [{ pull: 485 }, { base: before }, { workflowBlob: landed.workflowBlob }])
+    assert.deepEqual(measure({ ...weekly, ...patch }), {});
   const seal = steps.find(s => s.name === "Require the admitted SDK measurement before application tests");
   assert.equal(step.id, "sdk_measurement");
   assert.ok(steps.indexOf(seal) === steps.indexOf(step) + 1);

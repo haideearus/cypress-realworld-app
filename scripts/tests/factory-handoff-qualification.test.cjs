@@ -236,26 +236,53 @@ test("the new review permit cannot come from the old exercise, base or measureme
     assert.equal(e.terminal.permitRecord({ ...current, receipt: { ...current.receipt, ...change } }), null);
 });
 
-for (const terminal of [false, true]) test(terminal ? "the calendar permit preserves all 23 old proofs and requires an unused scope" :
+test("weekly setup needs the exact settled base, exact new pull and an unused isolated regression", () => {
+  const subject = { branch: "codex/482-sustain-weekly-pickup", base: "b398c4b41a70b4f986a9a7877c4f701b3abf4f90", pull: 484, head: "b".repeat(40) };
+  assert.equal(owner.bootstrapKeyFor(subject), "weekly-setup-482");
+  for (const patch of [{ pull: 483 }, { pull: 485 }, { base }, { branch: "other" }, { head: "" }])
+    assert.equal(owner.bootstrapKeyFor({ ...subject, ...patch }), null);
+  for (const [branch, key, floor] of [
+    ["codex/482-bind-pickup-measurement", "weekly-permit-482", 484],
+    ["codex/482-install-pickup-roles", "weekly-install-482", 485],
+  ]) {
+    assert.equal(owner.bootstrapKeyFor({ ...subject, branch, pull: floor }), null);
+    assert.equal(owner.bootstrapKeyFor({ ...subject, branch, pull: floor + 1 }), key);
+  }
+  const q = profiles.forEnv({ ...controls, FACTORY_ORDINARY_PILOT_ISSUE: "483" });
+  assert.equal(q.issue, 483);
+  assert.equal(profiles.forId(q.lifecycleId), q);
+  assert.equal(profiles.forIssue(483), q);
+  assert.ok(profiles.reservedIssue(483));
+  assert.equal(q.sourceFile, "backend/database.ts");
+  assert.equal(q.exercise, "amount-bounds-checkpoint");
+  assert.equal(q.criteriaHash, "f62e24480c7576729ebee2712d7f58d7a6c024687a3ccf21087e4d460b599e7e");
+  assert.equal(q.selected({ ...q, exercise: profiles.calendar.exercise }), false);
+  assert.equal(q.validTest([{ path: profiles.calendar.testFile, mode: "100644", content: "other" }]), false);
+  assert.equal(e.weekly.permitRecord(measurement()), null);
+});
+
+for (const [weekly, terminal] of [[true, false], [false, false], [false, true]]) test(weekly ?
+  "weekly permit preserves all 25 prior proofs and requires the new unused scope" : terminal ? "the calendar permit preserves all 23 old proofs and requires an unused scope" :
   "a replacement #457 permit preserves the unused record and refuses any prior admission", async t => {
-  const exercise = terminal ? profiles.calendar : profiles.balance;
-  const proof = terminal ? e.terminal : e.pagination;
-  const pull = terminal ? 466 : 460, start = terminal ? owner.MEASUREMENT_BASE : owner.PAGINATION_BASE;
+  const exercise = weekly ? profiles.bounds : terminal ? profiles.calendar : profiles.balance;
+  const proof = weekly ? e.weekly : terminal ? e.terminal : e.pagination;
+  const pull = weekly ? 484 : terminal ? 466 : 460;
+  const start = weekly ? owner.WEEKLY_BASE : terminal ? owner.MEASUREMENT_BASE : owner.PAGINATION_BASE;
   const file = "scripts/factory/runtime-capabilities.json";
   const issue = exercise.issue;
-  const prior = require("../factory/runtime-capabilities.json").records.slice(0, terminal ? 23 : 22);
+  const prior = require("../factory/runtime-capabilities.json").records.slice(0, weekly ? 25 : terminal ? 23 : 22);
   assert.equal(prior[21].digest, "dcbdf9f19ff2cf9fafc780ebeefe8f9a075b564a4389eded5fb4fded97423024");
   const measured = measurement();
   const { receipt, report, cost } = measured;
   const head = "b".repeat(40);
   const commit = "d".repeat(40);
   report.source.commit = commit;
-  Object.assign(receipt, { head: commit, base: start, pull, workflowBlob: terminal ? ix.MEASURED_CI_BLOB : ix.PAGINATION_CI_BLOB });
+  Object.assign(receipt, { head: commit, base: start, pull, workflowBlob: weekly ? ix.WEEKLY_CI_BLOB : terminal ? ix.MEASURED_CI_BLOB : ix.PAGINATION_CI_BLOB });
   const result = proof.permitRecord(measured);
   const candidate = [...prior, result];
   const snapshot = { ref: base, legacy: false, state: { sources: {}, mutations: {}, activeTickets: {}, stopped: false } };
   const store = { read: async () => snapshot, now: () => now };
-  const branch = terminal ? "codex/463-measure-verified-review" : "codex/459-synchronize-feed-pagination";
+  const branch = weekly ? "codex/482-sustain-weekly-pickup" : terminal ? "codex/463-measure-verified-review" : "codex/459-synchronize-feed-pagination";
   const setup = { plan: { target: { pull, base: start, branch } },
     receipt: { planDigest: receipt.planDigest, overrun: false,
       checks: { verify: { conclusion: "success" }, review: { conclusion: "success" } } } };
@@ -264,7 +291,7 @@ for (const terminal of [false, true]) test(terminal ? "the calendar permit prese
     if (path.endsWith("/issues/" + issue)) return { number: issue, state: "open", labels: [], user: {
       id: 101267861, login: "haideearus", type: "User" } };
     if (path.endsWith("/contents/" + exercise.sourceFile + "?ref=" + commit))
-      return { type: "file", path: exercise.sourceFile, sha: "4388118cfffc8c330f7a6b45915714fb6c979844" };
+      return { type: "file", path: exercise.sourceFile, sha: weekly ? "8c1122537b9815b163c4dd6ecf32810978e1c2e2" : "4388118cfffc8c330f7a6b45915714fb6c979844" };
     if (!path.includes("/contents/" + file + "?ref=")) throw Error("unexpected request");
     const original = path.endsWith("?ref=" + commit);
     return { type: "file", path: file, sha: original ? commit : head, encoding: "base64",
@@ -274,7 +301,7 @@ for (const terminal of [false, true]) test(terminal ? "the calendar permit prese
   t.mock.method(require("../factory/feature-run.cjs"), "verifyWeeklyTestedMain",
     async (_api, sha) => ({ ok: sha === commit, ciRunId: receipt.runId }));
   t.mock.method(require("../factory/owner-pr-bootstrap-state.cjs"), "readBootstrap", async (_store, _s, key) =>
-    key === (terminal ? owner.MEASUREMENT_LANE : owner.PAGINATION_LANE) ? setup : {});
+    key === (weekly ? owner.WEEKLY_LANE : terminal ? owner.MEASUREMENT_LANE : owner.PAGINATION_LANE) ? setup : {});
   t.mock.method(require("../factory/owner-main-ci.cjs"), "readOwnerMainCIReceipt",
     async args => args.head === commit && args.runId === receipt.runId ? receipt : null);
   const hosted = require("../factory/manual-v3-pilot-proof.cjs");

@@ -69,6 +69,7 @@ function pilotCostDigest(proof) {
 
 function exerciseWorkflow(scope, hosted) {
   const exercise = profiles.forIssue(scope.issue);
+  if (exercise.amountBounds) return require("./native-ci-index.cjs").WEEKLY_CI_BLOB;
   if (exercise.calendarDate) return require("./native-ci-index.cjs").MEASURED_CI_BLOB;
   if (exercise.exactFunds) {
     // The superseded measurement is historical. Never accept its workflow on a new release.
@@ -150,7 +151,7 @@ function exactPilot(proof, role, { issue, criteriaHash, policyId, now }) {
       "criteriaHash",
       "policyId",
       "expiresAt",
-      ...(exercise.calendarDate ? ["measurementHead"] : []),
+      ...(exercise.needsMeasurement ? ["measurementHead"] : []),
       ...(Object.hasOwn(scope ?? {}, "renewal") ? ["renewal"] : []),
       ...(Object.hasOwn(scope ?? {}, "codeContinuation") ? ["codeContinuation"] : []),
       ...(Object.hasOwn(scope ?? {}, "exercise") ? ["exercise"] : []),
@@ -189,7 +190,7 @@ function exactPilot(proof, role, { issue, criteriaHash, policyId, now }) {
       hosted.protectionRuleId,
     ].every(numericId) &&
     sha(hosted.checkout) &&
-    (!exercise.calendarDate || scope.measurementHead === hosted.checkout) &&
+    (!exercise.needsMeasurement || scope.measurementHead === hosted.checkout) &&
     sha(hosted.workflowBlob) &&
     (scope.issue !== exercise.issue || (exercise.selected(scope) &&
       hosted.workflowBlob === exerciseWorkflow(scope, hosted))) &&

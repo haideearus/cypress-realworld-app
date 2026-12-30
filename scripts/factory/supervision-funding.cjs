@@ -255,7 +255,11 @@ function ledgerPaths(tick) {
 
 async function readOptional(store, path, ref) {
   try {
-    return await store.readJson(path, ref);
+    const value = await store.readJson(path, ref);
+    // Only an authenticated 404 means absent. JSON null or any other scalar
+    // must not erase a meter, a pending window or an earlier amendment.
+    if (!value || typeof value !== "object") c.fail("Malformed supervision record");
+    return value;
   } catch (error) {
     if (error?.status === 404) return null;
     throw error;
@@ -335,6 +339,52 @@ async function dueWindows(store, snapshot, tick) {
       ].filter((value) => value !== undefined)
     ),
   ];
+}
+
+// The setup week allowed six worst-case jobs. A paid AI allowance is
+// independent of this model-free meter. Accept only the reviewed transition
+// between these exact profiles, in the same week, with no pending work.
+const priorWeekly = "c53ab976d037ee92c4c2eb5c31cc926da156c326a8f074623d334d53bf97d2e3";
+const regularWeekly = "9c6f61ced17dc3135e96352f3f128ae7e37edf1987cdb9270a8512c5fc02f98a";
+
+async function weeklyAmendment(store, snapshot, tick, meter, profile, stamp) {
+  if (meter.overrun || meter.committedMs !== 0 ||
+      meter.policyId !== priorWeekly || meter.approvedMs !== 6 * 600999 ||
+      stamp.authority.policyId !== regularWeekly || c.hash(profile) !== regularWeekly ||
+      profile.totalRunnerMs !== 36 * 600999 || !profileFits(profile)) return null;
+  const previous = selectedAuthority({ digest: priorWeekly });
+  const next = selectedAuthority({ digest: regularWeekly });
+  if (!validAuthority(previous, priorWeekly) || !validAuthority(next, regularWeekly) || !same(next, stamp.authority) ||
+      !same(next, { ...previous, policyId: regularWeekly })) return null;
+  const { week } = ledgerPaths(tick);
+  const target = `supervision-funding/${week}/allowance.json`;
+  const [{ ticks }, weeks, existing] = await Promise.all([
+    loadPendingWeek(store, snapshot, week),
+    loadPendingWeeks(store, snapshot),
+    readOptional(store, target, snapshot.ref),
+  ]);
+  if (meter.week !== week || ticks.length || weeks.includes(week) || existing !== null) return null;
+  return { [target]: c.json({
+    version: 1, from: meter, priorRef: snapshot.ref, tick,
+    workflowSha: stamp.workflowSha, policyId: regularWeekly, approvedMs: profile.totalRunnerMs,
+  }) };
+}
+
+function allowanceAt(tick, meter, requiredMs) {
+  // Always align on a real pickup window across daylight saving and year changes.
+  const { week } = ledgerPaths(tick);
+  let lo = 0, hi = 8 * 24 * 60 * 60000 / PICKUP_WINDOW_MS;
+  while (lo + 1 < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (ledgerPaths(tick + mid * PICKUP_WINDOW_MS).week === week) lo = mid;
+    else hi = mid;
+  }
+  return {
+    availableMs: meter.approvedMs - meter.committedMs - meter.consumedMs,
+    committedMs: meter.committedMs,
+    requiredMs,
+    nextWeek: new Date(tick + hi * PICKUP_WINDOW_MS).toISOString(),
+  };
 }
 
 async function loadMeter(store, snapshot, tick) {
@@ -812,6 +862,8 @@ module.exports = {
   path,
   initialize,
   ledgerPaths,
+  weeklyAmendment,
+  allowanceAt,
   loadMeter,
   loadWindow,
   changePending,

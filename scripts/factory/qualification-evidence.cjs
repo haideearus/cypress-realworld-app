@@ -14,7 +14,8 @@ const registryPath = "scripts/factory/runtime-capabilities.json";
 // The older procedure still authenticates #418 and its exact original grants.
 const archives = new WeakMap();
 function evidenceFor(q, pagination = false) {
-const sourceBlob = q.exactFunds || q.calendarDate ? "4388118cfffc8c330f7a6b45915714fb6c979844" :
+const sourceBlob = q.amountBounds ? "8c1122537b9815b163c4dd6ecf32810978e1c2e2" :
+  q.exactFunds || q.calendarDate ? "4388118cfffc8c330f7a6b45915714fb6c979844" :
   q.label ? "d1869c80bee743ea7175f4ecf5c08712e86d2871" : "3a4e727376db25a94cfedf2a303b8491bfcc4d72";
 const same = (left, right) => c.json(left) === c.json(right);
 const get = (api, path) => api.request("GET", ROOT + path);
@@ -26,6 +27,10 @@ const idle = snapshot => !snapshot.legacy && snapshot.state.stopped === false &&
 // A later exercise never widens the profile or changes an earlier grant.
 // Each path requires its own setup, policy-bound check pair and consecutive history.
 function profile(recovery, submission, formatted) {
+  if (q.amountBounds) return {
+    exercise: q.exercise, base: owner.WEEKLY_BASE, after: q.issue, pull: owner.WEEKLY_PULL, workflow: ix.WEEKLY_CI_BLOB,
+    setup: owner.WEEKLY_LANE, permit: owner.WEEKLY_PERMIT_LANE, history: [],
+  };
   if (q.calendarDate) return {
     exercise: q.exercise, base: owner.MEASUREMENT_BASE, after: q.issue, pull: owner.MEASUREMENT_PULL, workflow: ix.MEASURED_CI_BLOB,
     setup: owner.MEASUREMENT_LANE, permit: owner.TERMINAL_PERMIT_LANE, history: [],
@@ -79,7 +84,7 @@ function permitRecord({ receipt, report, cost, verifiedAt, now, recovery = false
   if (!renewed && receipt.costPolicyExpiresAt !== cost.costPolicyExpiresAt) return null;
   const scope = {
     issue: q.issue, criteriaHash: q.criteriaHash, policyId: q.policyId, exercise,
-    ...(q.calendarDate ? { measurementHead: receipt.head } : {}),
+    ...(q.needsMeasurement ? { measurementHead: receipt.head } : {}),
     expiresAt: cost.costPolicyExpiresAt,
     ...(renewed ? { renewal: { verifiedAt, priorExpiresAt: receipt.costPolicyExpiresAt,
       costPolicyDigest: cost.costPolicyDigest } } : {}),
@@ -109,7 +114,8 @@ async function measuredPermit({ api, store, snapshot, head, runId, cost, verifie
       snapshot.state.mutations["ordinary-admit:" + c.hash("issue:" + q.issue)]) return null;
   const setup = await setupFor(store, snapshot, target.setup);
   if (!setup || setup.target.base !== target.base ||
-      (q.singleCheckpoint && setup.target.branch !== (q.calendarDate ? owner.MEASUREMENT_BRANCH :
+      (q.singleCheckpoint && setup.target.branch !== (q.amountBounds ? owner.WEEKLY_BRANCH :
+        q.calendarDate ? owner.MEASUREMENT_BRANCH :
         pagination ? "codex/459-synchronize-feed-pagination" :
         q.exactFunds ? "codex/455-verify-run-deployments" : "codex/442-restore-regular-pickup")))
     return null;
@@ -170,6 +176,8 @@ async function verifyCandidate({ api, subject, files, context, activation, recov
         !same(candidate.records.slice(0, -1), base.records)) return false;
     // #458 was never exercised. Preserve its permit and all earlier records byte for byte
     // under the canonical ledger encoding, then append only this controller's new evidence.
+    if (q.amountBounds && (base.records.length !== (activation ? 26 : 25) ||
+        c.hash(base.records.slice(0, 25)) !== "255a6dbe3b9348572b0f357005bdd48a095493f0c0d3cd104854ec5f92636894")) return false;
     if (q.calendarDate && (base.records.length !== (activation ? 24 : 23) ||
         c.hash(base.records.slice(0, 23)) !== "f7350fa6748479f0809e52a65f182a4cb8bf66e367f72dfee3ab5ca8594e2571")) return false;
     if (pagination && (base.records.length !== (activation ? 23 : 22) ||
@@ -395,7 +403,7 @@ async function activationRecord({ api, store, snapshot, head, permit }) {
     const submission = formatted || permit.proof.scope.exercise === q.submission;
     const recovery = submission || permit.proof.scope.exercise === q.recovery;
     const target = profile(recovery, submission, formatted);
-    if (((pagination || q.calendarDate) && permit.proof.hostedEvidence?.workflowBlob !== target.workflow) ||
+    if (((pagination || q.needsMeasurement) && permit.proof.hostedEvidence?.workflowBlob !== target.workflow) ||
         !q.recoveryMatches(state, lifecycle, permit.proof.scope)) return null;
     const roles = q.settledRoles(lifecycle);
     if (!roles || lifecycle.phase !== "deployment" || lifecycle.status !== "awaiting-production-approval")
@@ -421,7 +429,8 @@ async function activationRecord({ api, store, snapshot, head, permit }) {
       if (!queued || !await require("./qualification-recovery.cjs").validResumption(
         { store, snapshot, head: item.base, permit, queued })) return null;
     }
-    if (!setup || (q.singleCheckpoint && setup.target.branch !== (q.calendarDate ? "codex/463-bind-calendar-measurement" :
+    if (!setup || (q.singleCheckpoint && setup.target.branch !== (q.amountBounds ? owner.WEEKLY_PERMIT_BRANCH :
+        q.calendarDate ? "codex/463-bind-calendar-measurement" :
         pagination ? "codex/459-bind-balance-measurement" :
         q.exactFunds ? "codex/455-bind-balance-exercise" : "codex/442-bind-label-exercise")) ||
         !await permitLanded(api, setup.target, item.base, permit) ||
@@ -496,7 +505,7 @@ async function prepareActivation({ api, store, head }) {
 }
 
 // Derive the trigger from the same immutable identities as permitRecord.
-const setupMeasurement = q.calendarDate ? (() => {
+const setupMeasurement = q.needsMeasurement ? (() => {
   const { base, workflow: workflowBlob, pull } = profile();
   return Object.freeze({ base, pull, workflowBlob });
 })() : undefined;
@@ -509,4 +518,5 @@ module.exports = {
   balance: evidenceFor(profiles.balance),
   pagination: evidenceFor(profiles.balance, true),
   terminal: evidenceFor(profiles.calendar),
+  weekly: evidenceFor(profiles.bounds),
 };

@@ -8,7 +8,8 @@ function validateToolPolicy(role, value) {
     if (c.json(value) !== c.json(exercise.role(false, exercise.submissionAllowance)) &&
         c.json(value) !== c.json(exercise.renewal.role(false, exercise.renewal.codingLimit)) &&
         c.json(value) !== c.json(exercise.balance.role(false, exercise.balance.codingLimit)) &&
-        c.json(value) !== c.json(exercise.calendar.role(false, exercise.calendar.codingLimit)))
+        c.json(value) !== c.json(exercise.calendar.role(false, exercise.calendar.codingLimit)) &&
+        c.json(value) !== c.json(exercise.bounds.role(false, exercise.bounds.codingLimit)))
       c.fail("HOLD_TOOL_POLICY", "HOLD_TOOL_POLICY");
     return value;
   }

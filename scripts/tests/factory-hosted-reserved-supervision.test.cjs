@@ -49,6 +49,51 @@ function fixture({ stopped = false, busy = false, eligible = false, funded = nul
   return { calls, input };
 }
 
+test("hosted pickup rereads the queue once after settling a gate before spending a window", async () => {
+  for (const [result, code] of [[true, "SUPERVISION_APPROVED"], [false, "IDLE"],
+    ["INITIAL_REVIEW_SETTLED", "WAITING_FOR_REVIEW_GATE"], ["WAITING_FOR_REVIEW_GATE", "WAITING_FOR_REVIEW_GATE"]]) {
+    const f = fixture();
+    const calls = [];
+    let snapshot = 0;
+    const original = f.input.snapshot;
+    f.input.snapshot = async () => ({ ...await original(), ref: ++snapshot });
+    f.input.eligible = async (view, allowSettlement) => {
+      calls.push([view.ref, allowSettlement]);
+      return view.ref === 1 ? "INITIAL_REVIEW_SETTLED" : result;
+    };
+    f.input.sponsor = async view => {
+      assert.equal(view.ref, 2);
+      f.calls.push("sponsor");
+      return { ok: true };
+    };
+    assert.deepEqual(await superviseHostedWindow(f.input), { code });
+    assert.deepEqual(calls, [[1, true], [2, false]]);
+    assert.equal(f.calls.includes("sponsor"), result === true);
+  }
+});
+
+test("a pending gate blocks spending and settlement cannot race a stop, new worker or clock change", async () => {
+  for (const [mode, code] of [["pending", "WAITING_FOR_REVIEW_GATE"], ["stopped", "STOPPED"],
+    ["busy", "WORKER_BUSY"], ["late", "HOLD_SUPERVISION_WINDOW"], ["legacy", "HOLD_LEGACY_LEDGER"]]) {
+    const f = fixture();
+    const previous = f.input.snapshot;
+    let checked = false;
+    f.input.current = () => !(checked && mode === "late");
+    f.input.snapshot = async () => {
+      const row = await previous();
+      if (checked && mode === "stopped") row.state.stopped = true;
+      if (checked && mode === "busy") row.state.stageIntent = { phase: "review" };
+      return { ...row, legacy: checked && mode === "legacy" };
+    };
+    f.input.eligible = async () => {
+      checked = true;
+      return mode === "pending" ? "WAITING_FOR_REVIEW_GATE" : "INITIAL_REVIEW_SETTLED";
+    };
+    assert.deepEqual(await superviseHostedWindow(f.input), { code });
+    assert.deepEqual(f.calls, ["reconcile"]);
+  }
+});
+
 test("idle, stopped and occupied windows reconcile without allocating a new runner", async () => {
   for (const [options, code, calls] of [
     [{}, "IDLE", ["reconcile", "eligible"]],

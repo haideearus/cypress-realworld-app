@@ -138,6 +138,66 @@ That release stays recorded as unmeasured. It cannot grant an exercise.
    release CI and the owner's manual Render approval. Confirm the live version before
    resuming regular pickup. This qualification is a supervised exercise.
 
+## Weekly pickup allowance and review handoff
+
+The [December queue meter](https://github.com/haideearus/cypress-realworld-app/blob/2cc04fa5f1d420a66e310a98f9bde1de3c2c93c8/supervision-funding/2026-12-28/meter.json)
+charged 3,036,949 ms across 51 jobs. After [#480](https://github.com/haideearus/cypress-realworld-app/pull/480)
+merged, 569,045 ms remained. The next check needed to reserve 600,999 ms. The
+worker correctly kept [#481](https://github.com/haideearus/cypress-realworld-app/issues/481)
+in the queue even though no ticket was active and no model was involved.
+
+Each eligible job reserves its five-minute timeout and a cleanup margin of 300,999 ms.
+Settlement charges measured time and releases the unused part. Empty windows need
+no allocation. The [calibration](supervision-calibration.json) records the inputs to
+the new 21,635,964 ms weekly ceiling. That funds 36 jobs at the maximum reservation.
+At the observed 95th percentile of 79,999 ms, a fresh week has room to start 263 such
+jobs while retaining the full reservation before each one. Actual capacity depends on
+duration. This is a finite allowance for model-free queue checks. Per-ticket coding,
+review and CI limits, the zero-spend requirement and the separate deployment gate
+remain in force.
+
+A change within a week needs both pinned policy identities, the same issuer, job
+and workflow, no overrun, no open commitments, no pending entries for the week and
+no earlier amendment. The first successful reservation writes the old balance and
+ledger reference to `supervision-funding/<week>/allowance.json` in the same commit
+as the updated meter, pending index and window. Existing charges stay in full.
+A concurrent change invalidates the write. A prior worker cannot downgrade the
+meter. Only a verified missing record means a new balance can be created.
+
+On `RUN_RESOURCES_EXHAUSTED`, compare `availableMs`, `requiredMs`, `committedMs`
+and `nextWeek` in the host log. An outstanding reservation can settle earlier.
+The new week starts at the first configured window on Monday in Europe/Bucharest.
+Availability still depends on the stop state, working credentials, current zero-cost
+authorization and successful protected CI. Never clear a meter to force progress.
+
+For a queued ordinary merge, the host checks the reserved review for that exact
+head before spending a new job. It can settle one completed check and reread the
+queue once. Pending or ambiguous evidence returns `WAITING_FOR_REVIEW_GATE`.
+A confirmed negative result lets the existing selector yield that ticket. A pass
+still needs the independent verdict, matching CI and protected merge. Historical
+checks keep their usual rotation in funded runs.
+
+### Protected installation for #482
+
+1. Preserve the [#478](https://github.com/haideearus/cypress-realworld-app/issues/478)
+   ticket, #480 merge and first landing CI receipts. With regular pickup and
+   merging paused, use `weekly-setup` on `codex/482-sustain-weekly-pickup` at
+   base `b398c4b4`. Require independent review, both protected checks and
+   successful main CI with an authenticated model-free SDK measurement.
+2. Use `weekly.preparePermit` and `weekly-permit` on
+   `codex/482-bind-pickup-measurement`. Verify every existing registry entry
+   and append only the scope for the untouched, unlabeled amount filter
+   [#483](https://github.com/haideearus/cypress-realworld-app/issues/483).
+3. After that protected landing, select just #483. Verify its one-turn interruption,
+   identical restored test, remaining balance, failing-before and passing-after
+   regression, independent review, protected merge and landing CI. Pause and
+   clear the selector. This supervised qualification is separate from ordinary work.
+4. Use `weekly.prepareActivation` and `weekly-install` on
+   `codex/482-install-pickup-roles`. Require review and both protected checks on
+   each registry change. Check main CI, await the owner's manual Render approval
+   and confirm the live revision before restoring one-ticket automatic pickup.
+   Stop on stale measurements, a changed parent or mismatched receipts.
+
 ## Evidence for regular pickup
 
 Once the owner-approved release is live, verify two ordinary tickets with confirmed regressions.
