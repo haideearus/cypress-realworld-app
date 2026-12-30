@@ -15,7 +15,6 @@ import {
   get,
   constant,
   filter,
-  inRange,
   remove,
 } from "lodash/fp";
 import { isWithinInterval } from "date-fns";
@@ -415,12 +414,21 @@ export const getAllTransactionsForUserByObj = curry((userId: string, query?: obj
 
 export const transactionsWithinAmountRange = curry(
   (amountMin: number, amountMax: number, transactions: Transaction[]) => {
-    if (!amountMin || !amountMax) {
+    if (
+      amountMin === undefined ||
+      amountMin === null ||
+      amountMax === undefined ||
+      amountMax === null
+    ) {
       return transactions;
     }
 
+    const lowerBound = Math.min(Number(amountMin), Number(amountMax));
+    const upperBound = Math.max(Number(amountMin), Number(amountMax));
+
     return filter(
-      (transaction: Transaction) => inRange(amountMin, amountMax, transaction.amount),
+      (transaction: Transaction) =>
+        transaction.amount >= lowerBound && transaction.amount <= upperBound,
       transactions
     );
   }
