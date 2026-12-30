@@ -36,6 +36,7 @@ function exerciseConfiguration(t, { head, env, services, lifecycle, at, run, rec
   const { policyDigest } = require("../factory/cost-guard.cjs").assertZeroCostConfig({
     env, services, requiresModel: false, now: at,
   });
+  const corrected = lifecycle.issue === 483 && lifecycle.runnerBudget.grants[run.requestKey].claudeUsageMicroUsd === 935104;
   const capability = {
     version: 3, kind: "ordinary-first-pass-pilot", runtime: runtime.runtime,
     verified: true, helperCoverage: "unknown", cleanupReserveMs: 2000,
@@ -44,12 +45,13 @@ function exerciseConfiguration(t, { head, env, services, lifecycle, at, run, rec
     scope: {
       issue: lifecycle.issue, criteriaHash: lifecycle.criteriaHash, policyId: lifecycle.policyId,
       ...([464, 483].includes(lifecycle.issue) ? { measurementHead: "c".repeat(40) } : {}),
-      exercise: lifecycle.issue === 483 ? "amount-bounds-checkpoint" : lifecycle.issue === 464 ? "calendar-checkpoint" : lifecycle.issue === 457 ? "balance-checkpoint" : lifecycle.issue === 443 ? "amount-label-checkpoint" : formatted ? "format-verified-checkpoint" : submission ? "test-submission-checkpoint" : recovery ? "one-turn-checkpoint-recovery" : "one-turn-checkpoint", expiresAt: services.validUntil,
+      exercise: corrected ? "amount-bounds-correction" : lifecycle.issue === 483 ? "amount-bounds-checkpoint" : lifecycle.issue === 464 ? "calendar-checkpoint" : lifecycle.issue === 457 ? "balance-checkpoint" : lifecycle.issue === 443 ? "amount-label-checkpoint" : formatted ? "format-verified-checkpoint" : submission ? "test-submission-checkpoint" : recovery ? "one-turn-checkpoint-recovery" : "one-turn-checkpoint", expiresAt: services.validUntil,
     },
     hostedEvidence: {
       repositoryId: "1453935262", workflowId: "450", runId: "501", jobId: "502", environmentId: "503",
       protectionRuleId: "504", runAttempt: 1, checkout: "c".repeat(40),
-      workflowBlob: lifecycle.issue === 483 ? require("../factory/native-ci-index.cjs").WEEKLY_CI_BLOB :
+      workflowBlob: corrected ? require("../factory/native-ci-index.cjs").BOUNDS_CI_BLOB :
+        lifecycle.issue === 483 ? require("../factory/native-ci-index.cjs").WEEKLY_CI_BLOB :
         lifecycle.issue === 464 ? require("../factory/native-ci-index.cjs").MEASURED_CI_BLOB :
         lifecycle.issue === 457 ? require("../factory/native-ci-index.cjs").PAGINATION_CI_BLOB :
         lifecycle.issue === 443 ? require("../factory/native-ci-index.cjs").RENEW_CI_WORKFLOW_BLOB :
@@ -1077,7 +1079,7 @@ function proposedTest(t, parameters = {}) {
   const path = parameters.bounds ? "src/__tests__/transactionAmountBounds.test.ts" :
     parameters.calendar ? "src/utils/__tests__/transactionCalendarYear.test.ts" : parameters.balance ? "src/utils/__tests__/exactBalance.test.ts" :
     parameters.label ? "src/utils/__tests__/amountRangeLabel.test.ts" : exerciseTest;
-  const s = fixture(t, parameters.bounds ? { exercise: "bounds", claudeUsageMicroUsd: 1200000, sparse: true } :
+  const s = fixture(t, parameters.bounds ? { exercise: "bounds", claudeUsageMicroUsd: parameters.corrected ? 935104 : 1200000, sparse: true } :
     parameters.calendar ? { exercise: "calendar", claudeUsageMicroUsd: 1200000, sparse: true } :
     parameters.balance ? { exercise: "balance", claudeUsageMicroUsd: 1200000, sparse: true } :
     parameters.label ? { exercise: "label", claudeUsageMicroUsd: 1200000, sparse: true } :
@@ -1130,7 +1132,8 @@ function proposedTest(t, parameters = {}) {
           return;
         }
         assert.equal(index, 2);
-        assert.equal(readFileSync(join(options.cwd, path), "utf8"), parameters.bounds ? boundsRegression : parameters.calendar ? calendarRegression : parameters.balance ?
+        assert.equal(readFileSync(join(options.cwd, path), "utf8"), parameters.corrected ?
+          require("../factory/bounds-checkpoint.cjs").approved : parameters.bounds ? boundsRegression : parameters.calendar ? calendarRegression : parameters.balance ?
           balanceRegression : parameters.label || parameters.formatted ? canonicalSource : proposalSource);
         writeFileSync(join(options.cwd, parameters.bounds ? "backend/database.ts" : exerciseSource), parameters.source ?? "export const precision = 1;\n");
         writeFileSync(join(options.cwd, ".factory-output", "evidence.md"), "Scoped change under test.");
@@ -1144,6 +1147,34 @@ function proposedTest(t, parameters = {}) {
   };
   return launch;
 }
+
+test("#487 accepts nine typed scenarios and spends only the remaining #483 allowance", async t => {
+  const { events, packet } = await proposedTest(t, { bounds: true, corrected: true,
+    input: { source: '[[0,500,[0,499,500]],[500,500,[500]],[500,1500,[500,501,1500]],[1500,500,[500,501,1500]],["0","500",[0,499,500]],["500","1500",[500,501,1500]],[null,500,[0,499,500,501,1500,1501]],[0,null,[0,499,500,501,1500,1501]],[null,null,[0,499,500,501,1500,1501]]]' } })();
+  assert.equal(events.length, 2, packet.checkpointReason ?? packet.publicationHold);
+  assert.deepEqual(events[0].allowed, ["mcp__exercise__submit_regression"]);
+  assert.deepEqual(events[0].tools, []);
+  assert.equal(events[0].turns, 1);
+  assert.match(events[0].prompt, /JSON array/);
+  assert.notEqual(events[0].cwd, events[1].cwd);
+  assert.deepEqual(events[1].servers, []);
+  assert.match(events[1].prompt, /read-only/);
+  assert.equal(packet.progress.firstLimitMicroUsd, 701328);
+  assert.equal(packet.progress.remainingMicroUsd, 935104 - 125000);
+  assert.equal(packet.exercise.interruption, "error_max_turns");
+  const regression = packet.bundle.files.filter(file => file.path === "src/__tests__/transactionAmountBounds.test.ts");
+  assert.equal(packet.exercise.testDigest, c.hash(regression));
+  assert.equal(regression[0].content, require("../factory/bounds-checkpoint.cjs").approved);
+});
+
+test("#487 rejects list-first executable text before a second session", async t => {
+  const { events, packet } = await proposedTest(t, { bounds: true, corrected: true,
+    input: { source: "transactionsWithinAmountRange(transactions, 0, 500)" } })();
+  assert.equal(events.length, 1);
+  assert.equal(packet.bundle, undefined);
+  assert.equal(packet.progress, undefined);
+  assert.equal(packet.receipts.filter(r => r.kind === "final").length, 1);
+});
 
 test("#483 resumes the read-only filter regression within one reservation", async t => {
   const { events, packet } = await proposedTest(t, { bounds: true })();

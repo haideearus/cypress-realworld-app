@@ -581,16 +581,17 @@ class Controller {
     validateChanges(bundle.files);
     const branch = "agent/factory-" + lifecycle.issue;
     const publisher = this.config.appSlug + "[bot]";
-    const q = require("./qualification-exercise.cjs");
+    const profiles = require("./qualification-exercise.cjs");
+    const q = lifecycleId === profiles.bounds.lifecycleId ? profiles.bounds : profiles;
     const republishing = lifecycleId === q.lifecycleId &&
       Object.hasOwn(snapshot.state.mutations ?? {}, q.publicationRebaseId);
     if (republishing) {
       // Only a new metered submission may amend this exact failed publication.
       // No ticket, model, input or retry parameter gets to choose an existing PR.
       if (!v3 || manual || !q.publicationRecovery(snapshot.state, lifecycle) ||
-          grant.claudeUsageMicroUsd !== q.formattedAllowance ||
+          grant.claudeUsageMicroUsd !== q.publicationAllowance ||
           !q.verifyExercise(v3.result, { lifecycleId, criteriaHash: lifecycle.criteriaHash }, grant.claudeUsageMicroUsd) ||
-          !await require("./publication-recovery.cjs").verifyFailedPublication(this.api, snapshot.state, lifecycle.head))
+          !await require("./publication-recovery.cjs").verifyFailedPublication(this.api, snapshot.state, lifecycle.head, q))
         return { ok: false, reason: "HOLD_CI_PUBLICATION_BRANCH" };
       pullRequest = q.failedPull;
     }
@@ -629,7 +630,8 @@ class Controller {
     const workflowBlob = v3
       ? await require("./ci-admission.cjs").workflowAt(this.api, base)
       : CI_WORKFLOW_BLOB;
-    if (republishing && workflowBlob !== require("./native-ci-index.cjs").PUBLICATION_CI_WORKFLOW_BLOB)
+    if (republishing && workflowBlob !== (q.amountBounds
+      ? require("./native-ci-index.cjs").BOUNDS_CI_BLOB : require("./native-ci-index.cjs").PUBLICATION_CI_WORKFLOW_BLOB))
       return { ok: false, reason: "HOLD_CI_PROVENANCE" };
     if (manual ? !isManualTrialCI(workflowBlob) : !ticketCI(workflowBlob))
       return { ok: false, reason: "HOLD_CI_PROVENANCE" };
@@ -677,7 +679,7 @@ class Controller {
       });
     try {
       if ((republishing && !await require("./publication-recovery.cjs").verifyFailedPublication(
-        this.api, snapshot.state, lifecycle.head)) || !(await accepted()) || !(await stillOwned()))
+        this.api, snapshot.state, lifecycle.head, q)) || !(await accepted()) || !(await stillOwned()))
         return { ok: false, reason: "HOLD_CI_PUBLICATION_PENDING" };
       if (existing) {
         await this.api.request("PATCH", ROOT + "/git/refs/heads/" + branch, {

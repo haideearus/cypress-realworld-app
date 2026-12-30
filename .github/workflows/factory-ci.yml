@@ -70,6 +70,13 @@ env:
          (github.head_ref == 'codex/v3-417-live-base' &&
           github.event.pull_request.base.sha == '822f68210f3e99df5395f8f4886d4ae1f9698ab6' &&
           github.event.pull_request.number > 426 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
+         (github.head_ref == 'codex/487-recover-test-contract' &&
+          github.event.pull_request.base.sha == '03d66b56d722dec811b4ed17826cce44e8e36486' &&
+          github.event.pull_request.number == 488 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
+         (github.head_ref == 'codex/487-bind-recovery-measurement' &&
+          github.event.pull_request.number > 488 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
+         (github.head_ref == 'codex/487-install-recovered-roles' &&
+          github.event.pull_request.number > 489 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
          (github.head_ref == 'codex/482-sustain-weekly-pickup' &&
           github.event.pull_request.base.sha == 'b398c4b41a70b4f986a9a7877c4f701b3abf4f90' &&
           github.event.pull_request.number == 484 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||

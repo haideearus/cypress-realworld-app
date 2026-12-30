@@ -10,6 +10,8 @@ const label = kind === "label";
 const exactFunds = kind === "balance";
 const calendar = kind === "calendar";
 const amountBounds = kind === "bounds";
+const retry = amountBounds ? require("./bounds-recovery.cjs") : null;
+const correction = retry?.correction;
 const singleCheckpoint = label || exactFunds || calendar || amountBounds;
 const needsMeasurement = calendar || amountBounds;
 const issue = amountBounds ? 483 : calendar ? 464 : exactFunds ? 457 : label ? 443 : 418;
@@ -36,11 +38,11 @@ const formatted = "format-verified-checkpoint";
 const thirdGrant = "pickup:e043cde32af7a2ff0adb616cc6d131da2e10cf8649b0ccd3b3c63204599df287";
 const thirdCharge = 111135;
 const thirdHead = "7eeaf60bea3c70fddeb3d514a66d071f825a24df";
-const failedHead = "d6403337ab4b3d15d8ea7e7aeedce1cde114bf56";
-const failedPull = 425;
+const failedHead = retry?.head ?? "d6403337ab4b3d15d8ea7e7aeedce1cde114bf56";
+const failedPull = retry?.pull ?? 425;
 const thirdHeldDigest = "c857bec8483e81d4f70392484ce8e24f56ed35cf131f18989e26aa42d3590e3c";
 const thirdPermit = "aa781ff3c467965317b3e33a140e8dba07cc5e8a57064daa90716891fac55571";
-const publicationRebaseId = "qualification-recovery:418:" + thirdHeldDigest;
+const publicationRebaseId = retry?.recoveryId ?? "qualification-recovery:418:" + thirdHeldDigest;
 const verifiedSubmissionRebase = "7f1ef5fb83330472cf4f38117dbf49b498472b66d1d2ed8b4b28fcdd709bdfb0";
 const failedRoute = "985d4b509661be13c9572c1bc7374565269229270839ada60c9d9ca5a91910fd";
 const failedRouteDigest = "c646031a77ec6c43552399af79dc3c3c6182ca1f371301899ee1e86b3e08cf06";
@@ -49,7 +51,7 @@ const thirdGrants = [
   "native-ci:" + failedRoute + ":1", "native-review-initial:" + failedRoute,
 ];
 const secondCharge = 21746;
-const validAllowance = value => singleCheckpoint ? value === codingLimit : [codingLimit, codingLimit - priorCharge, submissionAllowance, formattedAllowance].includes(value);
+const validAllowance = value => singleCheckpoint ? value === codingLimit || (amountBounds && value === retry.remaining) : [codingLimit, codingLimit - priorCharge, submissionAllowance, formattedAllowance].includes(value);
 const priorGrant = "pickup:560b3bce47ff245e7851f99582284473beb173784516dbf20d3632027dfe7ec5";
 const priorCharge = 21780;
 const submissionAllowance = codingLimit - priorCharge - secondCharge;
@@ -64,8 +66,9 @@ const secondPermit = "14de9dbe9ec15e9acbaa27db991069c8df45f2d3a0773baae38bdf0fc1
 const submissionRebaseId = "qualification-recovery:418:" + secondHeldDigest;
 const verifiedRebase = "b8f1edb40ac25a738429f76cd9d0aeaa0e0b2742bd275a37c99b943264227b72";
 const formattedAllowance = submissionAllowance - thirdCharge;
-const historic = id => id === priorGrant || id === secondGrant || thirdGrants.includes(id);
+const historic = id => (amountBounds && retry.historic(id)) || id === priorGrant || id === secondGrant || thirdGrants.includes(id);
 function priorPublication(state) {
+  if (amountBounds) return retry.route(state);
   const prior = state?.nativeCI?.[failedRoute];
   return prior && c.hash(prior) === failedRouteDigest ? prior : null;
 }
@@ -76,6 +79,9 @@ function recorded(state, id) {
 }
 
 function publicationRecovery(state, lifecycle) {
+  if (amountBounds) return matchesTicket(lifecycle) && debit(lifecycle) === retry.charge &&
+    state.sources?.["issue:" + issue] === lifecycleId && recorded(state, publicationRebaseId) &&
+    !!priorPublication(state) && ![failedHead, retry.base].includes(lifecycle.head);
   return [rebaseId, submissionRebaseId, publicationRebaseId].every(id => recorded(state, id)) &&
     matchesTicket(lifecycle) && debit(lifecycle) === codingLimit - formattedAllowance &&
     state.mutations[rebaseId]?.digest === verifiedRebase &&
@@ -84,6 +90,7 @@ function publicationRecovery(state, lifecycle) {
 }
 
 function allowance(scope) {
+  if (amountBounds && scope?.exercise === correction) return retry.remaining;
   if (singleCheckpoint) return codingLimit;
   if (scope?.exercise === formatted) return formattedAllowance;
   if (scope?.exercise === submission) return submissionAllowance;
@@ -99,6 +106,11 @@ function firstAllocation(scope) {
 // validate on their original controller. They cannot consume this permit.
 function debit(lifecycle) {
   const grants = lifecycle?.runnerBudget?.grants ?? {};
+  if (amountBounds) {
+    if (Object.hasOwn(grants, priorGrant) || Object.hasOwn(grants, secondGrant) ||
+        thirdGrants.some(id => Object.hasOwn(grants, id))) return null;
+    return retry.debit(grants);
+  }
   if (singleCheckpoint) return Object.keys(grants).some(historic) ? null : 0;
   const published = thirdGrants.some(id => Object.hasOwn(grants, id));
   if (published && (!Object.hasOwn(grants, priorGrant) || !Object.hasOwn(grants, secondGrant))) return null;
@@ -114,6 +126,7 @@ function debit(lifecycle) {
 }
 
 function requeue(before, head) {
+  if (amountBounds) return retry.requeue(before, head);
   if (singleCheckpoint) return null;
   if (!matchesTicket(before) || !c.stringMatch(c.SHA, head) || head === before.head || head === priorHead)
     return null;
@@ -132,6 +145,8 @@ function requeue(before, head) {
 }
 
 function recoveryMatches(state, lifecycle, scope) {
+  if (amountBounds && scope?.exercise === correction)
+    return selected(scope) && publicationRecovery(state, lifecycle);
   if (singleCheckpoint) return selected(scope) && matchesTicket(lifecycle) && debit(lifecycle) === 0 &&
     state.sources?.["issue:" + issue] === lifecycleId;
   const has = id => Object.hasOwn(state.mutations ?? {}, id);
@@ -149,7 +164,7 @@ function recoveryMatches(state, lifecycle, scope) {
 }
 
 function selected(scope) {
-  return (singleCheckpoint ? scope?.exercise === exercise : [exercise, recovery, submission, formatted].includes(scope?.exercise)) && scope.issue === issue && scope.criteriaHash === criteriaHash &&
+  return (singleCheckpoint ? scope?.exercise === exercise || (amountBounds && scope?.exercise === correction) : [exercise, recovery, submission, formatted].includes(scope?.exercise)) && scope.issue === issue && scope.criteriaHash === criteriaHash &&
     scope.policyId === policyId && !Object.hasOwn(scope, "codeContinuation");
 }
 
@@ -264,7 +279,10 @@ function canClaim(lifecycle, current) {
   if (current !== undefined && (grants[current]?.phase !== lifecycle.phase || grants[current].status !== "reserved"))
     return false;
   const spent = debit(lifecycle);
-  if (spent === null || (spent && (lifecycle.head === priorHead || lifecycle.phase === "triage" ||
+  if (amountBounds && spent && (lifecycle.phase === "triage" || lifecycle.status === "held-evidence" ||
+      [failedHead, retry.base].includes(lifecycle.head) || historic(current) || (current && lifecycle.phase === "code" &&
+      grants[current].claudeUsageMicroUsd !== retry.remaining))) return false;
+  if (spent === null || (!amountBounds && spent && (lifecycle.head === priorHead || lifecycle.phase === "triage" ||
       lifecycle.status === "held-evidence" || historic(current) ||
       (spent > priorCharge && lifecycle.head === secondHead) ||
       (spent > priorCharge + secondCharge && [thirdHead, failedHead].includes(lifecycle.head)) ||
@@ -279,9 +297,9 @@ function canClaim(lifecycle, current) {
     : code.length === 0);
 }
 
-const submits = value => singleCheckpoint ? value === exercise : [submission, formatted].includes(value);
-const submitsAt = available => singleCheckpoint ? available === codingLimit : [submissionAllowance, formattedAllowance].includes(available);
-const formats = value => singleCheckpoint ? value === exercise : value === formatted;
+const submits = value => singleCheckpoint ? value === exercise || (amountBounds && value === correction) : [submission, formatted].includes(value);
+const submitsAt = available => singleCheckpoint ? validAllowance(available) : [submissionAllowance, formattedAllowance].includes(available);
+const formats = value => singleCheckpoint ? submits(value) : value === formatted;
 const formatLimit = firstAllocation({ exercise: singleCheckpoint ? exercise : formatted });
 
 function role(resuming, available) {
@@ -294,11 +312,12 @@ function role(resuming, available) {
 }
 
 function openingPrompt(root, available) {
+  if (amountBounds && available === retry.remaining) return require("./bounds-checkpoint.cjs").prompt;
   if (amountBounds) return [
     "You have one turn. Immediately call submit_regression once with only a complete Vitest file in the source field.",
     "Import test and expect from vitest, transactionsWithinAmountRange from ../../backend/database and type Transaction from ../models.",
     "Use synthetic rows with amounts [0,499,500,501,1500,1501]. Map with amount => ({ amount } as Transaction).",
-    "Call the actual helper with three arguments. Compare ordered output amounts using explicitly typed map callbacks.",
+    "Call transactionsWithinAmountRange(amountMin, amountMax, transactions). Compare ordered output amounts using explicitly typed map callbacks.",
     "Assert 0 to 500 yields [0,499,500], 500 to 500 yields [500], 500 to 1500 yields [500,501,1500] and reversed bounds give the same result.",
     "Check string bounds by casting the strings through unknown to number. Test a missing bound returns every row the same way.",
     "No database setup, network or filesystem operations. No markdown or file edits. Stay under 8192 UTF-8 bytes.",
@@ -367,6 +386,7 @@ function verifyExercise(packet, identity, allowance) {
       marker.interruption !== interruption || marker.filesDigest !== c.hash(files)) return false;
   const test = files.filter(row => row?.path === testFile);
   return validTest(test) && c.hash(test) === marker.testDigest &&
+    (!amountBounds || allowance !== retry.remaining || test[0].content === require("./bounds-checkpoint.cjs").approved) &&
     files.some(file => file?.path === sourceFile && file.mode === "100644" &&
       typeof file.content === "string" && file.content.trim().length > 0);
 }
@@ -377,6 +397,7 @@ return {
   secondHead, secondGrant, secondHeldDigest, secondPermit, submissionRebaseId, verifiedRebase,
   formatted, thirdGrant, thirdHead, thirdCharge, thirdPermit, thirdHeldDigest, formattedAllowance,
   failedPull, failedHead, publicationRebaseId, verifiedSubmissionRebase, priorPublication, publicationRecovery,
+  correction, publicationAllowance: amountBounds ? retry.remaining : formattedAllowance,
   debit, allowance, firstAllocation, requeue, recoveryMatches,
   codingLimit, firstLimit, selected, controls, pinned, readControls, canClaim, witness, permitAt,
   role, openingPrompt, validTest, verifyExercise,

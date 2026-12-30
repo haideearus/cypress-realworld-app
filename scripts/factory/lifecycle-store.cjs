@@ -2467,14 +2467,16 @@ class LifecycleStore {
   async recordQualificationRecovery(proof) {
     this.assertWritable();
     const recovery = require("./qualification-recovery.cjs");
-    const q = require("./qualification-exercise.cjs");
+    const profiles = require("./qualification-exercise.cjs");
     const hold = { ok: false, reason: "HOLD_QUALIFICATION_RECOVERY" };
     const accepted = recovery.consume(proof, this);
     if (!accepted) return hold;
     const { expectedRef, lifecycle, intentDigest, check } = accepted;
+    const q = accepted.correcting ? profiles.bounds : profiles;
     const snapshot = await this.read();
     this.checkRef(snapshot, expectedRef);
-    const before = await recovery.readHold(this, snapshot, accepted.submission, accepted.formatted);
+    const before = accepted.correcting ? await require("./bounds-recovery.cjs").readHold(this, snapshot)
+      : await recovery.readHold(this, snapshot, accepted.submission, accepted.formatted);
     const expected = before && q.requeue(before, lifecycle.head);
     if (!expected || c.json(expected) !== c.json(lifecycle)) return hold;
     require("./resource-policy.cjs").assertBudgetTransition(before, expected);

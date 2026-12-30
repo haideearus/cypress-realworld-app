@@ -619,3 +619,36 @@ test("held code authorizes precisely the reserved continuation at preview, armed
     assert.equal(select(input), null, point + " rejects an extra runner");
   }
 });
+
+test("the verified #483 correction re-enters coding once through all three stage checks", (t) => {
+  const profiles = from("qualification-exercise"), q = profiles.bounds;
+  const cap = { scope: { issue: q.issue, exercise: q.correction, criteriaHash: q.criteriaHash, policyId: q.policyId } };
+  const lookup = make(() => cap);
+  // Isolate phase dispatch from the private receipts for the six archived grants.
+  const original = profiles.forIssue;
+  t.mock.method(profiles, "forIssue", issue => issue === q.issue ? {
+    ...q,
+    recoveryMatches: (state, lifecycle, scope) => state.validArchive && scope.exercise === q.correction,
+    canClaim: (lifecycle, key) => Object.entries(lifecycle.runnerBudget.grants)
+      .every(([id, grant]) => id === key || grant.phase !== "code" || id === "archived"),
+  } : original(issue));
+  for (const point of ["preview", "armed", "bound"]) {
+    const input = exerciseInput("code", point, q.issue);
+    input.state.validArchive = true;
+    input.lifecycle.runnerBudget.grants.archived = { phase: "code", status: "settled" };
+    input.grant.claudeUsageMicroUsd = 935104;
+    assert.equal(lookup(input), cap, point);
+    for (const change of [
+      x => delete x.lifecycle.runnerBudget.grants.archived,
+      x => x.lifecycle.runnerBudget.grants.extra = { phase: "code", status: "settled" },
+      x => x.state.validArchive = false,
+      x => x.grant.claudeUsageMicroUsd++,
+      x => x.env.FACTORY_MAX_CONCURRENT_TICKETS = "2",
+      x => x.state.stopped = true,
+    ]) {
+      const bad = structuredClone(input);
+      change(bad);
+      assert.equal(lookup(bad), null, point);
+    }
+  }
+});

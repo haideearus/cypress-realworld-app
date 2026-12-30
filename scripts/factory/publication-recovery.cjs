@@ -5,7 +5,10 @@ const { ROOT } = require("./github.cjs");
 const { FACTORY_APP_ID } = require("./discovery-contract.cjs");
 const { publicRepository } = require("./stage-dispatch-contract.cjs");
 const { isFactoryPullForIssue } = require("./factory-pr-identity.cjs");
-const q = require("./qualification-exercise.cjs");
+const profiles = require("./qualification-exercise.cjs");
+function forExercise(q) {
+const correction = q === profiles.bounds;
+const original = correction ? require("./bounds-recovery.cjs").base : q.thirdHead;
 const c = require("./lifecycle-contract.cjs");
 const branch = "agent/factory-" + q.issue;
 const repository = repo => publicRepository(repo, "1453935262");
@@ -32,16 +35,19 @@ function originalPull(pr) {
 // If the comparison is stale, authenticate the complete squash chain from
 // the failed submission through #426, #427, ticket order and the one permit.
 async function verifiedBase(get, recorded, base) {
-  if (recorded !== base) {
-    const row = await get("/compare/" + q.thirdHead + "..." + base + "?per_page=4");
+  if (correction || recorded !== base) {
+    const row = await get("/compare/" + original + "..." + base + "?per_page=4");
     if (row?.status !== "ahead" || row.behind_by !== 0 ||
-        row.base_commit?.sha !== q.thirdHead || row.merge_base_commit?.sha !== q.thirdHead ||
+        row.base_commit?.sha !== original || row.merge_base_commit?.sha !== original ||
         !Array.isArray(row.commits) || row.commits.length < 2 || row.commits.length > 4 ||
         row.total_commits !== row.commits.length || row.ahead_by !== row.commits.length ||
-        row.commits[0]?.sha !== "822f68210f3e99df5395f8f4886d4ae1f9698ab6" ||
-        row.commits[1]?.sha !== "2c8ceebf864025c3b499c19006d3b91483a49f0b") return false;
-    const history = new Set([q.thirdHead]);
-    let parent = q.thirdHead;
+        // Correction runs on exactly two protected squash commits, the
+        // measured setup and its separately verified registry append.
+        (correction ? row.commits.length !== 2 :
+          row.commits[0]?.sha !== "822f68210f3e99df5395f8f4886d4ae1f9698ab6" ||
+          row.commits[1]?.sha !== "2c8ceebf864025c3b499c19006d3b91483a49f0b")) return false;
+    const history = new Set([original]);
+    let parent = original;
     for (const commit of row.commits) {
       if (!c.stringMatch(c.SHA, commit?.sha) || history.has(commit.sha) || commit.sha === q.failedHead ||
           !Array.isArray(commit.parents) || commit.parents.length !== 1 ||
@@ -73,17 +79,22 @@ async function verifyFailedPublication(api, state, base) {
   if (!q.priorPublication(state) || !c.stringMatch(c.SHA, base) ||
       [q.failedHead, q.thirdHead, q.secondHead, q.priorHead].includes(base)) return false;
   const get = path => api.request("GET", ROOT + "/actions/" + path);
+  const [ciId, gateId, failedId, unusedId] = correction
+    ? [52696678896, 52696678937, 163086050870, 163086049636]
+    : [52020444139, 52020444179, 160843321759, 160843321936];
   const [unchanged, ci, gate, failed, cancelled] = await Promise.all([
     unchangedBranch(api, base),
-    get("runs/52020444139"), get("runs/52020444179"),
-    get("jobs/160843321759"), get("jobs/160843321936"),
+    get("runs/" + ciId), get("runs/" + gateId),
+    get("jobs/" + failedId), get("jobs/" + unusedId),
   ]);
-  if (!unchanged || !check(ci, failed, 52020444139, 414781558, "factory-ci.yml", 160843321759,
-    "verify", "failure") || !check(gate, cancelled, 52020444179, 417149120, "factory-review-status.yml",
-    160843321936, "Factory review gate", "cancelled") || cancelled.runner_id !== 0 ||
+  if (!unchanged || !check(ci, failed, ciId, 414781558, "factory-ci.yml", failedId,
+    "verify", "failure") || !check(gate, cancelled, gateId, 417149120, "factory-review-status.yml",
+    unusedId, "Factory review gate", "cancelled") || cancelled.runner_id !== 0 ||
     !Array.isArray(failed.steps) || !(failed.runner_id > 0)) return false;
   const failures = failed.steps.filter(step => step.conclusion === "failure");
-  return failures.length === 1 && failures[0].name === "Run yarn types && yarn lint && yarn test:unit:ci";
+  return failures.length === 1 && failures[0].name === (correction
+    ? "Smoke-test actual discovery image and browser login without AI"
+    : "Run yarn types && yarn lint && yarn test:unit:ci");
 }
 
 // The merge patch has a new CI route and is always rebuilt from this grant's
@@ -95,8 +106,22 @@ function matchesParents({ state, lifecycle, route, pr, base, parents }) {
   return q.publicationRecovery(state, lifecycle) && parents.length === 2 &&
     parents[1]?.sha === q.failedHead && pr?.number === q.failedPull && pr.base?.sha === base &&
     isFactoryPullForIssue(pr, q.issue) && route?.target?.pullRequest === q.failedPull &&
-    route.target.workflowBlob === require("./native-ci-index.cjs").PUBLICATION_CI_WORKFLOW_BLOB &&
+    route.target.workflowBlob === (correction ? require("./native-ci-index.cjs").BOUNDS_CI_BLOB
+      : require("./native-ci-index.cjs").PUBLICATION_CI_WORKFLOW_BLOB) &&
     require("./factory-pr-identity.cjs").normalReviewPublicationMatches(lifecycle, route, state);
 }
 
-module.exports = { verifyFailedPublication, matchesParents };
+return { verifyFailedPublication, matchesParents };
+}
+
+const legacy = forExercise(profiles);
+const corrected = forExercise(profiles.bounds);
+module.exports = {
+  verifyFailedPublication(api, state, base, q = profiles) {
+    if (q !== profiles.bounds && q !== profiles) return false;
+    return (q === profiles.bounds ? corrected : legacy).verifyFailedPublication(api, state, base);
+  },
+  matchesParents(args) {
+    return (args.lifecycle.id === profiles.bounds.lifecycleId ? corrected : legacy).matchesParents(args);
+  },
+};
