@@ -87,6 +87,7 @@ async function protect(
     approveWaitingProtection,
     requestApproval,
     checkMainCost,
+    confirmReviewApproval,
     signal,
     inspectOnly = false,
   },
@@ -261,10 +262,24 @@ async function protect(
       roles: { [role]: { ...spec, runnerMs: identity.runnerMs } },
       ...appDeployment,
     };
+    // A bot publication may have to survive a worker restart between the claim
+    // and the first delivery attempt. Never infer non-delivery from "waiting".
+    const durableSend = identity.actorId === FACTORY_APP_ID;
+    const windowOpen = () => !signal?.aborted && checkMainCost(store.now());
+    async function pendingOnly() {
+      const [pending, approvals] = await Promise.all([
+        read(runPath + "/pending_deployments"),
+        read(runPath + "/approvals?per_page=100"),
+      ]);
+      return Array.isArray(pending) && pending.length === 1 &&
+        pending[0]?.environment?.id === spec.id && pending[0].environment.name === spec.environment &&
+        Array.isArray(approvals) && approvals.length === 0;
+    }
     async function readWaitingJob() {
       const roster = await read(runPath + "/attempts/1/jobs?per_page=100");
       return waitingJob(roster, runId, identity.head);
     }
+    if (durableSend && !(await pendingOnly())) return hold();
     return await claimAndApproveWaitingJob({
       scope,
       role,
@@ -279,6 +294,13 @@ async function protect(
       readWaitingJob,
       approveWaitingProtection,
       inspectOnly,
+      durableSend,
+      approvalWindowOpen: windowOpen,
+      async checkApprovalSend() {
+        if (!windowOpen() || !(await pendingOnly()) ||
+            (confirmReviewApproval !== undefined && await confirmReviewApproval() !== true) || !windowOpen())
+          throw Error("The original review gate is no longer pending");
+      },
       matchesDeploymentCreator: (person) => actorMatches(person, String(identity.actorId)),
       requestApproval(path, body) {
         if (!checkMainCost(store.now())) throw Error("Review gate billing evidence expired");

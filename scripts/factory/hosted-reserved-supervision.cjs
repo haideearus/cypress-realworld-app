@@ -122,6 +122,33 @@ async function readHostedCostPolicy(configApi, legacyPolicy) {
   }
 }
 
+// The initial approval can outlive a settings or budget change during a
+// long proof read. Reuse the captured policy only if it is still authorized.
+async function currentReviewAuthorization({ configApi, live, policy, legacyPolicy, current }) {
+  try {
+    if (!current() || !policy || live.FACTORY_ENABLED !== "true" ||
+        live.FACTORY_AUTOMATION_ENABLED !== "true" || live.FACTORY_DEPLOYMENT_HOLD !== "true" ||
+        live.FACTORY_MAX_CONCURRENT_TICKETS !== "1") return false;
+    const names = Object.keys(live).filter(name => name !== "FACTORY_ACTIVITY_ISSUE_NUMBER");
+    const [active, matches] = await Promise.all([
+      readHostedCostPolicy(configApi, legacyPolicy),
+      Promise.all(names.map(async name => {
+        try {
+          const row = await configApi.request("GET", ROOT + "/actions/variables/" + name);
+          return row?.name === name && row.value === live[name];
+        } catch (error) {
+          return error?.status === 404 && live[name] === "" &&
+            (expected[name] === "" || optional.includes(name));
+        }
+      })),
+    ]);
+    return !!active && matches.every(Boolean) && (active === legacyPolicy) === (policy === legacyPolicy) &&
+      json(active) === json(policy) && current();
+  } catch {
+    return false;
+  }
+}
+
 function eligiblePhase(lifecycle, phase, now) {
   if (!["code", "review"].includes(phase)) return true;
   if (lifecycle.reason !== heldCodeQueuedReason && installedRoleCapability(phase)) return true;
@@ -344,6 +371,7 @@ function createHostedSupervisor(host) {
     } };
     const decision = ({ runId, role }) => decideProtection({
       api: decisionApi, store, runId, role, mode: "approve", env, signal,
+      confirmReviewApproval: () => currentReviewAuthorization({ configApi, live, policy, legacyPolicy, current }),
       async openApproval() {
         if (!(await scopedForward()) || !current()) throw Error("Hosted approval authorization ended");
         const approve = await openApproval({ runId, environment: scopes.get(role) });
@@ -502,5 +530,5 @@ function createHostedSupervisor(host) {
   };
 }
 
-module.exports = { createHostedSupervisor, readHostedCostPolicy, superviseHostedWindow, waitingForStamp, eligiblePhase, scopedLifecycles,
+module.exports = { createHostedSupervisor, readHostedCostPolicy, currentReviewAuthorization, superviseHostedWindow, waitingForStamp, eligiblePhase, scopedLifecycles,
   recoverableScopedTriage, eligibleQualification, eligibleOrdinary, prepareOrdinaryMerge };

@@ -280,3 +280,29 @@ This path cannot cancel coding, review, CI, deployment, a pilot, a qualification
 or a second accounting attempt. Installing a changed controller still requires
 fresh runtime evidence, independent review, both protected checks and named
 approval for production.
+
+## Resume the first required review check after a worker interruption
+
+The bot stored a claim for [the review check on PR #495](https://github.com/haideearus/cypress-realworld-app/actions/runs/52773567155).
+GitHub still showed one pending environment, no runner, no approvals and no steps.
+The original [claim](https://github.com/haideearus/cypress-realworld-app/commit/ec983457aa29bc587dbf2e9866c88dd010f6410c)
+alone cannot tell us whether the worker sent the request.
+
+For a new bot publication the worker saves the claim and a delivery record in
+one ledger update. The delivery record is tied to the exact claim digest.
+
+- A `pending` record allows another worker to recheck the same job. The worker
+  checks the signed review, pull request, base, job, grant, quota rule, stop
+  flag and budget again. Exactly one pending environment and an empty approval
+  history are required.
+- Before requesting a runner, the worker changes the delivery to `sending`
+  with a unique ID and a conditional update. Only one worker can advance the
+  same ledger reference. It checks the provider evidence again before sending.
+- If a local check fails before the callback begins, only the matching claim
+  and sending record can go back to `pending`. A timeout after sending, a
+  previous claim without a delivery record or an uncertain ledger write stays
+  held for investigation. Never delete or reset a claim to retry it.
+
+This request can only start the first funded check. GitHub still runs the
+required check and reports its own result. No new coding attempt, review,
+approval of production or merge is part of this recovery.

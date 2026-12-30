@@ -365,9 +365,12 @@ async function protectedInitial({ publisher = owner, reviewBlob } = {}) {
     labels: ["ubuntu-latest"],
   });
   const sent = [];
+  const approvalState = { pending: [{ environment: env }], approvals: [], incomplete: false };
   const mode = { name: "FACTORY_LIFECYCLE_MODE", value: "runner-time" };
   const api = {
     async request(method, path) {
+      if (path === ROOT + "/actions/runs/80/pending_deployments") return approvalState.pending;
+      if (path === ROOT + "/actions/runs/80/approvals?per_page=100") return approvalState.approvals;
       if (path === ROOT + "/actions/runs/80") return s.run;
       if (path.startsWith(`${ROOT}/commits/${candidate}/check-runs?`))
         return { total_count: 1, check_runs: [s.check] };
@@ -378,7 +381,8 @@ async function protectedInitial({ publisher = owner, reviewBlob } = {}) {
       return s.api.request(method, path);
     },
     async readPage(path) {
-      return { value: await this.request("GET", path), link: null };
+      const incomplete = approvalState.incomplete && path.includes("approvals?");
+      return { value: await this.request("GET", path), link: incomplete ? "more" : null };
     },
   };
   const deployment = { id: 91, sha: prior, environment, creator: publisher };
@@ -417,7 +421,7 @@ async function protectedInitial({ publisher = owner, reviewBlob } = {}) {
     await approve(scope.runPath + "/deployment_protection_rule", {
       environment_name: environment,
       state: "approved",
-    });
+    }, observe);
     return { status: 204 };
   }
   const protect = (overrides = {}) =>
@@ -431,7 +435,7 @@ async function protectedInitial({ publisher = owner, reviewBlob } = {}) {
       requestApproval: async (path, body) => sent.push([path, body]),
       ...overrides,
     });
-  return { ...s, api, sent, mode, env, rule, afterClaim, protect };
+  return { ...s, api, sent, mode, env, rule, afterClaim, protect, approvalState };
 }
 
 test("the funded first required review stays runnerless before independent review completes", async () => {
@@ -1365,4 +1369,210 @@ test("confirmed squash during a stop reconciles the escrow without authorizing a
   assert.equal(after.state.sources["release:" + release], undefined);
   assert.equal(after.state.nativeMerges["18"].resolution.sha, release);
   assert.equal(after.state.nativeMerges["18"].resolution.kind, "stopped");
+});
+
+async function deliveryFor(s) {
+  const snapshot = await s.store.read();
+  const grant = snapshot.state.nativeCI[s.key].initialReview.grantId;
+  const path = s.checker.claimPathFor(grant);
+  const claim = await s.store.readJson(path, snapshot.ref);
+  const delivery = await s.store.readJson(path.replace(/\.json$/, "-delivery.json"), snapshot.ref);
+  assert.equal(delivery.claimDigest, c.hash(c.json(claim)));
+  return { snapshot, path, claim, delivery };
+}
+
+test("a bot review claim interrupted before sending resumes the exact funded job once", async t => {
+  const s = await reviewedInitial(t, { publisher: factoryAuthor });
+  const before = await s.store.read();
+  s.afterClaim.run = async () => { throw Error("local read interrupted"); };
+  assert.equal((await s.protect()).status, 503);
+  assert.equal(s.sent.length, 0);
+  const saved = await deliveryFor(s);
+  assert.equal(saved.delivery.status, "pending");
+  assert.deepEqual(saved.snapshot.state, before.state);
+  s.afterClaim.run = async () => {};
+  s.review.approved = false;
+  assert.equal((await s.protect()).status, 503);
+  s.review.approved = true;
+  s.job.id++;
+  assert.equal((await s.protect()).status, 503);
+  s.job.id--;
+  assert.equal((await s.protect({ inspectOnly: true })).status, 200);
+  assert.equal((await s.store.read()).ref, saved.snapshot.ref);
+  assert.equal((await s.protect()).status, 204);
+  const final = await deliveryFor(s);
+  assert.deepEqual(final.claim, saved.claim);
+  assert.equal(final.delivery.status, "sending");
+  assert.deepEqual(final.snapshot.state, before.state);
+  assert.equal((await s.protect()).status, 503);
+  assert.equal(s.sent.length, 1);
+});
+
+test("a bot review gate never repeats a callback after an uncertain GitHub response", async t => {
+  const s = await reviewedInitial(t, { publisher: factoryAuthor });
+  let calls = 0;
+  assert.equal((await s.protect({ requestApproval: async () => {
+    calls++;
+    throw Error("response lost");
+  } })).status, 503);
+  assert.equal(calls, 1);
+  assert.equal((await deliveryFor(s)).delivery.status, "sending");
+  assert.equal((await s.protect()).status, 503);
+  assert.equal(s.sent.length, 0);
+});
+
+test("an older bot review claim lacking delivery evidence stays held", async t => {
+  const s = await reviewedInitial(t, { publisher: factoryAuthor });
+  const save = s.store.save.bind(s.store);
+  s.store.save = (state, files, parent, options) => save(state,
+    Object.fromEntries(Object.entries(files).filter(([key]) => !key.endsWith("-delivery.json"))),
+    parent, options);
+  s.afterClaim.run = async () => { throw Error("older worker stopped"); };
+  assert.equal((await s.protect()).status, 503);
+  s.store.save = save;
+  s.afterClaim.run = async () => {};
+  const before = (await s.store.read()).ref;
+  assert.equal((await s.protect({ inspectOnly: true })).status, 503);
+  assert.equal((await s.protect()).status, 503);
+  assert.equal((await s.store.read()).ref, before);
+  assert.equal(s.sent.length, 0);
+});
+
+test("a bot review gate rechecks pending deployment, approvals and budget before sending", async t => {
+  const s = await reviewedInitial(t, { publisher: factoryAuthor });
+  for (const [field, value] of [
+    ["pending", []],
+    ["pending", [{ environment: { ...s.env, id: 33 } }]],
+    ["approvals", [{ state: "approved" }]],
+    ["incomplete", true],
+  ]) {
+    const backup = s.approvalState[field];
+    s.approvalState[field] = value;
+    assert.equal((await s.protect()).status, 503, field);
+    assert.equal(s.sent.length, 0);
+    s.approvalState[field] = backup;
+  }
+  assert.equal((await s.protect({ checkMainCost: () => false })).status, 503);
+  assert.equal((await s.protect()).status, 204);
+  assert.equal(s.sent.length, 1);
+});
+
+test("a bot review gate honors a late stop before delivery and restores only an unsent record", async t => {
+  const s = await reviewedInitial(t, { publisher: factoryAuthor });
+  const save = s.store.save.bind(s.store);
+  let stop = true;
+  s.store.save = async (state, files, ref, options) => {
+    const written = await save(state, files, ref, options);
+    if (stop && Object.values(files).some(content => content.includes('"status":"sending"'))) {
+      stop = false;
+      await save({ ...state, stopped: true }, {}, written);
+    }
+    return written;
+  };
+  assert.equal((await s.protect()).status, 503);
+  const result = await deliveryFor(s);
+  assert.equal(result.snapshot.state.stopped, true);
+  assert.equal(result.delivery.status, "pending");
+  assert.equal((await s.protect()).status, 503);
+  assert.equal(s.sent.length, 0);
+});
+
+test("concurrent bot workers compete for one pending review delivery", async t => {
+  const s = await reviewedInitial(t, { publisher: factoryAuthor });
+  s.afterClaim.run = async () => { throw Error("worker interrupted"); };
+  assert.equal((await s.protect()).status, 503);
+  const saved = await deliveryFor(s);
+  s.afterClaim.run = async () => {};
+  const save = s.store.save.bind(s.store);
+  const race = Promise.withResolvers();
+  let first;
+  s.store.save = async (state, files, parent, options) => {
+    if (parent !== saved.snapshot.ref) return save(state, files, parent, options);
+    if (!first) {
+      first = c.hash(files);
+      await race.promise;
+      return save(state, files, parent, options);
+    }
+    const distinct = first !== c.hash(files);
+    race.resolve();
+    if (distinct) throw Object.assign(Error("sibling CAS"), { method: "PATCH", status: 422 });
+    return save(state, files, parent, options);
+  };
+  const attempts = await Promise.all([s.protect(), s.protect()]);
+  assert.deepEqual(attempts.map(x => x.status).sort(), [204, 503]);
+  assert.equal(s.sent.length, 1);
+  assert.equal((await s.protect()).status, 503);
+});
+
+test("a bot review revalidates the live approval immediately before the single send", async t => {
+  const s = await reviewedInitial(t, { publisher: factoryAuthor });
+  const save = s.store.save.bind(s.store);
+  s.store.save = async (state, files, ref, options) => {
+    const written = await save(state, files, ref, options);
+    if (Object.values(files).some(content => content.includes('"status":"sending"')))
+      s.approvalState.approvals = [{ state: "approved" }];
+    return written;
+  };
+  assert.equal((await s.protect()).status, 503);
+  assert.equal(s.sent.length, 0);
+  assert.equal((await deliveryFor(s)).delivery.status, "pending");
+  assert.equal((await s.protect()).status, 503);
+});
+
+test("a bot review re-reads the live worker policy after saving sending", async t => {
+  const s = await reviewedInitial(t, { publisher: factoryAuthor });
+  const save = s.store.save.bind(s.store);
+  let live = true;
+  let checks = 0;
+  s.store.save = async (state, files, parent, options) => {
+    const next = await save(state, files, parent, options);
+    if (Object.values(files).some(content => content.includes('"status":"sending"'))) live = false;
+    return next;
+  };
+  const confirmReviewApproval = async () => { checks++; return live; };
+  assert.equal((await s.protect({ confirmReviewApproval })).status, 503);
+  assert.ok(checks > 0);
+  assert.equal(s.sent.length, 0);
+  assert.equal((await deliveryFor(s)).delivery.status, "pending");
+  s.store.save = save;
+  live = true;
+  assert.equal((await s.protect({ confirmReviewApproval })).status, 204);
+  assert.equal(s.sent.length, 1);
+});
+
+test("hosted review authorizations reject paused pickup, changed scope and revised budget", async () => {
+  const { currentReviewAuthorization } = require("../factory/hosted-reserved-supervision.cjs");
+  const original = {
+    FACTORY_ENABLED:"true", FACTORY_AUTOMATION_ENABLED:"true", FACTORY_AUTOMERGE_ENABLED:"true",
+    FACTORY_LIFECYCLE_MODE:"runner-time", FACTORY_DEPLOYMENT_HOLD:"true",
+    FACTORY_MAX_CONCURRENT_TICKETS:"1", FACTORY_ORDINARY_PICKUP_ENABLED:"true",
+    FACTORY_ORDINARY_PILOT_ISSUE:"", FACTORY_METERED_COMPLETION:"reserved",
+  };
+  const policy={controls:{cloudflare:{status:"not-used"}},additionalSpendUsd:0,version:1};
+  const rows={ ...original,FACTORY_SHARED_ZERO_COST_POLICY_ENABLED:"true",
+    FACTORY_SHARED_ZERO_COST_POLICY:JSON.stringify(policy) };
+  const configApi={async request(method,path){
+    const name=path.split("/").pop();
+    assert.equal(method,"GET");
+    if (name in rows) return {name,value:rows[name]};
+    throw Object.assign(Error("absent"),{status:404});
+  }};
+  const validate = options => currentReviewAuthorization({
+    configApi,live:original,policy,legacyPolicy:null,current:()=>true,...options
+  });
+  assert.equal(await validate(),true);
+  for(const [key,incorrect] of Object.entries({
+    FACTORY_ENABLED:"false", FACTORY_AUTOMATION_ENABLED:"false", FACTORY_AUTOMERGE_ENABLED:"false",
+    FACTORY_MAX_CONCURRENT_TICKETS:"2", FACTORY_LIFECYCLE_MODE:"legacy", FACTORY_DEPLOYMENT_HOLD:"false",
+    FACTORY_ORDINARY_PILOT_ISSUE:"999", FACTORY_ORDINARY_PICKUP_ENABLED:"false",
+    FACTORY_METERED_COMPLETION:"", FACTORY_SHARED_ZERO_COST_POLICY_ENABLED:"false",
+    FACTORY_SHARED_ZERO_COST_POLICY:JSON.stringify({...policy,version:2}),
+  })) {
+    const old=rows[key];
+    rows[key]=incorrect;
+    assert.equal(await validate(),false,key);
+    rows[key]=old;
+  }
+  assert.equal(await validate({current:()=>false}),false);
+  assert.equal(await validate({configApi:{request:async()=>{throw Error("not available");}}}),false);
 });

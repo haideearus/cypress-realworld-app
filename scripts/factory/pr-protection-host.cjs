@@ -227,6 +227,7 @@ async function decideProtection({
   role,
   mode = "inspect",
   openApproval,
+  confirmReviewApproval,
   signal,
   env = process.env,
   verifyRelease = readLiveRelease,
@@ -286,6 +287,8 @@ async function decideProtection({
     ordinaryCostAuthorization: (now) => ordinaryCostAuthorization(env, now),
     ordinaryCostDeadline: (now) => ordinaryCostDeadline(env, now),
     checkMainCost: (now) => ordinaryCostDeadline(env, now) !== null,
+    confirmReviewApproval: confirmReviewApproval ??
+      (env.FACTORY_SUPERVISION_MODE === "reserved" ? async () => false : undefined),
     approveWaitingProtection(args) {
       return approveWaitingProtection({
         ...args,
