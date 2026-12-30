@@ -665,6 +665,61 @@ async function ordinaryGateTurn(s) {
   });
 }
 
+test("an ordinary current review settles ahead of unrelated history without funding pending checks", async (t) => {
+  const s = await reviewedInitial(t, { publisher: factoryAuthor });
+  assert.equal((await s.protect()).status, 204);
+  const { prepareOrdinaryMerge } = require("../factory/hosted-reserved-supervision.cjs");
+  const input = async () => {
+    const view = await s.store.read();
+    const { lifecycle } = await s.store.load(s.initial.id, view);
+    return { reader: s.api, store: s.store, head: base, view, lifecycle, allowSettlement: true };
+  };
+  const stale = await input();
+  const before = stale.view.ref;
+  assert.equal(await prepareOrdinaryMerge(stale), "WAITING_FOR_REVIEW_GATE");
+  assert.equal((await s.store.read()).ref, before);
+  Object.assign(s.run, { status: "completed", conclusion: "success" });
+  Object.assign(s.job, { status: "completed", conclusion: "success", runner_id: 97,
+    completed_at: "2026-11-29T04:00:03Z",
+    steps: [{ name: "Verify exact-head review with current trusted main", conclusion: "success" }] });
+  s.check.conclusion = "success";
+  s.check.app.id = 900;
+  assert.equal(await prepareOrdinaryMerge(stale), "WAITING_FOR_REVIEW_GATE");
+  s.check.app.id = 15368;
+  assert.equal(await prepareOrdinaryMerge({ ...stale, head: "8".repeat(40) }), "WAITING_FOR_REVIEW_GATE");
+  assert.equal(await prepareOrdinaryMerge({ ...stale, allowSettlement: false }), "WAITING_FOR_REVIEW_GATE");
+  assert.equal((await s.store.read()).ref, before);
+  assert.equal(await prepareOrdinaryMerge(stale), "INITIAL_REVIEW_SETTLED");
+  const after = await input();
+  assert.notEqual(after.view.ref, before);
+  assert.equal(after.lifecycle.consumed.runnerMs - stale.lifecycle.consumed.runnerMs, 3999);
+  assert.equal(await prepareOrdinaryMerge(after), true);
+  assert.equal(await prepareOrdinaryMerge(stale), "WAITING_FOR_REVIEW_GATE");
+  s.run.run_attempt = 2;
+  assert.equal(await prepareOrdinaryMerge(after), "WAITING_FOR_REVIEW_GATE");
+  assert.equal((await s.store.read()).ref, after.view.ref);
+  assert.equal(s.sent.length, 1, "no additional approval");
+});
+
+test("ordinary review accounting can settle a failure but must never represent it as a pass", async (t) => {
+  const s = await reviewedInitial(t, { publisher: factoryAuthor });
+  assert.equal((await s.protect()).status, 204);
+  Object.assign(s.run, { status: "completed", conclusion: "failure" });
+  Object.assign(s.job, { status: "completed", conclusion: "failure", runner_id: 97,
+    completed_at: "2026-11-29T04:00:03Z",
+    steps: [{ name: "Verify exact-head review with current trusted main", conclusion: "failure" }] });
+  s.check.conclusion = "failure";
+  const { prepareOrdinaryMerge } = require("../factory/hosted-reserved-supervision.cjs");
+  async function check() {
+    const view = await s.store.read();
+    const { lifecycle } = await s.store.load(s.initial.id, view);
+    return prepareOrdinaryMerge({ reader: s.api, store: s.store, view, lifecycle, head: base, allowSettlement: true });
+  }
+  assert.equal(await check(), "INITIAL_REVIEW_SETTLED");
+  assert.equal(await check(), "WAITING_FOR_REVIEW_GATE");
+  assert.ok((await ordinaryGateTurn(s)).yielded.has(s.initial.id));
+});
+
 test("the supervisor settles the exact failed initial review once and releases unused runner time", async (t) => {
   const s = await reviewedInitial(t);
   assert.equal((await s.protect()).status, 204);

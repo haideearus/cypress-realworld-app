@@ -31,7 +31,13 @@ const profile = (runnerMs) => ({
 });
 
 async function setup({ maximum = 1300000, installed = true, dispatchLost = false,
-  repositoryId = repo.id, initiallyStopped = false, profileFor } = {}) {
+  repositoryId = repo.id, initiallyStopped = false, profileFor, registered = false } = {}) {
+  const registeredRow = registered && require("../factory/supervision-authority.json").records
+    .find(row => row.policyId === selectProfile("supervision").digest);
+  const workflow = registered ? Number(registeredRow.workflowId) : 31;
+  const sender = registered ? { id: Number(registeredRow.actorId), login: registeredRow.actorLogin } : actor;
+  const bound = registered ? { ...binding, workflowBlob: registeredRow.workflowBlob } : binding;
+  if (registered) repositoryId = Number(registeredRow.repositoryId);
   const clock = { now: Date.parse("2026-12-02T10:04:00.000Z") };
   const view = { posts: 0, repo: { ...repo, id: repositoryId }, attempts: [], environmentReads: 0,
     environmentSafe: true, normalCostChecks: 0 };
@@ -47,7 +53,7 @@ async function setup({ maximum = 1300000, installed = true, dispatchLost = false
   const api = {
     async request(method, route, body, options) {
       if (method === "POST") {
-        assert.equal(route, `${ROOT}/actions/workflows/31/dispatches`);
+        assert.equal(route, `${ROOT}/actions/workflows/${workflow}/dispatches`);
         assert.equal(options?.retryQuota, false);
         const state = await s.store.read();
         const tick = Number(body.inputs.timer_tick);
@@ -59,7 +65,7 @@ async function setup({ maximum = 1300000, installed = true, dispatchLost = false
         const run = {
           id: 41 + view.posts,
           run_attempt: 1,
-          workflow_id: 31,
+          workflow_id: workflow,
           path,
           status: "queued",
           event: "workflow_dispatch",
@@ -67,8 +73,8 @@ async function setup({ maximum = 1300000, installed = true, dispatchLost = false
           head_branch: "main",
           repository: view.repo,
           head_repository: view.repo,
-          actor,
-          triggering_actor: actor,
+          actor: sender,
+          triggering_actor: sender,
           display_title: `Funded supervision / ${body.inputs.timer_tick} ${body.inputs.supervision_nonce}`,
           created_at: new Date(clock.now).toISOString(),
           inputs: body.inputs,
@@ -84,11 +90,11 @@ async function setup({ maximum = 1300000, installed = true, dispatchLost = false
         if (view.branchReads === 2) view.onFinalRevision?.();
         return { name: "main", protected: true, commit: { sha: head } };
       }
-      if (route.endsWith("/actions/workflows/31")) return { id: 31, path, state: "active" };
-      if (route.includes(`/contents/${path}?ref=`)) return { type: "file", path, sha: blob };
+      if (route.endsWith("/actions/workflows/" + workflow)) return { id: workflow, path, state: "active" };
+      if (route.includes(`/contents/${path}?ref=`)) return { type: "file", path, sha: bound.workflowBlob };
       if (route.endsWith("/actions/variables/FACTORY_OBSERVATION_TRIAL_POLICY"))
         return { name: "FACTORY_OBSERVATION_TRIAL_POLICY", value: view.liveTrialPolicy };
-      if (route.includes("/actions/workflows/31/runs?"))
+      if (route.includes("/actions/workflows/" + workflow + "/runs?"))
         return { total_count: view.attempts.length, workflow_runs: view.attempts };
       const attempt = /\/actions\/runs\/(\d+)(?:\/attempts\/1(\/jobs\?per_page=100)?)?$/.exec(
         route
@@ -121,12 +127,12 @@ async function setup({ maximum = 1300000, installed = true, dispatchLost = false
     checkCost() { view.normalCostChecks++; },
     async verifyEnvironment(input) {
       assert.equal(input.api, api);
-      assert.deepEqual(input.binding, binding);
+      assert.deepEqual(input.binding, bound);
       view.environmentReads++;
       await view.onEnvironmentRead?.(view.environmentReads);
       return view.environmentSafe;
     },
-    authorityFor: () =>
+    authorityFor: registered ? undefined : () =>
       installed
         ? {
             policyId: selection().digest,
@@ -142,8 +148,8 @@ async function setup({ maximum = 1300000, installed = true, dispatchLost = false
   const params = () => ({
     api,
     store: s.store,
-    env: { FACTORY_SUPERVISION_MODE: "reserved", FACTORY_SUPERVISION_APP_ID: "10",
-      FACTORY_SUPERVISION_PROTECTION_BINDING: JSON.stringify(binding) },
+    env: { FACTORY_SUPERVISION_MODE: "reserved", FACTORY_SUPERVISION_APP_ID: registered ? registeredRow.appId : "10",
+      FACTORY_SUPERVISION_PROTECTION_BINDING: JSON.stringify(bound) },
     tick: pickupWindowStart(clock.now),
   });
   const launch = (overrides = {}) => {
@@ -164,12 +170,183 @@ async function admitFixturePickup(s) {
   return { input, run };
 }
 
-test("the installed trial allowance funds the smoke and five distinct full pickups while retaining prior use", async () => {
+const sixPickupProfile = () => {
+  const historical = {
+    ...selectProfile("supervision").profile,
+    totalRunnerMs: 3605994,
+    evidenceDigest: "3cc82050dcd6c622e5e638ee4fc73f8d64ee83fac10034201efa56eeb4a30bd8",
+  };
+  assert.equal(c.hash(historical), "c53ab976d037ee92c4c2eb5c31cc926da156c326a8f074623d334d53bf97d2e3");
+  return { ok: true, profile: historical, digest: c.hash(historical) };
+};
+
+test("the #481 weekly shortfall carries every debit into the reviewed pickup allowance once", async () => {
+  // Measured runner milliseconds from the 51 completed pickups in the week of 28 December.
+  const durations = [
+    56999, 47999, 64999, 52999, 67999, 69999, 59999, 56999, 61999, 82999,
+    62999, 64999, 73999, 53999, 42999, 66999, 60999, 52999, 52999, 34999,
+    69999, 58999, 69999, 32999, 34999, 38999, 50999, 68999, 60999, 49999,
+    64999, 59999, 62999, 63999, 82999, 71999, 75999, 46999, 78999, 65999,
+    79999, 62999, 65999, 74999, 70999, 44999, 42999, 45999, 35999, 44999,
+    63999,
+  ];
+  let selected = sixPickupProfile();
+  const old = selected;
+  const s = await setup({ profileFor: () => selected, registered: true });
+  s.clock.now = Date.parse("2026-12-28T00:04:00Z");
+  const first = s.params().tick;
+  for (const ms of durations) {
+    s.view.durationMs = ms;
+    const { run, input } = await admitFixturePickup(s);
+    run.status = "completed";
+    s.clock.now += PICKUP_WINDOW_MS;
+    assert.equal((await s.controller.settle(input)).ok, true);
+  }
+  s.clock.now = Date.parse("2026-12-30T03:55:00Z");
+  const prior = await s.store.read();
+  const priorMeter = await loadMeter(s.store, prior, first);
+  const original = await loadWindow(s.store, prior, first);
+  assert.equal(priorMeter.consumedMs, 3036949);
+  assert.equal((await s.launch()).reason, "RUN_RESOURCES_EXHAUSTED");
+  assert.equal(s.view.posts, 51);
+  selected = selectProfile("supervision");
+  const outcomes = await Promise.all([s.launch(), s.launch()]);
+  assert.equal(outcomes.filter(v => v.ok).length, 1, JSON.stringify(outcomes));
+  assert.equal(s.view.posts, 52);
+  const { tick } = s.params();
+  const now = await s.store.read();
+  const current = await loadMeter(s.store, now, first);
+  assert.deepEqual(current, { ...priorMeter, approvedMs: 36 * 600999, policyId: selected.digest, committedMs: 600999 });
+  const receipt = "supervision-funding/2026-12-28/allowance.json";
+  const upgrade = await s.store.readJson(receipt, now.ref);
+  assert.deepEqual(upgrade, { version: 1, from: priorMeter, priorRef: prior.ref, tick,
+    workflowSha: head, policyId: selected.digest, approvedMs: current.approvedMs });
+  assert.deepEqual(await loadWindow(s.store, now, first), original);
+  assert.deepEqual(await loadMeter(s.store, prior, first), priorMeter);
+  assert.deepEqual(now.state, prior.state);
+  const last = s.view.attempts.at(-1);
+  last.status = "in_progress";
+  assert.equal((await s.controller.admit({ ...s.params(), raw: last, nonce: last.inputs.supervision_nonce })).ok, true);
+  last.status = "completed";
+  s.clock.now += PICKUP_WINDOW_MS;
+  assert.equal((await s.controller.settle({ ...s.params(), tick })).ok, true);
+  selected = old;
+  assert.equal((await s.launch()).reason, "HOLD_POLICY_NOT_SELECTED", "old software must not reverse the change");
+  selected = selectProfile("supervision");
+  assert.equal((await s.launch()).ok, true);
+  const final = await s.store.read();
+  assert.equal((await loadMeter(s.store, final, first)).consumedMs, 3036949 + durations.at(-1));
+  assert.deepEqual(await s.store.readJson(receipt, final.ref), upgrade);
+});
+
+test("pickup funding stays finite and announces the first Bucharest window of the next week", async () => {
+  const s = await setup({ profileFor: () => selectProfile("supervision") });
+  s.clock.now = Date.parse("2026-12-30T03:55:00Z");
+  s.view.durationMs = 600999;
+  for (let i = 0; i < 36; i++) {
+    const { run, input } = await admitFixturePickup(s);
+    run.status = "completed";
+    s.clock.now += PICKUP_WINDOW_MS * 2;
+    assert.equal((await s.controller.settle(input)).ok, true);
+  }
+  const cutoff = await s.launch();
+  assert.equal(cutoff.reason, "RUN_RESOURCES_EXHAUSTED");
+  assert.deepEqual(cutoff.allowance, {
+    availableMs: 0, committedMs: 0, requiredMs: 600999, nextWeek: "2027-01-03T22:03:00.000Z",
+  });
+  assert.equal(s.view.posts, 36);
+  s.clock.now = Date.parse(cutoff.allowance.nextWeek);
+  assert.equal((await s.launch()).ok, true);
+  const snapshot = await s.store.read();
+  assert.equal((await loadMeter(s.store, snapshot, s.params().tick)).consumedMs, 0);
+  assert.equal((await loadMeter(s.store, snapshot, s.params().tick - PICKUP_WINDOW_MS)).consumedMs, 36 * 600999);
+});
+
+test("old supervision commitments, invalid policy changes and unsettled windows cannot gain time", async () => {
+  let selected = sixPickupProfile();
+  const s = await setup({ profileFor: () => selected });
+  const { input, run } = await admitFixturePickup(s);
+  s.clock.now += PICKUP_WINDOW_MS;
+  selected = selectProfile("supervision");
+  const reserved = await s.store.read();
+  assert.equal((await s.launch()).ok, false);
+  assert.equal((await s.store.read()).ref, reserved.ref);
+  run.status = "completed";
+  assert.equal((await s.controller.settle(input)).ok, true);
+  const previous = await s.store.read();
+  const changed = { ...selected.profile, totalRunnerMs: selected.profile.totalRunnerMs + 1 };
+  selected = { ok: true, digest: c.hash(changed), profile: changed };
+  assert.equal((await s.launch()).reason, "HOLD_POLICY_NOT_SELECTED");
+  assert.equal((await s.store.read()).ref, previous.ref);
+  assert.equal(s.view.posts, 1);
+});
+
+test("only the registered historical issuer and an unambiguous original meter can migrate", async () => {
+  const funded = require("../factory/supervision-funding.cjs");
+  const current = selectProfile("supervision");
+  const records = require("../factory/supervision-authority.json").records;
+  const stamp = { workflowSha: head, authority: records.find(r => r.policyId === current.digest) };
+  const s = await setup();
+  const view = await s.store.read();
+  const { tick } = s.params();
+  const { meterPath, week } = funded.ledgerPaths(tick);
+  const known = { policyId: sixPickupProfile().digest, week, approvedMs: 3605994,
+    consumedMs: 3036949, committedMs: 0, overrun: false };
+  const update = (patch, input = stamp, v = view) =>
+    funded.weeklyAmendment(s.store, v, tick, { ...known, ...patch }, current.profile, input);
+  assert.ok(await update({}));
+  for (const patch of [{ overrun: true }, { week: "2026-01-05" }, { approvedMs: 3605993 },
+    { policyId: "a".repeat(64) }, { committedMs: 1 }]) assert.equal(await update(patch), null);
+  assert.equal(await update({}, { ...stamp, authority: { ...stamp.authority, appId: "123" } }), null);
+  const prefix = meterPath.slice(0, -"meter.json".length);
+  await s.store.save(view.state, { [prefix + "pending.json"]: c.json([tick - PICKUP_WINDOW_MS]) }, view.ref);
+  const inconsistent = await s.store.read();
+  assert.equal(await update({}, stamp, inconsistent), null);
+  await s.store.save(view.state, {
+    [prefix + "pending.json"]: c.json([]), [prefix + "allowance.json"]: c.json({ already: true }),
+  }, inconsistent.ref);
+  assert.equal(await update({}, stamp, await s.store.read()), null);
+  const old = await s.store.read();
+  await s.store.save(old.state, { [prefix + "allowance.json"]: c.json(null) }, old.ref);
+  await assert.rejects(async () => update({}, stamp, await s.store.read()), /malformed supervision/i);
+  for (const raw of [null, 0, false, ""]) {
+    const current = await s.store.read();
+    await s.store.save(current.state, { [meterPath]: c.json(raw) }, current.ref);
+    await assert.rejects(async () => loadMeter(s.store, await s.store.read(), tick), /malformed supervision/i);
+  }
+});
+
+test("the reviewed supervision profile sizes only pickup and keeps the original workflow", () => {
+  const sample = require("../../docs/factory/supervision-calibration.json");
+  const previous = sixPickupProfile();
+  const installed = selectProfile("supervision");
+  const records = require("../factory/supervision-authority.json").records;
+  assert.equal(sample.source.policyId, previous.digest);
+  assert.equal(sample.jobBoundMs, 600999);
+  assert.equal(sample.weeklyBoundedJobs, 36);
+  assert.deepEqual(installed.profile, { ...previous.profile, evidenceDigest: c.hash(sample),
+    totalRunnerMs: sample.jobBoundMs * sample.weeklyBoundedJobs });
+  assert.deepEqual(records.filter(x => x.policyId === installed.digest),
+    [{ ...records.find(x => x.policyId === previous.digest), policyId: installed.digest }]);
+});
+
+test("weekly allowance reporting respects both Bucharest time changes and outstanding commitments", () => {
+  const { allowanceAt } = require("../factory/supervision-funding.cjs");
+  for (const [at, nextWeek] of [
+    ["2027-03-26T14:03:00Z", "2027-03-28T21:03:00.000Z"],
+    ["2027-10-29T04:03:00Z", "2027-10-31T22:03:00.000Z"],
+  ]) {
+    assert.deepEqual(allowanceAt(Date.parse(at), { approvedMs: 800000, committedMs: 600999, consumedMs: 1000 }, 600999),
+      { availableMs: 198001, requiredMs: 600999, committedMs: 600999, nextWeek });
+  }
+});
+
+test("the historical trial allowance funds the smoke and five distinct full pickups while retaining prior use", async () => {
   const old = require("../factory/supervision-authority.json").records.find(
     (record) => record.policyId === "78adbe92ba9d39bea1947f4e3f13d2dd77781154747c7d4b26fc70934bfbb63b"
   );
   assert.ok(old, "Old installed sponsorship identity remains available");
-  const installed = selectProfile("supervision");
+  const installed = sixPickupProfile();
   assert.ok(installed.ok);
   const previousProfile = {
     ...installed.profile,

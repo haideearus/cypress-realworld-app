@@ -43,13 +43,14 @@ function exerciseConfiguration(t, { head, env, services, lifecycle, at, run, rec
     roles: ["code", "review"],
     scope: {
       issue: lifecycle.issue, criteriaHash: lifecycle.criteriaHash, policyId: lifecycle.policyId,
-      ...(lifecycle.issue === 464 ? { measurementHead: "c".repeat(40) } : {}),
-      exercise: lifecycle.issue === 464 ? "calendar-checkpoint" : lifecycle.issue === 457 ? "balance-checkpoint" : lifecycle.issue === 443 ? "amount-label-checkpoint" : formatted ? "format-verified-checkpoint" : submission ? "test-submission-checkpoint" : recovery ? "one-turn-checkpoint-recovery" : "one-turn-checkpoint", expiresAt: services.validUntil,
+      ...([464, 483].includes(lifecycle.issue) ? { measurementHead: "c".repeat(40) } : {}),
+      exercise: lifecycle.issue === 483 ? "amount-bounds-checkpoint" : lifecycle.issue === 464 ? "calendar-checkpoint" : lifecycle.issue === 457 ? "balance-checkpoint" : lifecycle.issue === 443 ? "amount-label-checkpoint" : formatted ? "format-verified-checkpoint" : submission ? "test-submission-checkpoint" : recovery ? "one-turn-checkpoint-recovery" : "one-turn-checkpoint", expiresAt: services.validUntil,
     },
     hostedEvidence: {
       repositoryId: "1453935262", workflowId: "450", runId: "501", jobId: "502", environmentId: "503",
       protectionRuleId: "504", runAttempt: 1, checkout: "c".repeat(40),
-      workflowBlob: lifecycle.issue === 464 ? require("../factory/native-ci-index.cjs").MEASURED_CI_BLOB :
+      workflowBlob: lifecycle.issue === 483 ? require("../factory/native-ci-index.cjs").WEEKLY_CI_BLOB :
+        lifecycle.issue === 464 ? require("../factory/native-ci-index.cjs").MEASURED_CI_BLOB :
         lifecycle.issue === 457 ? require("../factory/native-ci-index.cjs").PAGINATION_CI_BLOB :
         lifecycle.issue === 443 ? require("../factory/native-ci-index.cjs").RENEW_CI_WORKFLOW_BLOB :
         formatted ? require("../factory/native-ci-index.cjs").PUBLICATION_CI_WORKFLOW_BLOB : submission ? require("../factory/native-ci-index.cjs").DURABLE_CI_WORKFLOW_BLOB : recovery ? require("../factory/native-ci-index.cjs").RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB
@@ -82,6 +83,11 @@ function fixture(t, { observerJobId = 61, reason, claudeUsageMicroUsd, sparse = 
     writeFileSync(join(cwd, "src", "active.ts"), "export const active = true;\n");
     writeFileSync(join(cwd, "docs", "skipped.md"), "Absent from the stage sparse checkout.\n");
     git("add", "--", "src", "docs");
+    if (exercise === "bounds") {
+      mkdirSync(join(cwd, "backend"));
+      writeFileSync(join(cwd, "backend", "database.ts"), "export const precision = 0;\n");
+      git("add", "--", "backend/database.ts");
+    }
   }
   git(
     "-c",
@@ -118,7 +124,7 @@ function fixture(t, { observerJobId = 61, reason, claudeUsageMicroUsd, sparse = 
     user: { login: "haideearus", type: "User" },
     title: "Synthetic arithmetic contract",
     body: "The result must be one.",
-    ...(exercise === "calendar" ? calendarExercise : exercise === "balance" ? balanceExercise : exercise === "label" ? require("./helpers/label-exercise.cjs") :
+    ...(exercise === "bounds" ? boundsExercise : exercise === "calendar" ? calendarExercise : exercise === "balance" ? balanceExercise : exercise === "label" ? require("./helpers/label-exercise.cjs") :
       exercise ? { number: filterExercise.number, body: filterExercise.body, title: filterExercise.title } : {}),
     labels: [{ name: "factory-ready" }],
   };
@@ -1043,6 +1049,13 @@ const proposalSource = "import { test, expect } from 'vitest';\nimport { amountR
   "test('keeps cents', () => expect(amountRangeValueText(2.007)).toBe('$20.07'));\n";
 
 const canonicalSource = proposalSource.replaceAll("'", '"');
+const boundsExercise = {
+  number: 483,
+  title: "Keep both selected endpoints in the transaction amount filter",
+  body: "The transaction amount slider sends a minimum and a maximum in cents. The current filter can drop a payment at the displayed maximum. Selecting the same amount at both ends returns no rows. A numeric zero minimum also disables filtering.\n\nReproduced twice against `b398c4b4` using the in-memory adapter and synthetic amounts only. In `transactionsWithinAmountRange` in `backend/database.ts`, pass transactions with amounts 0, 499, 500, 501, 1500 and 1501 cents.\n\n- A 0 to 500 filter must return 0, 499 and 500 for both numeric and HTTP string bounds. The current numeric case returns all six and the string case returns only 0 and 499.\n- A 500 to 500 filter must return just 500. A 500 to 1500 filter must include 500, 501 and 1500.\n- If either bound is missing, keep the current unfiltered result. Preserve the order, input data, currying and support for reversed bounds. Leave unrelated routes, the demo database and UI unchanged.\n\nAdd an isolated regression in `src/__tests__/transactionAmountBounds.test.ts` with synthetic rows only. This is the single supervised qualification case for #482. Keep this issue separate from the unattended repair demonstration.",
+};
+const boundsRegression = "import { expect, test } from \"vitest\";\nimport { transactionsWithinAmountRange } from \"../../backend/database\";\nimport type { Transaction } from \"../models\";\n\ntest(\"equal bounds\", () => {\n  const rows = [{ amount: 500 }] as Transaction[];\n  expect(transactionsWithinAmountRange(500, 500, rows)).toEqual(rows);\n});\n";
+
 const calendarExercise = {
   number: 464,
   title: "Keep late-December transaction dates in the selected calendar year",
@@ -1061,9 +1074,11 @@ const balanceRegression = 'import { test, expect } from "vitest";\n' +
 
 function proposedTest(t, parameters = {}) {
   const events = [];
-  const path = parameters.calendar ? "src/utils/__tests__/transactionCalendarYear.test.ts" : parameters.balance ? "src/utils/__tests__/exactBalance.test.ts" :
+  const path = parameters.bounds ? "src/__tests__/transactionAmountBounds.test.ts" :
+    parameters.calendar ? "src/utils/__tests__/transactionCalendarYear.test.ts" : parameters.balance ? "src/utils/__tests__/exactBalance.test.ts" :
     parameters.label ? "src/utils/__tests__/amountRangeLabel.test.ts" : exerciseTest;
-  const s = fixture(t, parameters.calendar ? { exercise: "calendar", claudeUsageMicroUsd: 1200000, sparse: true } :
+  const s = fixture(t, parameters.bounds ? { exercise: "bounds", claudeUsageMicroUsd: 1200000, sparse: true } :
+    parameters.calendar ? { exercise: "calendar", claudeUsageMicroUsd: 1200000, sparse: true } :
     parameters.balance ? { exercise: "balance", claudeUsageMicroUsd: 1200000, sparse: true } :
     parameters.label ? { exercise: "label", claudeUsageMicroUsd: 1200000, sparse: true } :
     parameters.formatted
@@ -1089,7 +1104,7 @@ function proposedTest(t, parameters = {}) {
           assert.equal(tool.name, "submit_regression");
           if (parameters.other) writeFileSync(join(options.cwd, "extra.file"), "unrelated");
           if (!parameters.none) {
-            const input = parameters.input || { source: parameters.calendar ? calendarRegression : parameters.balance ? balanceRegression : proposalSource };
+            const input = parameters.input || { source: parameters.bounds ? boundsRegression : parameters.calendar ? calendarRegression : parameters.balance ? balanceRegression : proposalSource };
             // The installed SDK strips unknown keys and rejects invalid strings
             // before the handler sees the call. Witness the original tool use.
             const calls = parameters.calls || (parameters.repeat ? [input, input] : [input]);
@@ -1115,9 +1130,9 @@ function proposedTest(t, parameters = {}) {
           return;
         }
         assert.equal(index, 2);
-        assert.equal(readFileSync(join(options.cwd, path), "utf8"), parameters.calendar ? calendarRegression : parameters.balance ?
+        assert.equal(readFileSync(join(options.cwd, path), "utf8"), parameters.bounds ? boundsRegression : parameters.calendar ? calendarRegression : parameters.balance ?
           balanceRegression : parameters.label || parameters.formatted ? canonicalSource : proposalSource);
-        writeFileSync(join(options.cwd, exerciseSource), parameters.source ?? "export const precision = 1;\n");
+        writeFileSync(join(options.cwd, parameters.bounds ? "backend/database.ts" : exerciseSource), parameters.source ?? "export const precision = 1;\n");
         writeFileSync(join(options.cwd, ".factory-output", "evidence.md"), "Scoped change under test.");
         yield runtime.result(15, { session_id: options.sessionId, total_cost_usd: 0.225 });
       },
@@ -1129,6 +1144,30 @@ function proposedTest(t, parameters = {}) {
   };
   return launch;
 }
+
+test("#483 resumes the read-only filter regression within one reservation", async t => {
+  const { events, packet } = await proposedTest(t, { bounds: true })();
+  assert.equal(events.length, 2, packet.checkpointReason ?? packet.publicationHold);
+  assert.deepEqual(events[0].allowed, ["mcp__exercise__submit_regression"]);
+  assert.deepEqual(events[0].tools, []);
+  assert.equal(events[0].turns, 1);
+  assert.match(events[0].prompt, /transactionsWithinAmountRange/);
+  assert.equal(events[0].budget, 0.81);
+  assert.notEqual(events[0].cwd, events[1].cwd);
+  assert.deepEqual(events[1].servers, []);
+  assert.equal(events[1].budget, 0.9675);
+  assert.match(events[1].prompt, /transactionAmountBounds\.test\.ts was restored and is read-only/);
+  assert.match(events[1].prompt, /backend\/database\.ts/);
+  assert.equal(packet.progress.firstLimitMicroUsd, 900000);
+  assert.equal(packet.progress.remainingMicroUsd, 1075000);
+  assert.equal(packet.exercise.interruption, "error_max_turns");
+  const path = "src/__tests__/transactionAmountBounds.test.ts";
+  const regression = packet.bundle.files.filter(file => file.path === path);
+  assert.equal(regression.length, 1);
+  assert.equal(packet.exercise.testDigest, c.hash(regression));
+  assert.equal(regression[0].content, boundsRegression);
+  assert.deepEqual(packet.bundle.files.map(f => f.path).sort(), ["backend/database.ts", path]);
+});
 
 test("#464 resumes its isolated calendar regression under the same grant", async t => {
   const { events, packet } = await proposedTest(t, { calendar: true })();

@@ -63,19 +63,24 @@ async function superviseHostedWindow({ snapshot, reconcile, fundedRun, approveFu
   current, recoverable = async () => false }) {
   const accounting = await reconcile();
   if (accounting?.code) return accounting;
-  const view = await snapshot();
-  if (view.legacy) return { code: "HOLD_LEGACY_LEDGER" };
-  if (view.state.stopped) return { code: "STOPPED" };
-  if (!current()) return { code: "HOLD_SUPERVISION_WINDOW" };
-  let run = await fundedRun(view);
-  if (!run) {
+  let run;
+  for (const allowSettlement of [true, false]) {
+    const view = await snapshot();
+    if (view.legacy) return { code: "HOLD_LEGACY_LEDGER" };
+    if (view.state.stopped) return { code: "STOPPED" };
+    if (!current()) return { code: "HOLD_SUPERVISION_WINDOW" };
+    run = await fundedRun(view);
+    if (run) break;
     if (openWork(view.state) && !(await recoverable(view))) return { code: "WORKER_BUSY" };
-    if (!(await eligible(view))) return { code: "IDLE" };
+    const ready = await eligible(view, allowSettlement);
+    if (ready === "INITIAL_REVIEW_SETTLED" && allowSettlement) continue;
+    if (ready !== true) return { code: ready ? "WAITING_FOR_REVIEW_GATE" : "IDLE" };
     if (!current()) return { code: "HOLD_SUPERVISION_WINDOW" };
     const sent = await sponsor(view);
     if (!sent.ok && sent.reason !== "HOLD_SUPERVISION_DISPATCH_UNCONFIRMED")
       return { code: sent.reason };
     run = await waitForFunded();
+    break;
   }
   if (!run) return { code: "HOLD_SUPERVISION_DISPATCH_UNCONFIRMED" };
   if (!current()) return { code: "HOLD_SUPERVISION_WINDOW" };
@@ -125,7 +130,44 @@ function eligiblePhase(lifecycle, phase, now) {
   }));
 }
 
-async function eligibleOrdinary({ reader, store, view, env, head, now, signal, staged }) {
+// Ordinary selection already chose this ticket ahead of new intake. Reconcile
+// its exact native check before allocating a pickup job. Historical checks
+// still use their normal rotation in the funded worker. A settled receipt,
+// including a failed one, always requires a fresh selection.
+async function prepareOrdinaryMerge({ reader, store, view, head, lifecycle, allowSettlement }) {
+  const wait = "WAITING_FOR_REVIEW_GATE";
+  const c = require("./lifecycle-contract.cjs");
+  const ix = require("./native-ci-index.cjs");
+  const initial = require("./initial-review-check.cjs");
+  if (view.legacy || view.state.stopped || openWork(view.state) ||
+      lifecycle.kind !== "ticket" || lifecycle.phase !== "merge" || lifecycle.status !== "queued" ||
+      lifecycle.dependencyOrigin || lifecycle.observationTrial ||
+      view.state.lifecycleIndex[lifecycle.id]?.digest !== c.hash(lifecycle) ||
+      !initial.hasJobBounds(lifecycle)) return wait;
+  const key = ix.routeKey({
+    event: "pull_request", head: lifecycle.head, headBranch: "agent/factory-" + lifecycle.issue,
+  });
+  const route = view.state.nativeCI?.[key];
+  const id = initial.grantIdFor(key);
+  const grant = lifecycle.runnerBudget?.grants?.[id];
+  if (!route?.initialReview || route.lifecycleId !== lifecycle.id ||
+      route.initialReview.grantId !== id || !initial.protectedWorkflow(route.initialReview.workflowBlob) ||
+      !ix.validTarget(route.target) || route.target.event !== "pull_request" ||
+      ix.routeKey(route.target) !== key || route.target.workflowSha !== head ||
+      grant?.phase !== "review-check" || json(grant.identity) !== json(initial.identityFor(route.target, key)))
+    return wait;
+  if (grant.status === "settled")
+    return await require("./review-check-refresh.cjs").meteredGatePassed({ store, api: reader, lifecycle }) || wait;
+  if (!allowSettlement || grant.status !== "reserved" || grant.run !== null) return wait;
+  const result = await initial.settle({ api: reader, store, snapshot: view, key, route, lifecycle });
+  return result.ok ? "INITIAL_REVIEW_SETTLED" : wait;
+}
+
+async function eligibleOrdinary(input) {
+  return (await ordinaryReadiness({ ...input, allowSettlement: false })) === true;
+}
+
+async function ordinaryReadiness({ reader, store, view, env, head, now, signal, staged, allowSettlement = false }) {
   if (!(await verifyWeeklyTestedMain(reader, head)).ok) return false;
   if (staged) {
     if (!(await readPredecessor({ plan: staged, store, snapshot: view }))) return false;
@@ -137,6 +179,8 @@ async function eligibleOrdinary({ reader, store, view, env, head, now, signal, s
     ? await ordinaryTurn({ reader, store, view, env, now, signal })
     : null;
   if (turn?.hold) return false;
+  if (turn?.current?.phase === "merge")
+    return prepareOrdinaryMerge({ reader, store, view, head, lifecycle: turn.current, allowSettlement });
   if (turn?.current) return true;
   let incident;
   for (let page = 1; page <= MAX_QUEUE_PAGES; page++) {
@@ -329,10 +373,10 @@ function createHostedSupervisor(host) {
         now: now(), costDeadline })
       : recoverableScopedTriage({ store, view, staged, head: main.commit.sha,
         now: now(), costDeadline });
-    const eligible = view => qualification
+    const eligible = (view, allowSettlement) => qualification
       ? eligibleQualification({ reader, store, view, qualification, head: main.commit.sha, now,
         costDeadline, recoverable })
-      : eligibleOrdinary({ reader, store, view, env, head: main.commit.sha, now, signal, staged });
+      : ordinaryReadiness({ reader, store, view, env, head: main.commit.sha, now, signal, staged, allowSettlement });
     return superviseHostedWindow({
       current, snapshot: () => store.read(), fundedRun, recoverable,
       async reconcile() {
@@ -419,13 +463,18 @@ function createHostedSupervisor(host) {
         if (latest.ref !== view.ref || latest.state.stopped ||
             (openWork(latest.state) && !(await recoverable(latest))) || !current())
           return { ok: false, reason: "HOLD_SUPERVISION_LEDGER_CHANGED" };
-        return runSponsorTick(sponsorInput);
+        const result = await runSponsorTick(sponsorInput);
+        if (result.reason === "RUN_RESOURCES_EXHAUSTED" && result.allowance) {
+          const { availableMs, requiredMs, committedMs, nextWeek } = result.allowance;
+          console.info(`Factory pickup allowance availableMs=${availableMs} requiredMs=${requiredMs} committedMs=${committedMs} nextWeek=${nextWeek}`);
+        }
+        return result;
       },
       async approveFunded(runId) {
         if (staged || qualification) {
           const view = await store.read();
           if (view.state.stopped || (openWork(view.state) && !(await recoverable(view))) ||
-              !(await scopedForward(view)) || !(await eligible(view)) || !current() ||
+            !(await scopedForward(view)) || (await eligible(view, false)) !== true || !current() ||
               (await store.read()).ref !== view.ref) return { status: 503, code: "HOLD_SCOPED_SUPERVISION" };
         }
         return decision({ runId, role: "supervision-pickup" });
@@ -443,4 +492,4 @@ function createHostedSupervisor(host) {
 }
 
 module.exports = { createHostedSupervisor, readHostedCostPolicy, superviseHostedWindow, waitingForStamp, eligiblePhase, scopedLifecycles,
-  recoverableScopedTriage, eligibleQualification, eligibleOrdinary };
+  recoverableScopedTriage, eligibleQualification, eligibleOrdinary, prepareOrdinaryMerge };

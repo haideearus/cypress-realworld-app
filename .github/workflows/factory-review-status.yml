@@ -51,6 +51,13 @@ env:
            (github.head_ref == 'codex/v3-417-live-base' &&
             github.event.pull_request.number > 426 &&
             github.event.pull_request.base.sha == '822f68210f3e99df5395f8f4886d4ae1f9698ab6') ||
+           (github.head_ref == 'codex/482-sustain-weekly-pickup' &&
+            github.event.pull_request.base.sha == 'b398c4b41a70b4f986a9a7877c4f701b3abf4f90' &&
+            github.event.pull_request.number == 484) ||
+           (github.head_ref == 'codex/482-bind-pickup-measurement' &&
+            github.event.pull_request.number > 484) ||
+           (github.head_ref == 'codex/482-install-pickup-roles' &&
+            github.event.pull_request.number > 485) ||
            (github.head_ref == 'codex/463-measure-verified-review' &&
             github.event.pull_request.base.sha == '6991b41cc41c4cf34d541d861d5672a47f416e41' &&
             github.event.pull_request.number == 466) ||

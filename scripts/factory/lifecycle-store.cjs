@@ -2311,6 +2311,7 @@ class LifecycleStore {
     const { week, meterPath, windowPath } = funding.ledgerPaths(tick);
     const current = await funding.loadWindow(this, snapshot, tick);
     const total = await funding.loadMeter(this, snapshot, tick);
+    let amendment;
     const meter = total ?? {
       week,
       policyId: stamp?.authority.policyId,
@@ -2330,12 +2331,16 @@ class LifecycleStore {
       )
         return hold("HOLD_SUPERVISION_DUPLICATE");
       if (meter.overrun) return hold("HOLD_RUNNER_OVERRUN");
-      if (meter.policyId !== stamp.authority.policyId || meter.approvedMs !== profile.totalRunnerMs)
-        return hold("HOLD_POLICY_NOT_SELECTED");
+      if (meter.policyId !== stamp.authority.policyId || meter.approvedMs !== profile.totalRunnerMs) {
+        amendment = await funding.weeklyAmendment(this, snapshot, tick, meter, profile, stamp);
+        if (!amendment) return hold("HOLD_POLICY_NOT_SELECTED");
+        meter.policyId = stamp.authority.policyId;
+        meter.approvedMs = profile.totalRunnerMs;
+      }
       const basis = funding.initialize(week, stamp.workflowSha, profile);
       const reservationMs = r.stageRunnerMs(basis, "triage");
       if (reservationMs > meter.approvedMs - meter.committedMs - meter.consumedMs)
-        return hold("RUN_RESOURCES_EXHAUSTED");
+        return { ...hold("RUN_RESOURCES_EXHAUSTED"), allowance: funding.allowanceAt(tick, meter, reservationMs) };
       const reserved = r.reserveStage({
         lifecycle: basis,
         phase: "triage",
@@ -2415,6 +2420,7 @@ class LifecycleStore {
       snapshot.state,
       {
         ...pending,
+        ...amendment,
         [meterPath]: c.json(meter),
         [windowPath]: c.json({
           grantId,

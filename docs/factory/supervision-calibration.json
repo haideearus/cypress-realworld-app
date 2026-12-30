@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "source": {
+    "ref": "2cc04fa5f1d420a66e310a98f9bde1de3c2c93c8",
+    "path": "supervision-funding/2026-12-28/meter.json",
+    "policyId": "c53ab976d037ee92c4c2eb5c31cc926da156c326a8f074623d334d53bf97d2e3",
+    "consumedMs": 3036949,
+    "settledJobs": 51,
+    "p95Ms": 79999,
+    "medianMs": 61999,
+    "peakMs": 82999
+  },
+  "jobBoundMs": 600999,
+  "weeklyBoundedJobs": 36
+}
