@@ -180,9 +180,12 @@ checks keep their usual rotation in funded runs.
 ### Protected installation for #482
 
 1. Preserve the [#478](https://github.com/haideearus/cypress-realworld-app/issues/478)
-   ticket, #480 merge and first landing CI receipts. With regular pickup and
-   merging paused, use `weekly-setup` on `codex/482-sustain-weekly-pickup` at
-   base `b398c4b4`. Require independent review, both protected checks and
+   ticket, #480 merge and first landing CI receipts. Pause regular pickup and
+   merging **before pushing the candidate commit**. Check that the creation
+   times of both waiting runs are strictly later than the last switch change.
+   Leave older runs unapproved, including any created in the same second.
+   Use `weekly-setup` on `codex/482-sustain-weekly-pickup` at base `b398c4b4`.
+   Require independent review on the final commit, both protected checks and
    successful main CI with an authenticated model-free SDK measurement.
 2. Use `weekly.preparePermit` and `weekly-permit` on
    `codex/482-bind-pickup-measurement`. Verify every existing registry entry
