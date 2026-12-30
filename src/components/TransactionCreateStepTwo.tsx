@@ -39,6 +39,15 @@ const validationSchema = object({
       "positive-amount",
       "Please enter an amount greater than 0",
       (value) => value == null || (Number.isFinite(value) && value > 0)
+    )
+    // The current workflow (see TransactionCreateStepThree) narrows the
+    // amount to whole dollars (parseInt(amount, 10) * 100) before it is
+    // shown or submitted as a payment/request. Block anything that workflow
+    // would silently change instead of rounding or truncating it here.
+    .test(
+      "whole-dollar-amount",
+      "Please enter a whole dollar amount - cents aren't supported yet",
+      (value) => value == null || !Number.isFinite(value) || Number.isInteger(value)
     ),
   // Reject blank notes without changing the text submitted by Pay or Request.
   description: string().required("Please enter a note").matches(/\S/, "Please enter a note"),
