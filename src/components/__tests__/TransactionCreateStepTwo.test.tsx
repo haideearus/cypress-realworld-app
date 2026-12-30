@@ -123,6 +123,26 @@ describe("TransactionCreateStepTwo amount/note validation", () => {
     expect(showSnackbar).not.toHaveBeenCalled();
   });
 
+  test.each(["12.50", "9.99", "0.50"])(
+    "keeps both buttons disabled and submits nothing for a %s amount that would lose cents",
+    async (amount) => {
+      const { createTransaction, showSnackbar } = mount();
+
+      setAmount(amount);
+      setDescription("Lunch money");
+
+      await expectBothButtonsDisabled();
+
+      // Clicking a disabled submit button must not trigger the action or
+      // any success feedback.
+      fireEvent.click(getRequestButton());
+      fireEvent.click(getPayButton());
+
+      expect(createTransaction).not.toHaveBeenCalled();
+      expect(showSnackbar).not.toHaveBeenCalled();
+    }
+  );
+
   test.each([
     ["request", "transaction-create-submit-request"],
     ["payment", "transaction-create-submit-payment"],
@@ -173,7 +193,7 @@ describe("Transaction note and amount boundary checks", () => {
     }
   );
 
-  test.each(["", "abc", "0.00"])(
+  test.each(["", "abc", "0.00", "12.50", "9.99", "0.50"])(
     "blocks an invalid amount after a valid one (%s)",
     async (amount) => {
       const { createTransaction, showSnackbar } = mount();
@@ -189,6 +209,63 @@ describe("Transaction note and amount boundary checks", () => {
       expect(showSnackbar).not.toHaveBeenCalled();
     }
   );
+
+  test.each([
+    ["request", "transaction-create-submit-request"],
+    ["payment", "transaction-create-submit-payment"],
+  ])(
+    "blocks %s for a cents amount, then allows it exactly once after correcting to a whole dollar",
+    async (transactionType, buttonTestId) => {
+      const { createTransaction, showSnackbar } = mount();
+      const button = document.querySelector(`[data-test="${buttonTestId}"]`) as HTMLButtonElement;
+
+      setAmount("12.50");
+      setDescription("Dinner last night");
+      await expectBothButtonsDisabled();
+
+      // A disabled button must not submit, even while the cents amount is
+      // still present in the (editable, unrounded) field.
+      fireEvent.click(button);
+      expect(createTransaction).not.toHaveBeenCalled();
+      expect(showSnackbar).not.toHaveBeenCalled();
+
+      setAmount("12");
+      await waitFor(() => expect(button).not.toBeDisabled());
+
+      fireEvent.click(button);
+
+      await waitFor(() => expect(createTransaction).toHaveBeenCalledTimes(1));
+      expect(createTransaction).toHaveBeenCalledWith(
+        expect.objectContaining({
+          transactionType,
+          description: "Dinner last night",
+          senderId: sender.id,
+          receiverId: receiver.id,
+        })
+      );
+      // The amount may be carried as a numeric string or a number depending
+      // on the form field plumbing; assert the intended value either way.
+      expect(Number(createTransaction.mock.calls[0][0].amount)).toBe(12);
+      expect(showSnackbar).toHaveBeenCalledTimes(1);
+      expect(showSnackbar).toHaveBeenCalledWith(expect.objectContaining({ severity: "success" }));
+    }
+  );
+
+  test("treats 25.00 as a valid whole-dollar amount and submits it exactly once", async () => {
+    const { createTransaction, showSnackbar } = mount();
+    setAmount("25.00");
+    setDescription("Dinner last night");
+
+    await waitFor(() => expect(getPayButton()).toBeEnabled());
+    fireEvent.click(getPayButton());
+
+    await waitFor(() => expect(createTransaction).toHaveBeenCalledTimes(1));
+    expect(createTransaction).toHaveBeenCalledWith(
+      expect.objectContaining({ transactionType: "payment" })
+    );
+    expect(Number(createTransaction.mock.calls[0][0].amount)).toBe(25);
+    expect(showSnackbar).toHaveBeenCalledTimes(1);
+  });
 
   test("invalidates a previously valid note when replaced with spaces", async () => {
     const { createTransaction, showSnackbar } = mount();
