@@ -197,7 +197,7 @@ async function checkTrialJob({
     if (page.link !== null) throw Error("Incomplete trial protection evidence");
     return page.value;
   };
-  async function variable(name, optional = false) {
+  async function readVariable(name, optional = false) {
     try {
       const row = await read(ROOT + "/actions/variables/" + name);
       return row?.name === name ? row.value : null;
@@ -205,6 +205,22 @@ async function checkTrialJob({
       if (optional && error?.status === 404) return "";
       throw error;
     }
+  }
+  const switches = new Map();
+  async function variable(name, optional = false) {
+    const value = await readVariable(name, optional);
+    if (queued) {
+      if (switches.has(name) && switches.get(name).value !== value)
+        throw Error("Completion controls changed");
+      switches.set(name, { value, optional });
+    }
+    return value;
+  }
+  async function unchangedSwitches() {
+    const matches = await Promise.all([...switches].map(async ([name, { value, optional }]) =>
+      await readVariable(name, optional) === value
+    ));
+    return matches.every(Boolean);
   }
   // GitHub timestamps the run and its first attempt separately. Pin both
   // during the decision without changing the existing durable claim format.
@@ -650,7 +666,7 @@ async function checkTrialJob({
     if (queued) {
       const job = await readWaitingJob();
       return job && approvalWindowOpen()
-        ? { ...first, scope, job, claimPath, spec, readWaitingJob, approvalWindowOpen }
+        ? { ...first, scope, job, claimPath, spec, readWaitingJob, approvalWindowOpen, unchangedSwitches }
         : null;
     }
     return await claimAndApproveWaitingJob({

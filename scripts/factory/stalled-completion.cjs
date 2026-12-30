@@ -57,15 +57,37 @@ async function observe(input, ref, final = false) {
     if (page.link !== null) throw Error("Incomplete stalled job evidence");
     return page.value;
   };
+  const checkPath = ROOT + "/check-runs/" + job.id;
+  // The actual #481 wait had no status description. Only accept that
+  // signature on the known branch policy with the quota app as the sole
+  // gate. A reviewer, timer, unexplained rule or recently changed gate holds.
+  let policyAt;
+  const soleQuotaRule = () => quotaRuleMatches(async path => {
+    const row = await read(path);
+    if (path === ROOT + "/environments/" + spec.environment) {
+      const rules = row?.protection_rules;
+      if (!Array.isArray(rules) || rules.length !== 1 || rules[0]?.type !== "branch_policy" ||
+          rules[0].id !== 74922520 || row.deployment_branch_policy?.custom_branch_policies !== true ||
+          row.deployment_branch_policy?.protected_branches !== false || !old(row.updated_at, now) ||
+          (policyAt !== undefined && policyAt !== row.updated_at))
+        throw Error("Accounting environment changed");
+      policyAt = row.updated_at;
+    }
+    return row;
+  }, spec);
   const [check, pending, approvals, rule] = await Promise.all([
-    read(ROOT + "/check-runs/" + job.id),
+    read(checkPath),
     read(scope.runPath + "/pending_deployments"),
     read(scope.runPath + "/approvals"),
-    quotaRuleMatches(read, spec),
+    soleQuotaRule(),
   ]);
   const url = "https://github.com" + ROOT.slice("/repos".length) + "/actions/runs/" + runId + "/job/" + job.id;
   const link = check?.deployment;
-  if (!rule || !empty(pending) || !empty(approvals) ||
+  if (!rule || !policyAt || !empty(pending) || !empty(approvals) ||
+      job.check_run_url !== "https://api.github.com" + checkPath ||
+      (link?.sha !== undefined && link.sha !== identity.head) ||
+      (link?.original_environment !== undefined && link.original_environment !== spec.environment) ||
+      (link?.task !== undefined && link.task !== "deploy") ||
       check?.id !== job.id || check.name !== spec.job || check.head_sha !== identity.head ||
       check.status !== "queued" || check.conclusion !== null || check.completed_at !== null ||
       check.app?.id !== 15368 || check.app?.slug !== "github-actions" ||
@@ -75,6 +97,8 @@ async function observe(input, ref, final = false) {
   if (!matchedDeployment(deployment, identity.head, spec.environment,
       scope.creators.deployment, scope.matchesDeploymentApp) ||
       deployment.id !== link.id || deployment.url !== link.url ||
+      (link.created_at !== undefined && link.created_at !== deployment.created_at) ||
+      (link.updated_at !== undefined && link.updated_at !== deployment.updated_at) ||
       !old(deployment.created_at, now) || Date.parse(deployment.created_at) < Date.parse(job.created_at))
     return null;
   Object.assign(times, {
@@ -88,19 +112,21 @@ async function observe(input, ref, final = false) {
   }
   const row = await readDeploymentJob(read, deployment, scope.creators.status);
   if (row?.jobPath !== url || !same(row.history.map(it => it.state), ["waiting", "queued", "waiting"]) ||
-      !row.history.every(it => old(it.created_at, now)) || !current()) return null;
+      !row.history.every(it => it.description === "" && old(it.created_at, now)) || !current()) return null;
 
   if (final) {
     // Re-read volatile signals AFTER the last deployment lookup. A run can
     // still report "queued" while a runner or review has appeared.
-    const [active, first, roster, pendingNow, approvalsNow] = await Promise.all([
+    const [active, first, roster, pendingNow, approvalsNow, currentCheck, controls, gate] = await Promise.all([
       read(scope.runPath), read(scope.runPath + "/attempts/1"), bound.readWaitingJob(),
       read(scope.runPath + "/pending_deployments"), read(scope.runPath + "/approvals"),
+      read(checkPath), bound.unchangedSwitches(), soleQuotaRule(),
     ]);
     const unchanged = (a, b) => bound.match(b) &&
       ["check_suite_id", "created_at", "updated_at", "run_started_at", "path"]
         .every(key => a[key] === b[key]);
-    if (!unchanged(latest, active) || !unchanged(attempt, first) || !roster || !same(job, roster) ||
+    if (!controls || !gate || !same(check, currentCheck) ||
+        !unchanged(latest, active) || !unchanged(attempt, first) || !roster || !same(job, roster) ||
         !empty(pendingNow) || !empty(approvalsNow) || !bound.approvalWindowOpen()) return null;
   }
 
@@ -109,7 +135,7 @@ async function observe(input, ref, final = false) {
     statusIds: row.history.map(it => it.id), requestedAt: entry.dispatch.requestedAt,
     runCreatedAt: scope.runCreatedAt, attemptCreatedAt: attempt.created_at, updatedAt: latest.updated_at,
     attemptCheckSuite: attempt.check_suite_id ?? null, jobCreatedAt: job.created_at,
-    deploymentCreatedAt: deployment.created_at, times,
+    deploymentCreatedAt: deployment.created_at, policyAt, times,
     latestStatusAt: row.status.created_at,
   };
 }

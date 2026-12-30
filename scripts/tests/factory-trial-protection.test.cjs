@@ -1012,6 +1012,13 @@ function stalledReceiver() {
     details_url: status.log_url,
     deployment: { id: deployment.id, environment: rule.environment, url: deployment.url },
   };
+  job.check_run_url = "https://api.github.com" + ROOT + "/check-runs/19";
+  status.description = "";
+  Object.assign(endpoints[ROOT + "/environments/" + rule.environment], {
+    updated_at: date,
+    protection_rules: [{ type: "branch_policy", id: 74922520 }],
+    deployment_branch_policy: { protected_branches: false, custom_branch_policies: true },
+  });
   endpoints[ROOT + "/check-runs/19"] = check;
   endpoints[ROOT + "/deployments/22"] = deployment;
   endpoints[path + "/pending_deployments"] = [];
@@ -1278,6 +1285,12 @@ test("#481 attempt, deployment and check dates and identities must agree with a 
 
 test("#481 the last status lookup cannot hide a new runner, permission, or different run identity", async () => {
   for (const change of [
+    f => { f.check.status = "in_progress"; },
+    f => { f.endpoints[ROOT + "/actions/variables/FACTORY_ENABLED"].value = "false"; },
+    f => { f.endpoints[ROOT + "/actions/variables/FACTORY_AUTOMATION_ENABLED"].value = "false"; },
+    f => { f.endpoints[ROOT + "/actions/variables/FACTORY_ORDINARY_PICKUP_ENABLED"].value = "false"; },
+    f => { f.endpoints[ROOT + "/actions/variables/FACTORY_ORDINARY_PILOT_ISSUE"].value = "44"; },
+    f => { f.endpoints[ROOT + "/environments/factory-ticket-trial-complete"].protection_rules.pop(); },
     f => { f.job.runner_id = 12; },
     f => { f.job.started_at = new Date(f.behavior.now).toISOString(); },
     f => { f.endpoints[f.path + "/pending_deployments"].push({}); },
@@ -1322,4 +1335,29 @@ test("#481 stop arriving during the last run lookup still prevents the POST", as
   assert.equal((await f.recover()).reason, "HOLD_STALLED_COMPLETION_RECOVERY");
   assert.equal(injected, true);
   assert.deepEqual(f.sent, []);
+});
+
+test("#481 the custom app must be the only waiting gate and the check must point back to this job", async () => {
+  const env = ROOT + "/environments/factory-ticket-trial-complete";
+  for (const change of [
+    f => { f.status.description = "Waiting for reviewer approval"; },
+    f => { f.statuses[2].description = "Waiting for a timer"; },
+    f => { f.endpoints[env].protection_rules = [{ type: "required_reviewers" }]; },
+    f => { f.endpoints[env].protection_rules.push({ type: "wait_timer" }); },
+    f => { delete f.endpoints[env].protection_rules; },
+    f => { f.endpoints[env].protection_rules[0].id++; },
+    f => { f.endpoints[env].deployment_branch_policy.custom_branch_policies = false; },
+    f => { f.endpoints[env].updated_at = new Date(f.behavior.now - 2000).toISOString(); },
+    f => { f.job.check_run_url += "1"; },
+    f => { f.check.deployment.sha = "b".repeat(40); },
+    f => { f.check.deployment.task = "different"; },
+    f => { f.check.deployment.original_environment = "different"; },
+    f => { f.check.deployment.updated_at = new Date(f.behavior.now - 5000).toISOString(); },
+  ]) {
+    const f = stalledReceiver();
+    change(f);
+    await f.recover();
+    assert.deepEqual(f.sent, [], String(change));
+    assert.equal(f.claimed.size, 0, String(change));
+  }
 });
