@@ -183,6 +183,7 @@ async function makeHostedClients({ sponsorPrivateKey, quotaPrivateKey }, { signa
   ]);
   const recordedCallbacks = new Set();
   const cancelledReviews = new Set();
+  const cancelledCompletions = new Set();
   const clientFor = (path) => {
     const suffix = route(path);
     const query = path.slice(ROOT.length + suffix.length + 1);
@@ -263,8 +264,17 @@ async function makeHostedClients({ sponsorPrivateKey, quotaPrivateKey }, { signa
     return sponsor.request("POST", ROOT + "/actions/runs/" + runId + "/cancel", undefined, { retryQuota: false });
   }
 
+  async function cancelStalledCompletion(proof) {
+    const { authorizeStalledCancellation } = require("./stalled-completion.cjs");
+    const runId = await authorizeStalledCancellation(proof, reader);
+    if (!numericId(runId) || cancelledCompletions.has(runId)) throw deny();
+    signal?.throwIfAborted();
+    cancelledCompletions.add(runId);
+    return sponsor.request("POST", ROOT + "/actions/runs/" + runId + "/cancel", undefined, { retryQuota: false });
+  }
+
   return Object.freeze({
-    api, reader, configApi, openApproval, cancelExpiredReview,
+    api, reader, configApi, openApproval, cancelExpiredReview, cancelStalledCompletion,
     ensureStageTag: (head) => ensureStageTag(sponsor, head),
   });
 }

@@ -144,11 +144,11 @@ async function readDeploymentJob(read, deployment, matchesCreator) {
       return null;
     ids.add(status.id);
   }
-  const latest = [...statuses].sort(
+  const history = [...statuses].sort(
     (left, right) =>
       Date.parse(right.created_at) - Date.parse(left.created_at) || right.id - left.id
-  )[0];
-  return { deployment, status: latest, jobPath };
+  );
+  return { deployment, status: history[0], jobPath, history };
 }
 
 async function approveWaitingProtection({
@@ -200,4 +200,6 @@ module.exports = {
   deploymentPages,
   findWaitingDeployment,
   isProviderTimestamp,
+  matchedDeployment,
+  readDeploymentJob,
 };

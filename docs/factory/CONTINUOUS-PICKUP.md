@@ -238,3 +238,45 @@ The first turn receives at most 701,328 of those coding units. A failed, altered
 replayed authorization cannot reset this budget. The stop switch and production approval
 still apply. An unsuccessful new attempt stays visible and cannot authorize another retry
 through this path. This supervised exercise does not count toward the two unattended merges.
+
+## Recover an accounting job that never acquired a runner
+
+[Issue #492](https://github.com/haideearus/cypress-realworld-app/issues/492)
+tracks a gap in [#481's first accounting run](https://github.com/haideearus/cypress-realworld-app/actions/runs/52749526638).
+Triage had finished. The deployment showed a wait for the quota app, but the
+run and job stayed queued and GitHub returned no pending deployment to approve.
+After an operator cancelled this job, the existing worker settled its zero
+usage and [completed accounting](https://github.com/haideearus/cypress-realworld-app/actions/runs/52766105665)
+on a fresh grant without repeating triage.
+
+The hosted worker checks for that exact disagreement during ordinary pickup.
+It considers only the first model-free completion of the one active ticket.
+The stage must be terminal and the run must still be bound to the same ticket,
+grant, actor, immutable workflow and first attempt.
+
+- Wait at least 30 minutes from the newest relevant timestamp. Match the single
+  queued job to its GitHub Actions check and deployment. The verified status
+  history must show waiting, then queued, then waiting.
+- Require the expected quota rule, no approval or pending deployment, no
+  runner, no steps and no earlier protection claim or delivery record. A real
+  pending approval stays with the normal approval process.
+- Recheck the evidence before claiming the action. Use the same exclusive
+  ledger path as approval. A cancellation record cannot authorize a runner.
+  Recheck the claim, provider evidence, stop and current attempt before the
+  one ordinary cancellation request. The worker cannot force-cancel or rerun
+  the stage through this path.
+- `STALLED_COMPLETION_CANCEL_REQUESTED` means the request was sent. The next
+  check must see real terminal evidence before it settles any usage. Only the
+  existing resource policy can reserve another accounting grant. A cancelled
+  run without a runner costs zero runner time. All previous attempts stay in
+  the ledger, and the coding and review budget stays with the ticket.
+- If the write or response is uncertain, inspect the run and its
+  `trial-job-protection` record. `HOLD_STALLED_COMPLETION_RECOVERY` does
+  not grant permission to delete the claim or replay a request. A later
+  terminal result can still settle normally. An unresolved claim needs
+  investigation.
+
+This path cannot cancel coding, review, CI, deployment, a pilot, a qualification
+or a second accounting attempt. Installing a changed controller still requires
+fresh runtime evidence, independent review, both protected checks and named
+approval for production.

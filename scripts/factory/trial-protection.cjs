@@ -136,7 +136,12 @@ async function trialCandidates(store, snapshot, lifecycleIds) {
   return candidates;
 }
 
-async function approveTrialJob({
+// The read-only path shares the full authority, owner and terminal stage checks.
+// It can see a queued accounting job, but it can never authorize a runner.
+const approveTrialJob = (input) => checkTrialJob(input, false);
+const readQueuedCompletion = (input) => checkTrialJob({ ...input, role: "trial-complete" }, true);
+
+async function checkTrialJob({
   api,
   store,
   runId,
@@ -154,13 +159,12 @@ async function approveTrialJob({
   trialGate,
   ordinaryCostDeadline,
   ordinaryCostAuthorization,
-}) {
+}, queued) {
   const spec = Object.hasOwn(trialRoles, role) && trialRoles[role];
   if (
     !spec ||
     !numericId(runId) ||
-    typeof approveWaitingProtection !== "function" ||
-    typeof requestApproval !== "function"
+    (!queued && (typeof approveWaitingProtection !== "function" || typeof requestApproval !== "function"))
   )
     return hold("HOLD_TRIAL_INPUT");
   if (
@@ -216,6 +220,8 @@ async function approveTrialJob({
     const scopedTrial = trial(lifecycle);
     const scopedQualification = qualification(store, lifecycle);
     if (!scopedTrial && !scopedQualification && !ordinary(store, snapshot, lifecycle)) return null;
+    if (queued && (!completing || scopedTrial || scopedQualification || lifecycle.observationTrial ||
+        Object.keys(snapshot.state.activeTickets).length !== 1)) return null;
     const policy = scopedTrial ? parseObservationTrialPolicy(lifecycle.observationTrial) : null;
     let approvalDeadlineMs;
     let ordinaryDeadlineMs;
@@ -243,6 +249,8 @@ async function approveTrialJob({
         variable("FACTORY_AUTOMERGE_ENABLED", true),
         variable("FACTORY_OBSERVATION_TRIAL_POLICY", true),
       ]);
+      if (queued && (pin !== "" || broad !== "true" || enabled !== "true" ||
+          automatic !== "true" || scoped !== "")) return null;
       const { ordinaryScope, scopeAllows } = require("./ordinary-admission.cjs");
       ordinaryScopeEnv = {
         FACTORY_ORDINARY_PILOT_ISSUE: pin,
@@ -315,6 +323,8 @@ async function approveTrialJob({
     const { grants, profile } = lifecycle.runnerBudget;
     const stage = grants[owner.grantId];
     const entry = snapshot.state.meteredCompletion;
+    if (queued && (!entry || Object.hasOwn(entry, "attempt") ||
+        profile.jobs.completion.length !== 1 || profile.jobs.completion[0].recordsTokens !== false)) return null;
     const companion =
       entry?.lifecycleId === lifecycle.id &&
       entry.stageGrantId === owner.grantId &&
@@ -380,7 +390,7 @@ async function approveTrialJob({
           c.stringMatch(c.SHA, intent.releaseSha)
       );
     const match = (raw) =>
-      waiting.has(raw?.status) &&
+      (queued ? raw?.status === "queued" : waiting.has(raw?.status)) &&
       raw.conclusion === null &&
       matchesPerson(raw.actor, bot) &&
       matchesPerson(raw.triggering_actor, bot) &&
@@ -536,6 +546,7 @@ async function approveTrialJob({
       return null;
     return {
       snapshot,
+      ...(queued ? { updatedAt: latest.updated_at, checkSuiteId: latest.check_suite_id } : {}),
       ordinaryDeadlineMs,
       identity: {
         lifecycleId: lifecycle.id,
@@ -612,7 +623,7 @@ async function approveTrialJob({
         return null;
       const job = roster.jobs.find(({ name }) => name === spec.job);
       if (
-        job?.status !== "waiting" ||
+        job?.status !== (queued ? "queued" : "waiting") ||
         job.conclusion !== null ||
         job.completed_at !== null ||
         ![null, 0].includes(job.runner_id) ||
@@ -624,7 +635,14 @@ async function approveTrialJob({
         !same(job.labels, ["ubuntu-latest"])
       )
         return null;
-      return { jobId: job.id };
+      return queued ? job : { jobId: job.id };
+    }
+    const claimPath = "trial-job-protection/" + c.hash([identity.lifecycleId, identity.grantId, role]) + ".json";
+    if (queued) {
+      const job = await readWaitingJob();
+      return job && approvalWindowOpen()
+        ? { ...first, scope, job, claimPath, attemptCreatedAt, spec }
+        : null;
     }
     return await claimAndApproveWaitingJob({
       scope,
@@ -632,8 +650,7 @@ async function approveTrialJob({
       spec,
       identity,
       runPath,
-      claimPath:
-        "trial-job-protection/" + c.hash([identity.lifecycleId, identity.grantId, role]) + ".json",
+      claimPath,
       observeBound,
       store,
       read,
@@ -662,4 +679,4 @@ async function approveTrialJob({
   }
 }
 
-module.exports = { approveTrialJob, trialCandidates, trialRoles };
+module.exports = { approveTrialJob, readQueuedCompletion, trialCandidates, trialRoles };

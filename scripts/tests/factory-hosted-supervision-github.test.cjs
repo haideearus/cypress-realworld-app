@@ -422,3 +422,14 @@ test("the raw log route cannot leak the App token or follow an unrelated host", 
     assert.equal(download, expectLog);
   }
 });
+
+test("#481 no caller-supplied run ID or replay can use the cancellation endpoint", async () => {
+  const f = fixture();
+  const { api, reader, cancelStalledCompletion } = await makeHostedClients(config, f.options);
+  for (const proof of ["92", { runId: "92" }, Object.freeze({ runId: "92" }), undefined])
+    await assert.rejects(() => cancelStalledCompletion(proof), /scope/i);
+  for (const client of [api, reader])
+    for (const operation of ["cancel", "force-cancel", "rerun"])
+      await assert.rejects(() => client.request("POST", ROOT + "/actions/runs/92/" + operation), /scope/i);
+  assert.equal(f.calls.length, 0);
+});

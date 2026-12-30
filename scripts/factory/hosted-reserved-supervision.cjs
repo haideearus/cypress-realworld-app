@@ -279,7 +279,7 @@ function createHostedSupervisor(host) {
       return { code: "HOLD_SUPERVISION_WINDOW" };
     const signal = AbortSignal.any([incoming, AbortSignal.timeout(windowMs)]);
     const { makeHostedClients } = require("./hosted-supervision-github.cjs");
-    const { api: provider, reader, configApi, openApproval, cancelExpiredReview, ensureStageTag } =
+    const { api: provider, reader, configApi, openApproval, cancelExpiredReview, cancelStalledCompletion, ensureStageTag } =
       await makeHostedClients({ sponsorPrivateKey, quotaPrivateKey }, { signal, now });
     const [live, policy] = await Promise.all([settings(configApi), readHostedCostPolicy(configApi, legacyPolicy)]);
     // Accounting can still reconcile an already-bound run during a policy outage.
@@ -425,9 +425,20 @@ function createHostedSupervisor(host) {
           (companion.status === "reserved" ||
             (companion.status === "settled" && !view.state.activeTickets[entry.lifecycleId]));
         if (entry && ((!staged && !qualification) || allowed(view).has(entry.lifecycleId)) &&
-            (accountingOnly || (active && freshCost && await scopedForward(view))))
-          await superviseCompletion({ store, api, readApi: decisionApi, env, services, expectedActorId: actorId,
-            transport, lifecycleIds: qualification ? allowed(view) : undefined });
+            (accountingOnly || (active && freshCost && await scopedForward(view)))) {
+          const recoverQueued = !staged && !qualification && active && freshCost && accountingOnly
+            ? bound => require("./stalled-completion.cjs").recoverStalledCompletion({
+                ...bound, store, api: reader, signal, current, cancel: cancelStalledCompletion,
+                ordinaryCostDeadline: () => current() ? costDeadline : null,
+              })
+            : undefined;
+          const result = await superviseCompletion({
+            store, api, readApi: decisionApi, env, services, expectedActorId: actorId,
+            transport, lifecycleIds: qualification ? allowed(view) : undefined, recoverQueued,
+          });
+          if (["STALLED_COMPLETION_CANCEL_REQUESTED", "HOLD_STALLED_COMPLETION_RECOVERY"].includes(result.reason))
+            return { code: result.reason };
+        }
         if (view.state.stopped || !active) return { code: "STOPPED" };
         if (!freshCost) return { code: "HOLD_COST_CONFIGURATION" };
         if (!staged && !qualification && (!installedRoleCapability("code") || !installedRoleCapability("review")))
