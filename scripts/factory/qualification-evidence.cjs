@@ -13,7 +13,7 @@ const registryPath = "scripts/factory/runtime-capabilities.json";
 // Both activation procedures issue the same opaque historical-run binding.
 // The older procedure still authenticates #418 and its exact original grants.
 const archives = new WeakMap();
-function evidenceFor(q, pagination = false, correcting = false) {
+function evidenceFor(q, pagination = false, correcting = false, replay) {
 const retry = correcting ? require("./bounds-recovery.cjs") : null;
 const sourceBlob = q.amountBounds ? "8c1122537b9815b163c4dd6ecf32810978e1c2e2" :
   q.exactFunds || q.calendarDate ? "4388118cfffc8c330f7a6b45915714fb6c979844" :
@@ -371,7 +371,7 @@ function mergedAssociation(raw, proof, kind) {
   if ((!verify && kind !== "gate") || raw.display_title !== title ||
       raw.path !== ".github/workflows/" + (verify ? "factory-ci.yml" : "factory-review-status.yml") ||
       raw.id !== Number(verify ? ciRun : gateRun) || raw.run_attempt !== 1 || raw.event !== "pull_request" ||
-      raw.head_branch !== pull.head.ref || raw.actor?.id !== pull.user.id || raw.triggering_actor?.id !== pull.user.id ||
+      raw.head_branch !== pull.head.ref || raw.actor?.id !== subject.actorId || raw.triggering_actor?.id !== subject.actorId ||
       ![raw.repository, raw.head_repository].every(repo => repo?.id === pull.head.repo.id &&
         repo.full_name === pull.head.repo.full_name && repo.private === false)) return null;
   return pull;
@@ -392,7 +392,10 @@ function archivedPull(pull, item, number, roles, route) {
         grant.run.head === item.head && grant.run.workflowSha === item.base &&
         ix.numericId(grant.run.runId))) return null;
   const proof = Object.freeze({});
-  archives.set(proof, { action, pull: structuredClone(pull), ciRun: roles.ci.run.runId, gateRun: roles.gate.run.runId });
+  // For closure only, an owner-synchronized PR still belongs to the factory.
+  // The trusted route records which actor ran these checks before the merge.
+  const actorId = replay ? Number(route.target.actorId) : pull.user.id;
+  archives.set(proof, { action, actorId, pull: structuredClone(pull), ciRun: roles.ci.run.runId, gateRun: roles.gate.run.runId });
   return proof;
 }
 
@@ -519,6 +522,12 @@ async function prepareActivation({ api, store, head }) {
   return activationRecord({ api, store, snapshot, head, permit: base?.records.at(-1) });
 }
 
+// A post-release replay may read the original proofs. Never export its
+// archive handle or permit operations for an issue selected from the queue.
+if (replay) return require("./released-application.cjs").evidence(replay, {
+  mutation, completedMerge, archivedPull,
+});
+
 // Derive the trigger from the same immutable identities as permitRecord.
 const setupMeasurement = q.needsMeasurement ? (() => {
   const { base, workflow: workflowBlob, pull } = profile();
@@ -529,6 +538,14 @@ return { setupMeasurement, registryAt, setupFor, permitLanded, mutation, mergedA
 
 module.exports = {
   ...evidenceFor(profiles),
+  async readReleasedApplication(input) {
+    const { issue, snapshot, store } = input;
+    const entry = require("./released-application.cjs").candidate(snapshot, issue);
+    if (!entry) return null;
+    const { lifecycle: t } = await store.load(entry.id, snapshot);
+    return evidenceFor({ lifecycleId: t.id, issue: t.issue, criteriaHash: t.criteriaHash,
+      policyId: t.policyId }, false, false, input);
+  },
   renewal: evidenceFor(profiles.renewal),
   balance: evidenceFor(profiles.balance),
   pagination: evidenceFor(profiles.balance, true),

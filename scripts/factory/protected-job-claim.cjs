@@ -10,6 +10,27 @@ const owner = (person) =>
   person?.id === OWNER_ID && person.login === "haideearus" && person.type === "User";
 const notFound = (error) => error?.status === 404;
 
+async function quotaRuleMatches(read, spec) {
+  const environmentPath = `${ROOT}/environments/${spec.environment}`;
+  const [environment, rules] = await Promise.all([
+    read(environmentPath),
+    read(`${environmentPath}/deployment_protection_rules`),
+  ]);
+  const app = rules?.custom_deployment_protection_rules;
+  return (
+    environment?.id === spec.id &&
+    environment.name === spec.environment &&
+    environment.can_admins_bypass === false &&
+    rules?.total_count === 1 &&
+    Array.isArray(app) &&
+    app.length === 1 &&
+    app[0].id === spec.ruleId &&
+    app[0].enabled === true &&
+    app[0].app?.id === APP_ID &&
+    app[0].app?.slug === "haide-factory-quota"
+  );
+}
+
 // This bridge accepts only the provider witness it just observed. Losing the
 // ledger write or callback acknowledgment leaves the allocation claimed.
 async function claimAndApproveWaitingJob({
@@ -99,25 +120,7 @@ async function claimAndApproveWaitingJob({
         !matchesDeploymentCreator(deployment.creator)
       )
         return null;
-      const environmentPath = `${ROOT}/environments/${spec.environment}`;
-      const [environment, rules] = await Promise.all([
-        read(environmentPath),
-        read(`${environmentPath}/deployment_protection_rules`),
-      ]);
-      const app = rules?.custom_deployment_protection_rules;
-      if (
-        environment?.id !== spec.id ||
-        environment.name !== spec.environment ||
-        environment.can_admins_bypass !== false ||
-        rules?.total_count !== 1 ||
-        !Array.isArray(app) ||
-        app.length !== 1 ||
-        app[0].id !== spec.ruleId ||
-        app[0].enabled !== true ||
-        app[0].app?.id !== APP_ID ||
-        app[0].app?.slug !== "haide-factory-quota"
-      )
-        return null;
+      if (!(await quotaRuleMatches(read, spec))) return null;
       const provider = { ...identity, jobId: job.jobId, deploymentId: deployment.id };
       verified = { ...provider, authorizationSource: "github-rest", deploymentStatusId: statusId };
       return provider;
@@ -212,4 +215,4 @@ async function claimAndApproveWaitingJob({
   });
 }
 
-module.exports = { claimAndApproveWaitingJob, owner };
+module.exports = { claimAndApproveWaitingJob, owner, quotaRuleMatches };

@@ -990,3 +990,582 @@ test("only the accounting companion gets a larger operator read window", () => {
   for (const role of ["trial-stage", "trial-observe", "ci-verify", "review-status", undefined])
     assert.equal(operatorTimeout(role), 120000);
 });
+
+function stalledReceiver() {
+  const f = makeOrdinary("trial-complete");
+  const { endpoints, rawRun, job, deployment, status } = f;
+  const path = ROOT + "/actions/runs/92";
+  const rule = trialRoles["trial-complete"];
+  endpoints[ROOT + "/actions/variables/FACTORY_ORDINARY_PILOT_ISSUE"].value = "";
+  endpoints[ROOT + "/actions/variables/FACTORY_ORDINARY_PICKUP_ENABLED"].value = "true";
+  f.behavior.now += 79 * 60 * 1000;
+  f.input.ordinaryCostDeadline = () => Date.parse(date) + 36000000;
+  Object.assign(rawRun, { status: "queued", updated_at: date, check_suite_id: 712 });
+  Object.assign(job, {
+    status: "queued", created_at: date, started_at: date, runner_id: null, runner_group_id: null,
+    runner_name: null, runner_group_name: null,
+    html_url: status.log_url,
+  });
+  const check = {
+    id: job.id, name: "complete", head_sha: head, status: "queued", conclusion: null,
+    completed_at: null, check_suite: { id: 712 }, app: { id: 15368, slug: "github-actions" },
+    details_url: status.log_url,
+    deployment: { id: deployment.id, environment: rule.environment, url: deployment.url },
+  };
+  job.check_run_url = "https://api.github.com" + ROOT + "/check-runs/19";
+  status.description = "";
+  Object.assign(endpoints[ROOT + "/environments/" + rule.environment], {
+    updated_at: date,
+    protection_rules: [{ type: "branch_policy", id: 74922520 }],
+    deployment_branch_policy: { protected_branches: false, custom_branch_policies: true },
+  });
+  endpoints[ROOT + "/check-runs/19"] = check;
+  endpoints[ROOT + "/deployments/22"] = deployment;
+  endpoints[path + "/pending_deployments"] = [];
+  endpoints[path + "/approvals"] = [];
+  const statuses = [status, { ...status, id: 21, state: "queued" }, { ...status, id: 20 }];
+  endpoints[ROOT + "/deployments/22/statuses?per_page=100"] = statuses;
+  const sent = [];
+  const recover = (opts = {}) => require("../factory/metered-completion.cjs").superviseCompletion({
+    api: f.input.api, store: f.input.store, env: {},
+    recoverQueued: async bound => {
+      const stalled = require("../factory/stalled-completion.cjs");
+      return stalled.recoverStalledCompletion({
+        ...f.input, ...bound, current: () => true, confirmAuthorization: async () => true,
+        async cancel(proof) {
+          const id = await stalled.authorizeStalledCancellation(proof, f.input.api);
+          if (!id) throw Error("No cancellation authority");
+          sent.push(id);
+        },
+        ...opts,
+      });
+    },
+  });
+  return { ...f, path, check, statuses, sent, recover };
+}
+
+test("#481 cancels only the first unstarted accounting run and awaits real terminal evidence", async () => {
+  const f = stalledReceiver();
+  const prior = structuredClone([f.lifecycle, f.snapshot.state]);
+  const result = await f.recover();
+  assert.equal(result.reason, "STALLED_COMPLETION_CANCEL_REQUESTED");
+  assert.deepEqual(f.sent, ["92"]);
+  assert.deepEqual(f.posts, []);
+  assert.equal(f.claimed.size, 1);
+  assert.deepEqual([f.lifecycle, f.snapshot.state], prior);
+  assert.equal((await f.recover()).reason, "HOLD_STALLED_COMPLETION_RECOVERY");
+  assert.deepEqual(f.sent, ["92"]);
+});
+
+test("#481 the queued run has no reviewable deployment and cannot use the normal callback", async () => {
+  const f = stalledReceiver();
+  const outcome = await require("../factory/metered-completion.cjs").superviseCompletion({
+    api: f.input.api, store: f.input.store, env: {},
+  });
+  assert.equal(outcome.reason, "HOLD_COMPLETION_RUNNING");
+  const approve = await approveTrialJob(f.input);
+  assert.equal(approve.code, "HOLD_PROVIDER_PROOF");
+  assert.deepEqual(f.posts, []);
+  assert.equal(f.claimed.size, 0);
+});
+
+test("#481 the age threshold applies to the most recent signal including deployment status", async () => {
+  const age = 30 * 60 * 1000;
+  const f = stalledReceiver();
+  f.behavior.now = Date.parse(date) + age - 1;
+  assert.equal((await f.recover()).reason, "HOLD_COMPLETION_RUNNING");
+  assert.equal(f.claimed.size, 0);
+  f.behavior.now++;
+  assert.equal((await f.recover()).reason, "STALLED_COMPLETION_CANCEL_REQUESTED");
+  for (const change of [
+    (f, t) => { f.rawRun.updated_at = t; },
+    (f, t) => { f.job.started_at = t; },
+    (f, t) => { f.status.updated_at = f.status.created_at = t; },
+    (f, t) => { f.snapshot.state.meteredCompletion.dispatch.requestedAt = t; },
+  ]) {
+    const x = stalledReceiver();
+    change(x, new Date(x.behavior.now - age + 1).toISOString());
+    await x.recover();
+    assert.equal(x.claimed.size, 0, String(change));
+    assert.deepEqual(x.sent, []);
+  }
+});
+
+test("#481 ordinary delays, other work, missing or conflicting evidence can never cancel", async () => {
+  const rule = ROOT + "/environments/factory-ticket-trial-complete";
+  for (const change of [
+    f => { f.rawRun.status = "waiting"; },
+    f => { f.rawRun.status = "in_progress"; },
+    f => { f.rawRun.run_attempt = 2; },
+    f => { f.rawRun.actor = { ...bot, id: 1 }; },
+    f => { f.rawRun.workflow_id = 55; },
+    f => { f.rawRun.head_sha = "b".repeat(40); },
+    f => { f.rawRun.updated_at = "yesterday"; },
+    f => { f.rawRun.conclusion = "cancelled"; },
+    f => { f.endpoints[f.path] = { ...f.rawRun, status: "waiting" }; },
+    f => { f.job.name = "stage"; },
+    f => { f.job.status = "waiting"; },
+    f => { f.job.runner_name = "taken"; },
+    f => { f.job.runner_id = 12; },
+    f => { f.job.runner_group_id = 12; },
+    f => { f.job.steps.push({ name: "Set up job" }); },
+    f => { f.job.labels = ["self-hosted"]; },
+    f => { f.job.head_sha = "b".repeat(40); },
+    f => { f.job.run_id = 91; },
+    f => { f.job.run_attempt = 2; },
+    f => { f.endpoints[f.path + "/attempts/1/jobs?per_page=100"].total_count = 2; },
+    f => { f.endpoints[f.path + "/pending_deployments"] = [{ environment: {} }]; },
+    f => { f.endpoints[f.path + "/approvals"] = [{ state: "approved" }]; },
+    f => { f.check.app.id = 99; },
+    f => { f.check.check_suite.id = 99; },
+    f => { f.check.details_url += "1"; },
+    f => { f.check.status = "waiting"; },
+    f => { f.check.deployment.environment = "another"; },
+    f => { f.deployment.sha = "b".repeat(40); },
+    f => { f.deployment.creator = { ...bot, id: 2 }; },
+    f => { f.deployment.performed_via_github_app = {}; },
+    f => { f.status.state = "in_progress"; },
+    f => { f.status.creator = { ...bot, id: 2 }; },
+    f => { f.status.log_url += "1"; },
+    f => { f.statuses.pop(); },
+    f => { f.statuses[2].id = 21; },
+    f => { f.endpoints[rule].can_admins_bypass = true; },
+    f => { f.endpoints[rule + "/deployment_protection_rules"].total_count = 2; },
+    f => { f.endpoints[ROOT + "/actions/variables/FACTORY_ORDINARY_PILOT_ISSUE"].value = "44"; },
+    f => { f.endpoints[ROOT + "/actions/variables/FACTORY_ENABLED"].value = "false"; },
+    f => { f.endpoints[ROOT + "/actions/variables/FACTORY_AUTOMATION_ENABLED"].value = "false"; },
+    f => { f.endpoints[ROOT + "/branches/main"].protected = false; },
+    f => { f.lifecycle.observationTrial = trialPolicy; },
+    f => { f.snapshot.state.stopped = true; },
+    f => { f.snapshot.state.activeTickets.second = {}; },
+    f => { f.snapshot.state.meteredCompletion.attempt = 2; },
+    f => { f.snapshot.state.meteredCompletion.stageGrantId = "other"; },
+    f => { f.behavior.terminal = false; },
+    f => { f.input.ordinaryCostDeadline = () => null; },
+    f => { f.input.store.readJson = async () => { throw Error("offline"); }; },
+    f => { f.input.api.readPage = async key => ({ value: f.endpoints[key], link: "next" }); },
+  ]) {
+    const f = stalledReceiver();
+    change(f);
+    await f.recover();
+    assert.equal(f.claimed.size, 0, String(change));
+    assert.deepEqual(f.sent, [], String(change));
+    assert.deepEqual(f.posts, []);
+  }
+});
+
+test("#481 an earlier claim or delivery and every uncertain ledger write preclude cancellation", async () => {
+  for (const suffix of [".json", "-delivery.json"]) {
+    const f = stalledReceiver();
+    const path = "trial-job-protection/" + c.hash([lifecycleId, completionId, "trial-complete"]) + suffix;
+    f.claimed.set(path, "{}");
+    assert.equal((await f.recover()).reason, "HOLD_STALLED_COMPLETION_RECOVERY");
+    assert.deepEqual([...f.claimed], [[path, "{}"]]);
+    assert.deepEqual(f.sent, []);
+  }
+  for (const change of [
+    f => { f.job.runner_id = 44; },
+    f => { f.endpoints[f.path + "/pending_deployments"].push({}); },
+    f => { f.snapshot.state.stopped = true; },
+    f => { f.rawRun.status = "in_progress"; },
+    f => { f.status.id++; },
+    f => { f.deployment.updated_at = date; },
+    f => { f.check.started_at = date; },
+    f => { f.endpoints[f.path + "/attempts/1"] = {
+      ...f.rawRun, updated_at: new Date(Date.parse(date) + 1000).toISOString(),
+    }; },
+    f => { f.snapshot.ref = "concurrent"; },
+    () => { throw Error("unconfirmed write"); },
+  ]) {
+    const f = stalledReceiver();
+    const save = f.input.store.save;
+    f.input.store.save = (...args) => { change(f); return save(...args); };
+    assert.equal((await f.recover()).reason, "HOLD_STALLED_COMPLETION_RECOVERY", String(change));
+    assert.deepEqual(f.sent, []);
+    assert.equal(f.claimed.size, 0);
+  }
+});
+
+test("#481 after the claim the supervisor checks for a stop, moved run or lost authority", async () => {
+  for (const change of [
+    f => { f.snapshot.state.stopped = true; },
+    f => { f.rawRun.run_attempt = 2; },
+    f => { f.snapshot.ref = "concurrent"; },
+    f => { f.job.steps.push({}); },
+    f => { f.endpoints[f.path + "/approvals"].push({}); },
+    f => { f.input.ordinaryCostDeadline = () => null; f.behavior.now += 40000000; },
+    f => { f.claimed.clear(); },
+    (_, controller) => { controller.abort(); },
+  ]) {
+    const f = stalledReceiver();
+    const controller = new AbortController();
+    const save = f.input.store.save;
+    f.input.store.save = async (...args) => {
+      const ref = await save(...args);
+      change(f, controller);
+      return ref;
+    };
+    assert.equal((await f.recover({ signal: controller.signal })).reason,
+      "HOLD_STALLED_COMPLETION_RECOVERY", String(change));
+    assert.deepEqual(f.sent, []);
+  }
+});
+
+test("#481 no cancellation replay after response loss or competing supervisors", async () => {
+  const f = stalledReceiver();
+  await Promise.all([f.recover(), f.recover()]);
+  assert.deepEqual(f.sent, ["92"]);
+  assert.equal(f.claimed.size, 1);
+  const x = stalledReceiver();
+  const { authorizeStalledCancellation } = require("../factory/stalled-completion.cjs");
+  const calls = [];
+  const result = await x.recover({ async cancel(proof) {
+    calls.push(await authorizeStalledCancellation(proof, x.input.api));
+    calls.push(await authorizeStalledCancellation(proof, x.input.api));
+    throw Error("Response lost");
+  } });
+  assert.equal(result.reason, "HOLD_STALLED_COMPLETION_RECOVERY");
+  assert.deepEqual(calls, ["92", null]);
+  assert.equal((await x.recover()).reason, "HOLD_STALLED_COMPLETION_RECOVERY");
+  assert.deepEqual(x.sent, []);
+  assert.equal(x.claimed.size, 1);
+});
+
+test("#481 the cancellation claim cannot be turned into a runner approval", async () => {
+  const f = stalledReceiver();
+  await f.recover();
+  assert.equal(f.claimed.size, 1);
+  f.rawRun.status = f.job.status = "waiting";
+  f.endpoints[f.path + "/pending_deployments"] = makeOrdinary("trial-complete").endpoints[f.path + "/pending_deployments"];
+  const claim = [...f.claimed];
+  assert.notEqual((await approveTrialJob(f.input)).code, "APPROVED");
+  assert.deepEqual(f.posts, []);
+  assert.deepEqual([...f.claimed], claim);
+});
+
+test("#481 a released pin never converts a pilot or qualification receipt to ordinary work", async () => {
+  for (const issue of [373, 418, 443, 457, 464, 483]) {
+    const f = stalledReceiver();
+    const sourceKey = "issue:" + issue;
+    Object.assign(f.lifecycle, { issue, sourceKey });
+    f.snapshot.state.mutations["ordinary-admit:" + c.hash(sourceKey)] = true;
+    await f.recover();
+    assert.equal(f.claimed.size, 0, String(issue));
+    assert.deepEqual(f.sent, [], String(issue));
+  }
+  const f = stalledReceiver();
+  f.lifecycle.reason = require("../factory/pilot-runtime-scope.cjs").heldCodeQueuedReason;
+  await f.recover();
+  assert.equal(f.claimed.size, 0);
+  assert.deepEqual(f.sent, []);
+});
+
+test("#481 attempt, deployment and check dates and identities must agree with a stale queue", async () => {
+  for (const update of [
+    (f, t, attempt) => { attempt.updated_at = t; },
+    (f, t, attempt) => { attempt.updated_at = ""; },
+    (f, t, attempt) => { attempt.check_suite_id++; },
+    (f, t, attempt) => { attempt.run_started_at = t; },
+    (f, t) => { f.rawRun.run_started_at = t; },
+    (f, t) => { f.check.started_at = t; },
+    f => { f.check.started_at = "unknown"; },
+    (f, t) => { f.deployment.updated_at = t; },
+    f => { f.deployment.updated_at = "unknown"; },
+    (f, t) => { f.job.updated_at = t; },
+  ]) {
+    const f = stalledReceiver();
+    const attempt = { ...f.rawRun };
+    f.endpoints[f.path + "/attempts/1"] = attempt;
+    update(f, new Date(f.behavior.now - 5000).toISOString(), attempt);
+    await f.recover();
+    assert.deepEqual(f.sent, [], String(update));
+    assert.equal(f.claimed.size, 0, String(update));
+  }
+});
+
+test("#481 the last status lookup cannot hide a new runner, permission, or different run identity", async () => {
+  for (const change of [
+    f => { f.check.status = "in_progress"; },
+    f => { f.endpoints[ROOT + "/actions/variables/FACTORY_ENABLED"].value = "false"; },
+    f => { f.endpoints[ROOT + "/actions/variables/FACTORY_AUTOMATION_ENABLED"].value = "false"; },
+    f => { f.endpoints[ROOT + "/actions/variables/FACTORY_ORDINARY_PICKUP_ENABLED"].value = "false"; },
+    f => { f.endpoints[ROOT + "/actions/variables/FACTORY_ORDINARY_PILOT_ISSUE"].value = "44"; },
+    f => { f.endpoints[ROOT + "/environments/factory-ticket-trial-complete"].protection_rules.pop(); },
+    f => { f.job.runner_id = 12; },
+    f => { f.job.started_at = new Date(f.behavior.now).toISOString(); },
+    f => { f.endpoints[f.path + "/pending_deployments"].push({}); },
+    f => { f.endpoints[f.path + "/approvals"].push({}); },
+    f => { f.rawRun.workflow_id++; },
+    f => { f.rawRun.actor = { ...bot, login: "changed" }; },
+    f => { f.rawRun.head_branch = "different"; },
+    f => { f.rawRun.display_title += "a"; },
+    f => { f.endpoints[f.path + "/attempts/1"] = { ...f.rawRun, check_suite_id: 1 }; },
+  ]) {
+    const f = stalledReceiver();
+    const original = f.input.api.request.bind(f.input.api);
+    let injected = false;
+    f.input.api.request = async (method, key) => {
+      const row = await original(method, key);
+      if (f.claimed.size && key.endsWith("/statuses?per_page=100")) {
+        injected = true;
+        change(f);
+      }
+      return row;
+    };
+    assert.equal((await f.recover()).reason, "HOLD_STALLED_COMPLETION_RECOVERY", String(change));
+    assert.equal(injected, true);
+    assert.deepEqual(f.sent, [], String(change));
+  }
+});
+
+test("#481 stop arriving during the last run lookup still prevents the POST", async () => {
+  const f = stalledReceiver();
+  const original = f.input.api.request.bind(f.input.api);
+  let finishing = false, injected = false;
+  f.input.api.request = async (method, key) => {
+    const row = await original(method, key);
+    if (f.claimed.size && key.endsWith("/statuses?per_page=100")) finishing = true;
+    if (finishing && key === f.path) {
+      f.snapshot.ref = "concurrent-stop";
+      f.snapshot.state.stopped = true;
+      injected = true;
+    }
+    return row;
+  };
+  assert.equal((await f.recover()).reason, "HOLD_STALLED_COMPLETION_RECOVERY");
+  assert.equal(injected, true);
+  assert.deepEqual(f.sent, []);
+});
+
+test("#481 the custom app must be the only waiting gate and the check must point back to this job", async () => {
+  const env = ROOT + "/environments/factory-ticket-trial-complete";
+  for (const change of [
+    f => { f.status.description = "Waiting for reviewer approval"; },
+    f => { f.statuses[2].description = "Waiting for a timer"; },
+    f => { f.endpoints[env].protection_rules = [{ type: "required_reviewers" }]; },
+    f => { f.endpoints[env].protection_rules.push({ type: "wait_timer" }); },
+    f => { delete f.endpoints[env].protection_rules; },
+    f => { f.endpoints[env].protection_rules[0].id++; },
+    f => { f.endpoints[env].deployment_branch_policy.custom_branch_policies = false; },
+    f => { f.endpoints[env].updated_at = new Date(f.behavior.now - 2000).toISOString(); },
+    f => { f.job.check_run_url += "1"; },
+    f => { f.check.deployment.sha = "b".repeat(40); },
+    f => { f.check.deployment.task = "different"; },
+    f => { f.check.deployment.original_environment = "different"; },
+    f => { f.check.deployment.updated_at = new Date(f.behavior.now - 5000).toISOString(); },
+  ]) {
+    const f = stalledReceiver();
+    change(f);
+    await f.recover();
+    assert.deepEqual(f.sent, [], String(change));
+    assert.equal(f.claimed.size, 0, String(change));
+  }
+});
+
+const runnerQueueDelay = 90 * 60 * 1000;
+
+async function approvedReceiver() {
+  const f = stalledReceiver();
+  const queued = new Date(Date.parse(date) + 10 * 60000).toISOString();
+  f.behavior.now = Date.parse(queued) + runnerQueueDelay;
+  Object.assign(f.job, { runner_id: 0, runner_group_id: 0, runner_name: "", runner_group_name: "" });
+  f.deployment.updated_at = f.rawRun.updated_at = queued;
+  f.check.started_at = date;
+  f.statuses.splice(0, 3,
+    { ...f.status, id: 24, state: "queued", created_at: queued, updated_at: queued }, f.status);
+  const binding = await require("../factory/trial-protection.cjs").readQueuedCompletion(f.input);
+  assert.ok(binding?.identity);
+  const { claimPath, identity, spec } = binding;
+  const deliveryPath = claimPath.replace(/\.json$/, "-delivery.json");
+  const claimId = "dc4b7323-ee80-42b9-873f-7320216afad4";
+  const claim = {
+    version: 1, claimId, ...identity, jobId: f.job.id, deploymentId: f.deployment.id,
+    authorizationSource: "github-rest", deploymentStatusId: f.status.id,
+  };
+  const delivery = { version: 1, claimDigest: c.hash(c.json(claim)), status: "sending", sendId: claimId };
+  const save = () => {
+    f.claimed.set(claimPath, c.json(claim));
+    f.claimed.set(deliveryPath, c.json(delivery));
+  };
+  save();
+  const approvals = f.endpoints[f.path + "/approvals"] = [{
+    user: { login: "haide-factory-quota[bot]", type: "Bot", id: 363868726 },
+    state: "approved",
+    environments: [{ id: spec.id, name: spec.environment }],
+  }];
+  return { ...f, claimPath, deliveryPath, claim, delivery, save, approvals };
+}
+
+test("#491 a verified approval followed by 90 minutes without a runner permits one accounting cancellation", async () => {
+  const f = await approvedReceiver();
+  const before = structuredClone([f.lifecycle, f.snapshot.state]);
+  const originals = [...f.claimed];
+  f.behavior.now--;
+  assert.equal((await f.recover()).reason, "HOLD_COMPLETION_RUNNING");
+  assert.deepEqual([...f.claimed], originals);
+  f.behavior.now++;
+  assert.equal((await f.recover()).reason, "STALLED_COMPLETION_CANCEL_REQUESTED");
+  assert.deepEqual(f.sent, ["92"]);
+  assert.deepEqual(f.posts, []);
+  assert.equal(f.claimed.size, 3);
+  assert.deepEqual([...f.claimed].slice(0, 2), originals);
+  assert.deepEqual([f.lifecycle, f.snapshot.state], before);
+  assert.equal((await f.recover()).reason, "HOLD_STALLED_COMPLETION_RECOVERY");
+  assert.deepEqual(f.sent, ["92"]);
+});
+
+test("#491 the exact approval, authorization, sent record and two deployment states must all agree", async () => {
+  for (const change of [
+    f => { f.approvals.length = 0; },
+    f => { f.approvals.push(f.approvals[0]); },
+    f => { f.approvals[0].user.id++; },
+    f => { f.approvals[0].user.type = "User"; },
+    f => { f.approvals[0].user.login = "different[bot]"; },
+    f => { f.approvals[0].state = "rejected"; },
+    f => { f.approvals[0].environments[0].id++; },
+    f => { f.approvals[0].environments[0].name += "-other"; },
+    f => { f.approvals[0].environments.push({}); },
+    f => { f.endpoints[f.path + "/pending_deployments"].push({}); },
+    f => { f.claimed.delete(f.claimPath); },
+    f => { f.claimed.delete(f.deliveryPath); },
+    f => { f.delivery.status = "pending"; f.save(); },
+    f => { f.delivery.sendId = "invalid"; f.save(); },
+    f => { f.delivery.claimDigest = "0".repeat(64); f.save(); },
+    f => { f.status.id--; },
+    f => { f.statuses[0].id = 20; },
+    f => { f.statuses[0].description = "Waiting for review"; },
+    f => { f.statuses.push({ ...f.status, id: 13 }); },
+    f => { f.statuses[0].state = "in_progress"; },
+    f => { f.rawRun.updated_at = date; },
+    f => { f.deployment.updated_at = date; },
+    f => { f.job.runner_id = 12; },
+    f => { f.job.runner_name = "runner"; },
+    f => { f.job.steps.push({}); },
+    f => { f.job.updated_at = new Date(f.behavior.now - runnerQueueDelay + 1).toISOString(); },
+    f => { f.job.started_at = f.rawRun.updated_at; },
+    f => { f.check.started_at = f.rawRun.updated_at; },
+    f => { f.snapshot.state.stopped = true; },
+    f => { f.behavior.terminal = false; },
+    f => { f.snapshot.state.meteredCompletion.attempt = 2; },
+  ]) {
+    const f = await approvedReceiver();
+    change(f);
+    const before = [...f.claimed];
+    await f.recover();
+    assert.deepEqual(f.sent, [], String(change));
+    assert.deepEqual([...f.claimed], before, String(change));
+  }
+  for (const key of ["jobId", "deploymentId", "runId", "approvalDeadlineMs", "head",
+    "grantId", "authorizationSource", "claimId", "deploymentStatusId", "environmentId"]) {
+    const f = await approvedReceiver();
+    f.claim[key] = "mismatch";
+    f.delivery.claimDigest = c.hash(c.json(f.claim));
+    f.save();
+    await f.recover();
+    assert.deepEqual(f.sent, [], key);
+    assert.equal(f.claimed.size, 2, key);
+  }
+});
+
+test("#491 recheck before sending even after a durable record and never repeat an uncertain cancellation", async () => {
+  for (const change of [
+    f => { f.claimed.delete(f.deliveryPath); },
+    f => { f.claimed.delete(f.claimPath); },
+    f => { f.approvals[0].user.id++; },
+    f => { f.statuses[0].state = "in_progress"; },
+    f => { f.snapshot.state.stopped = true; },
+    f => { f.job.runner_id++; },
+    f => { f.behavior.terminal = false; },
+  ]) {
+    const f = await approvedReceiver();
+    const save = f.input.store.save;
+    f.input.store.save = async (...args) => {
+      const next = await save(...args);
+      change(f);
+      return next;
+    };
+    assert.equal((await f.recover()).reason, "HOLD_STALLED_COMPLETION_RECOVERY", String(change));
+    assert.deepEqual(f.sent, []);
+  }
+  const f = await approvedReceiver();
+  await Promise.all([f.recover(), f.recover()]);
+  assert.deepEqual(f.sent, ["92"]);
+  const x = await approvedReceiver();
+  const { authorizeStalledCancellation } = require("../factory/stalled-completion.cjs");
+  const calls = [];
+  await x.recover({ async cancel(proof) {
+    calls.push(await authorizeStalledCancellation(proof, x.input.api));
+    throw Error("No response");
+  } });
+  assert.deepEqual(calls, ["92"]);
+  await x.recover();
+  assert.deepEqual(x.sent, []);
+});
+
+test("#491 and #481 require fresh single-slot, deployment and cost policy evidence before claiming and sending", async () => {
+  const { currentReviewAuthorization } = require("../factory/hosted-reserved-supervision.cjs");
+  const live = {
+    FACTORY_ENABLED: "true", FACTORY_AUTOMATION_ENABLED: "true",
+    FACTORY_MAX_CONCURRENT_TICKETS: "1", FACTORY_DEPLOYMENT_HOLD: "true",
+  };
+  const policy = { controls: { cloudflare: { status: "not-used" } }, additionalSpendUsd: 0 };
+  for (const fixture of [approvedReceiver, stalledReceiver]) {
+    const noProof = await fixture();
+    await noProof.recover({ confirmAuthorization: undefined });
+    assert.equal(noProof.claimed.size, fixture === approvedReceiver ? 2 : 0);
+    assert.deepEqual(noProof.sent, []);
+    for (const [key, changed] of Object.entries({
+      FACTORY_MAX_CONCURRENT_TICKETS: "2",
+      FACTORY_DEPLOYMENT_HOLD: "false",
+      FACTORY_SHARED_ZERO_COST_POLICY: "{}",
+    })) {
+      for (const when of ["before", "after"]) {
+        const f = await fixture();
+        const original = [...f.claimed];
+        const rows = { ...live, FACTORY_SHARED_ZERO_COST_POLICY_ENABLED: "true",
+          FACTORY_SHARED_ZERO_COST_POLICY: JSON.stringify(policy) };
+        const configApi = { async request(method, path) {
+          const name = path.split("/").pop();
+          assert.equal(method, "GET");
+          return { name, value: rows[name] };
+        } };
+        if (when === "before") rows[key] = changed;
+        const save = f.input.store.save;
+        f.input.store.save = async (...args) => {
+          const ref = await save(...args);
+          rows[key] = changed;
+          return ref;
+        };
+        const confirmAuthorization = () => currentReviewAuthorization({
+          live, policy, configApi, legacyPolicy: null, current: () => true,
+        });
+        await f.recover({ confirmAuthorization });
+        assert.deepEqual(f.sent, [], key + " " + when);
+        assert.equal(f.claimed.size, original.length + Number(when === "after"), key + " " + when);
+        assert.deepEqual([...f.claimed].slice(0, original.length), original);
+      }
+    }
+  }
+});
+
+test("#491 rejects incomplete approval and pending histories, even on the last read", async () => {
+  for (const fixture of [approvedReceiver, stalledReceiver]) {
+    for (const endpoint of ["/approvals", "/pending_deployments"]) {
+      for (const at of [1, 4]) {
+        const f = await fixture();
+        const original = f.claimed.size;
+        const read = f.input.api.readPage.bind(f.input.api);
+        let observations = 0;
+        f.input.api.readPage = async key => {
+          const page = await read(key);
+          if (key === f.path + endpoint && ++observations === at) page.link = "next";
+          return page;
+        };
+        await f.recover();
+        assert.equal(observations, at);
+        assert.deepEqual(f.sent, []);
+        assert.equal(f.claimed.size, original + Number(at === 4));
+      }
+    }
+  }
+});
