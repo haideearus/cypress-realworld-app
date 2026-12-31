@@ -122,6 +122,33 @@ async function readHostedCostPolicy(configApi, legacyPolicy) {
   }
 }
 
+// The initial approval can outlive a settings or budget change during a
+// long proof read. Reuse the captured policy only if it is still authorized.
+async function currentReviewAuthorization({ configApi, live, policy, legacyPolicy, current }) {
+  try {
+    if (!current() || !policy || live.FACTORY_ENABLED !== "true" ||
+        live.FACTORY_AUTOMATION_ENABLED !== "true" || live.FACTORY_DEPLOYMENT_HOLD !== "true" ||
+        live.FACTORY_MAX_CONCURRENT_TICKETS !== "1") return false;
+    const names = Object.keys(live).filter(name => name !== "FACTORY_ACTIVITY_ISSUE_NUMBER");
+    const [active, matches] = await Promise.all([
+      readHostedCostPolicy(configApi, legacyPolicy),
+      Promise.all(names.map(async name => {
+        try {
+          const row = await configApi.request("GET", ROOT + "/actions/variables/" + name);
+          return row?.name === name && row.value === live[name];
+        } catch (error) {
+          return error?.status === 404 && live[name] === "" &&
+            (expected[name] === "" || optional.includes(name));
+        }
+      })),
+    ]);
+    return !!active && matches.every(Boolean) && (active === legacyPolicy) === (policy === legacyPolicy) &&
+      json(active) === json(policy) && current();
+  } catch {
+    return false;
+  }
+}
+
 function eligiblePhase(lifecycle, phase, now) {
   if (!["code", "review"].includes(phase)) return true;
   if (lifecycle.reason !== heldCodeQueuedReason && installedRoleCapability(phase)) return true;
@@ -279,7 +306,7 @@ function createHostedSupervisor(host) {
       return { code: "HOLD_SUPERVISION_WINDOW" };
     const signal = AbortSignal.any([incoming, AbortSignal.timeout(windowMs)]);
     const { makeHostedClients } = require("./hosted-supervision-github.cjs");
-    const { api: provider, reader, configApi, openApproval, cancelExpiredReview, ensureStageTag } =
+    const { api: provider, reader, configApi, openApproval, cancelExpiredReview, cancelStalledCompletion, ensureStageTag } =
       await makeHostedClients({ sponsorPrivateKey, quotaPrivateKey }, { signal, now });
     const [live, policy] = await Promise.all([settings(configApi), readHostedCostPolicy(configApi, legacyPolicy)]);
     // Accounting can still reconcile an already-bound run during a policy outage.
@@ -342,8 +369,11 @@ function createHostedSupervisor(host) {
     const decisionApi = { ...reader, request(method, path, body) {
       return method === "GET" ? reader.request(method, path, body) : api.request(method, path, body);
     } };
+    const confirmAuthorization = () =>
+      currentReviewAuthorization({ configApi, live, policy, legacyPolicy, current });
     const decision = ({ runId, role }) => decideProtection({
       api: decisionApi, store, runId, role, mode: "approve", env, signal,
+      confirmReviewApproval: confirmAuthorization,
       async openApproval() {
         if (!(await scopedForward()) || !current()) throw Error("Hosted approval authorization ended");
         const approve = await openApproval({ runId, environment: scopes.get(role) });
@@ -425,9 +455,20 @@ function createHostedSupervisor(host) {
           (companion.status === "reserved" ||
             (companion.status === "settled" && !view.state.activeTickets[entry.lifecycleId]));
         if (entry && ((!staged && !qualification) || allowed(view).has(entry.lifecycleId)) &&
-            (accountingOnly || (active && freshCost && await scopedForward(view))))
-          await superviseCompletion({ store, api, readApi: decisionApi, env, services, expectedActorId: actorId,
-            transport, lifecycleIds: qualification ? allowed(view) : undefined });
+            (accountingOnly || (active && freshCost && await scopedForward(view)))) {
+          const recoverQueued = !staged && !qualification && active && freshCost && accountingOnly
+            ? bound => require("./stalled-completion.cjs").recoverStalledCompletion({
+                ...bound, store, api: reader, signal, current, confirmAuthorization, cancel: cancelStalledCompletion,
+                ordinaryCostDeadline: () => current() ? costDeadline : null,
+              })
+            : undefined;
+          const result = await superviseCompletion({
+            store, api, readApi: decisionApi, env, services, expectedActorId: actorId,
+            transport, lifecycleIds: qualification ? allowed(view) : undefined, recoverQueued,
+          });
+          if (["STALLED_COMPLETION_CANCEL_REQUESTED", "HOLD_STALLED_COMPLETION_RECOVERY"].includes(result.reason))
+            return { code: result.reason };
+        }
         if (view.state.stopped || !active) return { code: "STOPPED" };
         if (!freshCost) return { code: "HOLD_COST_CONFIGURATION" };
         if (!staged && !qualification && (!installedRoleCapability("code") || !installedRoleCapability("review")))
@@ -491,5 +532,5 @@ function createHostedSupervisor(host) {
   };
 }
 
-module.exports = { createHostedSupervisor, readHostedCostPolicy, superviseHostedWindow, waitingForStamp, eligiblePhase, scopedLifecycles,
+module.exports = { createHostedSupervisor, readHostedCostPolicy, currentReviewAuthorization, superviseHostedWindow, waitingForStamp, eligiblePhase, scopedLifecycles,
   recoverableScopedTriage, eligibleQualification, eligibleOrdinary, prepareOrdinaryMerge };

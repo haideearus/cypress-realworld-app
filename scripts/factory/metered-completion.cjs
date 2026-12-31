@@ -235,11 +235,18 @@ async function findRun(api, grant, dispatch) {
   return matches.length === 1 && numericId(String(matches[0].id)) ? String(matches[0].id) : null;
 }
 
-async function observeBound({ api, store, snapshot, entry, grant, raw }) {
+async function observeBound({ api, store, snapshot, entry, grant, raw, recoverQueued }) {
   const { run } = grant;
   raw ??= await exactAttempt(api, run.runId);
-  if (!matchesRun(raw, run.runId, grant, entry.dispatch) || raw.status !== "completed")
-    return hold("HOLD_COMPLETION_RUNNING");
+  if (!matchesRun(raw, run.runId, grant, entry.dispatch)) return hold("HOLD_COMPLETION_RUNNING");
+  // Only the hosted ordinary worker supplies this hook. A cancellation request
+  // is never a terminal receipt. Reconciliation below still needs GitHub's result.
+  if (raw.status === "queued" && recoverQueued && !snapshot.state.stopped &&
+      !Object.hasOwn(entry, "attempt")) {
+    const recovery = await recoverQueued({ snapshot, entry, grant });
+    if (recovery) return recovery;
+  }
+  if (raw.status !== "completed") return hold("HOLD_COMPLETION_RUNNING");
   const roster = await api.request(
     "GET",
     `${ROOT}/actions/runs/${run.runId}/attempts/1/jobs?per_page=100`
@@ -454,6 +461,7 @@ async function superviseCompletion({
   env,
   services,
   lifecycleIds,
+  recoverQueued,
 }) {
   let unsent;
   try {
@@ -506,7 +514,7 @@ async function superviseCompletion({
         }
         return hold("HOLD_COMPLETION_RECONCILIATION");
       }
-      return await observeBound({ api: readApi, store, snapshot, entry, grant });
+      return await observeBound({ api: readApi, store, snapshot, entry, grant, recoverQueued });
     }
     if (entry.dispatch) {
       const runId = await findRun(readApi, grant, entry.dispatch);

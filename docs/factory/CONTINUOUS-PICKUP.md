@@ -238,3 +238,95 @@ The first turn receives at most 701,328 of those coding units. A failed, altered
 replayed authorization cannot reset this budget. The stop switch and production approval
 still apply. An unsuccessful new attempt stays visible and cannot authorize another retry
 through this path. This supervised exercise does not count toward the two unattended merges.
+
+## Recover an accounting job that never acquired a runner
+
+[Issue #492](https://github.com/haideearus/cypress-realworld-app/issues/492)
+tracks a gap in [#481's first accounting run](https://github.com/haideearus/cypress-realworld-app/actions/runs/52749526638).
+Triage had finished. The deployment showed a wait for the quota app, but the
+run and job stayed queued and GitHub returned no pending deployment to approve.
+After an operator cancelled this job, the existing worker settled its zero
+usage and [completed accounting](https://github.com/haideearus/cypress-realworld-app/actions/runs/52766105665)
+on a fresh grant without repeating triage.
+
+The hosted worker checks for that exact disagreement during ordinary pickup.
+It considers only the first model-free completion of the one active ticket.
+The stage must be terminal and the run must still be bound to the same ticket,
+grant, actor, immutable workflow and first attempt.
+
+- Wait at least 30 minutes from the newest relevant timestamp. Match the single
+  queued job to its GitHub Actions check and deployment. The verified status
+  history must show waiting, then queued, then waiting.
+- Require the expected quota rule, no approval or pending deployment, no
+  runner, no steps and no earlier protection claim or delivery record. A real
+  pending approval stays with the normal approval process.
+- Recheck the evidence before claiming the action. Use the same exclusive
+  ledger path as approval. A cancellation record cannot authorize a runner.
+  Recheck the claim, provider evidence, stop and current attempt before the
+  one ordinary cancellation request. The worker cannot force-cancel or rerun
+  the stage through this path.
+- `STALLED_COMPLETION_CANCEL_REQUESTED` means the request was sent. The next
+  check must see real terminal evidence before it settles any usage. Only the
+  existing resource policy can reserve another accounting grant. A cancelled
+  run without a runner costs zero runner time. All previous attempts stay in
+  the ledger, and the coding and review budget stays with the ticket.
+- If the write or response is uncertain, inspect the run and its
+  `trial-job-protection` record. `HOLD_STALLED_COMPLETION_RECOVERY` does
+  not grant permission to delete the claim or replay a request. A later
+  terminal result can still settle normally. An unresolved claim needs
+  investigation.
+
+This path cannot cancel coding, review, CI, deployment, a pilot, a qualification
+or a second accounting attempt. Installing a changed controller still requires
+fresh runtime evidence, independent review, both protected checks and named
+approval for production.
+
+## An approved accounting job can still have no runner
+
+[The coding stage for #491](https://github.com/haideearus/cypress-realworld-app/actions/runs/52818354779)
+passed. GitHub recorded the quota app's approval for the
+[accounting job](https://github.com/haideearus/cypress-realworld-app/actions/runs/52823087259).
+The worker could see a queued check, no steps and no runner. This is a separate
+case from #481. A queued job alone never authorizes intervention.
+
+- Apply the same restrictions on the original stage, first model-free job,
+  protected environment, control switches and stop. Require an initial wait
+  followed by a single queue event, and at least 90 minutes since the last
+  signal. The 90 minutes are a factory threshold. GitHub can assign a runner
+  later, and delay alone does not establish a provider outage.
+- Require exactly one recorded approval from the quota app for this environment,
+  no pending approval, a matching original claim and a matching record that the
+  send began. A send marker without a matching approval is ambiguous.
+- Preserve both records. Bind a new `-runner-wait-cancel.json` record to their
+  digests and the exact job. Verify the decision again before the one ordinary
+  cancellation request. No second request follows a lost response. If the
+  runner starts during the request, use the actual terminal results for usage.
+- The cancellation never finishes the stage or reserves another grant. Only
+  the normal supervisor can settle the old job from a provider receipt, then
+  request a bounded accounting retry under the ticket's existing allowance.
+
+## Resume the first required review check after a worker interruption
+
+The bot stored a claim for [the review check on PR #495](https://github.com/haideearus/cypress-realworld-app/actions/runs/52773567155).
+GitHub still showed one pending environment, no runner, no approvals and no steps.
+The original [claim](https://github.com/haideearus/cypress-realworld-app/commit/ec983457aa29bc587dbf2e9866c88dd010f6410c)
+alone cannot tell us whether the worker sent the request.
+
+For a new bot publication the worker saves the claim and a delivery record in
+one ledger update. The delivery record is tied to the exact claim digest.
+
+- A `pending` record allows another worker to recheck the same job. The worker
+  checks the signed review, pull request, base, job, grant, quota rule, stop
+  flag and budget again. Exactly one pending environment and an empty approval
+  history are required.
+- Before requesting a runner, the worker changes the delivery to `sending`
+  with a unique ID and a conditional update. Only one worker can advance the
+  same ledger reference. It checks the provider evidence again before sending.
+- If a local check fails before the callback begins, only the matching claim
+  and sending record can go back to `pending`. A timeout after sending, a
+  previous claim without a delivery record or an uncertain ledger write stays
+  held for investigation. Never delete or reset a claim to retry it.
+
+This request can only start the first funded check. GitHub still runs the
+required check and reports its own result. No new coding attempt, review,
+approval of production or merge is part of this recovery.
