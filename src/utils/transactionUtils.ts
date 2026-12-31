@@ -23,7 +23,6 @@ import {
   isEqual,
   join,
   pick,
-  values,
   has,
   find,
   omit,
@@ -112,7 +111,10 @@ export const receiverIsCurrentUser = (currentUser: User, transaction: Transactio
   isEqual(get("id", currentUser), get("receiverId", transaction));
 
 export const formatFullName = (user: User) =>
-  flow(pick(["firstName", "lastName"]), values, join(" "))(user);
+  [user.firstName, user.lastName]
+    .map((namePart) => (namePart ?? "").trim())
+    .filter((namePart) => namePart.length > 0)
+    .join(" ");
 
 export const isCommentNotification = (
   notification: NotificationType
