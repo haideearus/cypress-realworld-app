@@ -17,6 +17,7 @@ const {
   VERDICT_LANE, VERDICT_PERMIT_LANE,
   RENEW_LANE, RENEW_PERMIT_LANE, RENEW_ROLES_LANE,
   CLOSURE_LANE, COMPLETION_LANE,
+  RECEIPT_LANE, RECEIPT_PERMIT_LANE, RECEIPT_ROLES_LANE,
   BOUNDS_LANE, BOUNDS_PERMIT_LANE, BOUNDS_ROLES_LANE,
   WEEKLY_LANE, WEEKLY_PERMIT_LANE, WEEKLY_ROLES_LANE,
   MEASUREMENT_LANE, TERMINAL_LANE, TERMINAL_PERMIT_LANE, TERMINAL_ROLES_LANE,
@@ -103,6 +104,9 @@ const registryOperations = Object.freeze(Object.fromEntries([
   ["ticket-order", ORDER_LANE],
   ["closure", CLOSURE_LANE],
   ["completion", COMPLETION_LANE],
+  ["receipt-setup", RECEIPT_LANE],
+  ["receipt-permit", RECEIPT_PERMIT_LANE],
+  ["receipt-install", RECEIPT_ROLES_LANE],
   ["bounds-setup", BOUNDS_LANE],
   ["bounds-permit", BOUNDS_PERMIT_LANE],
   ["bounds-install", BOUNDS_ROLES_LANE],
@@ -205,9 +209,9 @@ async function main(args, env = process.env) {
     const result = await checkBootstrapMergeReady({ api, store, key });
     return result.ok && result.head !== expectedHead ? hold("REVIEWED_CHECKOUT") : result;
   }
-  const authorizeCost = (now) => [REGISTRY_RETRY_BOOTSTRAP_KEY, EXERCISE_PERMIT_LANE, RECOVERY_PERMIT_LANE, DURABLE_PERMIT_LANE, PUBLICATION_PERMIT_LANE, VERDICT_PERMIT_LANE, REWORK_PERMIT_LANE, RENEW_PERMIT_LANE, BALANCE_PERMIT_LANE, PAGINATION_PERMIT_LANE, TERMINAL_PERMIT_LANE, WEEKLY_PERMIT_LANE, BOUNDS_PERMIT_LANE].includes(key)
+  const authorizeCost = (now) => [REGISTRY_RETRY_BOOTSTRAP_KEY, EXERCISE_PERMIT_LANE, RECOVERY_PERMIT_LANE, DURABLE_PERMIT_LANE, PUBLICATION_PERMIT_LANE, VERDICT_PERMIT_LANE, REWORK_PERMIT_LANE, RENEW_PERMIT_LANE, BALANCE_PERMIT_LANE, PAGINATION_PERMIT_LANE, TERMINAL_PERMIT_LANE, WEEKLY_PERMIT_LANE, BOUNDS_PERMIT_LANE, RECEIPT_PERMIT_LANE].includes(key)
     ? retryCostAuthorization(require("./runtime-capabilities.json").records.at(-1)?.proof, env, now,
-        [WEEKLY_PERMIT_LANE, BOUNDS_PERMIT_LANE].includes(key) ? 483 : key === TERMINAL_PERMIT_LANE ? 464 : [BALANCE_PERMIT_LANE, PAGINATION_PERMIT_LANE].includes(key) ? 457 : key === RENEW_PERMIT_LANE ? 443 : key === REGISTRY_RETRY_BOOTSTRAP_KEY ? 373 : [VERDICT_PERMIT_LANE, REWORK_PERMIT_LANE].includes(key) ? 433 : require("./qualification-exercise.cjs").issue)
+        key === RECEIPT_PERMIT_LANE ? 503 : [WEEKLY_PERMIT_LANE, BOUNDS_PERMIT_LANE].includes(key) ? 483 : key === TERMINAL_PERMIT_LANE ? 464 : [BALANCE_PERMIT_LANE, PAGINATION_PERMIT_LANE].includes(key) ? 457 : key === RENEW_PERMIT_LANE ? 443 : key === REGISTRY_RETRY_BOOTSTRAP_KEY ? 373 : [VERDICT_PERMIT_LANE, REWORK_PERMIT_LANE].includes(key) ? 433 : require("./qualification-exercise.cjs").issue)
     : ordinaryCostAuthorization(env, now);
   const costDeadline = (now) => {
     const cost = authorizeCost(now);

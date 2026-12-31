@@ -22,6 +22,7 @@ const PREVIOUS_PUBLICATION_CI_WORKFLOW_BLOB = "d12acdeae11349c30a139bbc1e53d2291
 const LIVE_BASE_CI_WORKFLOW_BLOB = "fe9fb62f1c616749ba61addc6f06f0b5db50f102";
 const PUBLICATION_CI_WORKFLOW_BLOB = "76d9fcd11cdfc0ded5106532339fa2f4642e934a";
 const VERDICT_CI_WORKFLOW_BLOB = "c867a49792002b9b97ead311767e6d5aba9547e2";
+const RECEIPT_CI_BLOB = "3ff5bd161b9faa4104fda9d8fd172ef1d332dee4";
 const CLOSURE_CI_BLOB = "1abd4b788a93ec3fb5c93f8007caf7f6873ea225";
 const BOUNDS_CI_BLOB = "7c461eb26785ef1688c2c9f58ee5a57ffc9e6cec";
 const WEEKLY_CI_BLOB = "67def364e0869cab3ac12f10beb6e1a66d9eb87f";
@@ -44,7 +45,7 @@ const isQualificationCI = blob => blob === QUALIFICATION_CI_WORKFLOW_BLOB ||
   blob === PREVIOUS_PUBLICATION_CI_WORKFLOW_BLOB || blob === LIVE_BASE_CI_WORKFLOW_BLOB ||
   blob === PUBLICATION_CI_WORKFLOW_BLOB || blob === VERDICT_CI_WORKFLOW_BLOB || blob === REWORK_CI_WORKFLOW_BLOB ||
   blob === RENEW_CI_WORKFLOW_BLOB || blob === HANDOFF_CI_455_BLOB || blob === PAGINATION_CI_BLOB || blob === TERMINAL_CI_BLOB ||
-  blob === MEASURED_CI_BLOB || blob === WEEKLY_CI_BLOB || blob === BOUNDS_CI_BLOB || blob === CLOSURE_CI_BLOB;
+  blob === MEASURED_CI_BLOB || blob === WEEKLY_CI_BLOB || blob === BOUNDS_CI_BLOB || blob === CLOSURE_CI_BLOB || blob === RECEIPT_CI_BLOB;
 const projectedCI = blob => isManualTrialCI(blob) || isQualificationCI(blob);
 const ticketCI = blob => blob === CI_WORKFLOW_BLOB || isQualificationCI(blob);
 // GitHub enforces cancellation five minutes after it starts. Include timestamp precision.
@@ -522,6 +523,7 @@ module.exports = {
   TERMINAL_CI_BLOB,
   MEASURED_CI_BLOB,
   WEEKLY_CI_BLOB,
+  RECEIPT_CI_BLOB,
   CLOSURE_CI_BLOB,
   BOUNDS_CI_BLOB,
   HANDOFF_CI_455_BLOB,

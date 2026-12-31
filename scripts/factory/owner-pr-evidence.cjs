@@ -16,7 +16,7 @@ const {
   RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB, DURABLE_CI_WORKFLOW_BLOB,
   PREVIOUS_PUBLICATION_CI_WORKFLOW_BLOB, LIVE_BASE_CI_WORKFLOW_BLOB, PUBLICATION_CI_WORKFLOW_BLOB,
   VERDICT_CI_WORKFLOW_BLOB,
-  REWORK_CI_WORKFLOW_BLOB, RENEW_CI_WORKFLOW_BLOB, HANDOFF_CI_455_BLOB, PAGINATION_CI_BLOB, TERMINAL_CI_BLOB, MEASURED_CI_BLOB, WEEKLY_CI_BLOB, BOUNDS_CI_BLOB, CLOSURE_CI_BLOB,
+  REWORK_CI_WORKFLOW_BLOB, RENEW_CI_WORKFLOW_BLOB, HANDOFF_CI_455_BLOB, PAGINATION_CI_BLOB, TERMINAL_CI_BLOB, MEASURED_CI_BLOB, WEEKLY_CI_BLOB, BOUNDS_CI_BLOB, CLOSURE_CI_BLOB, RECEIPT_CI_BLOB,
   CHECKPOINT_CI_WORKFLOW_BLOB,
   PILOT_RENEWAL_CI_WORKFLOW_BLOB,
   CI_WORKFLOW,
@@ -34,7 +34,7 @@ const {
   RECOVERY_QUALIFICATION_REVIEW_WORKFLOW_BLOB, DURABLE_REVIEW_WORKFLOW_BLOB,
   PREVIOUS_PUBLICATION_REVIEW_WORKFLOW_BLOB, LIVE_BASE_REVIEW_WORKFLOW_BLOB, PUBLICATION_REVIEW_WORKFLOW_BLOB,
   VERDICT_REVIEW_WORKFLOW_BLOB,
-  REWORK_REVIEW_WORKFLOW_BLOB, RENEW_REVIEW_WORKFLOW_BLOB, HANDOFF_REVIEW_455_BLOB, PAGINATION_REVIEW_BLOB, TERMINAL_REVIEW_BLOB, MEASURED_REVIEW_BLOB, WEEKLY_REVIEW_BLOB, BOUNDS_REVIEW_BLOB, CLOSURE_REVIEW_BLOB,
+  REWORK_REVIEW_WORKFLOW_BLOB, RENEW_REVIEW_WORKFLOW_BLOB, HANDOFF_REVIEW_455_BLOB, PAGINATION_REVIEW_BLOB, TERMINAL_REVIEW_BLOB, MEASURED_REVIEW_BLOB, WEEKLY_REVIEW_BLOB, BOUNDS_REVIEW_BLOB, CLOSURE_REVIEW_BLOB, RECEIPT_REVIEW_BLOB,
   CHECKPOINT_REVIEW_WORKFLOW_BLOB,
   PILOT_RENEWAL_REVIEW_WORKFLOW_BLOB,
 } = require("./initial-review-check.cjs");
@@ -236,6 +236,62 @@ async function landedClosure(api, subject, { store, snapshot }) {
   }
 }
 const closureWorkflowBlobs = Object.freeze({ verify: CLOSURE_CI_BLOB, review: CLOSURE_REVIEW_BLOB });
+
+// One measured upgrade over the protected accounting repair. The two
+// following pull requests each append exactly one authenticated record.
+const RECEIPT_BASE = "f0004e027f981656fad768b9cbf362c38db4e58c";
+const RECEIPT_PULL = 501;
+const RECEIPT_BRANCH = "codex/383-keep-complete-usage";
+const RECEIPT_PERMIT_BRANCH = "codex/383-bind-name-measurement";
+const RECEIPT_LANE = "receipt-setup-383";
+const RECEIPT_PERMIT_LANE = "receipt-permit-383";
+const RECEIPT_ROLES_LANE = "receipt-install-383";
+const receiptPaths = new Set([
+  ".github/workflows/factory-ci.yml",
+  ".github/workflows/factory-review-status.yml",
+  "docs/factory/VERIFIED-RELEASES.md",
+  "scripts/factory/factory-pr-identity.cjs",
+  "scripts/factory/initial-review-check.cjs",
+  "scripts/factory/native-ci-index.cjs",
+  "scripts/factory/owner-pr-bootstrap-cli.cjs",
+  "scripts/factory/owner-pr-bootstrap-state.cjs",
+  "scripts/factory/owner-pr-evidence.cjs",
+  "scripts/factory/pilot-runtime-scope.cjs",
+  "scripts/factory/qualification-evidence.cjs",
+  "scripts/factory/qualification-exercise.cjs",
+  "scripts/factory/stage-ticket-code.cjs",
+  "scripts/tests/factory-code-timeout-receipt.test.cjs",
+  "scripts/tests/factory-gate-status.test.cjs",
+  "scripts/tests/factory-handoff-qualification.test.cjs",
+  "scripts/tests/factory-native-ci-gate.test.cjs",
+  "scripts/tests/factory-owner-pr-bootstrap-workflows.test.cjs",
+  "scripts/tests/factory-qualification-evidence.test.cjs",
+]);
+async function testedCompletion(api, subject, { store, snapshot }) {
+  try {
+    if (subject.base !== RECEIPT_BASE || subject.pull !== RECEIPT_PULL) return false;
+    const { plan, receipt } = await require("./owner-pr-bootstrap-state.cjs")
+      .readBootstrap(store, snapshot, COMPLETION_LANE);
+    const commit = await get(api, "/git/commits/" + subject.base);
+    if (!plan?.target || !receipt || receipt.overrun !== false || plan.target.pull !== 494 ||
+        plan.target.branch !== "codex/492-recover-stalled-completion" ||
+        plan.target.base !== "0ef7b8486fbe7ba3cd0f21a45d163df7b5cdda76" ||
+        receipt.planDigest !== c.hash(plan) || receipt.checks?.verify?.conclusion !== "success" ||
+        receipt.checks?.review?.conclusion !== "success" || commit.sha !== subject.base ||
+        commit.tree?.sha !== plan.target.tree || commit.parents?.length !== 1 ||
+        commit.parents[0].sha !== plan.target.base) return false;
+    const tested = await require("./feature-run.cjs").verifyWeeklyTestedMain(api, subject.base);
+    if (!tested?.ok) return false;
+    const main = await require("./owner-main-ci.cjs").readOwnerMainCIReceipt({
+      api, store, snapshot, head: subject.base, runId: String(tested.ciRunId),
+    });
+    return main?.pull === 494 && main.planDigest === receipt.planDigest &&
+      main.head === subject.base && await releaseBase({ store, snapshot });
+  } catch {
+    return false;
+  }
+}
+const receiptWorkflowBlobs = Object.freeze({ verify: RECEIPT_CI_BLOB, review: RECEIPT_REVIEW_BLOB });
 
 // A failed caller contract needs fresh hosted proof before a correction.
 // Do not modify the failed attempt or consume the earlier installation lane.
@@ -641,6 +697,7 @@ const policyBoundBootstrapKey = (key) => registryCandidateKey(key) ||
   key === PUBLICATION_ARCHIVE || key === PUBLICATION_SETUP_LANE || key === LIVE_BASE_LANE ||
   key === ORDER_LANE || key === VERDICT_LANE || key === VERDICT_PERMIT_LANE ||
   key === CLOSURE_LANE || key === COMPLETION_LANE ||
+  key === RECEIPT_LANE || key === RECEIPT_PERMIT_LANE || key === RECEIPT_ROLES_LANE ||
   key === BOUNDS_LANE || key === BOUNDS_PERMIT_LANE || key === BOUNDS_ROLES_LANE ||
   key === WEEKLY_LANE || key === WEEKLY_PERMIT_LANE || key === WEEKLY_ROLES_LANE ||
   key === MEASUREMENT_LANE || key === TERMINAL_LANE || key === TERMINAL_PERMIT_LANE || key === TERMINAL_ROLES_LANE ||
@@ -663,6 +720,9 @@ const pinnedBootstrapWorkflows = {
   [VERDICT_PERMIT_LANE]: verdictWorkflowBlobs,
   [CLOSURE_LANE]: closureWorkflowBlobs,
   [COMPLETION_LANE]: closureWorkflowBlobs,
+  [RECEIPT_LANE]: receiptWorkflowBlobs,
+  [RECEIPT_PERMIT_LANE]: receiptWorkflowBlobs,
+  [RECEIPT_ROLES_LANE]: receiptWorkflowBlobs,
   [BOUNDS_LANE]: boundsWorkflowBlobs,
   [BOUNDS_PERMIT_LANE]: boundsWorkflowBlobs,
   [BOUNDS_ROLES_LANE]: boundsWorkflowBlobs,
@@ -721,6 +781,12 @@ function bootstrapKeyFor(target) {
     return target.pull === 504 && target.base === CLOSURE_BASE && sha(target.head) ? CLOSURE_LANE : null;
   if (target.branch === "codex/492-recover-stalled-completion")
     return target.pull === 494 && target.base !== CLOSURE_BASE && sha(target.head) ? COMPLETION_LANE : null;
+  if (target.branch === RECEIPT_BRANCH)
+    return target.pull === RECEIPT_PULL && target.base === RECEIPT_BASE && sha(target.head) ? RECEIPT_LANE : null;
+  if (target.branch === RECEIPT_PERMIT_BRANCH)
+    return target.pull > 504 && sha(target.head) ? RECEIPT_PERMIT_LANE : null;
+  if (target.branch === "codex/383-install-qualified-roles")
+    return target.pull > 505 && sha(target.head) ? RECEIPT_ROLES_LANE : null;
   if (target.branch === BOUNDS_BRANCH)
     return target.pull === BOUNDS_PULL && target.base === BOUNDS_BASE && sha(target.head) ? BOUNDS_LANE : null;
   if (target.branch === BOUNDS_PERMIT_BRANCH)
@@ -1185,7 +1251,7 @@ const knownWorkflows = (blobs) =>
   [workflowBlobs, bootstrapWorkflowBlobs, manualTrialWorkflowBlobs, registryRecoveryWorkflowBlobs,
     registryRequalificationWorkflowBlobs, pilotRenewalWorkflowBlobs, handoffWorkflowBlobs, checkpointWorkflowBlobs,
     qualificationWorkflowBlobs, recoveryWorkflowBlobs, durableWorkflowBlobs, originalPublicationWorkflowBlobs,
-    liveBaseWorkflowBlobs, publicationWorkflowBlobs, verdictWorkflowBlobs, reworkWorkflowBlobs, renewalWorkflowBlobs, continuousWorkflowBlobs, paginationWorkflowBlobs, terminalWorkflowBlobs, measuredWorkflowBlobs, weeklyWorkflowBlobs, boundsWorkflowBlobs, closureWorkflowBlobs]
+    liveBaseWorkflowBlobs, publicationWorkflowBlobs, verdictWorkflowBlobs, reworkWorkflowBlobs, renewalWorkflowBlobs, continuousWorkflowBlobs, paginationWorkflowBlobs, terminalWorkflowBlobs, measuredWorkflowBlobs, weeklyWorkflowBlobs, boundsWorkflowBlobs, closureWorkflowBlobs, receiptWorkflowBlobs]
     .some(expected => same(blobs, expected));
 const isOwner = (user) => user?.id === OWNER_ID && user.login === OWNER && user.type === "User";
 const isRepository = (repo) =>
@@ -1281,6 +1347,9 @@ function permittedFile(file, bootstrapKey) {
   if (bootstrapKey === ORDER_LANE) return file.status === "modified" && orderPaths.has(path);
   if (bootstrapKey === CLOSURE_LANE) return closurePaths.get(path) === file.status;
   if (bootstrapKey === COMPLETION_LANE) return completionPatch.get(path) === file.status + " " + file.sha;
+  if (bootstrapKey === RECEIPT_LANE) return receiptPaths.has(path) && file.status === "modified";
+  if ([RECEIPT_PERMIT_LANE, RECEIPT_ROLES_LANE].includes(bootstrapKey))
+    return path === registryPath && file.status === "modified";
   if (bootstrapKey === BOUNDS_LANE)
     return boundsPaths.has(path) && file.status === (newBoundsPaths.has(path) ? "added" : "modified");
   if ([BOUNDS_PERMIT_LANE, BOUNDS_ROLES_LANE].includes(bootstrapKey))
@@ -1908,6 +1977,7 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
         : bootstrapKey === REGISTRY_RECOVERY_BOOTSTRAP_KEY ? manualTrialWorkflowBlobs[kind]
         : bootstrapKey === ORDER_LANE ? liveBaseWorkflowBlobs[kind]
         : bootstrapKey === CLOSURE_LANE ? boundsWorkflowBlobs[kind]
+        : bootstrapKey === RECEIPT_LANE ? closureWorkflowBlobs[kind]
         : bootstrapKey === BOUNDS_LANE ? weeklyWorkflowBlobs[kind]
         : bootstrapKey === WEEKLY_LANE ? measuredWorkflowBlobs[kind]
         : bootstrapKey === MEASUREMENT_LANE ? terminalWorkflowBlobs[kind]
@@ -1931,6 +2001,7 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
           PILOT_RENEWAL_LANE, HANDOFF_LANE, CHECKPOINT_LANE, QUALIFICATION_LANE,
           DURABLE_SETUP_LANE, DURABLE_PERMIT_LANE, PUBLICATION_SETUP_LANE, LIVE_BASE_LANE, ORDER_LANE, PUBLICATION_PERMIT_LANE,
           CLOSURE_LANE, COMPLETION_LANE,
+          RECEIPT_LANE, RECEIPT_PERMIT_LANE, RECEIPT_ROLES_LANE,
           BOUNDS_LANE, BOUNDS_PERMIT_LANE, BOUNDS_ROLES_LANE,
           WEEKLY_LANE, WEEKLY_PERMIT_LANE, WEEKLY_ROLES_LANE,
           MEASUREMENT_LANE, TERMINAL_LANE, TERMINAL_PERMIT_LANE, TERMINAL_ROLES_LANE,
@@ -1948,6 +2019,12 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
     (bootstrapKey === CLOSURE_LANE && (files.length !== closurePaths.size || !(await releaseBase(context)))) ||
     (bootstrapKey === COMPLETION_LANE && (files.length !== completionPatch.size ||
       !(await landedClosure(api, subject, context)))) ||
+    (bootstrapKey === RECEIPT_LANE && (files.length !== receiptPaths.size ||
+      !(await testedCompletion(api, subject, context)))) ||
+    ([RECEIPT_PERMIT_LANE, RECEIPT_ROLES_LANE].includes(bootstrapKey) &&
+      !(await require("./qualification-evidence.cjs").display.verifyCandidate({
+        api, subject, files, context, activation: bootstrapKey === RECEIPT_ROLES_LANE,
+      }))) ||
     (bootstrapKey === BOUNDS_LANE && (files.length !== boundsPaths.size ||
       !(await require("./bounds-recovery.cjs").readHold(context.store, context.snapshot)))) ||
     ([BOUNDS_PERMIT_LANE, BOUNDS_ROLES_LANE].includes(bootstrapKey) &&
@@ -2314,6 +2391,8 @@ module.exports = {
   VERDICT_LANE, VERDICT_PERMIT_LANE,
   CLOSURE_BASE,
   CLOSURE_LANE, COMPLETION_LANE,
+  RECEIPT_BASE, RECEIPT_PULL, RECEIPT_BRANCH, RECEIPT_PERMIT_BRANCH,
+  RECEIPT_LANE, RECEIPT_PERMIT_LANE, RECEIPT_ROLES_LANE,
   BOUNDS_BASE, BOUNDS_PULL, BOUNDS_BRANCH, BOUNDS_PERMIT_BRANCH,
   BOUNDS_LANE, BOUNDS_PERMIT_LANE, BOUNDS_ROLES_LANE,
   WEEKLY_BASE, WEEKLY_PULL, WEEKLY_BRANCH, WEEKLY_PERMIT_BRANCH,

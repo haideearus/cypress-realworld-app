@@ -59,3 +59,22 @@ The separate #501 update needs its own protected admission and a fresh
 worker measurement. Keep #503 unlabeled and ordinary pickup paused until
 its isolated qualification profile is installed.
 Do not reset #500's accounting or deploy an intermediate build.
+
+## Qualifying the accounting upgrade
+
+The setup PR for #383 preserves complete token and cost data before any
+summary conversion. A missing or inconsistent usage record remains held.
+Earlier grants and the charge on #500 cannot be replaced by this change.
+
+Use one supervised Claude Pro case, #503. Its acceptance criteria, test file,
+application file and original source blob are fixed. The setup on main runs
+the SDK measurement without inference. The first registry-only PR appends
+one permit for that measurement after both checks. The case submits a
+regression, resumes from that checkpoint within its original budget and
+runs an independent review. It does not qualify as unattended pickup.
+
+Only a protected merge, settled usage, successful main CI and verified
+interruption and checkpoint evidence can qualify a second registry-only PR
+for normal coding and review. All earlier records remain in order. Leave
+automatic pickup paused until the qualified worker is installed. Deploy only
+the final tested release with the owner's manual approval.

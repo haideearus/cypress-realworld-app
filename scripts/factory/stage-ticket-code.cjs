@@ -665,7 +665,10 @@ async function runTicketCode({
         if (qualifies) toolPolicy = exercise.role(true);
         const instruction = qualifies
           ? "The accepted regression test at " + exercise.testFile + " was restored and is read-only. " +
-            (exercise.amountBounds
+            (exercise.displayName
+              ? "Read it and fix just formatFullName in " + exercise.sourceFile +
+                ". Trim the ends of each name, omit blank parts and join with one space. Preserve internal spaces, order, punctuation, and the fallback for missing fields. Do not mutate the input or edit other helpers. Remove any imports made unused by this change."
+              : exercise.amountBounds
               ? "Read it and fix just transactionsWithinAmountRange in " + exercise.sourceFile +
                 ". Respect zero, inclusive endpoints, numeric strings and reversed bounds. Leave absent filters and other helpers unchanged. Remove the unused inRange import if necessary."
               : exercise.calendarDate

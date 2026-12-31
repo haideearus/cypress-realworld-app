@@ -261,28 +261,62 @@ test("weekly setup needs the exact settled base, exact new pull and an unused is
   assert.equal(e.weekly.permitRecord(measurement()), null);
 });
 
-for (const [weekly, terminal] of [[true, false], [false, false], [false, true]]) test(weekly ?
+test("display names require #501 on the tested accounting release and a distinct unused admission", () => {
+  const subject = { branch: "codex/383-keep-complete-usage", base: "f0004e027f981656fad768b9cbf362c38db4e58c", pull: 501, head: "a".repeat(40) };
+  assert.equal(owner.bootstrapKeyFor(subject), "receipt-setup-383");
+  for (const edit of [{ base: "d".repeat(40) }, { pull: 502 }, { head: "bad" }])
+    assert.equal(owner.bootstrapKeyFor({ ...subject, ...edit }), null);
+  for (const [branch, key, floor] of [
+    ["codex/383-bind-name-measurement", "receipt-permit-383", 504],
+    ["codex/383-install-qualified-roles", "receipt-install-383", 505],
+  ]) {
+    assert.equal(owner.bootstrapKeyFor({ ...subject, branch, pull: floor }), null);
+    assert.equal(owner.bootstrapKeyFor({ ...subject, branch, pull: floor + 1 }), key);
+  }
+  const q = profiles.forEnv({ ...controls, FACTORY_ORDINARY_PILOT_ISSUE: "503" });
+  assert.equal(q.issue, 503);
+  assert.equal(q, profiles.display);
+  assert.equal(profiles.forIssue(503), q);
+  assert.equal(profiles.forId(q.lifecycleId), q);
+  assert.ok(profiles.reservedIssue(503));
+  assert.equal(profiles.reservedIssue(502), false);
+  assert.ok(q.singleCheckpoint && q.needsMeasurement);
+  assert.equal(q.criteriaHash, "ae8c72aa9d22d805613271c3890d1aadd11f3782f77e0b01a04aeea2cf000b04");
+  assert.equal(q.sourceFile, "src/utils/transactionUtils.ts");
+  assert.equal(q.testFile, "src/utils/__tests__/displayNameSpacing.test.ts");
+  assert.equal(q.selected({ ...q, exercise: profiles.bounds.exercise }), false);
+  assert.equal(q.validTest([{ path: profiles.bounds.testFile, mode: "100644", content: "x" }]), false);
+  assert.equal(q.validAllowance(profiles.bounds.publicationAllowance), false);
+  assert.deepEqual(q.role(false, q.codingLimit).editablePaths, [q.testFile]);
+  assert.deepEqual(q.role(true, q.codingLimit).editablePaths, [q.sourceFile, ".factory-output/evidence.md"]);
+  assert.match(q.openingPrompt("/", q.codingLimit), /formatFullName/);
+  assert.equal(e.display.permitRecord(measurement()), null);
+  assert.deepEqual(e.display.setupMeasurement, { base: subject.base, pull: 501, workflowBlob: ix.RECEIPT_CI_BLOB });
+});
+
+for (const [weekly, terminal, display] of [[true, false], [false, false], [false, true], [false, false, true]]) test(display ?
+  "display permit preserves the 28 earlier records and excludes any other admission" : weekly ?
   "weekly permit preserves all 25 prior proofs and requires the new unused scope" : terminal ? "the calendar permit preserves all 23 old proofs and requires an unused scope" :
   "a replacement #457 permit preserves the unused record and refuses any prior admission", async t => {
-  const exercise = weekly ? profiles.bounds : terminal ? profiles.calendar : profiles.balance;
-  const proof = weekly ? e.weekly : terminal ? e.terminal : e.pagination;
-  const pull = weekly ? 484 : terminal ? 466 : 460;
-  const start = weekly ? owner.WEEKLY_BASE : terminal ? owner.MEASUREMENT_BASE : owner.PAGINATION_BASE;
+  const exercise = display ? profiles.display : weekly ? profiles.bounds : terminal ? profiles.calendar : profiles.balance;
+  const proof = display ? e.display : weekly ? e.weekly : terminal ? e.terminal : e.pagination;
+  const pull = display ? 501 : weekly ? 484 : terminal ? 466 : 460;
+  const start = display ? owner.RECEIPT_BASE : weekly ? owner.WEEKLY_BASE : terminal ? owner.MEASUREMENT_BASE : owner.PAGINATION_BASE;
   const file = "scripts/factory/runtime-capabilities.json";
   const issue = exercise.issue;
-  const prior = require("../factory/runtime-capabilities.json").records.slice(0, weekly ? 25 : terminal ? 23 : 22);
+  const prior = require("../factory/runtime-capabilities.json").records.slice(0, display ? 28 : weekly ? 25 : terminal ? 23 : 22);
   assert.equal(prior[21].digest, "dcbdf9f19ff2cf9fafc780ebeefe8f9a075b564a4389eded5fb4fded97423024");
   const measured = measurement();
   const { receipt, report, cost } = measured;
   const head = "b".repeat(40);
   const commit = "d".repeat(40);
   report.source.commit = commit;
-  Object.assign(receipt, { head: commit, base: start, pull, workflowBlob: weekly ? ix.WEEKLY_CI_BLOB : terminal ? ix.MEASURED_CI_BLOB : ix.PAGINATION_CI_BLOB });
+  Object.assign(receipt, { head: commit, base: start, pull, workflowBlob: display ? ix.RECEIPT_CI_BLOB : weekly ? ix.WEEKLY_CI_BLOB : terminal ? ix.MEASURED_CI_BLOB : ix.PAGINATION_CI_BLOB });
   const result = proof.permitRecord(measured);
   const candidate = [...prior, result];
   const snapshot = { ref: base, legacy: false, state: { sources: {}, mutations: {}, activeTickets: {}, stopped: false } };
   const store = { read: async () => snapshot, now: () => now };
-  const branch = weekly ? "codex/482-sustain-weekly-pickup" : terminal ? "codex/463-measure-verified-review" : "codex/459-synchronize-feed-pagination";
+  const branch = display ? owner.RECEIPT_BRANCH : weekly ? "codex/482-sustain-weekly-pickup" : terminal ? "codex/463-measure-verified-review" : "codex/459-synchronize-feed-pagination";
   const setup = { plan: { target: { pull, base: start, branch } },
     receipt: { planDigest: receipt.planDigest, overrun: false,
       checks: { verify: { conclusion: "success" }, review: { conclusion: "success" } } } };
@@ -291,7 +325,7 @@ for (const [weekly, terminal] of [[true, false], [false, false], [false, true]])
     if (path.endsWith("/issues/" + issue)) return { number: issue, state: "open", labels: [], user: {
       id: 101267861, login: "haideearus", type: "User" } };
     if (path.endsWith("/contents/" + exercise.sourceFile + "?ref=" + commit))
-      return { type: "file", path: exercise.sourceFile, sha: weekly ? "8c1122537b9815b163c4dd6ecf32810978e1c2e2" : "4388118cfffc8c330f7a6b45915714fb6c979844" };
+      return { type: "file", path: exercise.sourceFile, sha: display ? "644c1e94c8eef012db88b3e51d9183b448b74912" : weekly ? "8c1122537b9815b163c4dd6ecf32810978e1c2e2" : "4388118cfffc8c330f7a6b45915714fb6c979844" };
     if (!path.includes("/contents/" + file + "?ref=")) throw Error("unexpected request");
     const original = path.endsWith("?ref=" + commit);
     return { type: "file", path: file, sha: original ? commit : head, encoding: "base64",
@@ -301,7 +335,7 @@ for (const [weekly, terminal] of [[true, false], [false, false], [false, true]])
   t.mock.method(require("../factory/feature-run.cjs"), "verifyWeeklyTestedMain",
     async (_api, sha) => ({ ok: sha === commit, ciRunId: receipt.runId }));
   t.mock.method(require("../factory/owner-pr-bootstrap-state.cjs"), "readBootstrap", async (_store, _s, key) =>
-    key === (weekly ? owner.WEEKLY_LANE : terminal ? owner.MEASUREMENT_LANE : owner.PAGINATION_LANE) ? setup : {});
+    key === (display ? owner.RECEIPT_LANE : weekly ? owner.WEEKLY_LANE : terminal ? owner.MEASUREMENT_LANE : owner.PAGINATION_LANE) ? setup : {});
   t.mock.method(require("../factory/owner-main-ci.cjs"), "readOwnerMainCIReceipt",
     async args => args.head === commit && args.runId === receipt.runId ? receipt : null);
   const hosted = require("../factory/manual-v3-pilot-proof.cjs");
