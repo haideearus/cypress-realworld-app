@@ -94,6 +94,65 @@ describe("UserSettingsForm phone number validation", () => {
       expect.objectContaining({ id: userProfile.id, phoneNumber: "(615) 555-1212" })
     );
   });
+
+  test.each(["+1+1 615-555-1212", "+1 +1 615-555-1212", "615+1 555-1212"])(
+    "rejects %s, shows 'Phone number is not valid', and keeps Save disabled",
+    async (phoneNumber) => {
+      render(<UserSettingsForm userProfile={userProfile} updateUser={vi.fn()} />);
+
+      setPhoneNumber(phoneNumber);
+
+      await waitFor(() => {
+        expect(screen.getByText("Phone number is not valid")).toBeInTheDocument();
+      });
+      expect(getSubmitButton()).toBeDisabled();
+    }
+  );
+
+  test.each(["+1+1 615-555-1212", "+1 +1 615-555-1212", "615+1 555-1212"])(
+    "never calls updateUser when Save is clicked while %s is entered",
+    async (phoneNumber) => {
+      const updateUser = vi.fn();
+      render(<UserSettingsForm userProfile={userProfile} updateUser={updateUser} />);
+
+      setPhoneNumber(phoneNumber);
+
+      await waitFor(() => {
+        expect(getSubmitButton()).toBeDisabled();
+      });
+
+      fireEvent.click(getSubmitButton());
+
+      expect(updateUser).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each(["+1+1 615-555-1212", "+1 +1 615-555-1212", "615+1 555-1212"])(
+    "allows saving once %s is corrected to a valid number",
+    async (phoneNumber) => {
+      const updateUser = vi.fn();
+      render(<UserSettingsForm userProfile={userProfile} updateUser={updateUser} />);
+
+      setPhoneNumber(phoneNumber);
+
+      await waitFor(() => {
+        expect(getSubmitButton()).toBeDisabled();
+      });
+
+      setPhoneNumber("+1 615-555-1212");
+
+      const submitButton = getSubmitButton();
+      await waitFor(() => expect(submitButton).not.toBeDisabled());
+      expect(screen.queryByText("Phone number is not valid")).not.toBeInTheDocument();
+
+      fireEvent.click(submitButton);
+
+      await waitFor(() => expect(updateUser).toHaveBeenCalled());
+      expect(updateUser).toHaveBeenCalledWith(
+        expect.objectContaining({ id: userProfile.id, phoneNumber: "+1 615-555-1212" })
+      );
+    }
+  );
 });
 
 describe("UserSettingsForm firstName validation", () => {

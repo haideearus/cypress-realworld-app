@@ -133,7 +133,8 @@ const NavBar: React.FC<NavBarProps> = ({ drawerOpen, toggleDrawer, notifications
           data-test="sidenav-toggle"
           edge="start"
           color="inherit"
-          aria-label="open drawer"
+          aria-label={drawerOpen ? "close drawer" : "open drawer"}
+          aria-expanded={drawerOpen}
           onClick={() => toggleDrawer()}
           size="large"
         >
