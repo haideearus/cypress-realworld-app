@@ -259,6 +259,7 @@ const receiptPaths = new Set([
   "scripts/factory/pilot-runtime-scope.cjs",
   "scripts/factory/qualification-evidence.cjs",
   "scripts/factory/qualification-exercise.cjs",
+  "scripts/factory/role-policy.cjs",
   "scripts/factory/stage-ticket-code.cjs",
   "scripts/tests/factory-code-timeout-receipt.test.cjs",
   "scripts/tests/factory-gate-status.test.cjs",

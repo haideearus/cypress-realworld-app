@@ -261,6 +261,20 @@ test("weekly setup needs the exact settled base, exact new pull and an unused is
   assert.equal(e.weekly.permitRecord(measurement()), null);
 });
 
+test("display regression tool policy permits only the new single test before resuming", () => {
+  const { validateToolPolicy } = require("../factory/role-policy.cjs");
+  const q = profiles.forIssue(503);
+  assert.equal(q.issue, 503);
+  const initial = q.role(false, q.codingLimit);
+  const resumed = q.role(true, q.codingLimit);
+  assert.equal(validateToolPolicy("code", initial), initial);
+  assert.equal(validateToolPolicy("code", resumed), resumed);
+  assert.throws(() => validateToolPolicy("review", initial));
+  assert.throws(() => validateToolPolicy("code", { ...initial, tools: ["Write"] }));
+  for (const editablePaths of [[q.sourceFile], [q.testFile, q.sourceFile], ["src/utils/__tests__/other.test.ts"]])
+    assert.throws(() => validateToolPolicy("code", { ...initial, editablePaths }), /HOLD_TOOL_POLICY/);
+});
+
 test("display names require #501 on the tested accounting release and a distinct unused admission", () => {
   const subject = { branch: "codex/383-keep-complete-usage", base: "f0004e027f981656fad768b9cbf362c38db4e58c", pull: 501, head: "a".repeat(40) };
   assert.equal(owner.bootstrapKeyFor(subject), "receipt-setup-383");
