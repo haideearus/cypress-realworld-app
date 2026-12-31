@@ -521,6 +521,31 @@ test("#500 capped provider waits and budget stops keep all snapshots without pub
   }
 });
 
+test("#500 keeps verified usage alone when JSON escaping puts the bundle over the decode limit", async t => {
+  const s = fixture(t, { claudeUsageMicroUsd: 1200000 });
+  const source = "\u0001".repeat(165000);
+  const produced = await s.launch({
+    async *exerciseQuery({ options }) {
+      mkdirSync(join(options.cwd, "src"), { recursive: true });
+      for (let n = 0; n < 3; n++) writeFileSync(join(options.cwd, "src", n + ".txt"), source);
+      writeFileSync(join(options.cwd, ".factory-output", "evidence.md"), "Large synthetic bundle.");
+      for (let n = 0; n < 360; n++) yield runtime.assistant("fixture-" + n, 1);
+      yield runtime.result(364, { total_cost_usd: 0.12 });
+    },
+  });
+  assert.equal(produced.ok, true, produced.reason);
+  const observed = await s.observe(produced.packet);
+  assert.equal(observed.ok, true, observed.reason);
+  const result = s.read(observed.receipt);
+  assert.ok(3 * Buffer.byteLength(JSON.stringify(source)) +
+    Buffer.byteLength(JSON.stringify(result.receipts)) > 3296192);
+  assert.equal(result.publicationHold, "HOLD_ORDINARY_CODE_PACKET_LIMIT");
+  assert.equal(result.bundle, undefined);
+  assert.equal(result.receipts.length, 361);
+  assert.equal(result.receipts.at(-1).estimatedUsageMicroUsd, 120000);
+  assert.equal(s.queryCount(), 1);
+});
+
 test("#500 remains bounded and cannot convert stopped or truncated evidence into a repair", async t => {
   const capped = { claudeUsageMicroUsd: 1200000 };
   const oversized = await fixture(t, capped).launch({

@@ -778,7 +778,12 @@ async function runTicketCode({
     const pack = isCodePublicationHold(packet.publicationHold) ||
       (losslessCodePacket(packet) && observedPacketBytes(packet) > maxPacketBytes);
     const maxBytes = pack ? maxDecodedCodeBytes : maxPacketBytes;
-    if (packetBytes(packet) > maxBytes) return hold(packetLimit);
+    if (packetBytes(packet) > maxBytes) {
+      if (!pack || !packet.bundle || receiptLimit(allowance) === maxPacketBytes) return hold(packetLimit);
+      // The decoded repair and its usage can overflow together even if each fits.
+      // Drop the repair before transport and validate the usage-only hold below.
+      packet = { ...identity, publicationHold: packetLimit, receipts };
+    }
     if (
       !validatePacket(packet, identity, run, job.modelStartedAt, now(), cost.policyDigest, maxBytes,
         grant.claudeUsageMicroUsd) ||
