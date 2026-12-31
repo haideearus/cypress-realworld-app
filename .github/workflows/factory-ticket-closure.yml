@@ -17,7 +17,7 @@ run-name: >-
       'Close verified app repairs' }}
 on:
   workflow_run:
-    workflows: [Approved production deployment]
+    workflows: [Approved production deployment, Verify manual Render release]
     branches: [main]
     types: [completed]
   schedule:
@@ -25,7 +25,7 @@ on:
   workflow_dispatch:
     inputs:
       deployment_run_id:
-        description: Successful production deployment run to inspect
+        description: Successful deployment or approved manual Render receipt run to inspect
         required: true
         type: string
       ticket:
@@ -35,6 +35,7 @@ on:
 permissions:
   contents: read
   actions: read
+  checks: read
   issues: read
   pull-requests: read
 jobs:
@@ -90,6 +91,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
       issues: write
       pull-requests: read
     steps:

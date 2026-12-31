@@ -1,5 +1,6 @@
 const fs = require("node:fs");
-const { ROOT, GitHub, Ledger } = require("./github.cjs");
+const { ROOT, GitHub } = require("./github.cjs");
+const { LifecycleStore } = require("./lifecycle-store.cjs");
 const policy = require("./policy.cjs");
 const { activeFor } = require("./active-tickets.cjs");
 const { criteriaHash } = require("./controller.cjs");
@@ -12,6 +13,7 @@ const { verifyMonitorIssue } = require("./monitor-origin.cjs");
 
 const { REPOSITORY, OWNER, SHA } = policy;
 const WORKFLOW = `${REPOSITORY}/.github/workflows/factory-ticket-closure.yml@refs/heads/main`;
+const MANUAL_PATH = ".github/workflows/factory-render-receipt.yml";
 const DEPLOY_PATH = ".github/workflows/factory-deploy.yml";
 const validId = (id) => /^[1-9]\d{0,15}$/.test(id || "") && Number.isSafeInteger(Number(id));
 const OWNER_ID = 101267861;
@@ -35,7 +37,7 @@ function dispatchContext(context, event) {
     (wake
       ? event.action !== "completed" ||
         event.repository?.full_name !== REPOSITORY ||
-        source?.path !== DEPLOY_PATH ||
+        ![DEPLOY_PATH, MANUAL_PATH].includes(source?.path) ||
         source.repository?.full_name !== REPOSITORY ||
         source.head_repository?.full_name !== REPOSITORY ||
         source.head_branch !== "main" ||
@@ -197,7 +199,7 @@ async function inspectRepair(api, issue, ticket, release, allowClosed = false) {
   return { proof: { issue: number, pr: pr.number, merge: ticket.merge.mergeCommit } };
 }
 
-async function deployedRun(api, context, id, expectedRelease) {
+async function deployedRun(api, context, id, expectedRelease, v3 = false) {
   const run = await api.request("GET", `${ROOT}/actions/runs/${id}/attempts/1`);
   if (
     String(run.id) !== String(id) ||
@@ -206,12 +208,26 @@ async function deployedRun(api, context, id, expectedRelease) {
     (expectedRelease && run.head_sha !== expectedRelease)
   )
     throw Error("Untrusted deployment for ticket closure");
-  await verifyApprovedDeploymentRun(api, run, run.head_sha, context);
+  if (v3 && run.path === MANUAL_PATH)
+    await require("./monitor-recovery.cjs").verifyManualRenderRun(api, run, run.head_sha, context);
+  else await verifyApprovedDeploymentRun(api, run, run.head_sha, context);
   return run;
 }
 
-async function latestDeployment(api, context, release) {
+async function latestDeployment(api, context, release, v3 = false) {
   if (!SHA.test(release || "")) return null;
+  if (v3) {
+    const { workflow_runs: receipts } = await api.request(
+      "GET", ROOT + "/actions/workflows/factory-render-receipt.yml/runs?branch=main&head_sha=" +
+        release + "&status=success&per_page=5"
+    );
+    if (!Array.isArray(receipts) || receipts.length > 5) throw Error("Invalid release receipts");
+    for (const row of receipts) {
+      if (row.path !== MANUAL_PATH || row.head_sha !== release || !validId(row.id)) continue;
+      const verified = await deployedRun(api, context, row.id, release, true).catch(() => null);
+      if (verified) return verified;
+    }
+  }
   const { workflow_runs: rows } = await api.request(
     "GET",
     `${ROOT}/actions/workflows/factory-deploy.yml/runs?branch=main&head_sha=${release}&per_page=5`
@@ -225,13 +241,92 @@ async function latestDeployment(api, context, release) {
   return null;
 }
 
+async function closeV3(input, snapshot, result) {
+  const { api, context, event, ledger, preview, runId, target, verifyLive, readLiveRelease } = input;
+  const released = require("./released-application.cjs");
+  const { ownerIssue } = require("./ordinary-admission.cjs");
+  if (snapshot.state.stopped) return { ...result, outcome: "stopped" };
+  const issues = preview
+    ? [await api.request("GET", ROOT + "/issues/" + target)]
+    : await api.pages(ROOT + "/issues?state=open&labels=factory-ready");
+  const candidates = issues.filter(i => i.state === "open" && released.candidate(snapshot, i.number));
+  if (!candidates.length) {
+    if (preview) result.held.push({ issue: target, reason: "no_open_reviewed_factory_repair" });
+    return result;
+  }
+
+  const run = runId
+    ? await deployedRun(api, context, runId, event.workflow_run?.head_sha, true)
+    : await latestDeployment(api, context, await readLiveRelease().catch(() => null), true);
+  if (!run) return { ...result, outcome: "no_approved_deployment" };
+  const release = run.head_sha;
+  if (release !== context.workflowSha &&
+      !ancestor(await api.request("GET", ROOT + "/compare/" + release + "..." + context.workflowSha), release))
+    throw Error("Deployed release is outside trusted main history");
+  result.release = release;
+  result.deployment = run.id;
+  const live = () => isLiveRelease(verifyLive, release);
+  if (!await live()) return { ...result, outcome: "live_release_unverified" };
+
+  const start = candidates.length > MAX_CANDIDATES ? Number(context.runId) % candidates.length : 0;
+  const batch = [...candidates.slice(start), ...candidates.slice(0, start)].slice(0, MAX_CANDIDATES);
+  for (const issue of batch) {
+    if (result.closed.length >= MAX_CLOSURES) break;
+    const number = issue.number;
+    const held = reason => result.held.push({ issue: number, reason });
+    if (!ownerIssue(issue)) {
+      held("issue_or_origin_changed");
+      continue;
+    }
+    const criteria = criteriaHash(issue);
+    const matches = row => row?.number === number && row.id === issue.id &&
+      ownerIssue({ ...row, state: "open" }) && criteriaHash(row) === criteria;
+    const saved = await require("./qualification-evidence.cjs").readReleasedApplication({
+      api, store: ledger, snapshot, issue: number, criteria,
+    }).catch(() => null);
+    if (!saved) {
+      held("incomplete_or_changed_repair_receipt");
+      continue;
+    }
+    if (!await releaseContainsRepair(api, saved.pr, saved.proof.merge, release).catch(() => false)) {
+      held("repair_not_preserved_in_release");
+      continue;
+    }
+    result.eligible.push(saved.proof);
+    if (preview) continue;
+
+    // Revalidate the exact release and its approval before the only side effect.
+    // The global snapshot may have moved while a different repair was running.
+    await deployedRun(api, context, String(run.id), release, true);
+    if (!await live()) return { ...result, outcome: "live_release_unverified" };
+    const before = await api.request("GET", ROOT + "/issues/" + number);
+    const fresh = await ledger.read();
+    if (fresh.legacy || fresh.state.stopped) return { ...result, outcome: "stopped" };
+    if (before.state !== "open" || !matches(before) ||
+        released.binding(fresh, number)?.digest !== saved.digest) {
+      held("repair_or_issue_changed_before_close");
+      continue;
+    }
+    try {
+      await api.request("PATCH", ROOT + "/issues/" + number, { state: "closed", state_reason: "completed" });
+    } catch {
+      // The server might have committed the PATCH. Read before deciding, never retry it here.
+    }
+    const after = await api.request("GET", ROOT + "/issues/" + number);
+    if (!matches(after) || after.state !== "closed" || after.state_reason !== "completed")
+      throw Error("V3 closure could not be confirmed");
+    result.closed.push(saved.proof);
+  }
+  return result;
+}
+
 async function runClosure({
   api,
   context,
   event,
   enabled,
   featureParents = false,
-  ledger = new Ledger(api),
+  ledger = new LifecycleStore(api),
   verifyLive = waitForRelease,
   readLiveRelease = currentRelease,
 }) {
@@ -244,7 +339,11 @@ async function runClosure({
     held: [],
   };
   if (!preview && !enabled) return { ...result, outcome: "disabled" };
-  const { state } = await ledger.read();
+  const snapshot = await ledger.read();
+  const { state } = snapshot;
+  if (state.version === 3 && !snapshot.legacy)
+    return closeV3({ api, context, event, ledger, preview, runId, target, verifyLive, readLiveRelease },
+      snapshot, result);
   if (!preview && state.stop) return { ...result, outcome: "stopped" };
   const issues = preview
     ? [await api.request("GET", `${ROOT}/issues/${target}`)]

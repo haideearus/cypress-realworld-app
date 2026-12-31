@@ -205,6 +205,7 @@ function admissionCheck({ store, snapshot, ordinaryPickup, lifecycle, mutationId
 }
 
 module.exports = {
+  initialLifecycle,
   ordinaryScope,
   ordinaryTurn,
   scopeAllows,
