@@ -272,7 +272,9 @@ function fixture(t, { observerJobId = 61, reason, claudeUsageMicroUsd, sparse = 
                 mkdirSync(join(options.cwd, "src"), { recursive: true });
                 writeFileSync(candidate, "// First pass progress\n");
                 try {
-                  yield runtime.result(24, {
+                  for (let index = 0; index < extraSnapshots; index++)
+                    yield runtime.assistant("before-restore-" + index, 1);
+                  yield runtime.result(24 + extraSnapshots, {
                     subtype: "error_max_budget_usd", is_error: true, total_cost_usd: 0.84,
                   });
                 } finally {
@@ -317,7 +319,7 @@ function fixture(t, { observerJobId = 61, reason, claudeUsageMicroUsd, sparse = 
             }
             if (claudeBudgetStop) {
               assert.equal(options.maxBudgetUsd, 0.81);
-              yield runtime.result(24, {
+              yield runtime.result(24 + extraSnapshots, {
                 subtype: "error_max_budget_usd", is_error: true, total_cost_usd: 1.12,
               });
               return;
@@ -434,6 +436,109 @@ test("an ordinary completed model result with oversized usage cannot publish tru
   const s = fixture(t);
   const outcome = await s.launch({ extraSnapshots: 120, finishBeforeWatchdog: true });
   assert.deepEqual(outcome, { ok: false, reason: "HOLD_ORDINARY_CODE_RECEIPT_LIMIT" });
+});
+
+test("#500 keeps every capped usage event when only the unpacked list exceeds the transport limit", async t => {
+  const s = fixture(t, { observerJobId: Number.MAX_SAFE_INTEGER, claudeUsageMicroUsd: 1200000 });
+  const sourceContent = "// selected synthetic repair\n";
+  const produced = await s.launch({
+    extraSnapshots: 120, finishBeforeWatchdog: true, sourceContent, observeWindow: true,
+  });
+  assert.equal(produced.ok, true, produced.reason);
+  assert.equal(produced.packet.version, 2);
+  const observed = await s.observe(produced.packet);
+  assert.equal(observed.ok, true, observed.reason);
+  assert.ok(Buffer.byteLength(JSON.stringify(observed.receipt)) <= 96000);
+  const original = s.read(observed.receipt);
+  assert.ok(original?.bundle, original?.publicationHold);
+  assert.equal(original.bundle.files[0].content, sourceContent);
+  assert.ok(Buffer.byteLength(JSON.stringify(original.receipts)) - 2 > 96000);
+  assert.equal(original.receipts.length, 122);
+  assert.equal(new Set(original.receipts.map(row => row.eventId)).size, 122);
+  assert.equal(original.receipts.reduce((sum, row) => sum + row.values.inputTokens, 0), 144);
+  assert.equal(original.receipts.at(-1).kind, "final");
+  assert.equal(original.receipts.at(-1).estimatedUsageMicroUsd, 120000);
+  assert.equal(original.includedWindow.scope, "seven_day");
+  assert.equal(s.queryCount(), 1);
+  // A recomputed envelope never substitutes for the inner run, usage and grant checks.
+  for (const change of [
+    rows => rows.pop(),
+    rows => { rows[105].identity.jobId = "81"; },
+    rows => { rows[105].eventId = rows[0].eventId; },
+    rows => { rows.at(-1).estimatedUsageMicroUsd = 1200001; },
+    rows => {
+      const entries = Array.from({ length: 400 }, (_, i) =>
+        ({ ...rows[0], eventId: c.hash("overflow " + i) }));
+      rows.splice(1, 0, ...entries);
+    },
+  ]) {
+    const altered = structuredClone(original);
+    change(altered.receipts);
+    const raw = JSON.stringify(altered);
+    const replacements = {
+      payload: gzipSync(raw).toString("base64"), decodedDigest: c.hash(raw), decodedBytes: Buffer.byteLength(raw),
+    };
+    const forged = { ...observed.receipt, ...replacements };
+    assert.ok(Buffer.byteLength(JSON.stringify(forged)) <= 96000);
+    assert.equal((await s.observe({ ...produced.packet, ...replacements })).ok, false);
+    assert.equal(s.read(forged), null);
+  }
+});
+
+test("#500 a capped interruption can continue once after the old receipt threshold", async t => {
+  const s = fixture(t, { claudeUsageMicroUsd: 1200000 });
+  const produced = await s.launch({ extraSnapshots: 120, continueAfterBudgetStop: true });
+  assert.equal(produced.ok, true, produced.reason);
+  const observed = await s.observe(produced.packet);
+  assert.equal(observed.ok, true, observed.reason);
+  const original = s.read(observed.receipt);
+  assert.equal(original.bundle.files[0].content, "// Completed continuation\n");
+  assert.equal(original.receipts.length, 122);
+  assert.deepEqual(original.receipts.slice(-2).map(row => row.estimatedUsageMicroUsd), [840000, 120000]);
+  assert.equal(original.progress.remainingMicroUsd, 360000);
+  assert.equal(new Set(original.receipts.map(row => row.sessionId)).size, 2);
+  assert.equal(s.queryCount(), 2);
+});
+
+test("#500 capped provider waits and budget stops keep all snapshots without publishing", async t => {
+  for (const stop of [{ providerWait: true }, { claudeBudgetStop: true }]) {
+    const s = fixture(t, { claudeUsageMicroUsd: 1200000 });
+    const produced = await s.launch({ ...stop, extraSnapshots: 120 });
+    assert.equal(produced.ok, true, produced.reason);
+    const observed = await s.observe(produced.packet);
+    assert.equal(observed.ok, true, observed.reason);
+    const original = s.read(observed.receipt);
+    assert.equal(original.bundle, undefined);
+    assert.equal(original.receipts.filter(row => row.kind === "snapshot").length, 121);
+    if (stop.providerWait) {
+      assert.equal(original.providerWait.scope, "seven_day");
+      assert.equal(original.receipts.length, 121);
+    } else {
+      assert.equal(original.publicationHold, "CLAUDE_RUN_BUDGET_EXHAUSTED");
+      assert.equal(original.receipts.at(-1).estimatedUsageMicroUsd, 1120000);
+    }
+    assert.equal(s.queryCount(), 1);
+  }
+});
+
+test("#500 remains bounded and cannot convert stopped or truncated evidence into a repair", async t => {
+  const capped = { claudeUsageMicroUsd: 1200000 };
+  const oversized = await fixture(t, capped).launch({
+    extraSnapshots: 500, finishBeforeWatchdog: true, sourceContent: "// fixture\n", observeWindow: true,
+  });
+  assert.deepEqual(oversized, { ok: false, reason: "HOLD_ORDINARY_CODE_RECEIPT_LIMIT" });
+  const s = fixture(t, capped);
+  const timedOut = await s.launch({ extraSnapshots: 120, finish: true });
+  assert.equal(timedOut.ok, true, timedOut.reason);
+  const observed = await s.observe(timedOut.packet);
+  assert.equal(observed.ok, true, observed.reason);
+  const receipt = s.read(observed.receipt);
+  assert.equal(receipt.runnerTimeout, true);
+  assert.equal(receipt.receiptsTruncated, true);
+  assert.equal(receipt.bundle, undefined);
+  assert.ok(receipt.receipts.every(row => row.kind === "snapshot"));
+  const stopped = await fixture(t, capped).launch({ extraSnapshots: 120, stopped: true });
+  assert.deepEqual(stopped, { ok: false, reason: "STOPPED" });
 });
 
 test("a valid completed bundle and every usage receipt survive a packet above the legacy limit", async (t) => {
