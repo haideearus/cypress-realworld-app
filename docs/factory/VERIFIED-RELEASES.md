@@ -44,7 +44,8 @@ requires new evidence even if it is harmless.
 
 The job considers up to twelve candidates and completes at most five per run.
 Before changing one issue it rechecks the approved build, live status, issue
-and the immutable ticket evidence, including the stop flag. A lost response
+and the immutable ticket evidence, including the original pickup receipt and
+the stop flag. Unfinished work on the issue or its release holds closure. A lost response
 causes one confirmation read. There is no blind write retry. A later wake
 will consider only open issues. This flow never writes the ledger, spends
 model credits or grants a new attempt.
@@ -55,5 +56,6 @@ Use the exact base of the release reader and the two checks bound to its
 reviewed tree. The subsequent #494 update requires this reader's tested
 squash on main and the same thirteen file versions reviewed for #492.
 The separate #501 update needs its own protected admission and a fresh
-worker measurement. The exercise on #503 is isolated from ordinary pickup.
+worker measurement. Keep #503 unlabeled and ordinary pickup paused until
+its isolated qualification profile is installed.
 Do not reset #500's accounting or deploy an intermediate build.

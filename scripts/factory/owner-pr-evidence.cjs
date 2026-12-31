@@ -155,6 +155,7 @@ const closurePaths = new Map(Object.entries({
   "scripts/factory/initial-review-check.cjs": "modified",
   "scripts/factory/monitor-recovery.cjs": "modified",
   "scripts/factory/native-ci-index.cjs": "modified",
+  "scripts/factory/ordinary-admission.cjs": "modified",
   "scripts/factory/owner-pr-bootstrap-cli.cjs": "modified",
   "scripts/factory/owner-pr-bootstrap-state.cjs": "modified",
   "scripts/factory/owner-pr-evidence.cjs": "modified",

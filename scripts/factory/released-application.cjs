@@ -2,17 +2,44 @@
 const c = require("./lifecycle-contract.cjs");
 const ix = require("./native-ci-index.cjs");
 const { ROOT } = require("./github.cjs");
-const { isAdmitted } = require("./ordinary-admission.cjs");
+const { initialLifecycle } = require("./ordinary-admission.cjs");
 const { reservedIssue } = require("./qualification-exercise.cjs");
 const { hasReportedModelUsage } = require("./resource-policy.cjs");
+
+function pinned(state, id, issue) {
+  const link = state.mutations["ordinary-admit:" + c.hash("issue:" + issue)];
+  return link?.operation === "admit" && link.lifecycleId === id;
+}
+
+function busy(state, id) {
+  return Boolean(state.activeTickets[id] || state.stageIntent?.lifecycleId === id ||
+    state.meteredCompletion?.lifecycleId === id);
+}
+
+async function admitted({ store, snapshot, issue, criteria }, ticket) {
+  if (!pinned(snapshot.state, ticket.id, issue)) return false;
+  const mutationId = "ordinary-admit:" + c.hash("issue:" + issue);
+  const link = snapshot.state.mutations[mutationId];
+  if (link.path !== "mutations/" + c.hash(mutationId) + ".json" ||
+      !c.stringMatch(c.DIGEST, link.digest)) return false;
+  const receipt = await store.readJson(link.path, snapshot.ref, link.digest);
+  if (!c.stringMatch(c.SHA, receipt?.lifecycle?.head) || c.hash(receipt) !== link.digest) return false;
+  // A refresh can change the final base. Reconstruct the original queued
+  // lifecycle from the accepted criteria and profile at the admitted head.
+  const lifecycle = initialLifecycle(issue, criteria, receipt.lifecycle.head, ticket.runnerBudget.profile);
+  return ticket.id === lifecycle.id && link.digest === c.hash({
+    mutationId, operation: "admit", lifecycle, amendmentRequired: false,
+    intentDigest: c.hash({ lifecycle, relatedRoots: [] }),
+  });
+}
 
 function candidate(snapshot, issue) {
   const { state } = snapshot;
   const source = "issue:" + issue;
   const id = state.sources[source];
   if (state.stopped || snapshot.legacy || !ix.positive(issue) || reservedIssue(issue) ||
-      !isAdmitted(snapshot, issue) || id !== "lc-" + c.hash(source) ||
-      state.activeTickets[id] || !state.lifecycleIndex[id]) return null;
+      !pinned(state, id, issue) || id !== "lc-" + c.hash(source) ||
+      busy(state, id) || !state.lifecycleIndex[id]) return null;
   const matches = Object.entries(state.nativeMerges || {}).filter(([, m]) => m.ticketId === id);
   if (matches.length !== 1) return null;
   const [[pull, item]] = matches;
@@ -30,7 +57,7 @@ function binding(snapshot, issue) {
   const landed = ix.routeKey({ event: "push", head: item.releaseSha, headBranch: "main" });
   const route = state.nativeCI?.[key], main = state.nativeCI?.[landed];
   const releaseId = state.sources["release:" + item.releaseSha];
-  if (!releaseId || !state.lifecycleIndex[releaseId] || route?.lifecycleId !== id ||
+  if (!releaseId || busy(state, releaseId) || !state.lifecycleIndex[releaseId] || route?.lifecycleId !== id ||
       main?.lifecycleId !== releaseId || route.target.workflowSha !== item.base ||
       main.target.workflowSha !== item.releaseSha || main.target.actorId !== item.actorId ||
       main.target.workflowBlob !== route.target.workflowBlob ||
@@ -57,6 +84,7 @@ async function evidence({ api, store, snapshot, issue, criteria }, { completedMe
   if (lifecycle.kind !== "ticket" || lifecycle.issue !== issue || lifecycle.criteriaHash !== criteria ||
       lifecycle.sourceKey !== "issue:" + issue || lifecycle.legacy !== null ||
       lifecycle.dependencyOrigin || lifecycle.observationTrial ||
+      !await admitted({ store, snapshot, issue, criteria }, lifecycle) ||
       lifecycle.phase !== "deployment" || lifecycle.status !== "awaiting-production-approval" ||
       lifecycle.head !== item.head || !ix.protectedMergeOrigin(lifecycle, item) ||
       !ix.protectedFirstMainReserve(lifecycle, item) ||
@@ -107,4 +135,4 @@ async function evidence({ api, store, snapshot, issue, criteria }, { completedMe
     gate: gate.run.runId, review: review.run.runId, landing: main.attempts[1].runId } };
 }
 
-module.exports = { candidate, binding, evidence };
+module.exports = { candidate, binding, evidence, admitted };

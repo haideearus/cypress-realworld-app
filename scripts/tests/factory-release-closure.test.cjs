@@ -87,7 +87,7 @@ function fixture(t) {
       nativeCI: {
         [key]: { lifecycleId: iid, target, attempts: { 1: { pullRequest: 480 } }, initialReview: {}, publication: {} },
         [push]: { lifecycleId: rid, target: { ...target, workflowSha: sha }, attempts: { 1: { runId: "71" } } },
-      }, mutations: { ["ordinary-admit:" + c.hash("issue:478")]: { lifecycleId: iid } },
+      }, mutations: { ["ordinary-admit:" + c.hash("issue:478")]: { lifecycleId: iid, operation: "admit" } },
     },
   };
   const live = { release: sha, health: true, ready: true, frontend: true };
@@ -145,6 +145,71 @@ function fixture(t) {
     });
   return Object.assign(f, { input, iid, key });
 }
+
+test("release admission must replay the original, complete and unamended pickup receipt", async () => {
+  const { admitted } = require("../factory/released-application.cjs");
+  const { initialLifecycle } = require("../factory/ordinary-admission.cjs");
+  const criteria = c.hash("original"), issue = 478;
+  const { profile } = require("../factory/resource-policy.cjs").selectProfile("ticket");
+  const lifecycle = initialLifecycle(issue, criteria, hash("7"), profile);
+  const mutationId = "ordinary-admit:" + c.hash("issue:478");
+  const original = { mutationId, operation: "admit", lifecycle, amendmentRequired: false,
+    intentDigest: c.hash({ lifecycle, relatedRoots: [] }) };
+  const path = "mutations/" + c.hash(mutationId) + ".json", ref = hash("8");
+  async function check(receipt, changes = {}) {
+    const link = { operation: "admit", lifecycleId: lifecycle.id, path,
+      digest: c.hash(receipt), ...changes };
+    const snapshot = { state: { mutations: { [mutationId]: link } }, ref };
+    const store = { readJson: async (...args) => {
+      assert.deepEqual(args, [path, ref, link.digest]);
+      return receipt;
+    } };
+    return admitted({ store, snapshot, issue, criteria }, { ...lifecycle, head: hash("c") });
+  }
+  assert.equal(await check(original), true);
+  for (const edit of [{ operation: "update" }, { path: "other.json" }, { digest: c.hash("wrong") },
+    { lifecycleId: "lc-" + c.hash("issue:477") }])
+    assert.equal(await check(original, edit), false);
+  for (const edit of [{ operation: "update" }, { mutationId: "other" },
+    { amendmentRequired: true }, { intentDigest: c.hash("wrong") }])
+    assert.equal(await check({ ...original, ...edit }), false);
+  for (const edit of [{ id: "lc-" + c.hash("issue:1") }, { sourceKey: "issue:1" }, { issue: 1 },
+    { criteriaHash: c.hash("changed") }, { phase: "code" }, { status: "running" }, { amended: true }]) {
+    const changed = { ...lifecycle, ...edit };
+    assert.equal(await check({ ...original, lifecycle: changed,
+      intentDigest: c.hash({ lifecycle: changed, relatedRoots: [] }) }), false);
+  }
+  assert.equal(await check(null, { digest: c.hash(original) }), false);
+});
+
+test("in-flight ticket and release work holds closure even when it arrives after replay", async t => {
+  const { binding, candidate } = require("../factory/released-application.cjs");
+  const f = fixture(t), s = f.snapshot.state, release = s.sources["release:" + context.sha];
+  const before = binding(f.snapshot, 478).digest;
+  for (const id of [f.iid, release]) {
+    for (const key of ["stageIntent", "meteredCompletion"]) {
+      s[key] = { lifecycleId: id };
+      assert.equal(binding(f.snapshot, 478), null);
+      s[key] = { lifecycleId: "unrelated" };
+      assert.equal(binding(f.snapshot, 478).digest, before);
+      s[key] = null;
+    }
+    s.activeTickets[id] = { id };
+    assert.equal(binding(f.snapshot, 478), null);
+    delete s.activeTickets[id];
+  }
+  const link = s.mutations["ordinary-admit:" + c.hash("issue:478")];
+  link.operation = "update";
+  assert.equal(candidate(f.snapshot, 478), null);
+  link.operation = "admit";
+  link.lifecycleId = release;
+  assert.equal(candidate(f.snapshot, 478), null);
+  link.lifecycleId = f.iid;
+  f.flip = () => { s.stageIntent = { lifecycleId: release }; };
+  const result = await runClosure(f.input);
+  assert.deepEqual(result.closed, []);
+  assert.equal(f.writes.length, 0);
+});
 
 test("owner dashboard confirmation requires the exact approval and current tested live release", async () => {
   const { confirm } = require("../factory/render-receipt.cjs");
