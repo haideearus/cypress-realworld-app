@@ -51,6 +51,11 @@ env:
            (github.head_ref == 'codex/v3-417-live-base' &&
             github.event.pull_request.number > 426 &&
             github.event.pull_request.base.sha == '822f68210f3e99df5395f8f4886d4ae1f9698ab6') ||
+           (github.head_ref == 'codex/502-close-verified-repairs' &&
+            github.event.pull_request.base.sha == 'e43247d4eafe0296f6ce8b8eb69387d0272cbeef' &&
+            github.event.pull_request.number == 504) ||
+           (github.head_ref == 'codex/492-recover-stalled-completion' &&
+            github.event.pull_request.number == 494) ||
            (github.head_ref == 'codex/487-recover-test-contract' &&
             github.event.pull_request.base.sha == '03d66b56d722dec811b4ed17826cce44e8e36486' &&
             github.event.pull_request.number == 488) ||

@@ -1,0 +1,47 @@
+name: Verify manual Render release
+run-name: Render receipt / CI ${{ inputs.ci_run_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      ci_run_id:
+        type: string
+        description: Green Factory CI push run on main for the manually deployed commit
+        required: true
+      release:
+        type: string
+        description: Full commit SHA approved and deployed in the Render dashboard
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  confirm:
+    if: >-
+      ${{ github.repository == 'haideearus/cypress-realworld-app' &&
+          github.repository_id == '1453935262' &&
+          github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
+          github.sha == inputs.release && github.actor == 'haideearus' &&
+          github.actor_id == '101267861' && github.actor == github.triggering_actor &&
+          vars.FACTORY_ENABLED == 'true' && vars.FACTORY_DEPLOYMENT_HOLD == 'true' &&
+          vars.FACTORY_LIFECYCLE_MODE == 'runner-time' }}
+    name: Confirm live release ${{ github.sha }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: production
+      url: https://haide-software-factory.onrender.com
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/factory
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.20.0
+      - name: Verify the approved SHA on Render without deploying
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+          CI_RUN_ID: ${{ inputs.ci_run_id }}
+        run: node scripts/factory/render-receipt.cjs

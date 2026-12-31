@@ -319,7 +319,9 @@ test("action dispatch is read-only and closure has only the issue write permissi
   const definition = yaml.load(
     readFileSync(".github/workflows/factory-ticket-closure.yml", "utf8")
   );
-  assert.deepEqual(definition.on.workflow_run.workflows, ["Approved production deployment"]);
+  assert.deepEqual(definition.on.workflow_run.workflows, [
+    "Approved production deployment", "Verify manual Render release",
+  ]);
   assert.equal(definition.permissions.issues, "read");
   assert.equal(definition.jobs.preview.permissions, undefined);
   assert.match(definition.jobs.preview.if, /github\.event_name == 'workflow_dispatch'/);
