@@ -75,6 +75,13 @@ env:
           github.event.pull_request.number == 504 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
          (github.head_ref == 'codex/492-recover-stalled-completion' &&
           github.event.pull_request.number == 494 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
+         (github.head_ref == 'codex/383-keep-complete-usage' &&
+          github.event.pull_request.base.sha == 'f0004e027f981656fad768b9cbf362c38db4e58c' &&
+          github.event.pull_request.number == 501 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
+         (github.head_ref == 'codex/383-bind-name-measurement' &&
+          github.event.pull_request.number > 504 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
+         (github.head_ref == 'codex/383-install-qualified-roles' &&
+          github.event.pull_request.number > 505 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
          (github.head_ref == 'codex/487-recover-test-contract' &&
           github.event.pull_request.base.sha == '03d66b56d722dec811b4ed17826cce44e8e36486' &&
           github.event.pull_request.number == 488 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||

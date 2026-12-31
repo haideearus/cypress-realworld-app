@@ -15,7 +15,8 @@ const registryPath = "scripts/factory/runtime-capabilities.json";
 const archives = new WeakMap();
 function evidenceFor(q, pagination = false, correcting = false, replay) {
 const retry = correcting ? require("./bounds-recovery.cjs") : null;
-const sourceBlob = q.amountBounds ? "8c1122537b9815b163c4dd6ecf32810978e1c2e2" :
+const sourceBlob = q.displayName ? "644c1e94c8eef012db88b3e51d9183b448b74912" :
+  q.amountBounds ? "8c1122537b9815b163c4dd6ecf32810978e1c2e2" :
   q.exactFunds || q.calendarDate ? "4388118cfffc8c330f7a6b45915714fb6c979844" :
   q.label ? "d1869c80bee743ea7175f4ecf5c08712e86d2871" : "3a4e727376db25a94cfedf2a303b8491bfcc4d72";
 const same = (left, right) => c.json(left) === c.json(right);
@@ -31,6 +32,10 @@ function profile(recovery, submission, formatted) {
   if (correcting) return {
     exercise: q.correction, base: owner.BOUNDS_BASE, after: q.issue, pull: owner.BOUNDS_PULL, workflow: ix.BOUNDS_CI_BLOB,
     setup: owner.BOUNDS_LANE, permit: owner.BOUNDS_PERMIT_LANE, history: [retry.priorPermit],
+  };
+  if (q.displayName) return {
+    exercise: q.exercise, base: owner.RECEIPT_BASE, after: 500, pull: owner.RECEIPT_PULL,
+    workflow: ix.RECEIPT_CI_BLOB, setup: owner.RECEIPT_LANE, permit: owner.RECEIPT_PERMIT_LANE, history: [],
   };
   if (q.amountBounds) return {
     exercise: q.exercise, base: owner.WEEKLY_BASE, after: q.issue, pull: owner.WEEKLY_PULL, workflow: ix.WEEKLY_CI_BLOB,
@@ -121,7 +126,8 @@ async function measuredPermit({ api, store, snapshot, head, runId, cost, verifie
       snapshot.state.mutations["ordinary-admit:" + c.hash("issue:" + q.issue)]) return null;
   const setup = await setupFor(store, snapshot, target.setup);
   if (!setup || setup.target.base !== target.base ||
-      (q.singleCheckpoint && setup.target.branch !== (correcting ? owner.BOUNDS_BRANCH : q.amountBounds ? owner.WEEKLY_BRANCH :
+      (q.singleCheckpoint && setup.target.branch !== (q.displayName ? owner.RECEIPT_BRANCH :
+        correcting ? owner.BOUNDS_BRANCH : q.amountBounds ? owner.WEEKLY_BRANCH :
         q.calendarDate ? owner.MEASUREMENT_BRANCH :
         pagination ? "codex/459-synchronize-feed-pagination" :
         q.exactFunds ? "codex/455-verify-run-deployments" : "codex/442-restore-regular-pickup")))
@@ -183,6 +189,8 @@ async function verifyCandidate({ api, subject, files, context, activation, recov
         !same(candidate.records.slice(0, -1), base.records)) return false;
     // #458 was never exercised. Preserve its permit and all earlier records byte for byte
     // under the canonical ledger encoding, then append only this controller's new evidence.
+    if (q.displayName && (base.records.length !== (activation ? 29 : 28) ||
+        c.hash(base.records.slice(0, 28)) !== "fbd37845737d0f68485eae6872b4766b84f22220eaacddde53bd9e55569b0971")) return false;
     if (correcting && (base.records.length !== (activation ? 27 : 26) ||
         c.hash(base.records.slice(0, 26)) !== "62311db2f1acefd12b15e4d9db3548d53c4fbc10bf68f1a78fa371e9b0ee72ba")) return false;
     if (!correcting && q.amountBounds && (base.records.length !== (activation ? 26 : 25) ||
@@ -445,7 +453,8 @@ async function activationRecord({ api, store, snapshot, head, permit }) {
       if (!queued || !await require("./qualification-recovery.cjs").validResumption(
         { store, snapshot, head: item.base, permit, queued })) return null;
     }
-    if (!setup || (q.singleCheckpoint && setup.target.branch !== (correcting ? owner.BOUNDS_PERMIT_BRANCH : q.amountBounds ? owner.WEEKLY_PERMIT_BRANCH :
+    if (!setup || (q.singleCheckpoint && setup.target.branch !== (q.displayName ? owner.RECEIPT_PERMIT_BRANCH :
+        correcting ? owner.BOUNDS_PERMIT_BRANCH : q.amountBounds ? owner.WEEKLY_PERMIT_BRANCH :
         q.calendarDate ? "codex/463-bind-calendar-measurement" :
         pagination ? "codex/459-bind-balance-measurement" :
         q.exactFunds ? "codex/455-bind-balance-exercise" : "codex/442-bind-label-exercise")) ||
@@ -552,4 +561,5 @@ module.exports = {
   terminal: evidenceFor(profiles.calendar),
   weekly: evidenceFor(profiles.bounds),
   corrective: evidenceFor(profiles.bounds, false, true),
+  display: evidenceFor(profiles.display),
 };

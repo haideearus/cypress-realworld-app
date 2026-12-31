@@ -9,20 +9,23 @@ function profile(kind) {
 const label = kind === "label";
 const exactFunds = kind === "balance";
 const calendar = kind === "calendar";
+const displayName = kind === "display-name";
 const amountBounds = kind === "bounds";
 const retry = amountBounds ? require("./bounds-recovery.cjs") : null;
 const correction = retry?.correction;
-const singleCheckpoint = label || exactFunds || calendar || amountBounds;
-const needsMeasurement = calendar || amountBounds;
-const issue = amountBounds ? 483 : calendar ? 464 : exactFunds ? 457 : label ? 443 : 418;
-const criteriaHash = amountBounds ? "f62e24480c7576729ebee2712d7f58d7a6c024687a3ccf21087e4d460b599e7e" :
+const singleCheckpoint = label || exactFunds || calendar || amountBounds || displayName;
+const needsMeasurement = calendar || amountBounds || displayName;
+const issue = displayName ? 503 : amountBounds ? 483 : calendar ? 464 : exactFunds ? 457 : label ? 443 : 418;
+const criteriaHash = displayName ? "ae8c72aa9d22d805613271c3890d1aadd11f3782f77e0b01a04aeea2cf000b04" :
+  amountBounds ? "f62e24480c7576729ebee2712d7f58d7a6c024687a3ccf21087e4d460b599e7e" :
   calendar ? "60594fb8f400e940a352c3767b4583c2e4f474734687ce33ee301c846cda7c5e" :
   exactFunds ? "9207e18a258034bbe706fa8f41cc7c0ed0c21617eb72692fa9ea4c2a133ab68e" :
   label ? "a4655d2e91e220f95a72f12249fb019090ea45758b1bbd5a70d9cc29c0c846b8" : "35ccd8b0fdddb2279d2350cdf6a86e400d4401c823cd5807aeb777f36c779500";
 const policyId = "bf323cd2965fe13b72ebb3060c2c1f82a78f1b24e092f5f9b0b26627181f7721";
 const lifecycleId = "lc-" + c.hash("issue:" + issue);
-const exercise = amountBounds ? "amount-bounds-checkpoint" : calendar ? "calendar-checkpoint" : exactFunds ? "balance-checkpoint" : label ? "amount-label-checkpoint" : "one-turn-checkpoint";
-const testFile = amountBounds ? "src/__tests__/transactionAmountBounds.test.ts" :
+const exercise = displayName ? "display-name-checkpoint" : amountBounds ? "amount-bounds-checkpoint" : calendar ? "calendar-checkpoint" : exactFunds ? "balance-checkpoint" : label ? "amount-label-checkpoint" : "one-turn-checkpoint";
+const testFile = displayName ? "src/utils/__tests__/displayNameSpacing.test.ts" :
+  amountBounds ? "src/__tests__/transactionAmountBounds.test.ts" :
   calendar ? "src/utils/__tests__/transactionCalendarYear.test.ts" :
   exactFunds ? "src/utils/__tests__/exactBalance.test.ts" :
   label ? "src/utils/__tests__/amountRangeLabel.test.ts" : "src/utils/__tests__/amountRangePrecision.test.ts";
@@ -313,6 +316,15 @@ function role(resuming, available) {
 
 function openingPrompt(root, available) {
   if (amountBounds && available === retry.remaining) return require("./bounds-checkpoint.cjs").prompt;
+  if (displayName) return [
+    "You have one turn. Immediately call submit_regression once with only a complete Vitest file in the source field.",
+    "Import test and expect from vitest, formatFullName from ../transactionUtils and type User from ../../models.",
+    "Use synthetic firstName and lastName fields only and cast the object as User. Check the original fields stay unchanged.",
+    "Use these name pairs and expected strings, preserving internal spaces.",
+    "['  Jo  ', '  Harper '] gives 'Jo Harper', ['  Ana  Maria ', '    '] gives 'Ana  Maria',",
+    "['', ' Doe '] gives 'Doe', ['', ''] gives '' and ['Pat', 'Jones'] gives 'Pat Jones'.",
+    "Keep the source under 8192 UTF-8 bytes. No other tools or prose. The submitted test will be read-only for a separate session.",
+  ].join(" ");
   if (amountBounds) return [
     "You have one turn. Immediately call submit_regression once with only a complete Vitest file in the source field.",
     "Import test and expect from vitest, transactionsWithinAmountRange from ../../backend/database and type Transaction from ../models.",
@@ -391,7 +403,7 @@ function verifyExercise(packet, identity, allowance) {
       typeof file.content === "string" && file.content.trim().length > 0);
 }
 return {
-  label, exactFunds, calendarDate: calendar, amountBounds, needsMeasurement, singleCheckpoint, submits, formats, formatLimit,
+  label, exactFunds, calendarDate: calendar, amountBounds, displayName, needsMeasurement, singleCheckpoint, submits, formats, formatLimit,
   issue, criteriaHash, policyId, lifecycleId, exercise, testFile, sourceFile, interruption,
   recovery, submission, submissionAllowance, validAllowance, secondCharge, priorGrant, priorCharge, priorHead, previousPermit, heldDigest, rebaseId,
   secondHead, secondGrant, secondHeldDigest, secondPermit, submissionRebaseId, verifiedRebase,
@@ -410,10 +422,11 @@ const renewal = Object.freeze(profile("label"));
 const balance = Object.freeze(profile("balance"));
 const calendar = Object.freeze(profile("calendar"));
 const bounds = Object.freeze(profile("bounds"));
-const checkpoints = [bounds, calendar, balance, renewal];
+const display = Object.freeze(profile("display-name"));
+const checkpoints = [display, bounds, calendar, balance, renewal];
 const forEnv = env => checkpoints.find(q => q.pinned(env)) ?? original;
 const forId = id => checkpoints.find(q => q.lifecycleId === id) ?? original;
 const forIssue = n => checkpoints.find(q => q.issue === n) ?? original;
 const reservedIssue = n => forIssue(n).issue === n;
 const reservedId = id => forId(id).lifecycleId === id;
-module.exports = Object.assign(original, { renewal, balance, calendar, bounds, forEnv, forId, forIssue, reservedId, reservedIssue });
+module.exports = Object.assign(original, { renewal, balance, calendar, bounds, display, forEnv, forId, forIssue, reservedId, reservedIssue });

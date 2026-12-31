@@ -69,6 +69,7 @@ function pilotCostDigest(proof) {
 
 function exerciseWorkflow(scope, hosted) {
   const exercise = profiles.forIssue(scope.issue);
+  if (exercise.displayName) return require("./native-ci-index.cjs").RECEIPT_CI_BLOB;
   if (exercise.amountBounds && scope.exercise === exercise.correction)
     return require("./native-ci-index.cjs").BOUNDS_CI_BLOB;
   if (exercise.amountBounds) return require("./native-ci-index.cjs").WEEKLY_CI_BLOB;

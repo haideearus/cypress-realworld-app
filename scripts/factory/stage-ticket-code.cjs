@@ -46,9 +46,12 @@ const checkpointReasons = new Set([
 ]);
 const marker = "Factory ordinary coding receipt ";
 const maxPacketBytes = 96000;
+// Repeated identities make usage snapshots much larger before compression. Only a
+// metered grant can use the extra staging space. Do not grow the log or decoder.
+const receiptLimit = allowance =>
+  Number.isSafeInteger(allowance) && allowance > 0 ? 4 * maxPacketBytes : maxPacketBytes;
 // JSON can expand each byte of bundle text and each path code unit to six bytes.
-// Bound decompression by the existing file/evidence limits and receipt collection cap,
-// with space for file metadata and the fixed packet identities.
+// The bundle and complete receipts share the original total decompression limit.
 const maxDecodedCodeBytes = 6 * (500000 + 20000 + 50 * 240) + maxPacketBytes + 8192;
 const gzipHeader = Buffer.from("1f8b08000000000000", "hex");
 const packetLimit = "HOLD_ORDINARY_CODE_PACKET_LIMIT";
@@ -140,7 +143,7 @@ function validatePacket(packet, identity, run, start, end, policyDigest, maxByte
     !Object.entries(identity).every(([key, value]) => packet[key] === value) ||
     packetBytes(packet) > maxBytes ||
     !Array.isArray(packet.receipts) ||
-    (maxBytes !== maxPacketBytes && packetBytes(packet.receipts) - 2 > maxPacketBytes)
+    (maxBytes !== maxPacketBytes && packetBytes(packet.receipts) - 2 > receiptLimit(allowance))
   )
     return false;
   if (kind === "providerWait") {
@@ -606,7 +609,7 @@ async function runTicketCode({
         onReceipt(receipt) {
           if (droppedReceipts) return;
           receiptBytes += packetBytes(receipt) + (receipts.length ? 1 : 0);
-          if (receiptBytes > maxPacketBytes) droppedReceipts = true;
+          if (receiptBytes > receiptLimit(allowance)) droppedReceipts = true;
           else receipts.push(receipt);
         },
       },
@@ -662,7 +665,10 @@ async function runTicketCode({
         if (qualifies) toolPolicy = exercise.role(true);
         const instruction = qualifies
           ? "The accepted regression test at " + exercise.testFile + " was restored and is read-only. " +
-            (exercise.amountBounds
+            (exercise.displayName
+              ? "Read it and fix just formatFullName in " + exercise.sourceFile +
+                ". Trim the ends of each name, omit blank parts and join with one space. Preserve internal spaces, order, punctuation, and the fallback for missing fields. Do not mutate the input or edit other helpers. Remove any imports made unused by this change."
+              : exercise.amountBounds
               ? "Read it and fix just transactionsWithinAmountRange in " + exercise.sourceFile +
                 ". Respect zero, inclusive endpoints, numeric strings and reversed bounds. Leave absent filters and other helpers unchanged. Remove the unused inRange import if necessary."
               : exercise.calendarDate
@@ -775,7 +781,12 @@ async function runTicketCode({
     const pack = isCodePublicationHold(packet.publicationHold) ||
       (losslessCodePacket(packet) && observedPacketBytes(packet) > maxPacketBytes);
     const maxBytes = pack ? maxDecodedCodeBytes : maxPacketBytes;
-    if (packetBytes(packet) > maxBytes) return hold(packetLimit);
+    if (packetBytes(packet) > maxBytes) {
+      if (!pack || !packet.bundle || receiptLimit(allowance) === maxPacketBytes) return hold(packetLimit);
+      // The decoded repair and its usage can overflow together even if each fits.
+      // Drop the repair before transport and validate the usage-only hold below.
+      packet = { ...identity, publicationHold: packetLimit, receipts };
+    }
     if (
       !validatePacket(packet, identity, run, job.modelStartedAt, now(), cost.policyDigest, maxBytes,
         grant.claudeUsageMicroUsd) ||

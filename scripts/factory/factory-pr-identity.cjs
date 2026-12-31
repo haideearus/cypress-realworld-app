@@ -85,7 +85,9 @@ function normalReviewPublicationMatches(lifecycle, route, state) {
     route.initialReview?.workflowBlob === gate.REWORK_REVIEW_WORKFLOW_BLOB;
   if ((verdictPair || reworkPair) && route.reviewRetry)
     return route.lifecycleId === lifecycle.id && measuredContinuation(lifecycle, route, state);
-  const pair = (target?.workflowBlob === require("./native-ci-index.cjs").CLOSURE_CI_BLOB &&
+  const pair = (target?.workflowBlob === require("./native-ci-index.cjs").RECEIPT_CI_BLOB &&
+      route.initialReview?.workflowBlob === gate.RECEIPT_REVIEW_BLOB) ||
+    (target?.workflowBlob === require("./native-ci-index.cjs").CLOSURE_CI_BLOB &&
       route.initialReview?.workflowBlob === gate.CLOSURE_REVIEW_BLOB) ||
     (target?.workflowBlob === require("./native-ci-index.cjs").BOUNDS_CI_BLOB &&
       route.initialReview?.workflowBlob === gate.BOUNDS_REVIEW_BLOB) ||
@@ -140,7 +142,7 @@ function matchesPublishedPullAuthor(pr, route, lifecycle, state) {
     const ix = require("./native-ci-index.cjs");
     if (![ix.VERDICT_CI_WORKFLOW_BLOB, ix.REWORK_CI_WORKFLOW_BLOB, ix.RENEW_CI_WORKFLOW_BLOB,
         ix.HANDOFF_CI_455_BLOB, ix.PAGINATION_CI_BLOB, ix.TERMINAL_CI_BLOB, ix.MEASURED_CI_BLOB, ix.WEEKLY_CI_BLOB,
-        ix.BOUNDS_CI_BLOB, ix.CLOSURE_CI_BLOB].includes(target.workflowBlob)) return true;
+        ix.BOUNDS_CI_BLOB, ix.CLOSURE_CI_BLOB, ix.RECEIPT_CI_BLOB].includes(target.workflowBlob)) return true;
     return !route.reviewRetry && isFactoryPullForIssue(pr, lifecycle.issue);
   }
 
