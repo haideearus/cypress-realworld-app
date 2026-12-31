@@ -1174,6 +1174,47 @@
         "verified": true,
         "version": 2
       }
+    },
+    {
+      "digest": "10f9ab7d1efb9b72d766e29b70e812e949a9d447950a8230f4742645bfa9c22a",
+      "proof": {
+        "cleanupReserveMs": 300999,
+        "controllerVersion": "007c9fd1a13559fca92f9fb6146cdc3c63de7c772e32035b1e4e1eefca60b563",
+        "helperCoverage": "unknown",
+        "hostedEvidence": {
+          "abortProcessExitMs": 18,
+          "checkout": "9dca07a9393d65325db096aec743fac69452877d",
+          "costPolicyDigest": "5a7ae1a35e63742a182f2f7e9f5a7856582f937bef90b65874dbb3804d7308aa",
+          "environmentId": "29289083488",
+          "jobId": "163993820535",
+          "normalCloseMs": 31,
+          "observedAt": "2026-12-31T13:01:52.000Z",
+          "protectionRuleId": "74884439",
+          "repositoryId": "1453935262",
+          "runAttempt": 1,
+          "runId": "52967115767",
+          "terminalDigest": "96ce3fbf3a07af6e4996b7bd05ec02e4b75eaaca524c9b689cb33d6110f1411c",
+          "workflowBlob": "3ff5bd161b9faa4104fda9d8fd172ef1d332dee4",
+          "workflowId": "414781558"
+        },
+        "kind": "ordinary-first-pass-pilot",
+        "roles": [
+          "code",
+          "review"
+        ],
+        "runtime": "factory-supervisor-sdk@0.3.322",
+        "scope": {
+          "criteriaHash": "ae8c72aa9d22d805613271c3890d1aadd11f3782f77e0b01a04aeea2cf000b04",
+          "exercise": "display-name-checkpoint",
+          "expiresAt": "9999-12-31T23:59:59.999Z",
+          "issue": 503,
+          "measurementHead": "9dca07a9393d65325db096aec743fac69452877d",
+          "policyId": "bf323cd2965fe13b72ebb3060c2c1f82a78f1b24e092f5f9b0b26627181f7721"
+        },
+        "sdkLockDigest": "02ab43dbcff441dd5cf3ce42d26931e64968426e1f3bbd6a567bbaa40e074bdc",
+        "verified": true,
+        "version": 3
+      }
     }
   ]
 }
