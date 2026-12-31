@@ -428,7 +428,38 @@ async function retireIncident(options) {
   await store.save(state, commit);
   return { outcome: "incident_retired", issue: incident.issue, observation };
 }
+// Dashboard deployments do not create an Approved production deployment run.
+// Accept only a successful read-only observation approved for this SHA by
+// the named production reviewer, with the matching tested main push.
+const manualFile = "factory-render-receipt.yml";
+const manualEnvironment = 27231852704;
+
+async function verifyManualRenderRun(api, run, sha, context) {
+  requireProof(SHA.test(sha) && SHA.test(context.workflowSha) && bootstrapRun(run));
+  await workflowRun(api, run, manualFile, sha, { firstAttempt: true, event: ["workflow_dispatch"] });
+  await trustedSource(api, manualFile, sha, context.workflowSha);
+  const title = /^Render receipt \/ CI ([1-9]\d{0,15})$/.exec(run.display_title || "");
+  requireProof(title && Number.isSafeInteger(Number(title[1])));
+  const latest = await api.request("GET", ROOT + "/actions/runs/" + run.id);
+  requireProof(latest?.id === run.id && latest.run_attempt === 1 && bootstrapRun(latest) &&
+    latest.display_title === run.display_title && latest.workflow_id === run.workflow_id &&
+    latest.head_sha === sha && latest.status === "completed" && latest.conclusion === "success");
+  const jobs = await jobList(api, run);
+  requireProof(jobs.length === 1);
+  successfulJob(jobs, "Confirm live release " + sha, sha, "Verify the approved SHA on Render without deploying");
+  await productionApproval(api, run, manualEnvironment);
+  const ci = await api.request("GET", ROOT + "/actions/runs/" + title[1]);
+  requireProof(String(ci?.id) === title[1] && ci.workflow_id === 414781558 &&
+    ci.repository?.id === 1453935262 && ci.head_repository?.id === 1453935262);
+  await workflowRun(api, ci, "factory-ci.yml", sha, { event: ["push"] });
+  await trustedSource(api, "factory-ci.yml", sha, context.workflowSha);
+  successfulJob(await jobList(api, ci), "verify", sha);
+  return { deployRunId: String(run.id), ciRunId: title[1] };
+}
+
 module.exports = {
+  verifyManualRenderRun,
+  verifyRenderApproval: (api, run) => productionApproval(api, run, manualEnvironment),
   verifyRepair,
   retireIncident,
   verifyApprovedDeploymentRun,

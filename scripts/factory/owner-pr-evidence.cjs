@@ -16,7 +16,7 @@ const {
   RECOVERY_QUALIFICATION_CI_WORKFLOW_BLOB, DURABLE_CI_WORKFLOW_BLOB,
   PREVIOUS_PUBLICATION_CI_WORKFLOW_BLOB, LIVE_BASE_CI_WORKFLOW_BLOB, PUBLICATION_CI_WORKFLOW_BLOB,
   VERDICT_CI_WORKFLOW_BLOB,
-  REWORK_CI_WORKFLOW_BLOB, RENEW_CI_WORKFLOW_BLOB, HANDOFF_CI_455_BLOB, PAGINATION_CI_BLOB, TERMINAL_CI_BLOB, MEASURED_CI_BLOB, WEEKLY_CI_BLOB, BOUNDS_CI_BLOB,
+  REWORK_CI_WORKFLOW_BLOB, RENEW_CI_WORKFLOW_BLOB, HANDOFF_CI_455_BLOB, PAGINATION_CI_BLOB, TERMINAL_CI_BLOB, MEASURED_CI_BLOB, WEEKLY_CI_BLOB, BOUNDS_CI_BLOB, CLOSURE_CI_BLOB,
   CHECKPOINT_CI_WORKFLOW_BLOB,
   PILOT_RENEWAL_CI_WORKFLOW_BLOB,
   CI_WORKFLOW,
@@ -34,7 +34,7 @@ const {
   RECOVERY_QUALIFICATION_REVIEW_WORKFLOW_BLOB, DURABLE_REVIEW_WORKFLOW_BLOB,
   PREVIOUS_PUBLICATION_REVIEW_WORKFLOW_BLOB, LIVE_BASE_REVIEW_WORKFLOW_BLOB, PUBLICATION_REVIEW_WORKFLOW_BLOB,
   VERDICT_REVIEW_WORKFLOW_BLOB,
-  REWORK_REVIEW_WORKFLOW_BLOB, RENEW_REVIEW_WORKFLOW_BLOB, HANDOFF_REVIEW_455_BLOB, PAGINATION_REVIEW_BLOB, TERMINAL_REVIEW_BLOB, MEASURED_REVIEW_BLOB, WEEKLY_REVIEW_BLOB, BOUNDS_REVIEW_BLOB,
+  REWORK_REVIEW_WORKFLOW_BLOB, RENEW_REVIEW_WORKFLOW_BLOB, HANDOFF_REVIEW_455_BLOB, PAGINATION_REVIEW_BLOB, TERMINAL_REVIEW_BLOB, MEASURED_REVIEW_BLOB, WEEKLY_REVIEW_BLOB, BOUNDS_REVIEW_BLOB, CLOSURE_REVIEW_BLOB,
   CHECKPOINT_REVIEW_WORKFLOW_BLOB,
   PILOT_RENEWAL_REVIEW_WORKFLOW_BLOB,
 } = require("./initial-review-check.cjs");
@@ -141,6 +141,102 @@ const PAGINATION_ROLES_LANE = "pagination-install-459";
 const paginationWorkflowBlobs = Object.freeze({
   verify: PAGINATION_CI_BLOB, review: PAGINATION_REVIEW_BLOB,
 });
+// The release reader lands before the unchanged, separately reviewed #494 patch.
+const CLOSURE_BASE = "e43247d4eafe0296f6ce8b8eb69387d0272cbeef";
+const CLOSURE_LANE = "closure-502";
+const COMPLETION_LANE = "completion-492";
+const closurePaths = new Map(Object.entries({
+  ".github/workflows/factory-ci.yml": "modified",
+  ".github/workflows/factory-render-receipt.yml": "added",
+  ".github/workflows/factory-review-status.yml": "modified",
+  ".github/workflows/factory-ticket-closure.yml": "modified",
+  "docs/factory/VERIFIED-RELEASES.md": "added",
+  "scripts/factory/factory-pr-identity.cjs": "modified",
+  "scripts/factory/initial-review-check.cjs": "modified",
+  "scripts/factory/monitor-recovery.cjs": "modified",
+  "scripts/factory/native-ci-index.cjs": "modified",
+  "scripts/factory/ordinary-admission.cjs": "modified",
+  "scripts/factory/owner-pr-bootstrap-cli.cjs": "modified",
+  "scripts/factory/owner-pr-bootstrap-state.cjs": "modified",
+  "scripts/factory/owner-pr-evidence.cjs": "modified",
+  "scripts/factory/qualification-evidence.cjs": "modified",
+  "scripts/factory/released-application.cjs": "added",
+  "scripts/factory/render-receipt.cjs": "added",
+  "scripts/factory/ticket-closure.cjs": "modified",
+  "scripts/tests/factory-gate-status.test.cjs": "modified",
+  "scripts/tests/factory-native-ci-gate.test.cjs": "modified",
+  "scripts/tests/factory-owner-pr-bootstrap-workflows.test.cjs": "modified",
+  "scripts/tests/factory-release-closure.test.cjs": "added",
+  "scripts/tests/factory-ticket-closure.test.cjs": "modified",
+}));
+const completionPatch = new Map(Object.entries({
+  "docs/factory/CONTINUOUS-PICKUP.md": "modified 3ef99617849ab982d357a66ef1ccedd6b65d2390",
+  "scripts/factory/hosted-reserved-supervision.cjs": "modified 36beeefbdcf25ec4dc7c522a9e70d961d8e43449",
+  "scripts/factory/hosted-supervision-github.cjs": "modified c244b01d41765656b7252659a7daa02199b1f014",
+  "scripts/factory/initial-review-protection.cjs": "modified 1222ce79bc88b68c04234cc9dd33d83466fdfd16",
+  "scripts/factory/metered-completion.cjs": "modified 8257029d3c5b0f30658e93609439a13f83f21258",
+  "scripts/factory/pr-protection-host.cjs": "modified 2a8b8a704366272852bfb48014cca618cd773cc1",
+  "scripts/factory/pr-protection-poll.cjs": "modified 06738fe79f01cebe30c184771b2a77c9afccd3dc",
+  "scripts/factory/protected-job-claim.cjs": "modified 5b68a7d3731d13178ae3374588c1fde97efc05cd",
+  "scripts/factory/stalled-completion.cjs": "added 90cc2be9909f86b9c9b55337d37fa493776a640f",
+  "scripts/factory/trial-protection.cjs": "modified 6808dae6299b20a0a5800313b11729b4a97f0e41",
+  "scripts/tests/factory-hosted-supervision-github.test.cjs": "modified 05ea300f2b51b85a37c357f9aa220496c0174b74",
+  "scripts/tests/factory-native-ci-effects.test.cjs": "modified adedb2bc892e7bc5f2845a9e83fb45e6e6ce9c93",
+  "scripts/tests/factory-trial-protection.test.cjs": "modified fe32026f650c51a994a1803b1bf6f616094fd015",
+}));
+
+async function releaseBase({ store, snapshot }) {
+  try {
+    const { state, ref } = snapshot;
+    if (snapshot.legacy || state.stopped !== false || state.stageIntent || state.meteredCompletion ||
+        Object.keys(state.activeTickets).length || state.sources["issue:503"] ||
+        state.mutations["ordinary-admit:" + c.hash("issue:503")]) return false;
+    const ix = require("./native-ci-index.cjs");
+    const route = ix.routeKey({ event: "push", head: CLOSURE_BASE, headBranch: "main" });
+    const [ticket, release, held] = await Promise.all([
+      store.load(state.sources["issue:497"], snapshot),
+      store.load(state.sources["release:" + CLOSURE_BASE], snapshot),
+      store.load(state.sources["issue:500"], snapshot),
+    ]);
+    const first = release.lifecycle.runnerBudget.grants[ix.runnerGrantId(route, 1)];
+    return c.hash(state.nativeMerges[499]) === "fcc50a9e43624a31bc2d4d9d4982ea619aca14d3d3b42e23feddb975f798bc5a" &&
+      c.hash(state.nativeCI[route]) === "b4bf7a5418b2d0fe64fb4105d1757d7c80f8fff5e97dfbb9d434e6a174dc44ce" &&
+      c.hash(ticket.lifecycle) === "d0d4cba025892311fbf2dd23f7132145fba93ebd254704f845274b20dae5342d" &&
+      c.hash(held.lifecycle) === "7cbb376fa77c0c75e178cdbdcc0140797221459494f49eec00b1e65421f05c07" &&
+      c.hash(release.lifecycle) === "bfb84a2c8336212d1cdbc7b61f91fc7bc4cec20dd48d10c2f16fe5e80d8be318" &&
+      first.status === "settled" && c.hash(first) === "8e090235a12ac149f8ca666ffc5b84e1269a5b727c5a27fbc8e343796d1be75b" &&
+      (await store.read()).ref === ref;
+  } catch {
+    return false;
+  }
+}
+
+// A different parent, modified blob or absent pair of hosted checks cannot
+// consume the one reservation for this branch.
+async function landedClosure(api, subject, { store, snapshot }) {
+  try {
+    const { plan, receipt } = await require("./owner-pr-bootstrap-state.cjs")
+      .readBootstrap(store, snapshot, CLOSURE_LANE);
+    const commit = await get(api, "/git/commits/" + subject.base);
+    if (!plan?.target || !receipt || receipt.overrun !== false || plan.target.pull !== 504 ||
+        plan.target.branch !== "codex/502-close-verified-repairs" || plan.target.base !== CLOSURE_BASE ||
+        receipt.planDigest !== c.hash(plan) || receipt.checks?.verify?.conclusion !== "success" ||
+        receipt.checks?.review?.conclusion !== "success" || commit.sha !== subject.base ||
+        commit.tree?.sha !== plan.target.tree || commit.parents?.length !== 1 ||
+        commit.parents[0].sha !== CLOSURE_BASE) return false;
+    const tested = await require("./feature-run.cjs").verifyWeeklyTestedMain(api, subject.base);
+    if (!tested?.ok) return false;
+    const main = await require("./owner-main-ci.cjs").readOwnerMainCIReceipt({
+      api, store, snapshot, head: subject.base, runId: String(tested.ciRunId),
+    });
+    return main?.pull === 504 && main.planDigest === receipt.planDigest &&
+      main.head === subject.base && await releaseBase({ store, snapshot });
+  } catch {
+    return false;
+  }
+}
+const closureWorkflowBlobs = Object.freeze({ verify: CLOSURE_CI_BLOB, review: CLOSURE_REVIEW_BLOB });
+
 // A failed caller contract needs fresh hosted proof before a correction.
 // Do not modify the failed attempt or consume the earlier installation lane.
 const BOUNDS_BASE = require("./bounds-recovery.cjs").base;
@@ -544,6 +640,7 @@ const policyBoundBootstrapKey = (key) => registryCandidateKey(key) ||
   key === QUALIFICATION_LANE || key === RECOVERY_SETUP_LANE || key === DURABLE_SETUP_LANE ||
   key === PUBLICATION_ARCHIVE || key === PUBLICATION_SETUP_LANE || key === LIVE_BASE_LANE ||
   key === ORDER_LANE || key === VERDICT_LANE || key === VERDICT_PERMIT_LANE ||
+  key === CLOSURE_LANE || key === COMPLETION_LANE ||
   key === BOUNDS_LANE || key === BOUNDS_PERMIT_LANE || key === BOUNDS_ROLES_LANE ||
   key === WEEKLY_LANE || key === WEEKLY_PERMIT_LANE || key === WEEKLY_ROLES_LANE ||
   key === MEASUREMENT_LANE || key === TERMINAL_LANE || key === TERMINAL_PERMIT_LANE || key === TERMINAL_ROLES_LANE ||
@@ -564,6 +661,8 @@ const pinnedBootstrapWorkflows = {
   [ORDER_LANE]: publicationWorkflowBlobs,
   [VERDICT_LANE]: verdictWorkflowBlobs,
   [VERDICT_PERMIT_LANE]: verdictWorkflowBlobs,
+  [CLOSURE_LANE]: closureWorkflowBlobs,
+  [COMPLETION_LANE]: closureWorkflowBlobs,
   [BOUNDS_LANE]: boundsWorkflowBlobs,
   [BOUNDS_PERMIT_LANE]: boundsWorkflowBlobs,
   [BOUNDS_ROLES_LANE]: boundsWorkflowBlobs,
@@ -618,6 +717,10 @@ function bootstrapKeyFor(target) {
   if (bootstrapScope(target)) return "initial";
   if (trialBootstrapScope(target)) return TRIAL_BOOTSTRAP_KEY;
   if (!positive(target?.pull) || target.pull <= BOOTSTRAP_PULL || !sha(target.base)) return null;
+  if (target.branch === "codex/502-close-verified-repairs")
+    return target.pull === 504 && target.base === CLOSURE_BASE && sha(target.head) ? CLOSURE_LANE : null;
+  if (target.branch === "codex/492-recover-stalled-completion")
+    return target.pull === 494 && target.base !== CLOSURE_BASE && sha(target.head) ? COMPLETION_LANE : null;
   if (target.branch === BOUNDS_BRANCH)
     return target.pull === BOUNDS_PULL && target.base === BOUNDS_BASE && sha(target.head) ? BOUNDS_LANE : null;
   if (target.branch === BOUNDS_PERMIT_BRANCH)
@@ -1082,7 +1185,7 @@ const knownWorkflows = (blobs) =>
   [workflowBlobs, bootstrapWorkflowBlobs, manualTrialWorkflowBlobs, registryRecoveryWorkflowBlobs,
     registryRequalificationWorkflowBlobs, pilotRenewalWorkflowBlobs, handoffWorkflowBlobs, checkpointWorkflowBlobs,
     qualificationWorkflowBlobs, recoveryWorkflowBlobs, durableWorkflowBlobs, originalPublicationWorkflowBlobs,
-    liveBaseWorkflowBlobs, publicationWorkflowBlobs, verdictWorkflowBlobs, reworkWorkflowBlobs, renewalWorkflowBlobs, continuousWorkflowBlobs, paginationWorkflowBlobs, terminalWorkflowBlobs, measuredWorkflowBlobs, weeklyWorkflowBlobs, boundsWorkflowBlobs]
+    liveBaseWorkflowBlobs, publicationWorkflowBlobs, verdictWorkflowBlobs, reworkWorkflowBlobs, renewalWorkflowBlobs, continuousWorkflowBlobs, paginationWorkflowBlobs, terminalWorkflowBlobs, measuredWorkflowBlobs, weeklyWorkflowBlobs, boundsWorkflowBlobs, closureWorkflowBlobs]
     .some(expected => same(blobs, expected));
 const isOwner = (user) => user?.id === OWNER_ID && user.login === OWNER && user.type === "User";
 const isRepository = (repo) =>
@@ -1176,6 +1279,8 @@ function permittedFile(file, bootstrapKey) {
   )
     return false;
   if (bootstrapKey === ORDER_LANE) return file.status === "modified" && orderPaths.has(path);
+  if (bootstrapKey === CLOSURE_LANE) return closurePaths.get(path) === file.status;
+  if (bootstrapKey === COMPLETION_LANE) return completionPatch.get(path) === file.status + " " + file.sha;
   if (bootstrapKey === BOUNDS_LANE)
     return boundsPaths.has(path) && file.status === (newBoundsPaths.has(path) ? "added" : "modified");
   if ([BOUNDS_PERMIT_LANE, BOUNDS_ROLES_LANE].includes(bootstrapKey))
@@ -1802,6 +1907,7 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
         : bootstrapKey === TRIAL_BOOTSTRAP_KEY ? bootstrapWorkflowBlobs[kind]
         : bootstrapKey === REGISTRY_RECOVERY_BOOTSTRAP_KEY ? manualTrialWorkflowBlobs[kind]
         : bootstrapKey === ORDER_LANE ? liveBaseWorkflowBlobs[kind]
+        : bootstrapKey === CLOSURE_LANE ? boundsWorkflowBlobs[kind]
         : bootstrapKey === BOUNDS_LANE ? weeklyWorkflowBlobs[kind]
         : bootstrapKey === WEEKLY_LANE ? measuredWorkflowBlobs[kind]
         : bootstrapKey === MEASUREMENT_LANE ? terminalWorkflowBlobs[kind]
@@ -1824,6 +1930,7 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
         ([TRIAL_BOOTSTRAP_KEY, REGISTRY_RECOVERY_BOOTSTRAP_KEY, REGISTRY_REQUALIFICATION_BOOTSTRAP_KEY,
           PILOT_RENEWAL_LANE, HANDOFF_LANE, CHECKPOINT_LANE, QUALIFICATION_LANE,
           DURABLE_SETUP_LANE, DURABLE_PERMIT_LANE, PUBLICATION_SETUP_LANE, LIVE_BASE_LANE, ORDER_LANE, PUBLICATION_PERMIT_LANE,
+          CLOSURE_LANE, COMPLETION_LANE,
           BOUNDS_LANE, BOUNDS_PERMIT_LANE, BOUNDS_ROLES_LANE,
           WEEKLY_LANE, WEEKLY_PERMIT_LANE, WEEKLY_ROLES_LANE,
           MEASUREMENT_LANE, TERMINAL_LANE, TERMINAL_PERMIT_LANE, TERMINAL_ROLES_LANE,
@@ -1838,6 +1945,9 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
     !diffMatches(files, comparison, directory, subject, tree, bootstrapKey) ||
     !review ||
     (bootstrapKey === ORDER_LANE && !(await settledOrder(context))) ||
+    (bootstrapKey === CLOSURE_LANE && (files.length !== closurePaths.size || !(await releaseBase(context)))) ||
+    (bootstrapKey === COMPLETION_LANE && (files.length !== completionPatch.size ||
+      !(await landedClosure(api, subject, context)))) ||
     (bootstrapKey === BOUNDS_LANE && (files.length !== boundsPaths.size ||
       !(await require("./bounds-recovery.cjs").readHold(context.store, context.snapshot)))) ||
     ([BOUNDS_PERMIT_LANE, BOUNDS_ROLES_LANE].includes(bootstrapKey) &&
@@ -2202,6 +2312,8 @@ module.exports = {
   LIVE_BASE_LANE, LIVE_BASE_START, LIVE_BASE_BRANCH,
   ORDER_LANE, ORDER_START, ORDER_BRANCH,
   VERDICT_LANE, VERDICT_PERMIT_LANE,
+  CLOSURE_BASE,
+  CLOSURE_LANE, COMPLETION_LANE,
   BOUNDS_BASE, BOUNDS_PULL, BOUNDS_BRANCH, BOUNDS_PERMIT_BRANCH,
   BOUNDS_LANE, BOUNDS_PERMIT_LANE, BOUNDS_ROLES_LANE,
   WEEKLY_BASE, WEEKLY_PULL, WEEKLY_BRANCH, WEEKLY_PERMIT_BRANCH,
