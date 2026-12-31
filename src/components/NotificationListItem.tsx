@@ -89,13 +89,21 @@ const NotificationListItem: React.FC<NotificationListItemProps> = ({
     }
   }
 
+  // The visible "Dismiss" / "mark as read" wording is identical for every
+  // notification in a given layout, so it does not let an assistive
+  // technology user tell which row a button belongs to. Folding the
+  // existing message into the accessible name (via aria-label) disambiguates
+  // the control without changing what is shown on screen.
+  const markAsReadLabel = listItemText ? `mark as read: ${listItemText}` : "mark as read";
+  const dismissLabel = listItemText ? `Dismiss: ${listItemText}` : "Dismiss";
+
   return (
     <StyledListItem data-test={`notification-list-item-${notification.id}`}>
       <ListItemIcon>{listItemIcon!}</ListItemIcon>
       <ListItemText primary={listItemText} />
       {xsBreakpoint && (
         <IconButton
-          aria-label="mark as read"
+          aria-label={markAsReadLabel}
           color="primary"
           onClick={() => updateNotification({ id: notification.id, isRead: true })}
           data-test={`notification-mark-read-${notification.id}`}
@@ -108,6 +116,7 @@ const NotificationListItem: React.FC<NotificationListItemProps> = ({
         <Button
           color="primary"
           size="small"
+          aria-label={dismissLabel}
           onClick={() => updateNotification({ id: notification.id, isRead: true })}
           data-test={`notification-mark-read-${notification.id}`}
         >
