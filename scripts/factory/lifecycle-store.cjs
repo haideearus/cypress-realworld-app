@@ -208,18 +208,27 @@ class LifecycleStore {
     if (!require("./feature-contract.cjs").currentPlanWeek(lifecycle.sourceKey, this.now()))
       c.fail("Weekly planner window closed", "WEEKLY_PLAN_WINDOW_CLOSED");
   }
-  async save(state, records, parent, { beforeRef } = {}) {
+  async save(state, records, parent, { beforeRef, authorizeWrite } = {}) {
     this.assertWritable();
     c.validateLedgerV3(state);
     if (!c.stringMatch(c.SHA, parent || "")) c.fail("Expected state reference is required");
     const files = { ...records, "state.json": c.json(state) };
-    const next = await writeGitFiles(this.api, {
+    // Recovery can span several slow Git reads and writes. Fence both
+    // detached objects and the authoritative ref, after any async checks.
+    const api = authorizeWrite ? {
+      request: (method, path, body) => {
+        if (method === "GET") return this.api.request(method, path, body);
+        authorizeWrite();
+        return this.api.request(method, path, body, { retryQuota: false });
+      },
+    } : this.api;
+    const next = await writeGitFiles(api, {
       parent,
       files,
       message: "Record atomic factory lifecycle state",
     });
     if (beforeRef) await beforeRef();
-    const saved = await this.api.request("PATCH", `${ROOT}/git/refs/heads/factory/state`, {
+    const saved = await api.request("PATCH", `${ROOT}/git/refs/heads/factory/state`, {
       sha: next,
       force: false,
     });
@@ -273,6 +282,7 @@ class LifecycleStore {
         priorOwner: snapshot.state.activeTickets[lifecycle.id],
         previousHead: extras.previousLifecycle?.head,
         reviewRetry: extras.reviewRetry,
+        correction: extras.ordinaryCorrection,
         firstMainReplacement: extras.firstMainReplacementMarker,
       });
       if (state.stopped && !extras.checkRetrySource)
@@ -599,6 +609,7 @@ class LifecycleStore {
     try {
       return {
         ref: await this.save(state, files, snapshot.ref, {
+          authorizeWrite: extras.authorizeWrite,
           beforeRef:
             extras.checkOrdinaryAdmission ??
             extras.checkStagedPickup ??
@@ -613,6 +624,7 @@ class LifecycleStore {
             extras.checkDependencyReview ??
             extras.checkNormalReviewCI ??
             extras.checkNormalReview ??
+            extras.checkOrdinaryCorrection ??
             extras.checkRetrySource ??
             extras.checkPilotCodeRebase ??
             extras.checkSuccessorRecovery ??
@@ -2105,6 +2117,41 @@ class LifecycleStore {
     });
     return { ok: true, mutationId, ...saved };
   }
+  async reserveOrdinaryCorrection(permit) {
+    this.assertWritable();
+    const recovery = require("./ordinary-recovery.cjs");
+    const request = recovery.takeReservation(permit, this);
+    const hold = { ok: false, reason: "HOLD_ORDINARY_RECOVERY" };
+    if (!request) return hold;
+    const { api, plan, main, head, expectedRef, lifecycleId, check, authorize, step } = request;
+    const snapshot = await this.read();
+    if (snapshot.legacy || snapshot.state.stopped) return hold;
+    this.checkRef(snapshot, expectedRef);
+    const { lifecycle: before } = await this.load(lifecycleId, snapshot);
+    if (step) {
+      const match = step === "send" ? recovery.pending(snapshot.state, before, main) :
+        recovery.candidate(snapshot.state, before);
+      const id = recovery.nextAttempt(snapshot.state, plan, step);
+      if (match !== plan || !id) return hold;
+      // Only append an operation receipt. This is not a new coding attempt,
+      // check reservation or worker slot, and consumes no ticket credit.
+      const saved = await this.#persist(snapshot, before, id, "update", {
+        intentDigest: c.hash({ plan, step, main, expectedRef, head: before.head }),
+        checkOrdinaryCorrection: check, authorizeWrite: authorize,
+      });
+      return { ok: true, ref: saved.ref };
+    }
+    const pair = await recovery.reservePair(api, snapshot.state, before, plan, main, head);
+    if (!pair) return hold;
+    const { record, lifecycle } = pair;
+    const key = require("./native-ci-index.cjs").routeKey(record.target);
+    const saved = await this.#persist(snapshot, lifecycle, recovery.mutationId(plan), "update", {
+      intentDigest: c.hash(record), previousLifecycle: before, ordinaryCorrection: record.correction,
+      nativeCI: { ...snapshot.state.nativeCI, [key]: record }, checkOrdinaryCorrection: check,
+      authorizeWrite: authorize,
+    });
+    return { ok: true, ref: saved.ref };
+  }
   async settleMissedNativeAdmission(receipt) {
     this.assertWritable();
     const hold = (reason) => ({ ok: false, reason });
@@ -2608,6 +2655,7 @@ class LifecycleStore {
     await this.#persist(snapshot, result.lifecycle, "settle:" + c.hash(grantId), "update", {
       intentDigest: c.hash(evidence),
       previousLifecycle: lifecycle,
+      authorizeWrite: accepted.authorizeWrite,
     });
     return result.settled
       ? { ok: true, reason: "INITIAL_REVIEW_SETTLED" }
@@ -2863,11 +2911,16 @@ class LifecycleStore {
       const released = expiredReviewObserver
         ? resource.withdrawUnsentGrant(metered, expiredReviewObserver.companionGrantId, "SOURCE_EVIDENCE_UNAVAILABLE")
         : metered;
+      // Keep the new review and its usage. A correction has no authority
+      // to send a second coding job on the already-published PR head.
+      const rework = outcome === "rework" &&
+        require("./normal-review-context.cjs").normalReviewRoute(snapshot.state, lifecycle)?.correction;
+      const held = rework ? "ORDINARY_CORRECTION_REWORK_REQUIRED" : reason;
       const next = {
         ...released,
-        phase: reason ? "review" : outcome === "passed" ? "merge" : "code",
-        status: reason ? "held-evidence" : "queued",
-        reason,
+        phase: held ? "review" : outcome === "passed" ? "merge" : "code",
+        status: held ? "held-evidence" : "queued",
+        reason: held,
         nextEligibleAt: null,
       };
       const completed = providerWait ? waitingForProvider(next, providerWait, snapshot.state) : next;

@@ -308,29 +308,62 @@ test("display names require #501 on the tested accounting release and a distinct
   assert.deepEqual(e.display.setupMeasurement, { base: subject.base, pull: 501, workflowBlob: ix.RECEIPT_CI_BLOB });
 });
 
-for (const [weekly, terminal, display] of [[true, false], [false, false], [false, true], [false, false, true]]) test(display ?
+test("the #511 setup only measures, and a future receiver exercise needs its own protected issue and permit", () => {
+  const subject = { branch: owner.CORRECTION_BRANCH, pull: 511, base: owner.CORRECTION_BASE, head: "a".repeat(40) };
+  for (const [branch, key, floor] of [
+    ["codex/510-bind-receiver-measurement", "ordinary-recovery-permit-510", 512],
+    ["codex/510-install-recovery-roles", "ordinary-recovery-install-510", 513],
+  ]) {
+    assert.equal(owner.bootstrapKeyFor({ ...subject, branch, pull: floor }), null);
+    assert.equal(owner.bootstrapKeyFor({ ...subject, branch, pull: floor + 1 }), key);
+    assert.equal(owner.bootstrapKeyFor({ ...subject, branch: branch + "-copy", pull: floor + 1 }), null);
+    assert.ok(owner.policyBoundBootstrapKey(key));
+  }
+  for (const bad of [0, 451, 470, 503, 510, 511, "512", NaN, 514.5, Number.MAX_SAFE_INTEGER + 1])
+    assert.equal(profiles.receiverFor(bad), null);
+  const unused = profiles.receiver?.issue === 6412 ? 6413 : 6412;
+  const q = profiles.receiverFor(unused);
+  assert.ok(q.receiverIdentity && q.singleCheckpoint && q.needsMeasurement);
+  assert.equal(q.lifecycleId, "lc-" + c.hash("issue:" + unused));
+  assert.equal(q.criteriaHash, "4abd13b2c9d2cf80f0cc0a9f19f6f9a5c810ae4e4c6a5ca23523956335e2ccc4");
+  assert.equal(require("../factory/controller.cjs").criteriaHash(profiles.receiverTicket), q.criteriaHash);
+  assert.match(q.openingPrompt("/", q.codingLimit), /receiverIsCurrentUser/);
+  assert.deepEqual(q.role(false, q.codingLimit).editablePaths, ["src/utils/__tests__/receiverIdentity.test.ts"]);
+  assert.deepEqual(q.role(true, q.codingLimit).editablePaths, ["src/utils/transactionUtils.ts", ".factory-output/evidence.md"]);
+  assert.equal(q.selected({ ...q, exercise: profiles.display.exercise }), false);
+  assert.equal(q.selected({ ...q, issue: 503 }), false);
+  assert.equal(profiles.reservedIssue(unused), false);
+  assert.notEqual(profiles.forEnv({ ...controls, FACTORY_ORDINARY_PILOT_ISSUE: String(unused) }).issue, unused);
+  assert.equal(e.correction.forIssue(unused).permitRecord(measurement()), null);
+  assert.equal(e.correction.forIssue(511), null);
+  assert.deepEqual(e.correction.setupMeasurement, { base: subject.base, pull: 511, workflowBlob: ix.CORRECTION_CI_BLOB });
+});
+
+for (const [weekly, terminal, display, receiver] of [[true, false], [false, false], [false, true], [false, false, true],
+  [false, false, false, true]]) test(receiver ?
+  "the recovery permit binds one fresh issue on measured #511 and retains all 30 earlier records" : display ?
   "display permit preserves the 28 earlier records and excludes any other admission" : weekly ?
   "weekly permit preserves all 25 prior proofs and requires the new unused scope" : terminal ? "the calendar permit preserves all 23 old proofs and requires an unused scope" :
   "a replacement #457 permit preserves the unused record and refuses any prior admission", async t => {
-  const exercise = display ? profiles.display : weekly ? profiles.bounds : terminal ? profiles.calendar : profiles.balance;
-  const proof = display ? e.display : weekly ? e.weekly : terminal ? e.terminal : e.pagination;
-  const pull = display ? 501 : weekly ? 484 : terminal ? 466 : 460;
-  const start = display ? owner.RECEIPT_BASE : weekly ? owner.WEEKLY_BASE : terminal ? owner.MEASUREMENT_BASE : owner.PAGINATION_BASE;
+  const exercise = receiver ? profiles.receiver ?? profiles.receiverFor(6412) : display ? profiles.display : weekly ? profiles.bounds : terminal ? profiles.calendar : profiles.balance;
+  const proof = receiver ? e.correction.forIssue(exercise.issue) : display ? e.display : weekly ? e.weekly : terminal ? e.terminal : e.pagination;
+  const pull = receiver ? 511 : display ? 501 : weekly ? 484 : terminal ? 466 : 460;
+  const start = receiver ? owner.CORRECTION_BASE : display ? owner.RECEIPT_BASE : weekly ? owner.WEEKLY_BASE : terminal ? owner.MEASUREMENT_BASE : owner.PAGINATION_BASE;
   const file = "scripts/factory/runtime-capabilities.json";
   const issue = exercise.issue;
-  const prior = require("../factory/runtime-capabilities.json").records.slice(0, display ? 28 : weekly ? 25 : terminal ? 23 : 22);
+  const prior = require("../factory/runtime-capabilities.json").records.slice(0, receiver ? 30 : display ? 28 : weekly ? 25 : terminal ? 23 : 22);
   assert.equal(prior[21].digest, "dcbdf9f19ff2cf9fafc780ebeefe8f9a075b564a4389eded5fb4fded97423024");
   const measured = measurement();
   const { receipt, report, cost } = measured;
   const head = "b".repeat(40);
   const commit = "d".repeat(40);
   report.source.commit = commit;
-  Object.assign(receipt, { head: commit, base: start, pull, workflowBlob: display ? ix.RECEIPT_CI_BLOB : weekly ? ix.WEEKLY_CI_BLOB : terminal ? ix.MEASURED_CI_BLOB : ix.PAGINATION_CI_BLOB });
+  Object.assign(receipt, { head: commit, base: start, pull, workflowBlob: receiver ? ix.CORRECTION_CI_BLOB : display ? ix.RECEIPT_CI_BLOB : weekly ? ix.WEEKLY_CI_BLOB : terminal ? ix.MEASURED_CI_BLOB : ix.PAGINATION_CI_BLOB });
   const result = proof.permitRecord(measured);
   const candidate = [...prior, result];
   const snapshot = { ref: base, legacy: false, state: { sources: {}, mutations: {}, activeTickets: {}, stopped: false } };
   const store = { read: async () => snapshot, now: () => now };
-  const branch = display ? owner.RECEIPT_BRANCH : weekly ? "codex/482-sustain-weekly-pickup" : terminal ? "codex/463-measure-verified-review" : "codex/459-synchronize-feed-pagination";
+  const branch = receiver ? owner.CORRECTION_BRANCH : display ? owner.RECEIPT_BRANCH : weekly ? "codex/482-sustain-weekly-pickup" : terminal ? "codex/463-measure-verified-review" : "codex/459-synchronize-feed-pagination";
   const setup = { plan: { target: { pull, base: start, branch } },
     receipt: { planDigest: receipt.planDigest, overrun: false,
       checks: { verify: { conclusion: "success" }, review: { conclusion: "success" } } } };
@@ -339,7 +372,7 @@ for (const [weekly, terminal, display] of [[true, false], [false, false], [false
     if (path.endsWith("/issues/" + issue)) return { number: issue, state: "open", labels: [], user: {
       id: 101267861, login: "haideearus", type: "User" } };
     if (path.endsWith("/contents/" + exercise.sourceFile + "?ref=" + commit))
-      return { type: "file", path: exercise.sourceFile, sha: display ? "644c1e94c8eef012db88b3e51d9183b448b74912" : weekly ? "8c1122537b9815b163c4dd6ecf32810978e1c2e2" : "4388118cfffc8c330f7a6b45915714fb6c979844" };
+      return { type: "file", path: exercise.sourceFile, sha: receiver ? "c32f6a2ff9b2f3709e4f4bd0c385c28590500176" : display ? "644c1e94c8eef012db88b3e51d9183b448b74912" : weekly ? "8c1122537b9815b163c4dd6ecf32810978e1c2e2" : "4388118cfffc8c330f7a6b45915714fb6c979844" };
     if (!path.includes("/contents/" + file + "?ref=")) throw Error("unexpected request");
     const original = path.endsWith("?ref=" + commit);
     return { type: "file", path: file, sha: original ? commit : head, encoding: "base64",
@@ -349,15 +382,31 @@ for (const [weekly, terminal, display] of [[true, false], [false, false], [false
   t.mock.method(require("../factory/feature-run.cjs"), "verifyWeeklyTestedMain",
     async (_api, sha) => ({ ok: sha === commit, ciRunId: receipt.runId }));
   t.mock.method(require("../factory/owner-pr-bootstrap-state.cjs"), "readBootstrap", async (_store, _s, key) =>
-    key === (display ? owner.RECEIPT_LANE : weekly ? owner.WEEKLY_LANE : terminal ? owner.MEASUREMENT_LANE : owner.PAGINATION_LANE) ? setup : {});
+    key === (receiver ? owner.CORRECTION_LANE : display ? owner.RECEIPT_LANE : weekly ? owner.WEEKLY_LANE : terminal ? owner.MEASUREMENT_LANE : owner.PAGINATION_LANE) ? setup : {});
   t.mock.method(require("../factory/owner-main-ci.cjs"), "readOwnerMainCIReceipt",
     async args => args.head === commit && args.runId === receipt.runId ? receipt : null);
   const hosted = require("../factory/manual-v3-pilot-proof.cjs");
   t.mock.method(hosted, "readManualPilotJobLog", async (_api, job) => job === receipt.jobId ? "probe" : "");
   t.mock.method(hosted, "verifyManualPilotReport", log => log === "probe" ? report : null);
-  const verify = () => proof.verifyCandidate({ api, subject: { base: commit, head, pull: pull + 1 },
+  const verify = () => (receiver ? e.correction : proof).verifyCandidate({ api, subject: { base: commit, head, pull: receiver ? issue + 1 : pull + 1 },
     files: [{ filename: file, status: "modified", sha: head }], context: { snapshot, store, registryCost: cost },
     activation: false });
+  if (receiver) {
+    assert.ok(result);
+    assert.equal(profiles.receiverFrom(prior), null);
+    assert.equal(profiles.receiverFrom(candidate).issue, issue);
+    const forged = structuredClone(candidate);
+    forged.at(-1).proof.scope.criteriaHash = profiles.display.criteriaHash;
+    forged.at(-1).digest = c.hash(forged.at(-1).proof);
+    assert.equal(profiles.receiverFrom(forged), null);
+    assert.equal(profiles.receiverFrom([...prior, prior.at(-1)]), null);
+    assert.equal(result.proof.scope.issue, issue);
+    assert.ok(pilot.exactPilot(result.proof, "code", { ...result.proof.scope, now }));
+    assert.ok(pilot.exactPilot(result.proof, "review", { ...result.proof.scope, now }));
+    assert.equal(pilot.exactPilot(result.proof, "code", { ...result.proof.scope, issue: 470, now }), false);
+    assert.equal(pilot.exactPilot({ ...result.proof, hostedEvidence: { ...result.proof.hostedEvidence,
+      workflowBlob: ix.RECEIPT_CI_BLOB } }, "review", { ...result.proof.scope, now }), false);
+  }
   assert.equal(await verify(), true);
   for (const [object, key] of [[snapshot.state.sources, "issue:" + issue], [snapshot.state.activeTickets, "other"],
     [snapshot.state.mutations, "ordinary-admit:" + c.hash("issue:" + issue)]]) {

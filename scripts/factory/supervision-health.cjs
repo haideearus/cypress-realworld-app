@@ -48,6 +48,11 @@ function validObservation(receipt) {
 
 function recordSelection({ source, runId, window, observedAt, result }) {
   const selected = result?.ok === true && c.stringMatch(c.ID, result.owner?.lifecycleId);
+  // A protected branch update or cancellation request is useful work, even
+  // though the pickup does not dispatch another AI stage or take its grant.
+  const recovering = result?.ok === true && result.dispatched === false && !result.owner &&
+    c.stringMatch(c.ID, result.recoveryId) &&
+    ["ORDINARY_CORRECTION_PUBLISHED", "ORDINARY_GATE_RETIREMENT_REQUESTED"].includes(result.reason);
   const reason = selected
     ? "STAGE_SELECTED"
     : validReason(result?.reason)
@@ -59,9 +64,9 @@ function recordSelection({ source, runId, window, observedAt, result }) {
     window,
     observedAt,
     decision: {
-      kind: selected ? "selected" : reason === "NO_ELIGIBLE_STAGE" ? "idle" : "held",
+      kind: selected || recovering ? "selected" : reason === "NO_ELIGIBLE_STAGE" ? "idle" : "held",
       reason,
-      lifecycleId: selected ? result.owner.lifecycleId : null,
+      lifecycleId: selected ? result.owner.lifecycleId : recovering ? result.recoveryId : null,
     },
   };
   if (!validObservation(receipt)) c.fail("Invalid pickup observation");

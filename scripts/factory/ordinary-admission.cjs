@@ -37,13 +37,15 @@ function ownerIssue(issue, activityIssue) {
 // A stage releases its worker before the PR has necessarily finished. In
 // ordinary mode choose a continuing ticket before admitting another issue.
 // Read the bounded queue once per decision so late pages cannot lose priority.
-async function ordinaryTurn({ reader, store, view, env, now, signal }) {
+async function ordinaryTurn({ reader, store, view, env, now, signal, head = env.GITHUB_WORKFLOW_SHA }) {
+  const recovery = require("./ordinary-recovery.cjs");
   const { MAX_QUEUE_PAGES, readReadyIssues } = require("./automation.cjs");
   const { selectNextStage } = require("./lifecycle-engine.cjs");
   const { manualPilotRebased } = require("./manual-v3-pilot.cjs");
   const exercise = require("./qualification-exercise.cjs");
   const pages = [], seen = new Set(), yielded = new Set();
-  let current = null;
+  const failed = [];
+  let current = null, resume = null, uncertain = false, newIssue = false;
   for (let page = 1; page <= MAX_QUEUE_PAGES; page++) {
     signal?.throwIfAborted();
     const rows = await readReadyIssues(reader, page);
@@ -53,16 +55,47 @@ async function ordinaryTurn({ reader, store, view, env, now, signal }) {
         return { hold: "HOLD_QUEUE_EVIDENCE" };
       seen.add(issue.number);
       if (!ownerIssue(issue, Number(env.FACTORY_ACTIVITY_ISSUE_NUMBER)) ||
-          exercise.reservedIssue(issue.number) || !isAdmitted(view, issue.number)) continue;
+          exercise.reservedIssue(issue.number)) continue;
       const id = view.state.sources["issue:" + issue.number];
+      if (!isAdmitted(view, issue.number)) {
+        if (!id) newIssue = true;
+        continue;
+      }
       if (!id || !Object.hasOwn(view.state.lifecycleIndex, id)) return { hold: "HOLD_QUEUE_EVIDENCE" };
       const { lifecycle } = await store.load(id, view);
       if (manualPilotRebased(view.state, lifecycle) || lifecycle.kind !== "ticket" ||
           lifecycle.issue !== issue.number || lifecycle.sourceKey !== "issue:" + issue.number)
         continue;
       if (lifecycle.phase === "ci" && lifecycle.status === "waiting-ci") {
+        const saved = recovery.enabled(env) && recovery.savedPublication(view.state, lifecycle);
+        if (saved) {
+          const { plan } = saved;
+          const git = require("./ordinary-recovery-evidence.cjs");
+          // A lost response may have delivered the saved commit. Leave that
+          // branch to CI. For an unsent update, check before funding a worker.
+          const branch = await git.publicationState(reader, plan, head);
+          if (branch === "changed") return { hold: "WORKER_BUSY" };
+          // A reservation on an older main cannot be sent on the new base.
+          // Yield only after proving the PR is still on its original head.
+          if (branch === "withdrawn" || lifecycle.criteriaHash !== criteriaHash(issue) || saved.main !== head ||
+              !recovery.nextAttempt(view.state, plan, "send") || await drillIssueReason(reader, issue)) {
+            yielded.add(id);
+            continue;
+          }
+          const origin = await git.source(reader, plan, head);
+          if (!origin || !await git.provenHead(reader, plan, head, lifecycle.head, origin) ||
+              !await git.publicationEvidence(reader, plan)) {
+            uncertain = true;
+            yielded.add(id);
+            continue;
+          }
+          if (resume) return { hold: "WORKER_BUSY" };
+          resume = lifecycle;
+          continue;
+        }
         if (!await require("./ci-admission.cjs").settledNegativePullCI(reader, view, lifecycle))
           return { hold: "WORKER_BUSY" };
+        if (lifecycle.criteriaHash === criteriaHash(issue)) failed.push({ ticket: lifecycle, issue });
         continue;
       }
       if (!["triage", "code", "review", "merge"].includes(lifecycle.phase) ||
@@ -75,11 +108,23 @@ async function ordinaryTurn({ reader, store, view, env, now, signal }) {
             api: reader, store, snapshot: view, lifecycle,
           })) {
         yielded.add(id);
+        failed.push({ ticket: lifecycle, issue });
         continue;
       }
       if (selection.ok && !current) current = lifecycle;
     }
-    if (rows.length < 100) return { pages, current, yielded };
+    if (rows.length < 100) {
+      if (current) return { pages, current, yielded };
+      // Publication is model-free, but the new head still needs a review.
+      // Do not stack up repairs while the existing reviewer is paused.
+      if (recovery.enabled(env) && (resume || failed.length)) {
+        const paused = c.providerPauseReason(view.state, "review", now());
+        if (paused) return { hold: paused };
+      }
+      const selected = resume ?? await recovery.select({ reader, store, view, env, head, failed, signal });
+      if (!selected && uncertain && !newIssue) return { hold: "HOLD_ORDINARY_RECOVERY" };
+      return { pages, current, yielded, ...(selected ? { recovery: selected } : {}) };
+    }
   }
   return { hold: "HOLD_QUEUE_EVIDENCE" };
 }

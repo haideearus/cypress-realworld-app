@@ -1012,6 +1012,12 @@ async function pickup({
       const sent = await claim(turn.current, snapshot);
       return sent ?? hold(providerPause || (unavailableWorker ? "HOLD_STAGE_WORKFLOW_AUTHORITY" : "NO_ELIGIBLE_STAGE"));
     }
+    if (turn?.recovery) {
+      if (eventSource || trigger !== "funded") return hold("HIGHER_PRIORITY_REPAIR");
+      return await require("./ordinary-recovery.cjs").recover({
+        proof, store, api, env, snapshot, ticket: turn.recovery, services,
+      });
+    }
 
     const seen = new Set();
     const featureCandidates = [];

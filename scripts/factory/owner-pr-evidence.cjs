@@ -17,6 +17,7 @@ const {
   PREVIOUS_PUBLICATION_CI_WORKFLOW_BLOB, LIVE_BASE_CI_WORKFLOW_BLOB, PUBLICATION_CI_WORKFLOW_BLOB,
   VERDICT_CI_WORKFLOW_BLOB,
   REWORK_CI_WORKFLOW_BLOB, RENEW_CI_WORKFLOW_BLOB, HANDOFF_CI_455_BLOB, PAGINATION_CI_BLOB, TERMINAL_CI_BLOB, MEASURED_CI_BLOB, WEEKLY_CI_BLOB, BOUNDS_CI_BLOB, CLOSURE_CI_BLOB, RECEIPT_CI_BLOB,
+  CORRECTION_CI_BLOB,
   CHECKPOINT_CI_WORKFLOW_BLOB,
   PILOT_RENEWAL_CI_WORKFLOW_BLOB,
   CI_WORKFLOW,
@@ -35,6 +36,7 @@ const {
   PREVIOUS_PUBLICATION_REVIEW_WORKFLOW_BLOB, LIVE_BASE_REVIEW_WORKFLOW_BLOB, PUBLICATION_REVIEW_WORKFLOW_BLOB,
   VERDICT_REVIEW_WORKFLOW_BLOB,
   REWORK_REVIEW_WORKFLOW_BLOB, RENEW_REVIEW_WORKFLOW_BLOB, HANDOFF_REVIEW_455_BLOB, PAGINATION_REVIEW_BLOB, TERMINAL_REVIEW_BLOB, MEASURED_REVIEW_BLOB, WEEKLY_REVIEW_BLOB, BOUNDS_REVIEW_BLOB, CLOSURE_REVIEW_BLOB, RECEIPT_REVIEW_BLOB,
+  CORRECTION_REVIEW_BLOB,
   CHECKPOINT_REVIEW_WORKFLOW_BLOB,
   PILOT_RENEWAL_REVIEW_WORKFLOW_BLOB,
 } = require("./initial-review-check.cjs");
@@ -293,6 +295,78 @@ async function testedCompletion(api, subject, { store, snapshot }) {
   }
 }
 const receiptWorkflowBlobs = Object.freeze({ verify: RECEIPT_CI_BLOB, review: RECEIPT_REVIEW_BLOB });
+
+// Keep the maintenance PR separate from the six bot publications. Its
+// protected jobs are pinned to the checked installation and these files.
+const CORRECTION_LANE = "ordinary-recovery-510";
+const CORRECTION_BASE = "270f3d5bb5c973543fb80d30e2014ab14f6feb62";
+const CORRECTION_PULL = 511;
+const CORRECTION_BRANCH = "codex/510-recover-ordinary-ci-review";
+const CORRECTION_PERMIT_BRANCH = "codex/510-bind-receiver-measurement";
+const CORRECTION_PERMIT_LANE = "ordinary-recovery-permit-510";
+const CORRECTION_ROLES_LANE = "ordinary-recovery-install-510";
+const correctionWorkflowBlobs = Object.freeze({ verify: CORRECTION_CI_BLOB, review: CORRECTION_REVIEW_BLOB });
+const correctionPaths = new Map([
+  [".github/workflows/factory-ci.yml", "modified"],
+  [".github/workflows/factory-review-status.yml", "modified"],
+  ["docs/factory/ORDINARY-RECOVERY.md", "added"],
+  ["scripts/factory/ci-admission.cjs", "modified"],
+  ["scripts/factory/factory-pr-identity.cjs", "modified"],
+  ["scripts/factory/hosted-reserved-supervision.cjs", "modified"],
+  ["scripts/factory/initial-review-check.cjs", "modified"],
+  ["scripts/factory/lifecycle-store.cjs", "modified"],
+  ["scripts/factory/native-ci-index.cjs", "modified"],
+  ["scripts/factory/native-ci-protection.cjs", "modified"],
+  ["scripts/factory/ordinary-admission.cjs", "modified"],
+  ["scripts/factory/ordinary-recovery-cases.cjs", "added"],
+  ["scripts/factory/ordinary-recovery-evidence.cjs", "added"],
+  ["scripts/factory/ordinary-recovery.cjs", "added"],
+  ["scripts/factory/owner-pr-bootstrap-cli.cjs", "modified"],
+  ["scripts/factory/owner-pr-bootstrap-state.cjs", "modified"],
+  ["scripts/factory/owner-pr-evidence.cjs", "modified"],
+  ["scripts/factory/pilot-runtime-scope.cjs", "modified"],
+  ["scripts/factory/qualification-evidence.cjs", "modified"],
+  ["scripts/factory/qualification-exercise.cjs", "modified"],
+  ["scripts/factory/review-check-refresh.cjs", "modified"],
+  ["scripts/factory/role-policy.cjs", "modified"],
+  ["scripts/factory/stage-pickup.cjs", "modified"],
+  ["scripts/factory/stage-ticket-code.cjs", "modified"],
+  ["scripts/factory/supervision-health.cjs", "modified"],
+  ["scripts/tests/factory-gate-status.test.cjs", "modified"],
+  ["scripts/tests/factory-handoff-qualification.test.cjs", "modified"],
+  ["scripts/tests/factory-native-ci-gate.test.cjs", "modified"],
+  ["scripts/tests/factory-ordinary-recovery.test.cjs", "added"],
+  ["scripts/tests/factory-owner-pr-bootstrap-workflows.test.cjs", "modified"],
+  ["scripts/tests/factory-qualification-evidence.test.cjs", "modified"],
+]);
+
+async function testedInstallation(api, subject, { store, snapshot }) {
+  try {
+    const { state } = snapshot;
+    if (subject.base !== CORRECTION_BASE || subject.pull !== CORRECTION_PULL ||
+        snapshot.legacy || state.stopped !== false || state.stageIntent || state.meteredCompletion ||
+        Object.keys(state.activeTickets).length) return false;
+    const { plan, receipt } = await require("./owner-pr-bootstrap-state.cjs")
+      .readBootstrap(store, snapshot, RECEIPT_ROLES_LANE);
+    if (!plan?.target || !receipt || receipt.overrun !== false || plan.target.pull !== 509 ||
+        plan.target.branch !== "codex/383-install-qualified-roles" ||
+        plan.target.base !== "cc05bf4f550928e37e0a4449a1977d98f394399b" ||
+        receipt.planDigest !== c.hash(plan) || receipt.checks?.verify?.conclusion !== "success" ||
+        receipt.checks?.review?.conclusion !== "success") return false;
+    const commit = await get(api, "/git/commits/" + subject.base);
+    if (commit.sha !== subject.base || commit.tree?.sha !== plan.target.tree ||
+        commit.parents?.length !== 1 || commit.parents[0].sha !== plan.target.base) return false;
+    const tested = await require("./feature-run.cjs").verifyWeeklyTestedMain(api, subject.base);
+    if (!tested?.ok) return false;
+    const main = await require("./owner-main-ci.cjs").readOwnerMainCIReceipt({
+      api, store, snapshot, head: subject.base, runId: String(tested.ciRunId),
+    });
+    return main?.pull === 509 && main.planDigest === receipt.planDigest &&
+      main.head === subject.base && (await store.read()).ref === snapshot.ref;
+  } catch {
+    return false;
+  }
+}
 
 // A failed caller contract needs fresh hosted proof before a correction.
 // Do not modify the failed attempt or consume the earlier installation lane.
@@ -698,6 +772,7 @@ const policyBoundBootstrapKey = (key) => registryCandidateKey(key) ||
   key === PUBLICATION_ARCHIVE || key === PUBLICATION_SETUP_LANE || key === LIVE_BASE_LANE ||
   key === ORDER_LANE || key === VERDICT_LANE || key === VERDICT_PERMIT_LANE ||
   key === CLOSURE_LANE || key === COMPLETION_LANE ||
+  key === CORRECTION_LANE || key === CORRECTION_PERMIT_LANE || key === CORRECTION_ROLES_LANE ||
   key === RECEIPT_LANE || key === RECEIPT_PERMIT_LANE || key === RECEIPT_ROLES_LANE ||
   key === BOUNDS_LANE || key === BOUNDS_PERMIT_LANE || key === BOUNDS_ROLES_LANE ||
   key === WEEKLY_LANE || key === WEEKLY_PERMIT_LANE || key === WEEKLY_ROLES_LANE ||
@@ -721,6 +796,9 @@ const pinnedBootstrapWorkflows = {
   [VERDICT_PERMIT_LANE]: verdictWorkflowBlobs,
   [CLOSURE_LANE]: closureWorkflowBlobs,
   [COMPLETION_LANE]: closureWorkflowBlobs,
+  [CORRECTION_LANE]: correctionWorkflowBlobs,
+  [CORRECTION_PERMIT_LANE]: correctionWorkflowBlobs,
+  [CORRECTION_ROLES_LANE]: correctionWorkflowBlobs,
   [RECEIPT_LANE]: receiptWorkflowBlobs,
   [RECEIPT_PERMIT_LANE]: receiptWorkflowBlobs,
   [RECEIPT_ROLES_LANE]: receiptWorkflowBlobs,
@@ -782,6 +860,12 @@ function bootstrapKeyFor(target) {
     return target.pull === 504 && target.base === CLOSURE_BASE && sha(target.head) ? CLOSURE_LANE : null;
   if (target.branch === "codex/492-recover-stalled-completion")
     return target.pull === 494 && target.base !== CLOSURE_BASE && sha(target.head) ? COMPLETION_LANE : null;
+  if (target.branch === CORRECTION_BRANCH)
+    return target.pull === CORRECTION_PULL && target.base === CORRECTION_BASE && sha(target.head) ? CORRECTION_LANE : null;
+  if (target.branch === CORRECTION_PERMIT_BRANCH)
+    return target.pull > 512 && sha(target.head) ? CORRECTION_PERMIT_LANE : null;
+  if (target.branch === "codex/510-install-recovery-roles")
+    return target.pull > 513 && sha(target.head) ? CORRECTION_ROLES_LANE : null;
   if (target.branch === RECEIPT_BRANCH)
     return target.pull === RECEIPT_PULL && target.base === RECEIPT_BASE && sha(target.head) ? RECEIPT_LANE : null;
   if (target.branch === RECEIPT_PERMIT_BRANCH)
@@ -1252,7 +1336,7 @@ const knownWorkflows = (blobs) =>
   [workflowBlobs, bootstrapWorkflowBlobs, manualTrialWorkflowBlobs, registryRecoveryWorkflowBlobs,
     registryRequalificationWorkflowBlobs, pilotRenewalWorkflowBlobs, handoffWorkflowBlobs, checkpointWorkflowBlobs,
     qualificationWorkflowBlobs, recoveryWorkflowBlobs, durableWorkflowBlobs, originalPublicationWorkflowBlobs,
-    liveBaseWorkflowBlobs, publicationWorkflowBlobs, verdictWorkflowBlobs, reworkWorkflowBlobs, renewalWorkflowBlobs, continuousWorkflowBlobs, paginationWorkflowBlobs, terminalWorkflowBlobs, measuredWorkflowBlobs, weeklyWorkflowBlobs, boundsWorkflowBlobs, closureWorkflowBlobs, receiptWorkflowBlobs]
+    liveBaseWorkflowBlobs, publicationWorkflowBlobs, verdictWorkflowBlobs, reworkWorkflowBlobs, renewalWorkflowBlobs, continuousWorkflowBlobs, paginationWorkflowBlobs, terminalWorkflowBlobs, measuredWorkflowBlobs, weeklyWorkflowBlobs, boundsWorkflowBlobs, closureWorkflowBlobs, receiptWorkflowBlobs, correctionWorkflowBlobs]
     .some(expected => same(blobs, expected));
 const isOwner = (user) => user?.id === OWNER_ID && user.login === OWNER && user.type === "User";
 const isRepository = (repo) =>
@@ -1348,6 +1432,9 @@ function permittedFile(file, bootstrapKey) {
   if (bootstrapKey === ORDER_LANE) return file.status === "modified" && orderPaths.has(path);
   if (bootstrapKey === CLOSURE_LANE) return closurePaths.get(path) === file.status;
   if (bootstrapKey === COMPLETION_LANE) return completionPatch.get(path) === file.status + " " + file.sha;
+  if (bootstrapKey === CORRECTION_LANE) return correctionPaths.get(path) === file.status;
+  if ([CORRECTION_PERMIT_LANE, CORRECTION_ROLES_LANE].includes(bootstrapKey))
+    return path === registryPath && file.status === "modified";
   if (bootstrapKey === RECEIPT_LANE) return receiptPaths.has(path) && file.status === "modified";
   if ([RECEIPT_PERMIT_LANE, RECEIPT_ROLES_LANE].includes(bootstrapKey))
     return path === registryPath && file.status === "modified";
@@ -1978,6 +2065,7 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
         : bootstrapKey === REGISTRY_RECOVERY_BOOTSTRAP_KEY ? manualTrialWorkflowBlobs[kind]
         : bootstrapKey === ORDER_LANE ? liveBaseWorkflowBlobs[kind]
         : bootstrapKey === CLOSURE_LANE ? boundsWorkflowBlobs[kind]
+        : bootstrapKey === CORRECTION_LANE ? receiptWorkflowBlobs[kind]
         : bootstrapKey === RECEIPT_LANE ? closureWorkflowBlobs[kind]
         : bootstrapKey === BOUNDS_LANE ? weeklyWorkflowBlobs[kind]
         : bootstrapKey === WEEKLY_LANE ? measuredWorkflowBlobs[kind]
@@ -2002,6 +2090,7 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
           PILOT_RENEWAL_LANE, HANDOFF_LANE, CHECKPOINT_LANE, QUALIFICATION_LANE,
           DURABLE_SETUP_LANE, DURABLE_PERMIT_LANE, PUBLICATION_SETUP_LANE, LIVE_BASE_LANE, ORDER_LANE, PUBLICATION_PERMIT_LANE,
           CLOSURE_LANE, COMPLETION_LANE,
+          CORRECTION_LANE, CORRECTION_PERMIT_LANE, CORRECTION_ROLES_LANE,
           RECEIPT_LANE, RECEIPT_PERMIT_LANE, RECEIPT_ROLES_LANE,
           BOUNDS_LANE, BOUNDS_PERMIT_LANE, BOUNDS_ROLES_LANE,
           WEEKLY_LANE, WEEKLY_PERMIT_LANE, WEEKLY_ROLES_LANE,
@@ -2020,6 +2109,12 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
     (bootstrapKey === CLOSURE_LANE && (files.length !== closurePaths.size || !(await releaseBase(context)))) ||
     (bootstrapKey === COMPLETION_LANE && (files.length !== completionPatch.size ||
       !(await landedClosure(api, subject, context)))) ||
+    (bootstrapKey === CORRECTION_LANE && (files.length !== correctionPaths.size ||
+      !(await testedInstallation(api, subject, context)))) ||
+    ([CORRECTION_PERMIT_LANE, CORRECTION_ROLES_LANE].includes(bootstrapKey) &&
+      !(await require("./qualification-evidence.cjs").correction.verifyCandidate({
+        api, subject, files, context, activation: bootstrapKey === CORRECTION_ROLES_LANE,
+      }))) ||
     (bootstrapKey === RECEIPT_LANE && (files.length !== receiptPaths.size ||
       !(await testedCompletion(api, subject, context)))) ||
     ([RECEIPT_PERMIT_LANE, RECEIPT_ROLES_LANE].includes(bootstrapKey) &&
@@ -2392,6 +2487,8 @@ module.exports = {
   VERDICT_LANE, VERDICT_PERMIT_LANE,
   CLOSURE_BASE,
   CLOSURE_LANE, COMPLETION_LANE,
+  CORRECTION_LANE, CORRECTION_BASE, CORRECTION_PULL, CORRECTION_BRANCH,
+  CORRECTION_PERMIT_BRANCH, CORRECTION_PERMIT_LANE, CORRECTION_ROLES_LANE,
   RECEIPT_BASE, RECEIPT_PULL, RECEIPT_BRANCH, RECEIPT_PERMIT_BRANCH,
   RECEIPT_LANE, RECEIPT_PERMIT_LANE, RECEIPT_ROLES_LANE,
   BOUNDS_BASE, BOUNDS_PULL, BOUNDS_BRANCH, BOUNDS_PERMIT_BRANCH,

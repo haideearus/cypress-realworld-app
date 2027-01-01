@@ -29,7 +29,10 @@ test("the first native gate stays required and its reserved job binds the exact 
   });
   assert.equal(gitBlob.status, 0, gitBlob.stderr);
   const gate = loadWorkflow().jobs.gate;
-  assert.equal(gitBlob.stdout.trim(), RECEIPT_REVIEW_BLOB);
+  const { CORRECTION_REVIEW_BLOB } = require("../factory/initial-review-check.cjs");
+  assert.equal(gitBlob.stdout.trim(), CORRECTION_REVIEW_BLOB);
+  assert.ok(protectedWorkflow(CORRECTION_REVIEW_BLOB));
+  assert.notEqual(CORRECTION_REVIEW_BLOB, RECEIPT_REVIEW_BLOB);
   assert.ok(protectedWorkflow(RECEIPT_REVIEW_BLOB));
   assert.notEqual(RECEIPT_REVIEW_BLOB, CLOSURE_REVIEW_BLOB);
   assert.ok(protectedWorkflow(CLOSURE_REVIEW_BLOB));
