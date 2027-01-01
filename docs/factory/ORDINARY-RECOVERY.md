@@ -24,7 +24,9 @@ six app implementations retain the original Git blob identities.
 1. Regular supervision checks for a current worker, active stage, unsettled
    completion, unconfirmed merge and higher priority incidents. A ticket in
    progress comes first. The ordinary queue prefers an interrupted correction
-   and then one eligible failed repair before admitting new work.
+   and then one eligible failed repair before admitting new work. A Claude
+   quota pause also pauses new corrections, even though the branch update
+   itself makes no model calls. This keeps the current review first.
 2. The funded pickup checks the original owner issue, `factory-ready` label,
    criteria, publication, budget, CI attempt, review job and tested protected
    `main`. [The case list](../../scripts/factory/ordinary-recovery-cases.cjs)
@@ -34,15 +36,20 @@ six app implementations retain the original Git blob identities.
    runner was assigned and no step started. The journal records
    `ORDINARY_GATE_RETIREMENT_REQUESTED`. Wait for GitHub's cancellation,
    job and check records. Settle the original grant through the existing
-   runner accounting path. Pending or ambiguous evidence cannot be used.
+   runner accounting path. A job that still says `waiting` after cancellation
+   must have an exact cancelled run and a matching native check, completion
+   time, attempt, PR and empty runner history. Ambiguity blocks the update.
 4. Build a commit with tested main and the original PR head as parents.
    Verify the entire tree against main plus the two approved files. Record a
    one-use mutation, the original publication link, and both new check
    reservations in the same ledger transaction before moving the bot branch.
    Only a fast-forward is allowed. A lost response can resume the saved
-   commit. A changed ref cannot be overwritten.
+   commit. The worker checks the original runs again before sending, including
+   after a restart. A rerun or changed ref invalidates that publication.
 5. The journal records `ORDINARY_CORRECTION_PUBLISHED`. GitHub receives the
-   branch update and runs `verify` and `Factory review gate`. Fresh CI must
+   branch update and runs `verify` and `Factory review gate`. The unbound
+   correction joins the priority scan within the existing six-route limit
+   instead of waiting for a full rotation through settled records. Fresh CI must
    succeed before the worker requests independent review. The gate checks
    the resulting review and CI against the new commit before protected merge.
 6. Merge releases the worker. Render still waits for the owner's approval.
@@ -69,6 +76,49 @@ six app implementations retain the original Git blob identities.
 - To interrupt recovery use the [factory stop controls](SAFETY-CONTROLS.md).
   Leave any existing reservation and PR in place. Resume only after the
   current branch, controls and saved evidence agree.
+
+## Commissioning after protected review
+
+The controller digest covers the new recovery code. Evidence for the
+previous controller stays in the registry and cannot start this version.
+This PR contains no role records, no live exercise and no app change.
+
+1. Keep normal pickup and automatic merge paused during commissioning.
+   Use the protected `ordinary-recovery` owner procedure for #511. Its base
+   is `270f3d5b`. If main has changed, stop and recheck the setup. Require a
+   current independent review, both protected checks and passing main CI
+   with the model-free SDK report for the exact merged commit.
+2. When authorized for qualification, create one new **unlabeled** owner
+   issue using the exact title and body printed by the command below.
+   Never relabel one of the six repairs for this exercise. The case covers
+   a pending transfer request whose viewer and receiver IDs are both absent
+   or blank. The helper currently reports a match in all three local test
+   cases. The ticket must keep valid, equal IDs working.
+
+   ```powershell
+   node -p "JSON.stringify(require('./scripts/factory/qualification-exercise.cjs').receiverTicket, null, 2)"
+   ```
+
+3. Use `qualification-evidence.cjs` → `correction.forIssue(number).preparePermit`
+   with the protected main receipt, current zero-cost authorization and the
+   new issue number. The first registry-only change on
+   `codex/510-bind-receiver-measurement` uses the
+   `ordinary-recovery-permit` owner procedure. It must append exactly one
+   permit after the 30 existing records. No issue number supplied to a
+   workflow can install that permit.
+4. Only after the permit is installed, pin the approved issue in the
+   isolated qualification procedure. The first coding session submits a
+   regression. Its continuation can edit the source and evidence only.
+   The independent reviewer must review the exact result. Preserve the
+   exercise's separate usage receipts, both checks, the protected merge
+   and the first green CI on the resulting main commit.
+5. Use `correction.forIssue(number).prepareActivation` to reconstruct the
+   two role proofs from the exercise. On
+   `codex/510-install-recovery-roles`, the
+   `ordinary-recovery-install` procedure admits only the verified registry
+   append. Both registry changes require separate review and both checks.
+   Only restore regular pickup after this build has both installed roles,
+   one slot, working cost controls and the manual deployment hold.
 
 ## Local verification
 

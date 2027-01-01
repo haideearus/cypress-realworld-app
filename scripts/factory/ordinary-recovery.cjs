@@ -171,6 +171,7 @@ async function recover({ proof, store, api, env, snapshot, ticket, services }) {
   if (!source?.funded || source.ordinaryScope !== "all" || source.staged || source.exercise ||
       source.manualPilot || source.qualification || source.workflowSha !== env.GITHUB_WORKFLOW_SHA ||
       !enabled(env) || snapshot.legacy || !idle(snapshot.state) ||
+      c.providerPauseReason(snapshot.state, "review", store.now()) ||
       !installedRoleCapability("code") || !installedRoleCapability("review")) return hold();
   const main = source.workflowSha;
   const current = async (view, plan) => {
@@ -220,6 +221,7 @@ async function publish({ api, store, snapshot, ticket, main, current }) {
   if (!plan) return hold();
   const origin = await git.source(api, plan, main);
   if (!origin || !await git.provenHead(api, plan, main, ticket.head, origin) ||
+      await git.evidence(api, plan) !== (plan.before === plan.after ? "gate" : "retired") ||
       !await current(snapshot, plan)) return hold();
   // Never update a ref until the ledger owns both required checks. A failed
   // response can mean the push succeeded. Re-observe the ref next window.

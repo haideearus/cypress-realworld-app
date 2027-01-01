@@ -95,6 +95,12 @@ async function ordinaryTurn({ reader, store, view, env, now, signal, head = env.
     }
     if (rows.length < 100) {
       if (current) return { pages, current, yielded };
+      // Publication is model-free, but the new head still needs a review.
+      // Do not stack up repairs while the existing reviewer is paused.
+      if (recovery.enabled(env) && (resume || failed.length)) {
+        const paused = c.providerPauseReason(view.state, "review", now());
+        if (paused) return { hold: paused };
+      }
       const selected = resume ?? await recovery.select({ reader, view, env, head, failed, signal });
       return { pages, current, yielded, ...(selected ? { recovery: selected } : {}) };
     }

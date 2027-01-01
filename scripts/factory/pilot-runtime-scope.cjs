@@ -68,7 +68,8 @@ function pilotCostDigest(proof) {
 }
 
 function exerciseWorkflow(scope, hosted) {
-  const exercise = profiles.forIssue(scope.issue);
+  const exercise = profiles.forScope(scope);
+  if (exercise.receiverIdentity) return require("./native-ci-index.cjs").CORRECTION_CI_BLOB;
   if (exercise.displayName) return require("./native-ci-index.cjs").RECEIPT_CI_BLOB;
   if (exercise.amountBounds && scope.exercise === exercise.correction)
     return require("./native-ci-index.cjs").BOUNDS_CI_BLOB;
@@ -98,7 +99,7 @@ function validRenewal(scope, hosted, now) {
   if (!Object.hasOwn(scope, "renewal")) return true;
   const renewal = scope.renewal;
   const { REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB, PILOT_RENEWAL_CI_WORKFLOW_BLOB } = require("./native-ci-index.cjs");
-  const exerciseReceipt = profiles.forIssue(scope.issue).selected(scope) &&
+  const exerciseReceipt = profiles.forScope(scope).selected(scope) &&
     hosted.workflowBlob === exerciseWorkflow(scope, hosted);
   const manual = scope.issue === 373 && !Object.hasOwn(scope, "codeContinuation") &&
     [REGISTRY_REQUALIFICATION_CI_WORKFLOW_BLOB, PILOT_RENEWAL_CI_WORKFLOW_BLOB].includes(hosted.workflowBlob);
@@ -147,7 +148,7 @@ function exactPilot(proof, role, { issue, criteriaHash, policyId, now }) {
   )
     return false;
   const { scope, hostedEvidence: hosted } = proof;
-  const exercise = profiles.forIssue(issue);
+  const exercise = profiles.forScope(scope);
   return (
     c.exact(scope, [
       "issue",

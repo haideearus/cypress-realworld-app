@@ -15,7 +15,8 @@ const registryPath = "scripts/factory/runtime-capabilities.json";
 const archives = new WeakMap();
 function evidenceFor(q, pagination = false, correcting = false, replay) {
 const retry = correcting ? require("./bounds-recovery.cjs") : null;
-const sourceBlob = q.displayName ? "644c1e94c8eef012db88b3e51d9183b448b74912" :
+const sourceBlob = q.receiverIdentity ? "c32f6a2ff9b2f3709e4f4bd0c385c28590500176" :
+  q.displayName ? "644c1e94c8eef012db88b3e51d9183b448b74912" :
   q.amountBounds ? "8c1122537b9815b163c4dd6ecf32810978e1c2e2" :
   q.exactFunds || q.calendarDate ? "4388118cfffc8c330f7a6b45915714fb6c979844" :
   q.label ? "d1869c80bee743ea7175f4ecf5c08712e86d2871" : "3a4e727376db25a94cfedf2a303b8491bfcc4d72";
@@ -32,6 +33,10 @@ function profile(recovery, submission, formatted) {
   if (correcting) return {
     exercise: q.correction, base: owner.BOUNDS_BASE, after: q.issue, pull: owner.BOUNDS_PULL, workflow: ix.BOUNDS_CI_BLOB,
     setup: owner.BOUNDS_LANE, permit: owner.BOUNDS_PERMIT_LANE, history: [retry.priorPermit],
+  };
+  if (q.receiverIdentity) return {
+    exercise: q.exercise, base: owner.CORRECTION_BASE, after: 510, pull: owner.CORRECTION_PULL,
+    workflow: ix.CORRECTION_CI_BLOB, setup: owner.CORRECTION_LANE, permit: owner.CORRECTION_PERMIT_LANE, history: [],
   };
   if (q.displayName) return {
     exercise: q.exercise, base: owner.RECEIPT_BASE, after: 500, pull: owner.RECEIPT_PULL,
@@ -126,7 +131,8 @@ async function measuredPermit({ api, store, snapshot, head, runId, cost, verifie
       snapshot.state.mutations["ordinary-admit:" + c.hash("issue:" + q.issue)]) return null;
   const setup = await setupFor(store, snapshot, target.setup);
   if (!setup || setup.target.base !== target.base ||
-      (q.singleCheckpoint && setup.target.branch !== (q.displayName ? owner.RECEIPT_BRANCH :
+      (q.singleCheckpoint && setup.target.branch !== (q.receiverIdentity ? owner.CORRECTION_BRANCH :
+        q.displayName ? owner.RECEIPT_BRANCH :
         correcting ? owner.BOUNDS_BRANCH : q.amountBounds ? owner.WEEKLY_BRANCH :
         q.calendarDate ? owner.MEASUREMENT_BRANCH :
         pagination ? "codex/459-synchronize-feed-pagination" :
@@ -189,6 +195,9 @@ async function verifyCandidate({ api, subject, files, context, activation, recov
         !same(candidate.records.slice(0, -1), base.records)) return false;
     // #458 was never exercised. Preserve its permit and all earlier records byte for byte
     // under the canonical ledger encoding, then append only this controller's new evidence.
+    if (q.receiverIdentity && (base.records.length !== (activation ? 31 : 30) ||
+        profiles.receiverFrom(candidate.records)?.issue !== q.issue || !ix.positive(subject.pull) ||
+        subject.pull <= q.issue)) return false;
     if (q.displayName && (base.records.length !== (activation ? 29 : 28) ||
         c.hash(base.records.slice(0, 28)) !== "fbd37845737d0f68485eae6872b4766b84f22220eaacddde53bd9e55569b0971")) return false;
     if (correcting && (base.records.length !== (activation ? 27 : 26) ||
@@ -453,7 +462,8 @@ async function activationRecord({ api, store, snapshot, head, permit }) {
       if (!queued || !await require("./qualification-recovery.cjs").validResumption(
         { store, snapshot, head: item.base, permit, queued })) return null;
     }
-    if (!setup || (q.singleCheckpoint && setup.target.branch !== (q.displayName ? owner.RECEIPT_PERMIT_BRANCH :
+    if (!setup || (q.singleCheckpoint && setup.target.branch !== (q.receiverIdentity ? owner.CORRECTION_PERMIT_BRANCH :
+        q.displayName ? owner.RECEIPT_PERMIT_BRANCH :
         correcting ? owner.BOUNDS_PERMIT_BRANCH : q.amountBounds ? owner.WEEKLY_PERMIT_BRANCH :
         q.calendarDate ? "codex/463-bind-calendar-measurement" :
         pagination ? "codex/459-bind-balance-measurement" :
@@ -562,8 +572,25 @@ module.exports = {
   weekly: evidenceFor(profiles.bounds),
   corrective: evidenceFor(profiles.bounds, false, true),
   display: evidenceFor(profiles.display),
-  // Measure the exact protected installation without granting either role.
-  correction: Object.freeze({ setupMeasurement: Object.freeze({
-    base: owner.CORRECTION_BASE, pull: owner.CORRECTION_PULL, workflowBlob: ix.CORRECTION_CI_BLOB,
-  }) }),
+  correction: Object.freeze({
+    setupMeasurement: Object.freeze({
+      base: owner.CORRECTION_BASE, pull: owner.CORRECTION_PULL, workflowBlob: ix.CORRECTION_CI_BLOB,
+    }),
+    forIssue(issue) {
+      const q = profiles.receiverFor(issue);
+      return q ? evidenceFor(q) : null;
+    },
+    // The operator proposes just the future issue number. Rebuild the permit
+    // for the fixed criteria, measurement and setup before accepting the append.
+    async verifyCandidate(input) {
+      try {
+        if (!c.stringMatch(c.SHA, input.subject.head) || typeof input.activation !== "boolean") return false;
+        const proposed = await module.exports.registryAt(input.api, input.subject.head);
+        const q = profiles.receiverFrom(proposed?.records);
+        return Boolean(q && await evidenceFor(q).verifyCandidate(input));
+      } catch {
+        return false;
+      }
+    },
+  }),
 };

@@ -90,9 +90,43 @@ function reviewTerminalEvidence(run, roster, allowSkipped = false) {
   return jobs ? { run, jobs, evidenceDigest: c.hash({ run, jobs }) } : null;
 }
 
+// A protected job can retain status "waiting" after the cancellation.
+// Only reconcile the pinned, unallocated gates. Never normalize a success
+// or treat the stale job field alone as evidence that the runner stopped.
+async function cancelledGateReceipt(api, scope, identity, roster) {
+  const { runId, runAttempt, checkSuiteId } = identity;
+  const job = roster?.jobs?.[0];
+  const plan = require("./ordinary-recovery-cases.cjs").lookup(Number(scope.branch?.split("agent/factory-")[1]));
+  if (!plan || plan.before === plan.after || scope.pullRequest !== plan.pr || scope.head !== plan.head ||
+      scope.base !== plan.base || scope.branch !== "agent/factory-" + plan.issue ||
+      plan.gate !== runId || runAttempt !== 1 || !numericId(checkSuiteId) ||
+      roster?.total_count !== 1 || roster.jobs?.length !== 1 ||
+      job?.id !== Number(plan.gateJob) || job.name !== jobName || job.run_id !== Number(runId) ||
+      job.run_attempt !== 1 || job.head_sha !== plan.head || job.conclusion !== "cancelled" ||
+      !["waiting", "completed"].includes(job.status) || !Number.isFinite(Date.parse(job.completed_at)) ||
+      ![null, 0].includes(job.runner_id) || ![null, ""].includes(job.runner_name) ||
+      ![null, 0].includes(job.runner_group_id) || ![null, ""].includes(job.runner_group_name) ||
+      job.steps?.length !== 0 || job.check_run_url !== "https://api.github.com" + ROOT + "/check-runs/" + plan.gateJob)
+    return null;
+  const [check, run] = await Promise.all([
+    read(api, "/check-runs/" + plan.gateJob),
+    read(api, "/actions/runs/" + runId),
+  ]);
+  if (!matchesRun(run, scope, identity) || run.status !== "completed" || run.conclusion !== "cancelled" ||
+      check?.id !== job.id || check.name !== jobName || check.head_sha !== plan.head ||
+      check.app?.id !== 15368 || check.check_suite?.id !== Number(checkSuiteId) ||
+      !["waiting", "completed"].includes(check.status) || check.conclusion !== "cancelled" ||
+      check.completed_at !== job.completed_at || !associated(check, scope, "check") ||
+      check.details_url !== `https://github.com/${REPOSITORY}/actions/runs/${runId}/job/${job.id}`) return null;
+  return { roster: { ...roster, jobs: [{ ...job, status: "completed" }] }, check: { ...check, status: "completed" } };
+}
+
 async function reviewJob(api, scope, identity, outcome, { requireDenial = false, allowSkipped = false, mergedProof } = {}) {
   const { runId, runAttempt } = identity;
-  const roster = await read(api, `/actions/runs/${runId}/attempts/${runAttempt}/jobs?per_page=100`);
+  const raw = await read(api, `/actions/runs/${runId}/attempts/${runAttempt}/jobs?per_page=100`);
+  const cancelled = outcome === "cancelled" && raw?.jobs?.[0]?.status === "waiting"
+    ? await cancelledGateReceipt(api, scope, identity, raw) : null;
+  const roster = cancelled?.roster ?? raw;
   const run = {
     workflowPath: workflow,
     workflowSha: scope.base,
@@ -117,7 +151,7 @@ async function reviewJob(api, scope, identity, outcome, { requireDenial = false,
     ? job.check_run_url.slice(prefix.length)
     : null;
   if (!numericId(checkId)) return null;
-  const check = await read(api, "/check-runs/" + checkId);
+  const check = cancelled?.check ?? await read(api, "/check-runs/" + checkId);
   if (
     check?.id !== Number(checkId) ||
     check.app?.id !== 15368 ||
@@ -754,6 +788,7 @@ module.exports = {
   gateBlob,
   matchesRun,
   reviewJob,
+  cancelledGateReceipt,
   readPriorReviewCheck,
   reserveCheck,
   reviewTerminalEvidence,

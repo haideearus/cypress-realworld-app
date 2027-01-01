@@ -403,6 +403,15 @@ test("ordinary selection offers failed CI before new work, but never before an a
   const turn = await q.select();
   assert.equal(turn.current.id, id);
   assert.equal(turn.recovery, undefined);
+  for (const [resetAt, reason] of [[null, "QUOTA_RESET_UNKNOWN"],
+    [new Date(Date.now() + 60000).toISOString(), "PROVIDER_QUOTA_EXHAUSTED"]]) {
+    q.state.providerBlocks = { active: { resetAt } };
+    const paused = await q.select();
+    assert.equal(paused.hold, reason);
+    assert.equal(paused.recovery, undefined);
+  }
+  q.state.providerBlocks = { expired: { resetAt: new Date(Date.now() - 60000).toISOString() } };
+  assert.equal((await q.select()).current.id, id);
   q.terminal.mock.mockImplementation(async () => false);
   assert.equal((await q.select()).hold, "WORKER_BUSY");
 });
@@ -691,4 +700,63 @@ test("the supervisor records a completed recovery action without claiming a mode
     sample(result, run.ticket);
     t.mock.restoreAll();
   }
+});
+
+test("an interrupted correction cannot publish after the original run has been retried", async t => {
+  const { invoke, store, host, plan } = await integration(t);
+  host.beforeSend = true;
+  assert.equal((await invoke()).ok, false);
+  const pending = await store.read();
+  assert.equal(Object.keys(pending.state.nativeCI).length, 2);
+  host.beforeSend = false;
+  host.gate.run.run_attempt++;
+  assert.equal((await invoke()).ok, false);
+  assert.equal((await store.read()).ref, pending.ref);
+  assert.equal(host.head, plan.head);
+  assert.equal(host.writes.some(w => w.method === "PATCH"), false);
+});
+
+test("cancelled gates still marked waiting need the exact native cancellation receipt", async t => {
+  const { invoke, host, store, snapshot, ticket, key } = await integration(t, 470);
+  const end = "2027-01-01T04:20:00Z";
+  const evidence = require("../factory/ordinary-recovery-evidence.cjs");
+  const prep = t.mock.method(evidence, "prepare", async () => next);
+  Object.assign(host.gate.run, { status: "completed", conclusion: "cancelled" });
+  Object.assign(host.gate.roster.jobs[0], { status: "waiting", conclusion: "cancelled", runner_id: 0,
+    started_at: "2026-12-29T18:27:43Z", completed_at: end });
+  Object.assign(host.check, { status: "waiting", completed_at: end });
+  const clean = structuredClone(host.check);
+  for (const change of [{ id: 1 }, { completed_at: "2027-01-01T04:19:00Z" }, { app: { id: 7 } },
+    { check_suite: { id: 22 } }, { status: "in_progress" }, { head_sha: next },
+    { conclusion: "success" }, { pull_requests: [] }, { details_url: "" }]) {
+    host.check = { ...clean, ...change };
+    assert.equal((await invoke()).ok, false);
+    assert.equal((await store.read()).ref, snapshot.ref);
+  }
+  assert.equal(prep.mock.calls.length, 0);
+  host.check = clean;
+  assert.equal((await invoke()).reason, "ORDINARY_CORRECTION_PUBLISHED");
+  const view = await store.read();
+  const after = (await store.load(ticket.id, view)).lifecycle;
+  const old = after.runnerBudget.grants[snapshot.state.nativeCI[key].initialReview.grantId];
+  assert.equal(old.status, "settled");
+  assert.equal(old.actualRunnerMs, 0);
+  assert.deepEqual(host.writes.map(w => w.method), ["PATCH"]);
+});
+
+test("an unbound correction is in the first CI scan even behind 73 historical routes", async t => {
+  const { invoke, store, plan } = await integration(t);
+  assert.equal((await invoke()).ok, true);
+  const { state } = await store.read();
+  const [key, record] = Object.entries(state.nativeCI).find(([, v]) => v.correction);
+  const history = Array.from({ length: 73 }, (_, i) => ["historical-" + i, { attempts: {}, lifecycleId: "old-" + i }]);
+  const { nativeCIBatch } = require("../factory/ci-admission.cjs");
+  const routes = [...history, [key, record]];
+  const first = nativeCIBatch(routes, state, 0);
+  assert.equal(first[0][0], key);
+  assert.equal(first.length, 6);
+  assert.equal(new Set(first.map(([k]) => k)).size, first.length);
+  for (const change of [{ stopped: true }, { mutations: {} }, {
+    mutations: { [recovery.mutationId(plan)]: { operation: "update", lifecycleId: "other" } },
+  }]) assert.deepEqual(nativeCIBatch(routes, { ...state, ...change }, 0), history.slice(0, 6));
 });

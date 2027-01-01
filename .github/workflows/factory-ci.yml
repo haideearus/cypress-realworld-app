@@ -78,6 +78,10 @@ env:
          (github.head_ref == 'codex/510-recover-ordinary-ci-review' &&
           github.event.pull_request.base.sha == '270f3d5bb5c973543fb80d30e2014ab14f6feb62' &&
           github.event.pull_request.number == 511 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
+         (github.head_ref == 'codex/510-bind-receiver-measurement' &&
+          github.event.pull_request.number > 512 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
+         (github.head_ref == 'codex/510-install-recovery-roles' &&
+          github.event.pull_request.number > 513 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
          (github.head_ref == 'codex/383-keep-complete-usage' &&
           github.event.pull_request.base.sha == 'f0004e027f981656fad768b9cbf362c38db4e58c' &&
           github.event.pull_request.number == 501 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||

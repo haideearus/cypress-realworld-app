@@ -66,6 +66,17 @@ async function runEvidence(api, id) {
 
 async function evidence(api, plan) {
   const [verify, review] = await Promise.all([runEvidence(api, plan.verify), runEvidence(api, plan.gate)]);
+  if (review.run?.status === "completed" && review.run.conclusion === "cancelled" &&
+      review.roster?.jobs?.[0]?.status === "waiting") {
+    const scope = { pullRequest: plan.pr, branch: "agent/factory-" + plan.issue, head: plan.head,
+      base: plan.base, repositoryId: "1453935262", publisherId: String(FACTORY_APP_ID) };
+    const identity = { runId: plan.gate, runAttempt: 1, checkSuiteId: String(review.run.check_suite_id),
+      workflowId: String(review.run.workflow_id) };
+    const receipt = await require("./review-check-refresh.cjs")
+      .cancelledGateReceipt(api, scope, identity, review.roster);
+    if (!receipt) return null;
+    review.roster = receipt.roster;
+  }
   return classify(plan, verify, review);
 }
 

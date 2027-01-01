@@ -302,11 +302,15 @@ const CORRECTION_LANE = "ordinary-recovery-510";
 const CORRECTION_BASE = "270f3d5bb5c973543fb80d30e2014ab14f6feb62";
 const CORRECTION_PULL = 511;
 const CORRECTION_BRANCH = "codex/510-recover-ordinary-ci-review";
+const CORRECTION_PERMIT_BRANCH = "codex/510-bind-receiver-measurement";
+const CORRECTION_PERMIT_LANE = "ordinary-recovery-permit-510";
+const CORRECTION_ROLES_LANE = "ordinary-recovery-install-510";
 const correctionWorkflowBlobs = Object.freeze({ verify: CORRECTION_CI_BLOB, review: CORRECTION_REVIEW_BLOB });
 const correctionPaths = new Map([
   [".github/workflows/factory-ci.yml", "modified"],
   [".github/workflows/factory-review-status.yml", "modified"],
   ["docs/factory/ORDINARY-RECOVERY.md", "added"],
+  ["scripts/factory/ci-admission.cjs", "modified"],
   ["scripts/factory/factory-pr-identity.cjs", "modified"],
   ["scripts/factory/hosted-reserved-supervision.cjs", "modified"],
   ["scripts/factory/initial-review-check.cjs", "modified"],
@@ -320,10 +324,16 @@ const correctionPaths = new Map([
   ["scripts/factory/owner-pr-bootstrap-cli.cjs", "modified"],
   ["scripts/factory/owner-pr-bootstrap-state.cjs", "modified"],
   ["scripts/factory/owner-pr-evidence.cjs", "modified"],
+  ["scripts/factory/pilot-runtime-scope.cjs", "modified"],
   ["scripts/factory/qualification-evidence.cjs", "modified"],
+  ["scripts/factory/qualification-exercise.cjs", "modified"],
+  ["scripts/factory/review-check-refresh.cjs", "modified"],
+  ["scripts/factory/role-policy.cjs", "modified"],
   ["scripts/factory/stage-pickup.cjs", "modified"],
+  ["scripts/factory/stage-ticket-code.cjs", "modified"],
   ["scripts/factory/supervision-health.cjs", "modified"],
   ["scripts/tests/factory-gate-status.test.cjs", "modified"],
+  ["scripts/tests/factory-handoff-qualification.test.cjs", "modified"],
   ["scripts/tests/factory-native-ci-gate.test.cjs", "modified"],
   ["scripts/tests/factory-ordinary-recovery.test.cjs", "added"],
   ["scripts/tests/factory-owner-pr-bootstrap-workflows.test.cjs", "modified"],
@@ -761,7 +771,7 @@ const policyBoundBootstrapKey = (key) => registryCandidateKey(key) ||
   key === PUBLICATION_ARCHIVE || key === PUBLICATION_SETUP_LANE || key === LIVE_BASE_LANE ||
   key === ORDER_LANE || key === VERDICT_LANE || key === VERDICT_PERMIT_LANE ||
   key === CLOSURE_LANE || key === COMPLETION_LANE ||
-  key === CORRECTION_LANE ||
+  key === CORRECTION_LANE || key === CORRECTION_PERMIT_LANE || key === CORRECTION_ROLES_LANE ||
   key === RECEIPT_LANE || key === RECEIPT_PERMIT_LANE || key === RECEIPT_ROLES_LANE ||
   key === BOUNDS_LANE || key === BOUNDS_PERMIT_LANE || key === BOUNDS_ROLES_LANE ||
   key === WEEKLY_LANE || key === WEEKLY_PERMIT_LANE || key === WEEKLY_ROLES_LANE ||
@@ -786,6 +796,8 @@ const pinnedBootstrapWorkflows = {
   [CLOSURE_LANE]: closureWorkflowBlobs,
   [COMPLETION_LANE]: closureWorkflowBlobs,
   [CORRECTION_LANE]: correctionWorkflowBlobs,
+  [CORRECTION_PERMIT_LANE]: correctionWorkflowBlobs,
+  [CORRECTION_ROLES_LANE]: correctionWorkflowBlobs,
   [RECEIPT_LANE]: receiptWorkflowBlobs,
   [RECEIPT_PERMIT_LANE]: receiptWorkflowBlobs,
   [RECEIPT_ROLES_LANE]: receiptWorkflowBlobs,
@@ -849,6 +861,10 @@ function bootstrapKeyFor(target) {
     return target.pull === 494 && target.base !== CLOSURE_BASE && sha(target.head) ? COMPLETION_LANE : null;
   if (target.branch === CORRECTION_BRANCH)
     return target.pull === CORRECTION_PULL && target.base === CORRECTION_BASE && sha(target.head) ? CORRECTION_LANE : null;
+  if (target.branch === CORRECTION_PERMIT_BRANCH)
+    return target.pull > 512 && sha(target.head) ? CORRECTION_PERMIT_LANE : null;
+  if (target.branch === "codex/510-install-recovery-roles")
+    return target.pull > 513 && sha(target.head) ? CORRECTION_ROLES_LANE : null;
   if (target.branch === RECEIPT_BRANCH)
     return target.pull === RECEIPT_PULL && target.base === RECEIPT_BASE && sha(target.head) ? RECEIPT_LANE : null;
   if (target.branch === RECEIPT_PERMIT_BRANCH)
@@ -1416,6 +1432,8 @@ function permittedFile(file, bootstrapKey) {
   if (bootstrapKey === CLOSURE_LANE) return closurePaths.get(path) === file.status;
   if (bootstrapKey === COMPLETION_LANE) return completionPatch.get(path) === file.status + " " + file.sha;
   if (bootstrapKey === CORRECTION_LANE) return correctionPaths.get(path) === file.status;
+  if ([CORRECTION_PERMIT_LANE, CORRECTION_ROLES_LANE].includes(bootstrapKey))
+    return path === registryPath && file.status === "modified";
   if (bootstrapKey === RECEIPT_LANE) return receiptPaths.has(path) && file.status === "modified";
   if ([RECEIPT_PERMIT_LANE, RECEIPT_ROLES_LANE].includes(bootstrapKey))
     return path === registryPath && file.status === "modified";
@@ -2071,7 +2089,7 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
           PILOT_RENEWAL_LANE, HANDOFF_LANE, CHECKPOINT_LANE, QUALIFICATION_LANE,
           DURABLE_SETUP_LANE, DURABLE_PERMIT_LANE, PUBLICATION_SETUP_LANE, LIVE_BASE_LANE, ORDER_LANE, PUBLICATION_PERMIT_LANE,
           CLOSURE_LANE, COMPLETION_LANE,
-          CORRECTION_LANE,
+          CORRECTION_LANE, CORRECTION_PERMIT_LANE, CORRECTION_ROLES_LANE,
           RECEIPT_LANE, RECEIPT_PERMIT_LANE, RECEIPT_ROLES_LANE,
           BOUNDS_LANE, BOUNDS_PERMIT_LANE, BOUNDS_ROLES_LANE,
           WEEKLY_LANE, WEEKLY_PERMIT_LANE, WEEKLY_ROLES_LANE,
@@ -2092,6 +2110,10 @@ async function readPR(api, number, reviewId, bootstrapKey, reviewSource = "githu
       !(await landedClosure(api, subject, context)))) ||
     (bootstrapKey === CORRECTION_LANE && (files.length !== correctionPaths.size ||
       !(await testedInstallation(api, subject, context)))) ||
+    ([CORRECTION_PERMIT_LANE, CORRECTION_ROLES_LANE].includes(bootstrapKey) &&
+      !(await require("./qualification-evidence.cjs").correction.verifyCandidate({
+        api, subject, files, context, activation: bootstrapKey === CORRECTION_ROLES_LANE,
+      }))) ||
     (bootstrapKey === RECEIPT_LANE && (files.length !== receiptPaths.size ||
       !(await testedCompletion(api, subject, context)))) ||
     ([RECEIPT_PERMIT_LANE, RECEIPT_ROLES_LANE].includes(bootstrapKey) &&
@@ -2465,6 +2487,7 @@ module.exports = {
   CLOSURE_BASE,
   CLOSURE_LANE, COMPLETION_LANE,
   CORRECTION_LANE, CORRECTION_BASE, CORRECTION_PULL, CORRECTION_BRANCH,
+  CORRECTION_PERMIT_BRANCH, CORRECTION_PERMIT_LANE, CORRECTION_ROLES_LANE,
   RECEIPT_BASE, RECEIPT_PULL, RECEIPT_BRANCH, RECEIPT_PERMIT_BRANCH,
   RECEIPT_LANE, RECEIPT_PERMIT_LANE, RECEIPT_ROLES_LANE,
   BOUNDS_BASE, BOUNDS_PULL, BOUNDS_BRANCH, BOUNDS_PERMIT_BRANCH,

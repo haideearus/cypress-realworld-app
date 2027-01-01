@@ -1324,6 +1324,14 @@ function nativeCIBatch(routes, state, window) {
     const last = Math.max(0, ...Object.keys(route.attempts).map(Number));
     const marked = (action, attempt) =>
       state.mutations?.[action + "-" + index.runnerGrantId(key, attempt)]?.lifecycleId === route.lifecycleId;
+    // The correction reserves both required jobs with a single mutation on
+    // the original route. Give it the same turn as a normal CI reservation.
+    if (last === 0 && route.correction && !marked("settle", 1)) {
+      const marker = state.mutations?.["ordinary-correction:" + route.correction.priorKey];
+      if (marker?.operation === "update" && marker.lifecycleId === route.lifecycleId &&
+          index.routeKey(route.target) === key &&
+          require("./ordinary-recovery.cjs").validCorrection(state.nativeCI, route)) return true;
+    }
     return (last > 0 && !marked("settle", last)) ||
       (marked("reserve", last + 1) && !marked("settle", last + 1));
   });
@@ -1804,6 +1812,7 @@ module.exports = {
   approveWaitingNativeCI,
   authorizeNativeCI,
   settleNativeCI,
+  nativeCIBatch,
   reconcileNativeCI,
   advanceWaitingPullCI,
   advanceRecoveredMergeCI,

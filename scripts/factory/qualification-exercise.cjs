@@ -5,26 +5,39 @@ const c = require("./lifecycle-contract.cjs");
 // exercises must still verify under their original limits and history.
 // The later exercises share an isolated two-session submission protocol.
 // Only the original #418 profile can select any historical recovery.
-function profile(kind) {
+const receiverTicket = Object.freeze({
+  title: "Hide pending request actions when the recipient identity is missing",
+  body: "TransactionDetail uses receiverIsCurrentUser to decide whether to show Accept and Reject. The helper treats two missing IDs, two empty IDs and two whitespace-only IDs as a match. A local test reproduced all three cases on 270f3d5b.\n\nOnly return true for two identical nonblank string IDs. Do not trim valid IDs before comparing. Keep exact matches working and leave both inputs unchanged. Cover distinct, missing, empty and whitespace-only IDs with synthetic data and no network. Change only receiverIsCurrentUser in src/utils/transactionUtils.ts and add src/utils/__tests__/receiverIdentity.test.ts.",
+});
+const receiverCriteria = "4abd13b2c9d2cf80f0cc0a9f19f6f9a5c810ae4e4c6a5ca23523956335e2ccc4";
+const receiverExercise = "receiver-identity-checkpoint";
+const priorRegistry = "c739acf4b504f8621426a88160295a2e3b05346e2a9e9ad06bd456c1ca6b9acf";
+
+function profile(kind, futureIssue) {
 const label = kind === "label";
 const exactFunds = kind === "balance";
 const calendar = kind === "calendar";
 const displayName = kind === "display-name";
+const receiverIdentity = kind === "receiver-identity";
 const amountBounds = kind === "bounds";
 const retry = amountBounds ? require("./bounds-recovery.cjs") : null;
 const correction = retry?.correction;
-const singleCheckpoint = label || exactFunds || calendar || amountBounds || displayName;
-const needsMeasurement = calendar || amountBounds || displayName;
-const issue = displayName ? 503 : amountBounds ? 483 : calendar ? 464 : exactFunds ? 457 : label ? 443 : 418;
-const criteriaHash = displayName ? "ae8c72aa9d22d805613271c3890d1aadd11f3782f77e0b01a04aeea2cf000b04" :
+const singleCheckpoint = label || exactFunds || calendar || amountBounds || displayName || receiverIdentity;
+const needsMeasurement = calendar || amountBounds || displayName || receiverIdentity;
+const issue = receiverIdentity ? futureIssue :
+  displayName ? 503 : amountBounds ? 483 : calendar ? 464 : exactFunds ? 457 : label ? 443 : 418;
+const criteriaHash = receiverIdentity ? receiverCriteria :
+  displayName ? "ae8c72aa9d22d805613271c3890d1aadd11f3782f77e0b01a04aeea2cf000b04" :
   amountBounds ? "f62e24480c7576729ebee2712d7f58d7a6c024687a3ccf21087e4d460b599e7e" :
   calendar ? "60594fb8f400e940a352c3767b4583c2e4f474734687ce33ee301c846cda7c5e" :
   exactFunds ? "9207e18a258034bbe706fa8f41cc7c0ed0c21617eb72692fa9ea4c2a133ab68e" :
   label ? "a4655d2e91e220f95a72f12249fb019090ea45758b1bbd5a70d9cc29c0c846b8" : "35ccd8b0fdddb2279d2350cdf6a86e400d4401c823cd5807aeb777f36c779500";
 const policyId = "bf323cd2965fe13b72ebb3060c2c1f82a78f1b24e092f5f9b0b26627181f7721";
 const lifecycleId = "lc-" + c.hash("issue:" + issue);
-const exercise = displayName ? "display-name-checkpoint" : amountBounds ? "amount-bounds-checkpoint" : calendar ? "calendar-checkpoint" : exactFunds ? "balance-checkpoint" : label ? "amount-label-checkpoint" : "one-turn-checkpoint";
-const testFile = displayName ? "src/utils/__tests__/displayNameSpacing.test.ts" :
+const exercise = receiverIdentity ? receiverExercise :
+  displayName ? "display-name-checkpoint" : amountBounds ? "amount-bounds-checkpoint" : calendar ? "calendar-checkpoint" : exactFunds ? "balance-checkpoint" : label ? "amount-label-checkpoint" : "one-turn-checkpoint";
+const testFile = receiverIdentity ? "src/utils/__tests__/receiverIdentity.test.ts" :
+  displayName ? "src/utils/__tests__/displayNameSpacing.test.ts" :
   amountBounds ? "src/__tests__/transactionAmountBounds.test.ts" :
   calendar ? "src/utils/__tests__/transactionCalendarYear.test.ts" :
   exactFunds ? "src/utils/__tests__/exactBalance.test.ts" :
@@ -316,6 +329,14 @@ function role(resuming, available) {
 
 function openingPrompt(root, available) {
   if (amountBounds && available === retry.remaining) return require("./bounds-checkpoint.cjs").prompt;
+  if (receiverIdentity) return [
+    "You have one turn. Immediately call submit_regression once with only a complete Vitest file in the source field.",
+    "Import test and expect from vitest, receiverIsCurrentUser from ../transactionUtils and type User and Transaction from ../../models.",
+    "Use synthetic objects with id and receiverId, cast as User and Transaction. Check the inputs stay unchanged.",
+    "Two identical nonblank string IDs must match. Different IDs, a missing field, both fields missing, two empty strings,",
+    "two whitespace-only strings and 'ada' versus ' ada' must not match. Do not normalize nonblank IDs.",
+    "No network, filesystem, other tools or prose. Keep it under 8192 UTF-8 bytes. The next session receives a read-only test.",
+  ].join(" ");
   if (displayName) return [
     "You have one turn. Immediately call submit_regression once with only a complete Vitest file in the source field.",
     "Import test and expect from vitest, formatFullName from ../transactionUtils and type User from ../../models.",
@@ -403,7 +424,7 @@ function verifyExercise(packet, identity, allowance) {
       typeof file.content === "string" && file.content.trim().length > 0);
 }
 return {
-  label, exactFunds, calendarDate: calendar, amountBounds, displayName, needsMeasurement, singleCheckpoint, submits, formats, formatLimit,
+  label, exactFunds, calendarDate: calendar, amountBounds, displayName, receiverIdentity, needsMeasurement, singleCheckpoint, submits, formats, formatLimit,
   issue, criteriaHash, policyId, lifecycleId, exercise, testFile, sourceFile, interruption,
   recovery, submission, submissionAllowance, validAllowance, secondCharge, priorGrant, priorCharge, priorHead, previousPermit, heldDigest, rebaseId,
   secondHead, secondGrant, secondHeldDigest, secondPermit, submissionRebaseId, verifiedRebase,
@@ -423,10 +444,31 @@ const balance = Object.freeze(profile("balance"));
 const calendar = Object.freeze(profile("calendar"));
 const bounds = Object.freeze(profile("bounds"));
 const display = Object.freeze(profile("display-name"));
-const checkpoints = [display, bounds, calendar, balance, renewal];
+// Preparing an issue description must never enroll it. For pickup, derive the
+// one allowed issue only from the reviewed append to the existing registry.
+// The usual installed capability, controller, cost and expiry checks still apply.
+function receiverFor(issue) {
+  return Number.isSafeInteger(issue) && issue > 511 ? Object.freeze(profile("receiver-identity", issue)) : null;
+}
+function receiverFrom(records) {
+  if (!Array.isArray(records) || records.length < 31 || c.hash(records.slice(0, 30)) !== priorRegistry) return null;
+  const record = records[30];
+  const proof = record?.proof;
+  const q = receiverFor(proof?.scope?.issue);
+  return q && proof.version === 3 && q.selected(proof.scope) && record.digest === c.hash(proof) ? q : null;
+}
+const receiver = receiverFrom(require("./runtime-capabilities.json").records);
+const checkpoints = [receiver, display, bounds, calendar, balance, renewal].filter(Boolean);
 const forEnv = env => checkpoints.find(q => q.pinned(env)) ?? original;
 const forId = id => checkpoints.find(q => q.lifecycleId === id) ?? original;
 const forIssue = n => checkpoints.find(q => q.issue === n) ?? original;
+// Before a permit lands, exactPilot must also be able to check its candidate
+// shape. No label, environment variable or untrusted PR can grant this role.
+function forScope(scope) {
+  if (scope?.exercise === receiverExercise && !receiver) return receiverFor(scope.issue) ?? original;
+  return forIssue(scope?.issue);
+}
 const reservedIssue = n => forIssue(n).issue === n;
 const reservedId = id => forId(id).lifecycleId === id;
-module.exports = Object.assign(original, { renewal, balance, calendar, bounds, display, forEnv, forId, forIssue, reservedId, reservedIssue });
+module.exports = Object.assign(original, { renewal, balance, calendar, bounds, display, receiver, receiverFor,
+  receiverFrom, receiverTicket, forScope, forEnv, forId, forIssue, reservedId, reservedIssue });
