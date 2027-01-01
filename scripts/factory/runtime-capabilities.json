@@ -1235,6 +1235,52 @@
         "verified": true,
         "version": 2
       }
+    },
+    {
+      "proof": {
+        "version": 3,
+        "kind": "ordinary-first-pass-pilot",
+        "runtime": "factory-supervisor-sdk@0.3.322",
+        "verified": true,
+        "helperCoverage": "unknown",
+        "cleanupReserveMs": 300999,
+        "controllerVersion": "6bf98f7bf4a4b3a17240c45bb18c8cfa437a893406e855965a3ff574b63f17a4",
+        "sdkLockDigest": "02ab43dbcff441dd5cf3ce42d26931e64968426e1f3bbd6a567bbaa40e074bdc",
+        "roles": [
+          "code",
+          "review"
+        ],
+        "scope": {
+          "issue": 512,
+          "criteriaHash": "4abd13b2c9d2cf80f0cc0a9f19f6f9a5c810ae4e4c6a5ca23523956335e2ccc4",
+          "policyId": "bf323cd2965fe13b72ebb3060c2c1f82a78f1b24e092f5f9b0b26627181f7721",
+          "exercise": "receiver-identity-checkpoint",
+          "measurementHead": "36c980bae4b75021f12c4dd1ea57564fe448e5ce",
+          "expiresAt": "9999-12-31T23:59:59.999Z",
+          "renewal": {
+            "verifiedAt": "2027-01-01T15:42:20.935Z",
+            "priorExpiresAt": "2027-01-02T11:56:56.000Z",
+            "costPolicyDigest": "d53a62d4198d8275fb37224a4eec83b9157bada4961d182a812e4e29d619cff1"
+          }
+        },
+        "hostedEvidence": {
+          "repositoryId": "1453935262",
+          "workflowId": "414781558",
+          "runId": "53143205930",
+          "jobId": "164565432954",
+          "environmentId": "29289083488",
+          "protectionRuleId": "74884439",
+          "runAttempt": 1,
+          "checkout": "36c980bae4b75021f12c4dd1ea57564fe448e5ce",
+          "workflowBlob": "d96969bc7e745f48a739b06f990e4579ed1d2348",
+          "observedAt": "2027-01-01T13:27:39.000Z",
+          "terminalDigest": "8b6d725f14f4560860b777f47e4398a73199abee2e16566ce63cfa77ad7800c6",
+          "costPolicyDigest": "e6741397a18775ef6bb8a233ed1fc563464cb8014e83b6df95807ad7399d45a8",
+          "normalCloseMs": 29,
+          "abortProcessExitMs": 15
+        }
+      },
+      "digest": "660a093fce37d63dc3423e6678297ed79feab04dcf12a4d77b9ba2ff49e96121"
     }
   ]
 }
