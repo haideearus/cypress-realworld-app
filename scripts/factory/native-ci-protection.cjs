@@ -70,7 +70,7 @@ async function approveNativeCI({
       const ci = lifecycle.runnerBudget?.grants?.[grantId];
       if (spec.job !== "verify" || lifecycle.phase !== "ci" || lifecycle.status !== "waiting-ci" ||
           code?.phase !== "code" || code.status !== "settled" || code.run?.runAttempt !== 1 ||
-          code.identity?.workflowSha !== (refreshed ? route.publication.base : route.target.workflowSha) ||
+          code.identity?.workflowSha !== (refreshed || route.correction ? route.publication.base : route.target.workflowSha) ||
           ci?.phase !== "ci" || ci.status !== "reserved" || ci.identity?.head !== lifecycle.head)
         return null;
     }

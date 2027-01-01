@@ -562,4 +562,8 @@ module.exports = {
   weekly: evidenceFor(profiles.bounds),
   corrective: evidenceFor(profiles.bounds, false, true),
   display: evidenceFor(profiles.display),
+  // Measure the exact protected installation without granting either role.
+  correction: Object.freeze({ setupMeasurement: Object.freeze({
+    base: owner.CORRECTION_BASE, pull: owner.CORRECTION_PULL, workflowBlob: ix.CORRECTION_CI_BLOB,
+  }) }),
 };

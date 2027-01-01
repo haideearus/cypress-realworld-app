@@ -203,12 +203,13 @@ async function ordinaryReadiness({ reader, store, view, env, head, now, signal, 
   }
   if (openWork(view.state)) return false;
   const turn = !staged && ordinaryScope(env) === "all"
-    ? await ordinaryTurn({ reader, store, view, env, now, signal })
+    ? await ordinaryTurn({ reader, store, view, env, now, signal, head })
     : null;
   if (turn?.hold) return false;
   if (turn?.current?.phase === "merge")
     return prepareOrdinaryMerge({ reader, store, view, head, lifecycle: turn.current, allowSettlement });
   if (turn?.current) return true;
+  if (turn?.recovery) return !await productionIncident(reader);
   let incident;
   for (let page = 1; page <= MAX_QUEUE_PAGES; page++) {
     signal.throwIfAborted();

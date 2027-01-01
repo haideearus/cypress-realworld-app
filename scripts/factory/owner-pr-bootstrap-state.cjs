@@ -8,6 +8,7 @@ const {
   VERDICT_LANE, VERDICT_PERMIT_LANE,
   RENEW_LANE, RENEW_PERMIT_LANE, RENEW_ROLES_LANE,
   CLOSURE_LANE, COMPLETION_LANE,
+  CORRECTION_LANE,
   RECEIPT_LANE, RECEIPT_PERMIT_LANE, RECEIPT_ROLES_LANE,
   BOUNDS_LANE, BOUNDS_PERMIT_LANE, BOUNDS_ROLES_LANE,
   WEEKLY_LANE, WEEKLY_PERMIT_LANE, WEEKLY_ROLES_LANE,
@@ -47,6 +48,7 @@ const bootstrapPaths = Object.freeze({
   [ORDER_LANE]: "owner-pr-bootstrap/ticket-order-417",
   [CLOSURE_LANE]: "owner-pr-bootstrap/closure-502",
   [COMPLETION_LANE]: "owner-pr-bootstrap/completion-492",
+  [CORRECTION_LANE]: "owner-pr-bootstrap/ordinary-recovery-510",
   [RECEIPT_LANE]: "owner-pr-bootstrap/receipt-setup-383",
   [RECEIPT_PERMIT_LANE]: "owner-pr-bootstrap/receipt-permit-383",
   [RECEIPT_ROLES_LANE]: "owner-pr-bootstrap/receipt-install-383",
@@ -192,6 +194,7 @@ async function reserveBootstrap({
       bootstrapEvidence();
     const snapshot = await store.read();
     const queued = [RECEIPT_LANE, RECEIPT_PERMIT_LANE, RECEIPT_ROLES_LANE,
+      CORRECTION_LANE,
       CLOSURE_LANE, COMPLETION_LANE,
       BOUNDS_LANE, BOUNDS_PERMIT_LANE, BOUNDS_ROLES_LANE,
       WEEKLY_LANE, WEEKLY_PERMIT_LANE, WEEKLY_ROLES_LANE,

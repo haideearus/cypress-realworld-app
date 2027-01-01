@@ -82,6 +82,7 @@ test("both required workflows select only the named paused bootstrap scopes", ()
       ["codex/442-install-regular-evidence", 445, "b".repeat(40)],
       ["codex/502-close-verified-repairs", 503, "e43247d4eafe0296f6ce8b8eb69387d0272cbeef"],
       ["codex/492-recover-stalled-completion", 493, "c".repeat(40)],
+      ["codex/510-recover-ordinary-ci-review", 510, "270f3d5bb5c973543fb80d30e2014ab14f6feb62"],
       ["codex/383-keep-complete-usage", 500, "f0004e027f981656fad768b9cbf362c38db4e58c"],
       ["codex/383-bind-name-measurement", 504, "c".repeat(40)],
       ["codex/383-install-qualified-roles", 505, "c".repeat(40)],
@@ -110,7 +111,7 @@ test("both required workflows select only the named paused bootstrap scopes", ()
       probe.event.pull_request.number = floor + 1;
       probe.event.pull_request.base.sha = base;
       assert.equal(admits(probe), true, branch);
-      if (floor === 436 || floor === 439 || floor === 455 || floor === 459 || floor === 464 || floor === 465 || floor === 483 || floor === 487 || floor === 503 || floor === 500) {
+      if (floor === 436 || floor === 439 || floor === 455 || floor === 459 || floor === 464 || floor === 465 || floor === 483 || floor === 487 || floor === 503 || floor === 500 || floor === 510) {
         const other = structuredClone(probe);
         other.ref = "refs/pull/" + (floor + 2) + "/merge";
         other.event.pull_request.number = floor + 2;

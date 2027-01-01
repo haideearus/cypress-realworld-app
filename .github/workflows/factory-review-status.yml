@@ -56,6 +56,9 @@ env:
             github.event.pull_request.number == 504) ||
            (github.head_ref == 'codex/492-recover-stalled-completion' &&
             github.event.pull_request.number == 494) ||
+           (github.head_ref == 'codex/510-recover-ordinary-ci-review' &&
+            github.event.pull_request.base.sha == '270f3d5bb5c973543fb80d30e2014ab14f6feb62' &&
+            github.event.pull_request.number == 511) ||
            (github.head_ref == 'codex/383-keep-complete-usage' &&
             github.event.pull_request.base.sha == 'f0004e027f981656fad768b9cbf362c38db4e58c' &&
             github.event.pull_request.number == 501) ||

@@ -37,13 +37,15 @@ function ownerIssue(issue, activityIssue) {
 // A stage releases its worker before the PR has necessarily finished. In
 // ordinary mode choose a continuing ticket before admitting another issue.
 // Read the bounded queue once per decision so late pages cannot lose priority.
-async function ordinaryTurn({ reader, store, view, env, now, signal }) {
+async function ordinaryTurn({ reader, store, view, env, now, signal, head = env.GITHUB_WORKFLOW_SHA }) {
+  const recovery = require("./ordinary-recovery.cjs");
   const { MAX_QUEUE_PAGES, readReadyIssues } = require("./automation.cjs");
   const { selectNextStage } = require("./lifecycle-engine.cjs");
   const { manualPilotRebased } = require("./manual-v3-pilot.cjs");
   const exercise = require("./qualification-exercise.cjs");
   const pages = [], seen = new Set(), yielded = new Set();
-  let current = null;
+  const failed = [];
+  let current = null, resume = null;
   for (let page = 1; page <= MAX_QUEUE_PAGES; page++) {
     signal?.throwIfAborted();
     const rows = await readReadyIssues(reader, page);
@@ -61,8 +63,19 @@ async function ordinaryTurn({ reader, store, view, env, now, signal }) {
           lifecycle.issue !== issue.number || lifecycle.sourceKey !== "issue:" + issue.number)
         continue;
       if (lifecycle.phase === "ci" && lifecycle.status === "waiting-ci") {
+        if (recovery.enabled(env) && lifecycle.criteriaHash === criteriaHash(issue) &&
+            recovery.pending(view.state, lifecycle, head)) {
+          // A lost response must reuse the saved SHA, never create a second
+          // pair of reservations or push after CI has started.
+          if (resume || !await require("./ordinary-recovery-evidence.cjs").current(
+            reader, require("./ordinary-recovery-cases.cjs").lookup(lifecycle.issue), head
+          )) return { hold: "WORKER_BUSY" };
+          resume = lifecycle;
+          continue;
+        }
         if (!await require("./ci-admission.cjs").settledNegativePullCI(reader, view, lifecycle))
           return { hold: "WORKER_BUSY" };
+        if (lifecycle.criteriaHash === criteriaHash(issue)) failed.push(lifecycle);
         continue;
       }
       if (!["triage", "code", "review", "merge"].includes(lifecycle.phase) ||
@@ -75,11 +88,16 @@ async function ordinaryTurn({ reader, store, view, env, now, signal }) {
             api: reader, store, snapshot: view, lifecycle,
           })) {
         yielded.add(id);
+        failed.push(lifecycle);
         continue;
       }
       if (selection.ok && !current) current = lifecycle;
     }
-    if (rows.length < 100) return { pages, current, yielded };
+    if (rows.length < 100) {
+      if (current) return { pages, current, yielded };
+      const selected = resume ?? await recovery.select({ reader, view, env, head, failed, signal });
+      return { pages, current, yielded, ...(selected ? { recovery: selected } : {}) };
+    }
   }
   return { hold: "HOLD_QUEUE_EVIDENCE" };
 }

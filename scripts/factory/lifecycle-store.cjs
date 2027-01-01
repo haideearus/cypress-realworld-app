@@ -273,6 +273,7 @@ class LifecycleStore {
         priorOwner: snapshot.state.activeTickets[lifecycle.id],
         previousHead: extras.previousLifecycle?.head,
         reviewRetry: extras.reviewRetry,
+        correction: extras.ordinaryCorrection,
         firstMainReplacement: extras.firstMainReplacementMarker,
       });
       if (state.stopped && !extras.checkRetrySource)
@@ -613,6 +614,7 @@ class LifecycleStore {
             extras.checkDependencyReview ??
             extras.checkNormalReviewCI ??
             extras.checkNormalReview ??
+            extras.checkOrdinaryCorrection ??
             extras.checkRetrySource ??
             extras.checkPilotCodeRebase ??
             extras.checkSuccessorRecovery ??
@@ -2104,6 +2106,27 @@ class LifecycleStore {
       },
     });
     return { ok: true, mutationId, ...saved };
+  }
+  async reserveOrdinaryCorrection(permit) {
+    this.assertWritable();
+    const recovery = require("./ordinary-recovery.cjs");
+    const request = recovery.takeReservation(permit, this);
+    const hold = { ok: false, reason: "HOLD_ORDINARY_RECOVERY" };
+    if (!request) return hold;
+    const { api, plan, main, head, expectedRef, lifecycleId, check } = request;
+    const snapshot = await this.read();
+    if (snapshot.legacy || snapshot.state.stopped) return hold;
+    this.checkRef(snapshot, expectedRef);
+    const { lifecycle: before } = await this.load(lifecycleId, snapshot);
+    const pair = await recovery.reservePair(api, snapshot.state, before, plan, main, head);
+    if (!pair) return hold;
+    const { record, lifecycle } = pair;
+    const key = require("./native-ci-index.cjs").routeKey(record.target);
+    const saved = await this.#persist(snapshot, lifecycle, recovery.mutationId(plan), "update", {
+      intentDigest: c.hash(record), previousLifecycle: before, ordinaryCorrection: record.correction,
+      nativeCI: { ...snapshot.state.nativeCI, [key]: record }, checkOrdinaryCorrection: check,
+    });
+    return { ok: true, ref: saved.ref };
   }
   async settleMissedNativeAdmission(receipt) {
     this.assertWritable();
