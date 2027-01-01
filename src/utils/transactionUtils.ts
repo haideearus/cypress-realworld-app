@@ -107,8 +107,18 @@ export const hasSufficientFunds = (sender: User, transaction: Transaction) =>
   isPositive(payAppDifference(sender, transaction));
 
 /* istanbul ignore next */
-export const receiverIsCurrentUser = (currentUser: User, transaction: Transaction) =>
-  isEqual(get("id", currentUser), get("receiverId", transaction));
+export const receiverIsCurrentUser = (currentUser: User, transaction: Transaction) => {
+  const userId = get("id", currentUser);
+  const receiverId = get("receiverId", transaction);
+
+  return (
+    typeof userId === "string" &&
+    typeof receiverId === "string" &&
+    userId.trim().length > 0 &&
+    receiverId.trim().length > 0 &&
+    isEqual(userId, receiverId)
+  );
+};
 
 export const formatFullName = (user: User) =>
   [user.firstName, user.lastName]
