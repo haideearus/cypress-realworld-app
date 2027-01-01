@@ -170,6 +170,7 @@ async function select({ reader, store, view, env, head, failed, signal }) {
     const key = keyFor(plan), route = view.state.nativeCI[key];
     const check = ticket.runnerBudget.grants[route.initialReview.grantId];
     if (evidence === "retire" && check.status !== "reserved") continue;
+    if (evidence !== "gate" && !await exactGate(reader, view, plan, evidence)) continue;
     if (evidence === "retired" && check.status === "reserved" &&
         !await gate.canSettle({ api: reader, store, snapshot: view, key, route, lifecycle: ticket })) continue;
     if (await git.source(reader, plan, head)) return ticket;
@@ -216,7 +217,8 @@ async function recover({ proof, store, api, env, snapshot, ticket, services }) {
         !await git.current(api, plan, main)) return false;
     // Check after the slower main and ownership reads, at both write boundaries.
     if (forPublication && !await git.publicationEvidence(api, plan)) return false;
-    if (cancelling && await git.evidence(api, plan) !== "retire") return false;
+    if (cancelling && (await git.evidence(api, plan) !== "retire" ||
+        !await exactGate(api, view, plan, "retire"))) return false;
     if ((await store.read()).ref !== view.ref) return false;
     authorize();
     return true;
@@ -243,10 +245,15 @@ async function denial(api, store, snapshot, ticket, plan) {
   if (kind === "gate")
     return await gate.settledNegativeReview(input) ? kind : null;
   if (!await admission.settledNegativePullCI(api, snapshot, ticket)) return null;
-  const exact = await gate.exactInitialRun(api, route, key);
+  return await exactGate(api, snapshot, plan, kind) ? kind : null;
+}
+
+async function exactGate(api, view, plan, kind) {
+  const key = keyFor(plan);
+  const exact = await gate.exactInitialRun(api, view.state.nativeCI[key], key);
   return exact?.identity?.runId === plan.gate && exact.scope?.pullRequest === plan.pr &&
     exact.raw.run_attempt === 1 && exact.raw.status === (kind === "retire" ? "waiting" : "completed") &&
-    exact.raw.conclusion === (kind === "retire" ? null : "cancelled") ? kind : null;
+    exact.raw.conclusion === (kind === "retire" ? null : "cancelled");
 }
 
 // Commit the attempt first, under the same CAS and live evidence as the

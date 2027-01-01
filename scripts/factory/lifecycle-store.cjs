@@ -2911,11 +2911,16 @@ class LifecycleStore {
       const released = expiredReviewObserver
         ? resource.withdrawUnsentGrant(metered, expiredReviewObserver.companionGrantId, "SOURCE_EVIDENCE_UNAVAILABLE")
         : metered;
+      // Keep the new review and its usage. A correction has no authority
+      // to send a second coding job on the already-published PR head.
+      const rework = outcome === "rework" &&
+        require("./normal-review-context.cjs").normalReviewRoute(snapshot.state, lifecycle)?.correction;
+      const held = rework ? "ORDINARY_CORRECTION_REWORK_REQUIRED" : reason;
       const next = {
         ...released,
-        phase: reason ? "review" : outcome === "passed" ? "merge" : "code",
-        status: reason ? "held-evidence" : "queued",
-        reason,
+        phase: held ? "review" : outcome === "passed" ? "merge" : "code",
+        status: held ? "held-evidence" : "queued",
+        reason: held,
         nextEligibleAt: null,
       };
       const completed = providerWait ? waitingForProvider(next, providerWait, snapshot.state) : next;

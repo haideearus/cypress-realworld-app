@@ -79,6 +79,16 @@ six app implementations retain the original Git blob identities.
   another worker. A rerun or superseding gate returns `HOLD_ORDINARY_RECOVERY`.
   The original history and both reservations remain intact. Only a valid
   retry can send the already prepared commit.
+- The queue verifies the exact PR association before funding cancellation
+  and again before the cancellation request. It checks the stored commit's
+  parents and files before a send. A closed original PR, revised acceptance
+  criteria or a different tested main can leave a correction unsent. The
+  queue can pass over that ticket once it verifies the original head. A
+  missing branch alone never proves that an interrupted send was withdrawn.
+- If the new independent review requests changes, the worker saves the
+  verdict and usage, releases its slot and records
+  `ORDINARY_CORRECTION_REWORK_REQUIRED`. The original PR stays open for
+  investigation. There is no second coding session on that correction.
 - The recovery uses the same lifecycle, attempts, grants and cost cap. It
   starts no coding session. Each new Claude Pro review can use only the
   remaining allowance. CI, review, completion, merge and first-main runner
@@ -153,6 +163,12 @@ Run `node --test scripts/tests/factory-ordinary-recovery.test.cjs` with
 the repository's pinned Node version, then `yarn test:factory`. The recovery
 suite uses synthetic GitHub responses and a disposable ledger. It cannot
 refresh a real PR, cancel a real job or invoke a model.
+
+The tests exercise eight consecutive pickup windows with persistent
+failures, late cancellation and delivery, a lost ledger acknowledgement
+and stop or cost changes during a write. They also check that another
+eligible issue can proceed after a withdrawn or stale correction and that
+a fresh review records both passing and changes-requested outcomes.
 
 For the application regression check, use a separate checkout at
 `270f3d5bb5c973543fb80d30e2014ab14f6feb62`. For each original head, read

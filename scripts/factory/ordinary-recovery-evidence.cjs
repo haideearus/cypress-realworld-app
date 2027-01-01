@@ -106,15 +106,34 @@ const desired = p => [
   { path: p.test, type: "blob", mode: "100644", sha: p.after },
 ];
 
-async function current(api, plan, main) {
-  const [branch, pull, head] = await Promise.all([
+async function originalRef(api, plan) {
+  try {
+    return await read(api, "/git/ref/heads/agent/factory-" + plan.issue);
+  } catch (error) {
+    if (error?.status === 404) return null;
+    throw error;
+  }
+}
+
+async function publicationState(api, plan, main) {
+  // Closing a PR can delete its ref immediately. A missing ref alone is
+  // never proof that the update was withdrawn or safe to send again.
+  const pull = await read(api, "/pulls/" + plan.pr);
+  if (pull?.number === plan.pr && pull.state === "closed" && pull.merged === false &&
+      isFactoryPullForIssue(pull, plan.issue) && pull.head.sha === plan.head && ours(pull.head.repo) &&
+      pull.base?.ref === "main" && ours(pull.base.repo)) return "withdrawn";
+  if (!samePull(pull, plan, main)) return "changed";
+  const [branch, head] = await Promise.all([
     read(api, "/branches/main"),
-    read(api, "/pulls/" + plan.pr),
-    read(api, "/git/ref/heads/agent/factory-" + plan.issue),
+    originalRef(api, plan),
   ]);
   return branch?.name === "main" && branch.protected === true && branch.commit?.sha === main &&
-    samePull(pull, plan, main) && head?.ref === ref(plan) &&
-    head.object?.type === "commit" && head.object.sha === plan.head;
+    head?.ref === ref(plan) && head.object?.type === "commit" && head.object.sha === plan.head
+    ? "original" : "changed";
+}
+
+async function current(api, plan, main) {
+  return await publicationState(api, plan, main) === "original";
 }
 
 // Compare the whole tracked tree, including file modes, without fetching or
@@ -179,4 +198,4 @@ async function prepare(api, plan, main, origin, authorize) {
   return await provenHead(api, plan, main, commit?.sha, origin) ? commit.sha : null;
 }
 
-module.exports = { classify, samePull, evidence, publicationEvidence, current, source, prepare, provenHead };
+module.exports = { classify, samePull, evidence, publicationEvidence, publicationState, current, source, prepare, provenHead };

@@ -352,6 +352,16 @@ const signup = {
   body: "## Reproduction\n\nIn a disposable sign-up form, supply valid synthetic values and replace the first name, last name or username with four spaces. Each of those three cases dispatched SIGNUP. A truly empty first name was rejected, and a valid first name containing an internal space still worked. I reproduced this twice on the real SignUpForm with a mock auth actor, including on 7e671cd4.\n\n## Acceptance\n\n- In src/components/SignUpForm.tsx, treat an all-whitespace first name, last name or username as missing. Show that field's existing required message and do not send SIGNUP.\n- Keep valid internal spaces and punctuation. A valid submission should dispatch exactly once with the entered values. Leave password handling unchanged.\n- Add a focused Vitest regression in src/components/__tests__/SignUpForm.test.tsx for those three invalid cases and a valid control. Use synthetic data, MemoryRouter and a mocked auth actor. Do not send network requests.\n- Limit changes to these two files. No changes to the backend or stored accounts.\n\nReconfirmed in a disposable checkout of `79b84564`. Three invalid cases failed and the two controls passed.",
 };
 
+function attachGateRun(run, plan) {
+  const remote = { id: repo.id, url: "https://api.github.com" + ROOT };
+  const branch = "agent/factory-" + plan.issue;
+  const association = { number: plan.pr, url: remote.url + "/pulls/" + plan.pr,
+    base: { ref: "main", sha: plan.base, repo: remote }, head: { ref: branch, sha: plan.head, repo: remote } };
+  Object.assign(run, { pull_requests: [association], check_suite_id: 109, workflow_id: 108,
+    display_title: "Factory review PR #" + plan.pr + " " + plan.head + " opened" });
+  return association;
+}
+
 function queueFixture(t) {
   const { ticket, state, plan, key } = fixture(470, { retired: false });
   const api = gitHost(plan);
@@ -359,12 +369,21 @@ function queueFixture(t) {
   const tickets = { [ticket.id]: ticket };
   const store = { read: async () => view, load: async id => ({ lifecycle: tickets[id] }) };
   const rows = [structuredClone(signup)];
+  const initial = failure(plan, true);
+  attachGateRun(initial.run, plan);
   const reader = { request: async (method, url) => {
+    if (url === ROOT + "/actions/workflows/factory-review-status.yml")
+      return { id: 108, path: gate.WORKFLOW, state: "active" };
+    if (url.startsWith(ROOT + "/actions/workflows/factory-review-status.yml/runs?"))
+      return { total_count: 1, workflow_runs: [initial.run] };
+    if (url.startsWith(ROOT + "/contents/" + gate.WORKFLOW + "?ref="))
+      return { path: gate.WORKFLOW, type: "file", sha: state.nativeCI[key].initialReview.workflowBlob };
+    if (url === ROOT + "/actions/runs/" + plan.gate + "/attempts/1") return initial.run;
     if (url.startsWith(ROOT + "/issues?")) return rows;
     if (url === ROOT + "/issues/470") return rows[0];
     const match = url.match(/\/actions\/runs\/(\d+)(.*)/);
     if (match) {
-      const job = failure(plan, match[1] === plan.gate);
+      const job = match[1] === plan.gate ? initial : failure(plan, false);
       return match[2] ? job.roster : job.run;
     }
     return api.request(method, url);
@@ -453,12 +472,8 @@ async function integration(t, number = 451) {
   };
   host.verify = failure(plan, false);
   host.gate = failure(plan, true);
-  const remote = { id: repo.id, url: "https://api.github.com" + ROOT };
-  const branch = "agent/factory-" + number;
-  const association = { number: plan.pr, url: remote.url + "/pulls/" + plan.pr,
-    base: { ref: "main", sha: plan.base, repo: remote }, head: { ref: branch, sha: plan.head, repo: remote } };
-  Object.assign(host.gate.run, { pull_requests: [association], check_suite_id: 109, workflow_id: 108,
-    display_title: "Factory review PR #" + plan.pr + " " + plan.head + " opened" });
+  const association = attachGateRun(host.gate.run, plan);
+  const remote = association.base.repo;
   Object.assign(host.gate.roster.jobs[0], { check_run_url: remote.url + "/check-runs/" + plan.gateJob });
   host.check = { id: Number(plan.gateJob), app: { id: 15368 }, name: "Factory review gate",
     check_suite: { id: 109 }, head_sha: plan.head, status: "completed",
@@ -682,8 +697,8 @@ test("a funded run without this controller's regular roles cannot amend a PR or 
   }
 });
 
-test("old CI and a previously passed model review cannot approve a corrected commit", async t => {
-  const { invoke, store, ticket, plan, host } = await integration(t);
+async function correctedReview(t) {
+  const { invoke, store, ticket, plan, host, api, turn } = await integration(t);
   assert.equal((await invoke()).ok, true);
   const view = await store.read();
   const saved = (await store.load(ticket.id, view)).lifecycle;
@@ -705,6 +720,15 @@ test("old CI and a previously passed model review cannot approve a corrected com
   const review = require("../factory/normal-review-context.cjs");
   const fresh = { pullRequest: plan.pr, ciRunAttempt: 1, ciRunId: run.runId,
     ciTerminalDigest: queued.runnerBudget.grants[grantId].terminalDigest };
+  const id = "pickup:independent-review-successor";
+  const nextReview = resources.reserveStage({ lifecycle: queued, grantId: id, phase: "review",
+    identity: { workflowPath: ".github/workflows/factory-stage.yml", workflowSha: base, head: next, requestKey: id } });
+  assert.equal(nextReview.decision.ok, true);
+  return { store, ticket, plan, host, api, turn, view, fresh, queued, nextReview, review, id, previous };
+}
+
+test("old CI and a previously passed model review cannot approve a corrected commit", async t => {
+  const { ticket, plan, host, view, fresh, queued, nextReview, review, id, previous } = await correctedReview(t);
   assert.ok(review.settledNormalReviewCI(view.state, queued, fresh));
   for (const change of [{ ciRunId: plan.verify }, { ciRunAttempt: 2 }, { pullRequest: plan.pr + 1 },
     { ciTerminalDigest: c.hash("other") }])
@@ -715,17 +739,76 @@ test("old CI and a previously passed model review cannot approve a corrected com
     store: { read: async () => view, load: async () => ({ lifecycle: { ...queued, phase: "merge" } }) },
   });
   assert.equal(stale.ok, false);
-  const id = "pickup:independent-review-successor";
   const remaining = resources.availableClaudeUsage(ticket.runnerBudget, "review");
-  const nextReview = resources.reserveStage({ lifecycle: queued, grantId: id, phase: "review",
-    identity: { workflowPath: ".github/workflows/factory-stage.yml", workflowSha: base, head: next, requestKey: id } });
-  assert.equal(nextReview.decision.ok, true);
   assert.equal(nextReview.lifecycle.normalReviewGrantId, id);
   assert.equal(nextReview.grant.claudeUsageMicroUsd, remaining);
   assert.deepEqual(nextReview.lifecycle.runnerBudget.grants[previous], ticket.runnerBudget.grants[previous]);
   assert.equal(resources.availableClaudeUsage(nextReview.lifecycle.runnerBudget, "review"), 0);
   resources.assertBudgetTransition(queued, nextReview.lifecycle);
 });
+
+for (const outcome of ["rework", "passed"]) {
+  test("a fresh " + outcome + " review keeps the receipt and never queues a second coding session", async t => {
+    const { ticket, api, turn, store, view, nextReview, fresh } = await correctedReview(t);
+    const grantId = nextReview.lifecycle.normalReviewGrantId;
+    const run = { ...nextReview.grant.identity, runId: "8110", runAttempt: 1 };
+    const dispatch = { workflowId: "8120", actorId: String(bot.id), repositoryId: String(repo.id),
+      workflowBlob: "e".repeat(40), nonce: c.hash("original protected dispatch"),
+      requestedAt: "2027-01-01T04:35:59.000Z" };
+    const owner = { lifecycleId: ticket.id, grantId, runId: run.runId, runAttempt: 1, dispatch };
+    const running = resources.bindRunnerGrant({ ...nextReview.lifecycle, status: "running" }, grantId, run);
+    const index = view.state.lifecycleIndex[ticket.id];
+    index.digest = c.hash(running);
+    view.state.activeTickets[ticket.id] = owner;
+    const ref = await store.save(view.state, { [index.path]: c.json(running) }, view.ref);
+    const { requestKey, ...identity } = run;
+    const usage = { inputTokens: 25, outputTokens: 4, cacheReadTokens: 0, cacheWriteTokens: 0 };
+    const receipt = {
+      lifecycleId: ticket.id, grantId, identity: { ...identity, jobId: "811" },
+      kind: "final", eventId: c.hash("event"), sourceDigest: c.hash("source"), sessionId: c.hash("session"),
+      policyDigest: c.hash("policy"), observedAt: "2027-01-01T04:36:03.000Z", values: usage, delta: usage,
+      accounting: "delta", model: "all", duplicate: false, reportedComplete: true, complete: false,
+      estimatedUsageMicroUsd: 200000,
+    };
+    const result = { ...fresh, outcome, base, receipts: [receipt] };
+    const evidence = { run, evidenceDigest: c.hash(run), jobs: ["stage", "observe"].map((key, i) => ({
+      ...run, key, jobId: String(811 + i), status: "completed", conclusion: "success",
+      startedAt: "2027-01-01T04:36:00Z", completedAt: "2027-01-01T04:36:30Z",
+    })) };
+    t.mock.method(require("../factory/stage-transport.cjs"), "readNormalReviewProof", () => ({
+      api, ref, owner, result, evidence, witness: { outcomeDigest: c.hash(result) },
+    }));
+    t.mock.method(require("../factory/normal-review-context.cjs"), "normalReviewEvidence", async () => ({
+      ok: true, base, pullRequest: fresh.pullRequest, runId: fresh.ciRunId, runAttempt: 1,
+      terminalDigest: fresh.ciTerminalDigest,
+    }));
+    const settled = await store.settleNormalReview({});
+    assert.equal(settled.ok, true, settled.reason);
+    const after = await store.read();
+    const marker = after.state.mutations["stage-release:" + c.hash(grantId)];
+    const saved = await store.readJson(marker.path, after.ref, marker.digest);
+    assert.deepEqual(after.state.activeTickets, {});
+    assert.equal(saved.normalReview.outcome, outcome);
+    assert.deepEqual(saved.lifecycle, settled.lifecycle);
+    assert.equal(saved.lifecycle.consumed.inputTokens, ticket.consumed.inputTokens + 25);
+    assert.equal(resources.hasReportedModelUsage(saved.lifecycle.runnerBudget.grants[grantId]), true);
+    assert.equal(requestKey, grantId);
+    if (outcome === "passed") {
+      assert.equal(saved.lifecycle.status, "queued");
+      assert.equal(saved.lifecycle.phase, "merge");
+    } else {
+      assert.equal(saved.lifecycle.status, "held-evidence");
+      assert.equal(saved.lifecycle.reason, "ORDINARY_CORRECTION_REWORK_REQUIRED");
+      const selection = await turn();
+      assert.equal(selection.current, null);
+      assert.equal(selection.recovery, undefined);
+      assert.equal(await require("../factory/hosted-reserved-supervision.cjs").eligibleOrdinary({
+        reader: api, store, view: after, env: activeEnv, now: store.now, head: base,
+        signal: new AbortController().signal,
+      }), false);
+    }
+  });
+}
 
 test("the supervisor records a completed recovery action without claiming a model dispatch", async t => {
   const { recordSelection } = require("../factory/supervision-health.cjs");
@@ -973,28 +1056,77 @@ test("a lost cost authorization between the tree and commit stops the next write
   assert.deepEqual((await store.read()).state.nativeCI, snapshot.state.nativeCI);
 });
 
-test("an unsent exhausted reservation yields to the next issue even after main advances", async t => {
-  const { host, api, invoke, store, ticket } = await integration(t);
+for (const attempts of [1, 2]) {
+  test("a stale unsent reservation yields when main advances after send " + attempts, async t => {
+    const { host, api, invoke, store, ticket } = await integration(t);
+    host.beforeSend = true;
+    for (let i = 0; i < attempts; i++) await invoke();
+    const view = await store.read();
+    const moved = "6".repeat(40);
+    host.main.commit.sha = host.pr.base.sha = moved;
+    const read = api.request;
+    t.mock.method(api, "request", async (method, url, ...args) =>
+      url.startsWith(ROOT + "/issues?") ? [host.issue, { ...signup, number: 620 }] : read(method, url, ...args));
+    const input = { reader: api, store, view, head: moved, env: activeEnv, now: store.now,
+      signal: new AbortController().signal };
+    const turn = await ordinary.ordinaryTurn(input);
+    assert.equal(turn.hold, undefined);
+    assert.ok(turn.yielded.has(ticket.id));
+    const { eligibleOrdinary } = require("../factory/hosted-reserved-supervision.cjs");
+    assert.equal(await eligibleOrdinary(input), true);
+    host.head = next;
+    assert.equal(await eligibleOrdinary(input), false);
+    assert.equal(host.sends, attempts);
+    assert.equal((await store.read()).ref, view.ref);
+  });
+}
+
+test("the queue checks the exact gate association before funding cancellation", async t => {
+  const { turn, invoke, host, api, store, snapshot, source, plan } = await integration(t, 470);
+  const original = host.gate.run;
+  const { eligibleOrdinary } = require("../factory/hosted-reserved-supervision.cjs");
+  const input = { reader: api, store, view: snapshot, head: base, env: activeEnv, now: store.now,
+    signal: new AbortController().signal };
+  assert.equal(await eligibleOrdinary(input), true);
+  for (const change of [{ pull_requests: [] }, { display_title: "wrong gate" },
+    { pull_requests: [{ ...original.pull_requests[0], number: plan.pr + 1 }] }]) {
+    host.gate.run = { ...original, ...change };
+    const worker = nextWindow(store, source);
+    assert.equal((await turn(worker)).recovery, undefined);
+    assert.equal(await eligibleOrdinary(input), false);
+    assert.equal((await invoke(worker)).ok, false);
+    assert.equal((await worker.read()).ref, snapshot.ref);
+  }
+  assert.deepEqual(host.writes, []);
+  host.gate.run = original;
+  assert.equal(await eligibleOrdinary(input), true);
+});
+
+test("a missing PR link after reserving cancellation cannot cancel a different job", async t => {
+  const { host, store, snapshot, plan, invoke } = await integration(t, 470);
+  const reserve = store.reserveOrdinaryCorrection.bind(store);
+  t.mock.method(store, "reserveOrdinaryCorrection", async permit => {
+    const saved = await reserve(permit);
+    host.gate.run.pull_requests = [];
+    return saved;
+  });
+  assert.equal((await invoke()).ok, false);
+  await onlyAttempt(store, snapshot, plan, "cancel");
+  assert.deepEqual(host.writes, []);
+});
+
+test("a saved commit with inconsistent parents is never offered to a funded worker", async t => {
+  const { host, store, invoke, turn } = await integration(t);
   host.beforeSend = true;
   await invoke();
-  await invoke();
-  const view = await store.read();
-  const moved = "6".repeat(40);
-  host.main.commit.sha = host.pr.base.sha = moved;
-  const read = api.request;
-  t.mock.method(api, "request", async (method, url, ...args) =>
-    url.startsWith(ROOT + "/issues?") ? [host.issue, { ...signup, number: 620 }] : read(method, url, ...args));
-  const input = { reader: api, store, view, head: moved, env: activeEnv, now: store.now,
-    signal: new AbortController().signal };
-  const turn = await ordinary.ordinaryTurn(input);
-  assert.equal(turn.hold, undefined);
-  assert.ok(turn.yielded.has(ticket.id));
-  const { eligibleOrdinary } = require("../factory/hosted-reserved-supervision.cjs");
-  assert.equal(await eligibleOrdinary(input), true);
-  host.head = next;
-  assert.equal(await eligibleOrdinary(input), false);
-  assert.equal(host.sends, 2);
-  assert.equal((await store.read()).ref, view.ref);
+  const snapshot = await store.read();
+  const parents = host.parents;
+  host.parents = [parents[0]];
+  assert.equal((await turn()).recovery, undefined);
+  assert.equal((await invoke()).ok, false);
+  assert.equal((await store.read()).ref, snapshot.ref);
+  host.parents = parents;
+  assert.equal((await turn()).recovery.issue, 451);
 });
 
 test("losing a ledger acknowledgement cannot authorize an unrecorded or duplicate send", async t => {
@@ -1037,4 +1169,91 @@ test("a control turned off after the last reservation check stops the ledger CAS
   } finally {
     activeEnv.FACTORY_ORDINARY_PICKUP_ENABLED = "true";
   }
+});
+
+for (const reserved of [false, true]) {
+  test("a closed original PR with a deleted branch yields without losing " +
+      (reserved ? "the saved pair" : "the failure evidence"), async t => {
+    const { host, api, store, ticket, invoke } = await integration(t);
+    if (reserved) {
+      host.beforeSend = true;
+      assert.equal((await invoke()).ok, false);
+    }
+    const before = await store.read();
+    const writes = structuredClone(host.writes);
+    host.pr.state = "closed";
+    host.pr.merged = false;
+    const read = api.request;
+    let refs = 0;
+    t.mock.method(api, "request", async (method, url, ...args) => {
+      if (url.startsWith(ROOT + "/issues?")) return [host.issue, { ...signup, number: 620 }];
+      if (url.endsWith("/git/ref/heads/agent/factory-451")) {
+        refs++;
+        throw Object.assign(Error("withdrawn"), { status: 404 });
+      }
+      return read(method, url, ...args);
+    });
+    const input = { reader: api, store, view: before, head: base, env: activeEnv, now: store.now,
+      signal: new AbortController().signal };
+    const selection = await ordinary.ordinaryTurn(input);
+    assert.ok(selection.yielded.has(ticket.id));
+    assert.equal(selection.recovery, undefined);
+    assert.equal(await require("../factory/hosted-reserved-supervision.cjs").eligibleOrdinary(input), true);
+    assert.equal((await invoke()).ok, false);
+    assert.equal(refs, 0);
+    assert.deepEqual(host.writes, writes);
+    assert.equal((await store.read()).ref, before.ref);
+  });
+}
+
+test("an unsent reservation with superseded evidence cannot block a different eligible issue", async t => {
+  const { host, api, store, turn, invoke, ticket } = await integration(t);
+  host.beforeSend = true;
+  await invoke();
+  const saved = await store.read();
+  supersede(host);
+  const read = api.request;
+  t.mock.method(api, "request", async (method, url, ...args) =>
+    url.startsWith(ROOT + "/issues?") ? [host.issue, { ...signup, number: 620 }] : read(method, url, ...args));
+  const result = await turn();
+  assert.ok(result.yielded.has(ticket.id));
+  assert.equal(result.recovery, undefined);
+  const input = { reader: api, store, view: saved, head: base, env: activeEnv, now: store.now,
+    signal: new AbortController().signal };
+  assert.equal(await require("../factory/hosted-reserved-supervision.cjs").eligibleOrdinary(input), true);
+  assert.equal((await store.read()).ref, saved.ref);
+});
+
+test("changed criteria yield an unsent update without authorizing edits or ignoring a late delivery", async t => {
+  const { host, api, store, ticket, invoke, turn } = await integration(t);
+  host.beforeSend = true;
+  await invoke();
+  const saved = await store.read();
+  host.issue.body += " Revised acceptance criteria.";
+  const read = api.request;
+  t.mock.method(api, "request", async (method, url, ...args) =>
+    url.startsWith(ROOT + "/issues?") ? [host.issue, { ...signup, number: 620 }] : read(method, url, ...args));
+  const result = await turn();
+  assert.ok(result.yielded.has(ticket.id));
+  assert.equal(result.recovery, undefined);
+  assert.equal((await invoke()).ok, false);
+  assert.equal(host.sends, 1);
+  host.head = next;
+  assert.deepEqual(await turn(), { hold: "WORKER_BUSY" });
+  assert.equal((await store.read()).ref, saved.ref);
+});
+
+test("a missing original branch cannot fund an update or abort selection of unrelated work", async t => {
+  const { host, api, store, snapshot, turn, invoke, ticket } = await integration(t);
+  const read = api.request;
+  t.mock.method(api, "request", async (method, url, ...args) => {
+    if (url.endsWith("/git/ref/heads/agent/factory-451")) throw Object.assign(Error("absent"), { status: 404 });
+    return read(method, url, ...args);
+  });
+  const result = await turn();
+  assert.ok(result.yielded.has(ticket.id));
+  assert.equal(result.recovery, undefined);
+  assert.equal((await invoke()).ok, false);
+  assert.equal((await store.read()).ref, snapshot.ref);
+  assert.deepEqual(host.writes, []);
 });

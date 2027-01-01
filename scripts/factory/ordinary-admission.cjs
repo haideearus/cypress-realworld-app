@@ -45,7 +45,7 @@ async function ordinaryTurn({ reader, store, view, env, now, signal, head = env.
   const exercise = require("./qualification-exercise.cjs");
   const pages = [], seen = new Set(), yielded = new Set();
   const failed = [];
-  let current = null, resume = null;
+  let current = null, resume = null, uncertain = false, newIssue = false;
   for (let page = 1; page <= MAX_QUEUE_PAGES; page++) {
     signal?.throwIfAborted();
     const rows = await readReadyIssues(reader, page);
@@ -55,28 +55,41 @@ async function ordinaryTurn({ reader, store, view, env, now, signal, head = env.
         return { hold: "HOLD_QUEUE_EVIDENCE" };
       seen.add(issue.number);
       if (!ownerIssue(issue, Number(env.FACTORY_ACTIVITY_ISSUE_NUMBER)) ||
-          exercise.reservedIssue(issue.number) || !isAdmitted(view, issue.number)) continue;
+          exercise.reservedIssue(issue.number)) continue;
       const id = view.state.sources["issue:" + issue.number];
+      if (!isAdmitted(view, issue.number)) {
+        if (!id) newIssue = true;
+        continue;
+      }
       if (!id || !Object.hasOwn(view.state.lifecycleIndex, id)) return { hold: "HOLD_QUEUE_EVIDENCE" };
       const { lifecycle } = await store.load(id, view);
       if (manualPilotRebased(view.state, lifecycle) || lifecycle.kind !== "ticket" ||
           lifecycle.issue !== issue.number || lifecycle.sourceKey !== "issue:" + issue.number)
         continue;
       if (lifecycle.phase === "ci" && lifecycle.status === "waiting-ci") {
-        const saved = recovery.enabled(env) && lifecycle.criteriaHash === criteriaHash(issue) &&
-          recovery.savedPublication(view.state, lifecycle);
+        const saved = recovery.enabled(env) && recovery.savedPublication(view.state, lifecycle);
         if (saved) {
           const { plan } = saved;
           const git = require("./ordinary-recovery-evidence.cjs");
           // A lost response may have delivered the saved commit. Leave that
           // branch to CI. For an unsent update, check before funding a worker.
-          if (!await git.current(reader, plan, head)) return { hold: "WORKER_BUSY" };
-          if (!recovery.nextAttempt(view.state, plan, "send")) {
+          const branch = await git.publicationState(reader, plan, head);
+          if (branch === "changed") return { hold: "WORKER_BUSY" };
+          // A reservation on an older main cannot be sent on the new base.
+          // Yield only after proving the PR is still on its original head.
+          if (branch === "withdrawn" || lifecycle.criteriaHash !== criteriaHash(issue) || saved.main !== head ||
+              !recovery.nextAttempt(view.state, plan, "send")) {
             yielded.add(id);
             continue;
           }
-          if (resume || saved.main !== head) return { hold: "WORKER_BUSY" };
-          if (!await git.publicationEvidence(reader, plan)) return { hold: "HOLD_ORDINARY_RECOVERY" };
+          const origin = await git.source(reader, plan, head);
+          if (!origin || !await git.provenHead(reader, plan, head, lifecycle.head, origin) ||
+              !await git.publicationEvidence(reader, plan)) {
+            uncertain = true;
+            yielded.add(id);
+            continue;
+          }
+          if (resume) return { hold: "WORKER_BUSY" };
           resume = lifecycle;
           continue;
         }
@@ -109,6 +122,7 @@ async function ordinaryTurn({ reader, store, view, env, now, signal, head = env.
         if (paused) return { hold: paused };
       }
       const selected = resume ?? await recovery.select({ reader, store, view, env, head, failed, signal });
+      if (!selected && uncertain && !newIssue) return { hold: "HOLD_ORDINARY_RECOVERY" };
       return { pages, current, yielded, ...(selected ? { recovery: selected } : {}) };
     }
   }
