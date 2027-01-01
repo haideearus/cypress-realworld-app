@@ -1281,6 +1281,26 @@
         }
       },
       "digest": "660a093fce37d63dc3423e6678297ed79feab04dcf12a4d77b9ba2ff49e96121"
+    },
+    {
+      "proof": {
+        "version": 2,
+        "runtime": "factory-supervisor-sdk@0.3.322",
+        "verified": true,
+        "helperCoverage": "unknown",
+        "cleanupReserveMs": 300999,
+        "interruptionVerified": true,
+        "checkpointVerified": true,
+        "resetSignalVerified": true,
+        "evidenceDigest": "099604c8158fd4d1727e5fbb417e235a4856efd45bf0b37b841522af112df6f8",
+        "controllerVersion": "6bf98f7bf4a4b3a17240c45bb18c8cfa437a893406e855965a3ff574b63f17a4",
+        "sdkLockDigest": "02ab43dbcff441dd5cf3ce42d26931e64968426e1f3bbd6a567bbaa40e074bdc",
+        "roles": [
+          "code",
+          "review"
+        ]
+      },
+      "digest": "1f81ae3c5043488fc32c3d503d0842dce77cd86aedda5fc80e8694eb3306440f"
     }
   ]
 }
