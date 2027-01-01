@@ -9,11 +9,15 @@ const { FACTORY_APP, FACTORY_APP_ID } = require("./discovery-contract.cjs");
 const ours = repo => publicRepository(repo, "1453935262");
 const factory = user => user?.id === FACTORY_APP_ID && user.type === "Bot" && user.login === FACTORY_APP;
 
-function samePull(pr, plan, main) {
-  return pr?.number === plan.pr && pr.state === "open" && pr.draft === false &&
+function originalPull(pr, plan, main) {
+  return pr?.number === plan.pr && pr.state === "open" && typeof pr.draft === "boolean" &&
     pr.changed_files === 2 && isFactoryPullForIssue(pr, plan.issue) &&
     pr.base?.ref === "main" && (pr.base.sha === plan.base || pr.base.sha === main) && ours(pr.base.repo) &&
     pr.head.sha === plan.head && ours(pr.head.repo);
+}
+
+function samePull(pr, plan, main) {
+  return originalPull(pr, plan, main) && !pr.draft;
 }
 
 function singleJob(plan, evidence, gate) {
@@ -122,14 +126,16 @@ async function publicationState(api, plan, main) {
   if (pull?.number === plan.pr && pull.state === "closed" && pull.merged === false &&
       isFactoryPullForIssue(pull, plan.issue) && pull.head.sha === plan.head && ours(pull.head.repo) &&
       pull.base?.ref === "main" && ours(pull.base.repo)) return "withdrawn";
-  if (!samePull(pull, plan, main)) return "changed";
+  if (!originalPull(pull, plan, main)) return "changed";
   const [branch, head] = await Promise.all([
     read(api, "/branches/main"),
     originalRef(api, plan),
   ]);
-  return branch?.name === "main" && branch.protected === true && branch.commit?.sha === main &&
-    head?.ref === ref(plan) && head.object?.type === "commit" && head.object.sha === plan.head
-    ? "original" : "changed";
+  if (branch?.name !== "main" || branch.protected !== true || branch.commit?.sha !== main ||
+      head?.ref !== ref(plan) || head.object?.type !== "commit" || head.object.sha !== plan.head)
+    return "changed";
+  // A draft cannot be sent. It can yield only after ruling out late delivery.
+  return pull.draft ? "withdrawn" : "original";
 }
 
 async function current(api, plan, main) {

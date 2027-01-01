@@ -363,6 +363,8 @@ function attachGateRun(run, plan) {
 }
 
 function queueFixture(t) {
+  t.mock.method(require("../factory/monitor-state.cjs").MonitorStore.prototype, "read",
+    async () => ({ state: { incidents: {} } }));
   const { ticket, state, plan, key } = fixture(470, { retired: false });
   const api = gitHost(plan);
   const view = { ref: "d".repeat(40), state };
@@ -463,7 +465,8 @@ async function integration(t, number = 451) {
   t.mock.method(pickup, "assertPickupCost", () => {});
   t.mock.method(require("../factory/feature-run.cjs"), "verifyWeeklyTestedMain", async () => ({ ok: true }));
   t.mock.method(require("../factory/feature-priority.cjs"), "productionIncident", async () => false);
-  t.mock.method(require("../factory/controller.cjs"), "drillIssueReason", async () => null);
+  t.mock.method(require("../factory/monitor-state.cjs").MonitorStore.prototype, "read",
+    async () => ({ state: { incidents: {} } }));
   t.mock.method(require("../factory/ci-admission.cjs"), "settledNegativePullCI", async () => number === 470);
   const host = gitHost(plan);
   host.issue = number === 470 ? structuredClone(signup) : { ...signup, number,
@@ -1081,6 +1084,51 @@ for (const attempts of [1, 2]) {
   });
 }
 
+for (const stage of ["failed CI", "failed gate", "unsent correction"]) {
+  test("a drill label or retained receipt cannot repeatedly fund recovery after " + stage, async t => {
+    const { host, api, store, turn, invoke, source, ticket } = await integration(t, stage === "failed CI" ? 470 : 451);
+    const pending = stage === "unsent correction";
+    if (pending) {
+      host.beforeSend = true;
+      await invoke();
+    }
+    const before = await store.read();
+    const writes = structuredClone(host.writes);
+    const { eligibleOrdinary } = require("../factory/hosted-reserved-supervision.cjs");
+    const input = { reader: api, store, view: before, head: base, env: activeEnv, now: store.now,
+      signal: new AbortController().signal };
+    assert.equal(await eligibleOrdinary(input), true);
+    assert.equal((await turn()).recovery.issue, ticket.issue);
+    const labels = host.issue.labels;
+    const incidents = {};
+    require("../factory/monitor-state.cjs").MonitorStore.prototype.read.mock.mockImplementation(
+      async () => ({ state: { incidents } }));
+    host.issue.labels = [...labels, { name: "factory-drill" }];
+    for (let i = 0; i < 3; i++) {
+      if (i === 1) {
+        host.issue.labels = labels;
+        incidents.old = { issue: ticket.issue };
+      }
+      const worker = nextWindow(store, source);
+      const selection = await turn(worker);
+      assert.equal(selection.recovery, undefined);
+      assert.equal(selection.hold, undefined);
+      assert.equal(await eligibleOrdinary({ ...input, store: worker, now: worker.now }), false);
+      assert.equal((await invoke(worker)).ok, false);
+      assert.equal((await worker.read()).ref, before.ref);
+      assert.deepEqual(host.writes, writes);
+    }
+    const read = api.request;
+    t.mock.method(api, "request", async (method, url, ...args) =>
+      url.startsWith(ROOT + "/issues?") ? [host.issue, { ...signup, number: 620 }] : read(method, url, ...args));
+    assert.equal(await eligibleOrdinary(input), true);
+    if (pending) {
+      host.head = next;
+      assert.deepEqual(await turn(), { hold: "WORKER_BUSY" });
+    }
+  });
+}
+
 test("the queue checks the exact gate association before funding cancellation", async t => {
   const { turn, invoke, host, api, store, snapshot, source, plan } = await integration(t, 470);
   const original = host.gate.run;
@@ -1205,6 +1253,50 @@ for (const reserved of [false, true]) {
     assert.equal((await store.read()).ref, before.ref);
   });
 }
+
+test("a draft with an interrupted send yields only with a verified original PR and branch", async t => {
+  const { host, api, store, turn, invoke, source, ticket, plan } = await integration(t);
+  host.beforeSend = true;
+  await invoke();
+  const view = await store.read();
+  const read = api.request;
+  let additional = false, missing = false;
+  t.mock.method(api, "request", async (method, url, ...args) => {
+    if (missing && url.endsWith("/git/ref/heads/agent/factory-451"))
+      throw Object.assign(Error("absent"), { status: 404 });
+    if (additional && url.startsWith(ROOT + "/issues?")) return [host.issue, { ...signup, number: 620 }];
+    return read(method, url, ...args);
+  });
+  const input = { reader: api, store, view, head: base, env: activeEnv, now: store.now,
+    signal: new AbortController().signal };
+  const { eligibleOrdinary } = require("../factory/hosted-reserved-supervision.cjs");
+  host.pr.draft = true;
+  assert.equal(await eligibleOrdinary(input), false);
+  additional = true;
+  for (let i = 0; i < 3; i++) {
+    const worker = nextWindow(store, source);
+    const selection = await turn(worker);
+    assert.equal(selection.hold, undefined);
+    assert.ok(selection.yielded.has(ticket.id));
+    assert.equal(selection.recovery, undefined);
+    assert.equal(await eligibleOrdinary({ ...input, store: worker, now: worker.now }), true);
+    assert.equal((await invoke(worker)).ok, false);
+    assert.equal((await worker.read()).ref, view.ref);
+    assert.equal(host.sends, 1);
+  }
+  missing = true;
+  assert.deepEqual(await turn(), { hold: "WORKER_BUSY" });
+  missing = false;
+  host.head = next;
+  assert.deepEqual(await turn(), { hold: "WORKER_BUSY" });
+  host.head = plan.head;
+  host.pr.head.sha = next;
+  assert.deepEqual(await turn(), { hold: "WORKER_BUSY" });
+  host.pr.head.sha = plan.head;
+  host.pr.draft = false;
+  assert.equal((await turn()).recovery.issue, ticket.issue);
+  assert.equal((await store.read()).ref, view.ref);
+});
 
 test("an unsent reservation with superseded evidence cannot block a different eligible issue", async t => {
   const { host, api, store, turn, invoke, ticket } = await integration(t);

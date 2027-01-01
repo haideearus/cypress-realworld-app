@@ -161,10 +161,11 @@ function pending(state, ticket, main) {
 // A moved or withdrawn proposal must not starve other eligible work.
 async function select({ reader, store, view, env, head, failed, signal }) {
   if (!enabled(env) || !c.stringMatch(c.SHA, head)) return;
-  for (const ticket of failed) {
+  const { drillIssueReason } = require("./controller.cjs");
+  for (const { ticket, issue } of failed) {
     signal?.throwIfAborted();
     const plan = candidate(view.state, ticket);
-    if (!plan) continue;
+    if (!plan || issue.number !== plan.issue || await drillIssueReason(reader, issue)) continue;
     const evidence = await git.evidence(reader, plan);
     if (!evidence || !nextAttempt(view.state, plan, evidence === "retire" ? "cancel" : "prepare")) continue;
     const key = keyFor(plan), route = view.state.nativeCI[key];

@@ -81,10 +81,15 @@ six app implementations retain the original Git blob identities.
   retry can send the already prepared commit.
 - The queue verifies the exact PR association before funding cancellation
   and again before the cancellation request. It checks the stored commit's
-  parents and files before a send. A closed original PR, revised acceptance
-  criteria or a different tested main can leave a correction unsent. The
-  queue can pass over that ticket once it verifies the original head. A
-  missing branch alone never proves that an interrupted send was withdrawn.
+  parents and files before a send. A closed original PR, a draft, revised
+  acceptance criteria or a different tested main can leave a correction
+  unsent. The queue checks both the PR head and the branch before passing
+  over a draft. A missing branch alone never proves that an interrupted send
+  was withdrawn.
+- A drill label or a saved drill record excludes the ticket before the
+  scheduler allocates a worker. For a pending update the scheduler first
+  checks for a late delivery. The worker repeats the drill check before
+  writing, even if the scheduler previously approved the ticket.
 - If the new independent review requests changes, the worker saves the
   verdict and usage, releases its slot and records
   `ORDINARY_CORRECTION_REWORK_REQUIRED`. The original PR stays open for

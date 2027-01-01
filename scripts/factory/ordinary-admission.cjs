@@ -78,7 +78,7 @@ async function ordinaryTurn({ reader, store, view, env, now, signal, head = env.
           // A reservation on an older main cannot be sent on the new base.
           // Yield only after proving the PR is still on its original head.
           if (branch === "withdrawn" || lifecycle.criteriaHash !== criteriaHash(issue) || saved.main !== head ||
-              !recovery.nextAttempt(view.state, plan, "send")) {
+              !recovery.nextAttempt(view.state, plan, "send") || await drillIssueReason(reader, issue)) {
             yielded.add(id);
             continue;
           }
@@ -95,7 +95,7 @@ async function ordinaryTurn({ reader, store, view, env, now, signal, head = env.
         }
         if (!await require("./ci-admission.cjs").settledNegativePullCI(reader, view, lifecycle))
           return { hold: "WORKER_BUSY" };
-        if (lifecycle.criteriaHash === criteriaHash(issue)) failed.push(lifecycle);
+        if (lifecycle.criteriaHash === criteriaHash(issue)) failed.push({ ticket: lifecycle, issue });
         continue;
       }
       if (!["triage", "code", "review", "merge"].includes(lifecycle.phase) ||
@@ -108,7 +108,7 @@ async function ordinaryTurn({ reader, store, view, env, now, signal, head = env.
             api: reader, store, snapshot: view, lifecycle,
           })) {
         yielded.add(id);
-        failed.push(lifecycle);
+        failed.push({ ticket: lifecycle, issue });
         continue;
       }
       if (selection.ok && !current) current = lifecycle;
