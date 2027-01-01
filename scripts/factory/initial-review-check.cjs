@@ -303,25 +303,36 @@ async function readSettledCheck({ api, store, snapshot, key, route, lifecycle, m
     : null;
 }
 
-async function settle({ api, store, snapshot, key, route, lifecycle }) {
+async function settlementEvidence({ api, store, snapshot, key, route, lifecycle }) {
+  const grant = lifecycle.runnerBudget?.grants[route.initialReview.grantId];
+  if (grant?.status !== "reserved" || grant.run !== null) return null;
+  const exact = await exactInitialRun(api, route, key);
+  if (exact?.raw.status !== "completed") return null;
+  const job = await reviewJob(api, exact.scope, exact.identity, exact.raw.conclusion,
+    { allowSkipped: isManualTrialReview(route.initialReview.workflowBlob) });
+  return job && await matchesClaim({ store, snapshot, route, lifecycle, exact, job }) ? job.evidence : null;
+}
+
+// Preflight can decline an ambiguous receipt without dispatching a worker.
+// Only settle can mint the opaque proof, after repeating the full read.
+async function canSettle(input) {
+  return Boolean(await settlementEvidence(input));
+}
+
+async function settle(input) {
   try {
-    const { grantId } = route.initialReview;
-    const grant = lifecycle.runnerBudget?.grants[grantId];
-    if (grant?.status !== "reserved" || grant.run !== null) return hold();
-    const exact = await exactInitialRun(api, route, key);
-    if (exact?.raw.status !== "completed") return hold();
-    const job = await reviewJob(api, exact.scope, exact.identity, exact.raw.conclusion,
-      { allowSkipped: isManualTrialReview(route.initialReview.workflowBlob) });
-    if (!job || !(await matchesClaim({ store, snapshot, route, lifecycle, exact, job })))
-      return hold();
+    const { store, snapshot, key, route, lifecycle, authorize } = input;
+    const evidence = await settlementEvidence(input);
+    if (!evidence) return hold();
     const proof = Object.freeze({});
     proofs.set(proof, {
       store,
       expectedRef: snapshot.ref,
       lifecycleId: lifecycle.id,
       key,
-      grantId,
-      evidence: job.evidence,
+      grantId: route.initialReview.grantId,
+      evidence,
+      authorizeWrite: authorize,
     });
     return await store.settleInitialReviewCheck(proof);
   } catch {
@@ -378,6 +389,7 @@ module.exports = {
     return require("./initial-review-protection.cjs").protect(input, exactInitialRun);
   },
   settle,
+  canSettle,
   readSettlementProof: (proof, store) => {
     const accepted = proofs.get(proof);
     return accepted?.store === store ? accepted : null;

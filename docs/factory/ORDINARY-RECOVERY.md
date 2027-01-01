@@ -60,6 +60,19 @@ six app implementations retain the original Git blob identities.
 
 ## Limits and operator checks
 
+- Each original ticket has one initial attempt and one retry for each of
+  three operations. These are cancelling the unused gate, preparing the
+  replacement commit and updating the original branch. The worker appends
+  an `ordinary-cancel`, `ordinary-prepare` or `ordinary-send` receipt to
+  `state.mutations` before the operation. Receipts follow the original
+  route across restarts and changes to main. An interrupted attempt counts.
+  The worker checks its window, enabled controls and cost authorization
+  again immediately before writing.
+- The queue stops allocating workers for an exhausted operation. It still
+  observes late cancellation or delivery. A confirmed cancellation allows
+  preparation to proceed. If the branch is still at the original commit
+  after both sends, other eligible work can proceed. A moved branch stays
+  with CI, and a reserved pair cannot be reused for a different commit.
 - If a send is interrupted, the queue first checks the branch. If it moved,
   the worker leaves the saved checks in place for CI. If the branch is still
   at the original commit, the queue verifies the failure before allocating

@@ -499,6 +499,7 @@ async function integration(t, number = 451) {
       const saved = (await store.load(ticket.id, current)).lifecycle;
       assert.equal(saved.head, next);
       assert.equal(recovery.pending(current.state, saved, base), plan);
+      host.sends = (host.sends ?? 0) + 1;
       if (host.beforeSend) throw Error("not sent");
     }
     const response = await host.request(method, url, body);
@@ -527,15 +528,35 @@ async function integration(t, number = 451) {
   Object.assign(state.mutations[id], { path: admissionPath, digest: c.hash(record), operation: "admit" });
   await store.save({ ...first.state, ...state }, { ...files, [path]: c.json(ticket), [admissionPath]: record }, first.ref);
   const snapshot = await store.read();
-  const turn = async () => ordinary.ordinaryTurn({
-    reader: api, store, view: await store.read(), env: activeEnv, now: store.now, head: base,
+  const turn = async (worker = store) => ordinary.ordinaryTurn({
+    reader: api, store: worker, view: await worker.read(), env: activeEnv, now: worker.now, head: base,
   });
-  const invoke = async () => {
-    const view = await store.read();
-    const live = (await store.load(ticket.id, view)).lifecycle;
-    return recovery.recover({ proof, store, api, env: activeEnv, snapshot: view, ticket: live });
+  const invoke = async (worker = store) => {
+    const view = await worker.read();
+    const live = (await worker.load(ticket.id, view)).lifecycle;
+    return recovery.recover({ proof, store: worker, api, env: activeEnv, snapshot: view, ticket: live });
   };
   return { invoke, turn, store, snapshot, source, ticket, key, host, plan, api };
+}
+
+async function onlyAttempt(store, before, plan, step) {
+  const after = await store.read();
+  const id = recovery.nextAttempt(before.state, plan, step);
+  const marker = after.state.mutations[id];
+  const lifecycleId = before.state.sources["issue:" + plan.issue];
+  const { lifecycle } = await store.load(lifecycleId, before);
+  assert.notEqual(after.ref, before.ref);
+  assert.equal(marker.lifecycleId, lifecycleId);
+  assert.equal(marker.operation, "update");
+  assert.deepEqual(after.state, {
+    ...before.state, mutations: { ...before.state.mutations, [id]: marker },
+  });
+  const receipt = await store.readJson(marker.path, after.ref, marker.digest);
+  assert.deepEqual(receipt, {
+    mutationId: id, operation: "update", lifecycle, amendmentRequired: false,
+    intentDigest: c.hash({ plan, step, main: base, expectedRef: before.ref, head: lifecycle.head }),
+  });
+  return after;
 }
 
 test("a lost pre-send response resumes the saved commit with the same two grants", async t => {
@@ -550,7 +571,7 @@ test("a lost pre-send response resumes the saved commit with the same two grants
   host.beforeSend = false;
   assert.equal((await invoke()).ok, true);
   assert.equal(host.head, next);
-  assert.equal((await store.read()).ref, pending.ref);
+  await onlyAttempt(store, pending, plan, "send");
   assert.equal((await invoke()).ok, false);
   assert.deepEqual(host.writes.map(w => w.method), ["POST", "POST", "PATCH"]);
   assert.equal(host.writes[2].path, "/git/refs/heads/agent/factory-" + plan.issue);
@@ -592,13 +613,13 @@ test("CI failure only cancels its own obsolete unstarted gate, then waits for se
   host.gate.roster.jobs[0].runner_id = null;
   assert.equal((await invoke()).reason, "ORDINARY_GATE_RETIREMENT_REQUESTED");
   assert.deepEqual(host.writes, [{ method: "POST", path: "/actions/runs/" + plan.gate + "/cancel" }]);
-  assert.equal((await store.read()).ref, snapshot.ref);
+  const cancelled = await onlyAttempt(store, snapshot, plan, "cancel");
   host.gate.run.status = host.gate.roster.jobs[0].status = "completed";
   host.gate.run.conclusion = host.gate.roster.jobs[0].conclusion = "cancelled";
   const settle = t.mock.method(gate, "settle", async () => ({ ok: false }));
   assert.equal((await invoke()).ok, false);
   assert.equal(settle.mock.calls.length, 1);
-  assert.equal((await store.read()).ref, snapshot.ref);
+  assert.equal((await store.read()).ref, cancelled.ref);
   assert.equal(host.writes.length, 1);
 });
 
@@ -624,6 +645,7 @@ test("maintenance applies only to its own branch, pull and tested main, under th
 test("a confirmed runnerless cancellation is charged once before the same PR resumes", async t => {
   const { invoke, store, snapshot, host, plan, ticket, key } = await integration(t, 470);
   assert.equal((await invoke()).reason, "ORDINARY_GATE_RETIREMENT_REQUESTED");
+  const cancelled = await onlyAttempt(store, snapshot, plan, "cancel");
   Object.assign(host.gate.run, { status: "completed", conclusion: "cancelled" });
   Object.assign(host.gate.roster.jobs[0], { status: "completed", conclusion: "cancelled", runner_id: 0,
     started_at: "2026-12-29T18:27:43Z", completed_at: "2027-01-01T04:20:00Z" });
@@ -631,7 +653,7 @@ test("a confirmed runnerless cancellation is charged once before the same PR res
   const prep = t.mock.method(evidence, "prepare", async () => next);
   host.check.app.id = 1;
   assert.equal((await invoke()).ok, false);
-  assert.equal((await store.read()).ref, snapshot.ref);
+  assert.equal((await store.read()).ref, cancelled.ref);
   assert.equal(prep.mock.calls.length, 0);
   host.check.app.id = 15368;
   assert.equal((await invoke()).reason, "ORDINARY_CORRECTION_PUBLISHED");
@@ -805,7 +827,7 @@ test("a new gate during commit preparation prevents saving the replacement pair"
   const result = await invoke();
   assert.ok(host.latest);
   assert.equal(result.reason, "HOLD_ORDINARY_RECOVERY");
-  assert.equal((await store.read()).ref, snapshot.ref);
+  await onlyAttempt(store, snapshot, plan, "prepare");
   assert.equal(host.head, plan.head);
   assert.deepEqual(host.writes.map(w => w.method), ["POST", "POST"]);
 });
@@ -843,4 +865,176 @@ test("a rerun of either original job stops repeated offers of an interrupted cor
   assert.equal((await store.read()).ref, reserved.ref);
   assert.equal(host.head, plan.head);
   assert.deepEqual(host.writes.map(w => w.method), ["POST", "POST"]);
+});
+
+function nextWindow(store, source) {
+  source.window += require("../factory/wake-contract.cjs").PICKUP_WINDOW_MS;
+  return new store.constructor(store.api, { writeEnabled: true, now: () => source.window + 1000 });
+}
+
+for (const stage of ["cancel", "prepare", "send"]) {
+  test("a persistent " + stage + " failure stops funding workers after one retry across restarts", async t => {
+    const { turn, invoke, store, source, plan, ticket, host, key, snapshot } =
+      await integration(t, stage === "cancel" ? 470 : 451);
+    const git = require("../factory/ordinary-recovery-evidence.cjs");
+    if (stage === "prepare") t.mock.method(git, "prepare", async () => null);
+    if (stage === "send") host.beforeSend = true;
+    const offers = [];
+    let last;
+    for (let i = 0; i < 8; i++) {
+      const worker = nextWindow(store, source);
+      const selected = await turn(worker);
+      if (selected.recovery) offers.push(selected.recovery.issue);
+      // A stale caller must respect the same cap even if selection was bypassed.
+      await invoke(worker);
+      if (i === 1) last = await worker.read();
+    }
+    const writes = stage === "send" ? host.sends :
+      stage === "prepare" ? git.prepare.mock.calls.length : host.writes.length;
+    assert.equal(writes, 2);
+    assert.deepEqual(offers, [plan.issue, plan.issue]);
+    const end = await store.read();
+    assert.equal(end.ref, last.ref);
+    assert.equal(host.head, plan.head);
+    assert.deepEqual(end.state.nativeCI[key], snapshot.state.nativeCI[key]);
+    assert.deepEqual(end.state.activeTickets, {});
+    const saved = (await store.load(ticket.id, end)).lifecycle;
+    if (stage === "send") {
+      assert.equal(saved.head, next);
+      assert.equal(Object.keys(end.state.nativeCI).length, 2);
+      assert.deepEqual(saved.runnerBudget, (await store.load(ticket.id, last)).lifecycle.runnerBudget);
+      host.head = next; // A delayed delivery must still be observed.
+      assert.deepEqual(await turn(), { hold: "WORKER_BUSY" });
+    } else assert.deepEqual(saved, ticket);
+    if (stage === "cancel") {
+      Object.assign(host.gate.run, { status: "completed", conclusion: "cancelled" });
+      Object.assign(host.gate.roster.jobs[0], { status: "completed", conclusion: "cancelled", runner_id: 0,
+        started_at: "2026-12-29T18:27:43Z", completed_at: "2027-01-01T04:20:00Z" });
+      t.mock.method(git, "prepare", async () => next);
+      const fresh = nextWindow(store, source);
+      assert.equal((await turn(fresh)).recovery.issue, plan.issue);
+      assert.equal((await invoke(fresh)).reason, "ORDINARY_CORRECTION_PUBLISHED");
+      assert.deepEqual(host.writes.map(row => row.method), ["POST", "POST", "PATCH"]);
+    }
+  });
+}
+
+test("a resumed branch send expires during the ledger read after checking the failed gate", async t => {
+  const { host, invoke, store, source, plan } = await integration(t);
+  host.beforeSend = true;
+  await invoke();
+  assert.equal(host.sends, 1);
+  host.beforeSend = false;
+  const worker = nextWindow(store, source);
+  const git = require("../factory/ordinary-recovery-evidence.cjs");
+  const check = git.publicationEvidence, read = worker.read.bind(worker);
+  let arm = false, expired = false;
+  t.mock.method(git, "publicationEvidence", async (...args) => {
+    arm = await check(...args);
+    return arm;
+  });
+  t.mock.method(worker, "read", async () => {
+    const result = await read();
+    if (arm) {
+      worker.now = () => source.window + 600000;
+      expired = true;
+    }
+    return result;
+  });
+  assert.equal((await invoke(worker)).ok, false);
+  assert.equal(expired, true);
+  assert.equal(host.sends, 1);
+  assert.equal(host.head, plan.head);
+});
+
+test("cancellation loses its window during the last provider check", async t => {
+  const { host, invoke, store, source } = await integration(t, 470);
+  const git = require("../factory/ordinary-recovery-evidence.cjs");
+  const check = git.evidence;
+  let reads = 0;
+  t.mock.method(git, "evidence", async (...args) => {
+    const res = await check(...args);
+    if (++reads === 2) store.now = () => source.window + 600000;
+    return res;
+  });
+  assert.equal((await invoke()).ok, false);
+  assert.ok(reads >= 2);
+  assert.deepEqual(host.writes, []);
+});
+
+test("a lost cost authorization between the tree and commit stops the next write", async t => {
+  const { host, invoke, store, snapshot } = await integration(t);
+  const fail = require("../factory/stage-pickup.cjs").assertPickupCost;
+  fail.mock.mockImplementation(() => {
+    if (host.writes.length) c.fail("expired", "HOLD_COST_CONFIGURATION");
+  });
+  await assert.rejects(invoke(), { code: "HOLD_COST_CONFIGURATION" });
+  assert.deepEqual(host.writes.map(w => w.path), ["/git/trees"]);
+  assert.deepEqual((await store.read()).state.nativeCI, snapshot.state.nativeCI);
+});
+
+test("an unsent exhausted reservation yields to the next issue even after main advances", async t => {
+  const { host, api, invoke, store, ticket } = await integration(t);
+  host.beforeSend = true;
+  await invoke();
+  await invoke();
+  const view = await store.read();
+  const moved = "6".repeat(40);
+  host.main.commit.sha = host.pr.base.sha = moved;
+  const read = api.request;
+  t.mock.method(api, "request", async (method, url, ...args) =>
+    url.startsWith(ROOT + "/issues?") ? [host.issue, { ...signup, number: 620 }] : read(method, url, ...args));
+  const input = { reader: api, store, view, head: moved, env: activeEnv, now: store.now,
+    signal: new AbortController().signal };
+  const turn = await ordinary.ordinaryTurn(input);
+  assert.equal(turn.hold, undefined);
+  assert.ok(turn.yielded.has(ticket.id));
+  const { eligibleOrdinary } = require("../factory/hosted-reserved-supervision.cjs");
+  assert.equal(await eligibleOrdinary(input), true);
+  host.head = next;
+  assert.equal(await eligibleOrdinary(input), false);
+  assert.equal(host.sends, 2);
+  assert.equal((await store.read()).ref, view.ref);
+});
+
+test("losing a ledger acknowledgement cannot authorize an unrecorded or duplicate send", async t => {
+  const { host, store, invoke, plan, snapshot, turn } = await integration(t);
+  const request = store.api.request.bind(store.api);
+  let lost = 0;
+  t.mock.method(store.api, "request", async (method, path, ...args) => {
+    const value = await request(method, path, ...args);
+    if (method === "PATCH" && path.endsWith("/git/refs/heads/factory/state") && !lost++)
+      throw Error("ledger acknowledgement lost");
+    return value;
+  });
+  assert.equal((await invoke()).ok, false);
+  assert.deepEqual(host.writes, []);
+  await onlyAttempt(store, snapshot, plan, "prepare");
+  assert.equal((await turn()).recovery.issue, plan.issue);
+  assert.equal((await invoke()).ok, true);
+  assert.equal(host.sends, 1);
+  assert.deepEqual(await turn(), { hold: "WORKER_BUSY" });
+});
+
+test("a control turned off after the last reservation check stops the ledger CAS", async t => {
+  const { host, invoke, store, snapshot, plan } = await integration(t);
+  const save = store.save.bind(store);
+  let interrupted = false;
+  t.mock.method(store, "save", (state, files, parent, options) => {
+    if (!state.mutations[recovery.mutationId(plan)]) return save(state, files, parent, options);
+    return save(state, files, parent, { ...options, beforeRef: async () => {
+      await options.beforeRef();
+      interrupted = true;
+      activeEnv.FACTORY_ORDINARY_PICKUP_ENABLED = "false";
+    } });
+  });
+  try {
+    assert.equal((await invoke()).ok, false);
+    assert.equal(interrupted, true);
+    await onlyAttempt(store, snapshot, plan, "prepare");
+    assert.equal(host.head, plan.head);
+    assert.equal(host.sends, undefined);
+  } finally {
+    activeEnv.FACTORY_ORDINARY_PICKUP_ENABLED = "true";
+  }
 });

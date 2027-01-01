@@ -156,9 +156,12 @@ async function provenHead(api, plan, main, head, origin) {
 
 // Creating unreachable Git objects cannot start a workflow. Only the worker
 // holding the durable, exact-head CI pair can subsequently update the ref.
-async function prepare(api, plan, main, origin) {
+async function prepare(api, plan, main, origin, authorize) {
   if (plan !== lookup(plan.issue) || !origin) return null;
-  const post = (path, body) => api.request("POST", ROOT + "/git/" + path, body, { retryQuota: false });
+  const post = (path, body) => {
+    authorize?.();
+    return api.request("POST", ROOT + "/git/" + path, body, { retryQuota: false });
+  };
   if (plan.before !== plan.after) {
     const blob = await read(api, "/git/blobs/" + plan.before);
     if (blob?.sha !== plan.before || blob.encoding !== "base64" ||

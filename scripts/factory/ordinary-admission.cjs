@@ -63,13 +63,19 @@ async function ordinaryTurn({ reader, store, view, env, now, signal, head = env.
           lifecycle.issue !== issue.number || lifecycle.sourceKey !== "issue:" + issue.number)
         continue;
       if (lifecycle.phase === "ci" && lifecycle.status === "waiting-ci") {
-        const plan = recovery.enabled(env) && lifecycle.criteriaHash === criteriaHash(issue) &&
-          recovery.pending(view.state, lifecycle, head);
-        if (plan) {
+        const saved = recovery.enabled(env) && lifecycle.criteriaHash === criteriaHash(issue) &&
+          recovery.savedPublication(view.state, lifecycle);
+        if (saved) {
+          const { plan } = saved;
           const git = require("./ordinary-recovery-evidence.cjs");
           // A lost response may have delivered the saved commit. Leave that
           // branch to CI. For an unsent update, check before funding a worker.
-          if (resume || !await git.current(reader, plan, head)) return { hold: "WORKER_BUSY" };
+          if (!await git.current(reader, plan, head)) return { hold: "WORKER_BUSY" };
+          if (!recovery.nextAttempt(view.state, plan, "send")) {
+            yielded.add(id);
+            continue;
+          }
+          if (resume || saved.main !== head) return { hold: "WORKER_BUSY" };
           if (!await git.publicationEvidence(reader, plan)) return { hold: "HOLD_ORDINARY_RECOVERY" };
           resume = lifecycle;
           continue;
@@ -102,7 +108,7 @@ async function ordinaryTurn({ reader, store, view, env, now, signal, head = env.
         const paused = c.providerPauseReason(view.state, "review", now());
         if (paused) return { hold: paused };
       }
-      const selected = resume ?? await recovery.select({ reader, view, env, head, failed, signal });
+      const selected = resume ?? await recovery.select({ reader, store, view, env, head, failed, signal });
       return { pages, current, yielded, ...(selected ? { recovery: selected } : {}) };
     }
   }

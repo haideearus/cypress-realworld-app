@@ -10,6 +10,16 @@ const keyFor = plan => ix.routeKey({
   event: "pull_request", head: plan.head, headBranch: "agent/factory-" + plan.issue,
 });
 const mutationId = plan => "ordinary-correction:" + keyFor(plan);
+// Each external action gets one try and one retry for the original route.
+// Counts survive restarts, changing main, and lost responses. Never reuse
+// an attempt, even if a worker died before it could deliver the request.
+function nextAttempt(state, plan, step) {
+  if (!["cancel", "prepare", "send"].includes(step)) return null;
+  const prefix = "ordinary-" + step + ":" + keyFor(plan) + ":";
+  if (Object.hasOwn(state.mutations, prefix + "2")) return null;
+  return prefix + (Object.hasOwn(state.mutations, prefix + "1") ? "2" : "1");
+}
+
 const idle = state => state.version === 3 && state.stopped === false && !state.stageIntent && !state.meteredCompletion &&
   !Object.values(state.nativeMerges ?? {}).some(m => m.releaseSha === null && m.resolution === null) &&
   !Object.keys(state.activeTickets).length;
@@ -127,31 +137,42 @@ function enabled(env) {
     env.FACTORY_NATIVE_CI_SETTLEMENT === "supervised" && env.FACTORY_METERED_COMPLETION === "reserved";
 }
 
-function pending(state, ticket, main) {
+function savedPublication(state, ticket) {
   const plan = lookup(ticket.issue);
   if (!plan || ticket.head === plan.head || !idle(state) || ticket.status !== "waiting-ci" ||
       ticket.phase !== "ci" || state.lifecycleIndex[ticket.id]?.digest !== c.hash(ticket)) return null;
   const key = ix.routeKey({ event: "pull_request", head: ticket.head, headBranch: "agent/factory-" + ticket.issue });
   const record = state.nativeCI?.[key];
-  if (!record?.correction || record.target.workflowSha !== main ||
-      Object.keys(record.attempts).length || !publicationMatches(ticket, record, state)) return null;
+  if (!record?.correction || Object.keys(record.attempts).length ||
+      !publicationMatches(ticket, record, state)) return null;
   const grants = ticket.runnerBudget.grants;
   for (const id of [ix.runnerGrantId(key, 1), gate.grantIdFor(key)]) {
     if (grants[id]?.status !== "reserved" || grants[id].run !== null) return null;
   }
-  return plan;
+  return { plan, main: record.target.workflowSha };
+}
+
+function pending(state, ticket, main) {
+  const saved = savedPublication(state, ticket);
+  return saved && saved.main === main ? saved.plan : null;
 }
 
 // Called with a read-only client by the host and again by the funded worker.
 // A moved or withdrawn proposal must not starve other eligible work.
-async function select({ reader, view, env, head, failed, signal }) {
+async function select({ reader, store, view, env, head, failed, signal }) {
   if (!enabled(env) || !c.stringMatch(c.SHA, head)) return;
   for (const ticket of failed) {
     signal?.throwIfAborted();
     const plan = candidate(view.state, ticket);
     if (!plan) continue;
     const evidence = await git.evidence(reader, plan);
-    if (evidence && await git.source(reader, plan, head)) return ticket;
+    if (!evidence || !nextAttempt(view.state, plan, evidence === "retire" ? "cancel" : "prepare")) continue;
+    const key = keyFor(plan), route = view.state.nativeCI[key];
+    const check = ticket.runnerBudget.grants[route.initialReview.grantId];
+    if (evidence === "retire" && check.status !== "reserved") continue;
+    if (evidence === "retired" && check.status === "reserved" &&
+        !await gate.canSettle({ api: reader, store, snapshot: view, key, route, lifecycle: ticket })) continue;
+    if (await git.source(reader, plan, head)) return ticket;
   }
 }
 
@@ -174,7 +195,15 @@ async function recover({ proof, store, api, env, snapshot, ticket, services }) {
       c.providerPauseReason(snapshot.state, "review", store.now()) ||
       !installedRoleCapability("code") || !installedRoleCapability("review")) return hold();
   const main = source.workflowSha;
-  const current = async (view, plan, { forPublication = false } = {}) => {
+  // No await between this check and the write. A final provider or ledger
+  // read can cross the pickup window or outlive the cost authorization.
+  const authorize = () => {
+    const now = store.now();
+    if (pickupWindowStart(now) !== source.window || !enabled(env) || source.workflowSha !== env.GITHUB_WORKFLOW_SHA)
+      c.fail("Pickup authority changed", "HOLD_ORDINARY_RECOVERY");
+    assertPickupCost({ env, services, now });
+  };
+  const current = async (view, plan, { forPublication = false, cancelling = false } = {}) => {
     const { ownerIssue } = require("./ordinary-admission.cjs");
     const { criteriaHash, drillIssueReason } = require("./controller.cjs");
     if (pickupWindowStart(store.now()) !== source.window || !enabled(env) ||
@@ -187,11 +216,13 @@ async function recover({ proof, store, api, env, snapshot, ticket, services }) {
         !await git.current(api, plan, main)) return false;
     // Check after the slower main and ownership reads, at both write boundaries.
     if (forPublication && !await git.publicationEvidence(api, plan)) return false;
-    assertPickupCost({ env, services, now: store.now() });
-    return pickupWindowStart(store.now()) === source.window && (await store.read()).ref === view.ref;
+    if (cancelling && await git.evidence(api, plan) !== "retire") return false;
+    if ((await store.read()).ref !== view.ref) return false;
+    authorize();
+    return true;
   };
   try {
-    return await runRecovery({ store, api, snapshot, ticket, main, current });
+    return await runRecovery({ store, api, snapshot, ticket, main, current, authorize });
   } catch (error) {
     if (["HOLD_COST_CONFIGURATION", "PAID_PATH_FORBIDDEN", "REF_CONFLICT", "FACTORY_STOPPED"].includes(error?.code))
       throw error;
@@ -218,23 +249,44 @@ async function denial(api, store, snapshot, ticket, plan) {
     exact.raw.conclusion === (kind === "retire" ? null : "cancelled") ? kind : null;
 }
 
-async function publish({ api, store, snapshot, ticket, main, current }) {
+// Commit the attempt first, under the same CAS and live evidence as the
+// protected pair. A replay, a lost ledger ACK or a competing owner cannot
+// acquire permission to write using another worker's receipt.
+async function claimAttempt({ store, snapshot, ticket, plan, main, current, authorize }, step) {
+  if (!nextAttempt(snapshot.state, plan, step)) return null;
+  const condition = step === "cancel" ? { cancelling: true } : { forPublication: true };
+  const permit = Object.freeze({});
+  permits.set(permit, {
+    store, plan, main, step, expectedRef: snapshot.ref, lifecycleId: ticket.id, authorize,
+    async check() {
+      if (!await current(snapshot, plan, condition)) c.fail("Recovery evidence changed", "HOLD_ORDINARY_RECOVERY");
+    },
+  });
+  const result = await store.reserveOrdinaryCorrection(permit);
+  if (!result.ok) return null;
+  const saved = await store.read();
+  return saved.ref === result.ref && await current(saved, plan, condition) ? saved : null;
+}
+
+async function publish({ api, store, snapshot, ticket, main, current, authorize }) {
   const plan = pending(snapshot.state, ticket, main);
-  if (!plan) return hold();
+  if (!plan || !nextAttempt(snapshot.state, plan, "send")) return hold();
   const origin = await git.source(api, plan, main);
   if (!origin || !await git.provenHead(api, plan, main, ticket.head, origin) ||
-      !await current(snapshot, plan, { forPublication: true })) return hold();
+      !await current(snapshot, plan, { forPublication: true }) ||
+      !await claimAttempt({ store, snapshot, ticket, plan, main, current, authorize }, "send")) return hold();
   // Never update a ref until the ledger owns both required checks. A failed
   // response can mean the push succeeded. Re-observe the ref next window.
+  authorize();
   const result = await api.request("PATCH", ROOT + "/git/refs/heads/agent/factory-" + ticket.issue,
     { sha: ticket.head, force: false }, { retryQuota: false });
   return result?.object?.sha === ticket.head
     ? { ok: true, reason: "ORDINARY_CORRECTION_PUBLISHED", recoveryId: ticket.id, dispatched: false } : hold();
 }
 
-async function runRecovery({ store, api, snapshot, ticket, main, current }) {
+async function runRecovery({ store, api, snapshot, ticket, main, current, authorize }) {
   const plan = candidate(snapshot.state, ticket);
-  if (!plan) return publish({ store, api, snapshot, ticket, main, current });
+  if (!plan) return publish({ store, api, snapshot, ticket, main, current, authorize });
   const origin = await git.source(api, plan, main);
   if (!origin || !await current(snapshot, plan)) return hold();
   const kind = await denial(api, store, snapshot, ticket, plan);
@@ -243,13 +295,15 @@ async function runRecovery({ store, api, snapshot, ticket, main, current }) {
   const route = snapshot.state.nativeCI[key];
   const check = ticket.runnerBudget.grants[route.initialReview.grantId];
   if (kind === "retire") {
-    if (check.status !== "reserved" || !await current(snapshot, plan) ||
-        await git.evidence(api, plan) !== kind || (await store.read()).ref !== snapshot.ref) return hold();
+    if (check.status !== "reserved" ||
+        !await claimAttempt({ store, snapshot, ticket, plan, main, current, authorize }, "cancel")) return hold();
+    authorize();
     await api.request("POST", ROOT + "/actions/runs/" + plan.gate + "/cancel", undefined, { retryQuota: false });
     return { ok: true, reason: "ORDINARY_GATE_RETIREMENT_REQUESTED", recoveryId: ticket.id, dispatched: false };
   }
+  if (!nextAttempt(snapshot.state, plan, "prepare")) return hold();
   if (kind === "retired" && check.status === "reserved") {
-    const settled = await gate.settle({ api, store, snapshot, key, route, lifecycle: ticket });
+    const settled = await gate.settle({ api, store, snapshot, key, route, lifecycle: ticket, authorize });
     if (!settled.ok) return hold();
     snapshot = await store.read();
     ticket = (await store.load(ticket.id, snapshot)).lifecycle;
@@ -257,11 +311,13 @@ async function runRecovery({ store, api, snapshot, ticket, main, current }) {
         ticket.runnerBudget.grants[route.initialReview.grantId].status !== "settled" ||
         !await current(snapshot, plan)) return hold();
   }
-  const head = await git.prepare(api, plan, main, origin);
+  snapshot = await claimAttempt({ store, snapshot, ticket, plan, main, current, authorize }, "prepare");
+  if (!snapshot) return hold();
+  const head = await git.prepare(api, plan, main, origin, authorize);
   if (!head) return hold();
   const permit = Object.freeze({});
   permits.set(permit, {
-    store, api, plan, main, head, expectedRef: snapshot.ref, lifecycleId: ticket.id,
+    store, api, plan, main, head, expectedRef: snapshot.ref, lifecycleId: ticket.id, authorize,
     async check() {
       if (!await current(snapshot, plan, { forPublication: true }))
         c.fail("Publication evidence changed", "HOLD_ORDINARY_RECOVERY");
@@ -272,9 +328,10 @@ async function runRecovery({ store, api, snapshot, ticket, main, current }) {
   const view = await store.read();
   if (view.ref !== saved.ref) return hold();
   const after = (await store.load(ticket.id, view)).lifecycle;
-  return publish({ api, store, snapshot: view, ticket: after, main, current });
+  return publish({ api, store, snapshot: view, ticket: after, main, current, authorize });
 }
 
 module.exports = {
-  candidate, reservePair, validCorrection, publicationMatches, mutationId, pending, select, enabled, recover, takeReservation,
+  candidate, reservePair, validCorrection, publicationMatches, mutationId, savedPublication,
+  pending, nextAttempt, select, enabled, recover, takeReservation,
 };
