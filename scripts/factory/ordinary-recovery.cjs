@@ -174,7 +174,7 @@ async function recover({ proof, store, api, env, snapshot, ticket, services }) {
       c.providerPauseReason(snapshot.state, "review", store.now()) ||
       !installedRoleCapability("code") || !installedRoleCapability("review")) return hold();
   const main = source.workflowSha;
-  const current = async (view, plan) => {
+  const current = async (view, plan, { forPublication = false } = {}) => {
     const { ownerIssue } = require("./ordinary-admission.cjs");
     const { criteriaHash, drillIssueReason } = require("./controller.cjs");
     if (pickupWindowStart(store.now()) !== source.window || !enabled(env) ||
@@ -185,6 +185,8 @@ async function recover({ proof, store, api, env, snapshot, ticket, services }) {
     if (issue?.number !== plan.issue || !ownerIssue(issue, source.activityIssue) ||
         criteriaHash(issue) !== plan.criteriaHash || await drillIssueReason(api, issue) ||
         !await git.current(api, plan, main)) return false;
+    // Check after the slower main and ownership reads, at both write boundaries.
+    if (forPublication && !await git.publicationEvidence(api, plan)) return false;
     assertPickupCost({ env, services, now: store.now() });
     return pickupWindowStart(store.now()) === source.window && (await store.read()).ref === view.ref;
   };
@@ -221,8 +223,7 @@ async function publish({ api, store, snapshot, ticket, main, current }) {
   if (!plan) return hold();
   const origin = await git.source(api, plan, main);
   if (!origin || !await git.provenHead(api, plan, main, ticket.head, origin) ||
-      await git.evidence(api, plan) !== (plan.before === plan.after ? "gate" : "retired") ||
-      !await current(snapshot, plan)) return hold();
+      !await current(snapshot, plan, { forPublication: true })) return hold();
   // Never update a ref until the ledger owns both required checks. A failed
   // response can mean the push succeeded. Re-observe the ref next window.
   const result = await api.request("PATCH", ROOT + "/git/refs/heads/agent/factory-" + ticket.issue,
@@ -262,7 +263,7 @@ async function runRecovery({ store, api, snapshot, ticket, main, current }) {
   permits.set(permit, {
     store, api, plan, main, head, expectedRef: snapshot.ref, lifecycleId: ticket.id,
     async check() {
-      if (await git.evidence(api, plan) !== kind || !await current(snapshot, plan))
+      if (!await current(snapshot, plan, { forPublication: true }))
         c.fail("Publication evidence changed", "HOLD_ORDINARY_RECOVERY");
     },
   });

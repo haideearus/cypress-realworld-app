@@ -77,7 +77,26 @@ async function evidence(api, plan) {
     if (!receipt) return null;
     review.roster = receipt.roster;
   }
-  return classify(plan, verify, review);
+  const kind = classify(plan, verify, review);
+  if (kind === "gate") {
+    // A reopen or label event can replace the gate without changing the old
+    // run or the PR head. Bind the latest check to the original failed job.
+    const job = review.roster.jobs[0];
+    if (!ix.positive(review.run.check_suite_id) ||
+        job.check_run_url !== "https://api.github.com" + ROOT + "/check-runs/" + plan.gateJob ||
+        !await require("./review-check-refresh.cjs").latestNegativeGate(api, plan.head, {
+          checkId: plan.gateJob, jobId: plan.gateJob, runId: plan.gate,
+          checkSuiteId: String(review.run.check_suite_id), outcome: "failure",
+        })) return null;
+  }
+  return kind;
+}
+
+// An unused gate that is still waiting may be retired, but cannot yet
+// authorize either reservation or publication of a replacement commit.
+async function publicationEvidence(api, plan) {
+  const required = plan.before === plan.after ? "gate" : "retired";
+  return await evidence(api, plan) === required;
 }
 
 const { lookup, repairTest } = require("./ordinary-recovery-cases.cjs");
@@ -157,4 +176,4 @@ async function prepare(api, plan, main, origin) {
   return await provenHead(api, plan, main, commit?.sha, origin) ? commit.sha : null;
 }
 
-module.exports = { classify, samePull, evidence, current, source, prepare, provenHead };
+module.exports = { classify, samePull, evidence, publicationEvidence, current, source, prepare, provenHead };

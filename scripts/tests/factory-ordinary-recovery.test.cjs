@@ -436,10 +436,6 @@ async function integration(t, number = 451) {
   state.lifecycleIndex[ticket.id].path = path;
   const [id] = Object.keys(state.mutations);
   const admissionPath = "mutations/" + c.hash(id) + ".json";
-  const record = c.json({ mutationId: id, operation: "admit", lifecycle: ticket });
-  Object.assign(state.mutations[id], { path: admissionPath, digest: c.hash(record), operation: "admit" });
-  await store.save({ ...first.state, ...state }, { [path]: c.json(ticket), [admissionPath]: record }, first.ref);
-  const snapshot = await store.read();
   const proof = Object.freeze({});
   const pickup = require("../factory/stage-pickup.cjs");
   const source = { funded: true, repositoryId: String(repo.id), ordinaryScope: "all", workflowSha: base,
@@ -449,13 +445,13 @@ async function integration(t, number = 451) {
   t.mock.method(require("../factory/feature-run.cjs"), "verifyWeeklyTestedMain", async () => ({ ok: true }));
   t.mock.method(require("../factory/feature-priority.cjs"), "productionIncident", async () => false);
   t.mock.method(require("../factory/controller.cjs"), "drillIssueReason", async () => null);
-  t.mock.method(gate, "settledNegativeReview", async () => number === 451);
   t.mock.method(require("../factory/ci-admission.cjs"), "settledNegativePullCI", async () => number === 470);
   const host = gitHost(plan);
   host.issue = number === 470 ? structuredClone(signup) : { ...signup, number,
     title: "Keep the recipient search on the current page when pressing Enter",
     body: "## Problem\n\nThe New Transaction recipient search already filters as you type. Submitting the search form still allows the browser's default navigation. This can reload the page and lose the in-progress search.\n\nOn 7e671cd4, two isolated runs of the real UserListSearchForm left a cancelable submit event unhandled for three cases, an empty query, a name and a synthetic email. Typing, clearing and refocusing all passed. This differs from the earlier focus problem.\n\n## Acceptance\n\n- In the recipient picker, pressing Enter in the search box must stay on the current page, preserve the current query and focus, and avoid sending a second search. This applies to empty and nonempty input.\n- Typing and clearing must still call userListSearch once per change with the original query. Preserve the existing selector and visual layout.\n- Add a small Vitest component regression that renders the real field and verifies cancellation of form submission, retention of the value and no duplicate callback. Use synthetic data with no network. Limit changes to src/components/UserListSearchForm.tsx and its component test.",
   };
+  host.verify = failure(plan, false);
   host.gate = failure(plan, true);
   const remote = { id: repo.id, url: "https://api.github.com" + ROOT };
   const branch = "agent/factory-" + number;
@@ -465,13 +461,17 @@ async function integration(t, number = 451) {
     display_title: "Factory review PR #" + plan.pr + " " + plan.head + " opened" });
   Object.assign(host.gate.roster.jobs[0], { check_run_url: remote.url + "/check-runs/" + plan.gateJob });
   host.check = { id: Number(plan.gateJob), app: { id: 15368 }, name: "Factory review gate",
-    check_suite: { id: 109 }, head_sha: plan.head, status: "completed", conclusion: "cancelled",
+    check_suite: { id: 109 }, head_sha: plan.head, status: "completed",
+    conclusion: number === 451 ? "failure" : "cancelled",
     details_url: "https://github.com/" + repo.full_name + "/actions/runs/" + plan.gate + "/job/" + plan.gateJob,
     pull_requests: [association] };
   const api = { request: async (method, url, body) => {
     const path = url.slice(ROOT.length);
     if (method === "GET") {
+      if (path.startsWith("/issues?")) return [host.issue];
       if (path === "/issues/" + number) return host.issue;
+      if (path === "/commits/" + plan.head + "/check-runs?check_name=Factory%20review%20gate&filter=latest&per_page=100")
+        return { total_count: 1, check_runs: [host.latest ?? host.check] };
       if (path === "/check-runs/" + plan.gateJob) return host.check;
       if (path === "/actions/workflows/factory-review-status.yml")
         return { id: 108, path: gate.WORKFLOW, state: "active" };
@@ -486,7 +486,7 @@ async function integration(t, number = 451) {
         return { path: gate.WORKFLOW, type: "file", sha: gate.CORRECTION_REVIEW_BLOB };
       const run = path.match(/^\/actions\/runs\/(\d+)(.*)/);
       if (run) {
-        const observed = run[1] === plan.gate ? host.gate : failure(plan, false);
+        const observed = run[1] === plan.gate ? host.gate : host.verify;
         return run[2] ? observed.roster : observed.run;
       }
     }
@@ -501,14 +501,41 @@ async function integration(t, number = 451) {
       assert.equal(recovery.pending(current.state, saved, base), plan);
       if (host.beforeSend) throw Error("not sent");
     }
-    return host.request(method, url, body);
+    const response = await host.request(method, url, body);
+    if (method === "POST" && path === "/git/commits") host.onCommit?.();
+    return response;
   } };
+  const files = {};
+  if (number === 451) {
+    // Exercise the real settled denial, including its original claim and the latest check.
+    Object.assign(host.gate.roster.jobs[0], {
+      started_at: "2026-12-29T18:27:43Z", completed_at: "2026-12-29T18:27:44Z",
+    });
+    const route = state.nativeCI[key];
+    const { grantId, workflowBlob } = route.initialReview;
+    const exact = await gate.exactInitialRun(api, route, key);
+    const job = await require("../factory/review-check-refresh.cjs").reviewJob(
+      api, exact.scope, exact.identity, "failure"
+    );
+    ticket.runnerBudget.grants[grantId].terminalDigest =
+      c.hash({ evidenceDigest: job.evidence.evidenceDigest, jobs: job.evidence.jobs });
+    state.lifecycleIndex[ticket.id].digest = c.hash(ticket);
+    files[gate.claimPathFor(grantId)] = c.json({ version: 1, grantId, lifecycleId: ticket.id,
+      policyId: ticket.policyId, workflowBlob, jobId: job.jobId, pull: plan.pr, ...exact.identity });
+  }
+  const record = c.json({ mutationId: id, operation: "admit", lifecycle: ticket });
+  Object.assign(state.mutations[id], { path: admissionPath, digest: c.hash(record), operation: "admit" });
+  await store.save({ ...first.state, ...state }, { ...files, [path]: c.json(ticket), [admissionPath]: record }, first.ref);
+  const snapshot = await store.read();
+  const turn = async () => ordinary.ordinaryTurn({
+    reader: api, store, view: await store.read(), env: activeEnv, now: store.now, head: base,
+  });
   const invoke = async () => {
     const view = await store.read();
     const live = (await store.load(ticket.id, view)).lifecycle;
     return recovery.recover({ proof, store, api, env: activeEnv, snapshot: view, ticket: live });
   };
-  return { invoke, store, snapshot, source, ticket, key, host, plan, api };
+  return { invoke, turn, store, snapshot, source, ticket, key, host, plan, api };
 }
 
 test("a lost pre-send response resumes the saved commit with the same two grants", async t => {
@@ -531,11 +558,12 @@ test("a lost pre-send response resumes the saved commit with the same two grants
 });
 
 test("a delivered update with a lost ACK never pushes or pays twice", async t => {
-  const { invoke, store, host } = await integration(t);
+  const { invoke, turn, store, host } = await integration(t);
   host.lost = true;
   await invoke();
   assert.equal(host.head, next);
   const committed = await store.read();
+  assert.deepEqual(await turn(), { hold: "WORKER_BUSY" });
   assert.equal((await invoke()).ok, false);
   assert.equal((await store.read()).ref, committed.ref);
   assert.equal(host.writes.filter(w => w.method === "PATCH").length, 1);
@@ -759,4 +787,60 @@ test("an unbound correction is in the first CI scan even behind 73 historical ro
   for (const change of [{ stopped: true }, { mutations: {} }, {
     mutations: { [recovery.mutationId(plan)]: { operation: "update", lifecycleId: "other" } },
   }]) assert.deepEqual(nativeCIBatch(routes, { ...state, ...change }, 0), history.slice(0, 6));
+});
+
+function supersede(host) {
+  const prior = host.check;
+  host.latest = {
+    ...prior, id: prior.id + 9, check_suite: { id: 110 },
+    status: "waiting", conclusion: null, completed_at: null,
+    details_url: "https://github.com/" + repo.full_name + "/actions/runs/60000000000/job/" + (prior.id + 9),
+  };
+}
+
+test("a new gate during commit preparation prevents saving the replacement pair", async t => {
+  const { host, plan, snapshot, store, turn, invoke } = await integration(t);
+  assert.equal((await turn()).recovery.issue, plan.issue);
+  host.onCommit = () => supersede(host);
+  const result = await invoke();
+  assert.ok(host.latest);
+  assert.equal(result.reason, "HOLD_ORDINARY_RECOVERY");
+  assert.equal((await store.read()).ref, snapshot.ref);
+  assert.equal(host.head, plan.head);
+  assert.deepEqual(host.writes.map(w => w.method), ["POST", "POST"]);
+});
+
+test("a superseding gate stops a resumed send and preserves both saved grants", async t => {
+  const { host, plan, store, turn, invoke } = await integration(t);
+  host.beforeSend = true;
+  assert.equal((await invoke()).ok, false);
+  const reserved = await store.read();
+  assert.equal(Object.keys(reserved.state.nativeCI).length, 2);
+  host.beforeSend = false;
+  assert.equal((await turn()).recovery.issue, plan.issue);
+  supersede(host);
+  assert.equal((await invoke()).reason, "HOLD_ORDINARY_RECOVERY");
+  assert.deepEqual(await turn(), { hold: "HOLD_ORDINARY_RECOVERY" });
+  assert.equal(host.head, plan.head);
+  assert.equal((await store.read()).ref, reserved.ref);
+  assert.deepEqual(host.writes.map(w => w.method), ["POST", "POST"]);
+});
+
+test("a rerun of either original job stops repeated offers of an interrupted correction", async t => {
+  const { host, plan, store, turn, invoke } = await integration(t);
+  host.beforeSend = true;
+  assert.equal((await invoke()).ok, false);
+  const reserved = await store.read();
+  assert.equal(Object.keys(reserved.state.nativeCI).length, 2);
+  host.beforeSend = false;
+  assert.equal((await turn()).recovery.issue, plan.issue);
+  for (const original of [host.verify, host.gate]) {
+    original.run.run_attempt++;
+    for (let i = 0; i < 3; i++)
+      assert.deepEqual(await turn(), { hold: "HOLD_ORDINARY_RECOVERY" });
+    original.run.run_attempt--;
+  }
+  assert.equal((await store.read()).ref, reserved.ref);
+  assert.equal(host.head, plan.head);
+  assert.deepEqual(host.writes.map(w => w.method), ["POST", "POST"]);
 });

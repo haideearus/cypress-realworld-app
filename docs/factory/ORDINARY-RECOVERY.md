@@ -43,9 +43,11 @@ six app implementations retain the original Git blob identities.
    Verify the entire tree against main plus the two approved files. Record a
    one-use mutation, the original publication link, and both new check
    reservations in the same ledger transaction before moving the bot branch.
-   Only a fast-forward is allowed. A lost response can resume the saved
-   commit. The worker checks the original runs again before sending, including
-   after a restart. A rerun or changed ref invalidates that publication.
+   Only a fast-forward is allowed. The worker checks the original runs again
+   before saving the reservations and before each branch update. For #451
+   and #452 the original failed job must still be the latest `Factory review
+   gate` on that commit. Reopening or relabeling the PR can change this
+   check even if the commit stays the same.
 5. The journal records `ORDINARY_CORRECTION_PUBLISHED`. GitHub receives the
    branch update and runs `verify` and `Factory review gate`. The unbound
    correction joins the priority scan within the existing six-route limit
@@ -58,6 +60,12 @@ six app implementations retain the original Git blob identities.
 
 ## Limits and operator checks
 
+- If a send is interrupted, the queue first checks the branch. If it moved,
+  the worker leaves the saved checks in place for CI. If the branch is still
+  at the original commit, the queue verifies the failure before allocating
+  another worker. A rerun or superseding gate returns `HOLD_ORDINARY_RECOVERY`.
+  The original history and both reservations remain intact. Only a valid
+  retry can send the already prepared commit.
 - The recovery uses the same lifecycle, attempts, grants and cost cap. It
   starts no coding session. Each new Claude Pro review can use only the
   remaining allowance. CI, review, completion, merge and first-main runner

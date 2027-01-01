@@ -63,13 +63,14 @@ async function ordinaryTurn({ reader, store, view, env, now, signal, head = env.
           lifecycle.issue !== issue.number || lifecycle.sourceKey !== "issue:" + issue.number)
         continue;
       if (lifecycle.phase === "ci" && lifecycle.status === "waiting-ci") {
-        if (recovery.enabled(env) && lifecycle.criteriaHash === criteriaHash(issue) &&
-            recovery.pending(view.state, lifecycle, head)) {
-          // A lost response must reuse the saved SHA, never create a second
-          // pair of reservations or push after CI has started.
-          if (resume || !await require("./ordinary-recovery-evidence.cjs").current(
-            reader, require("./ordinary-recovery-cases.cjs").lookup(lifecycle.issue), head
-          )) return { hold: "WORKER_BUSY" };
+        const plan = recovery.enabled(env) && lifecycle.criteriaHash === criteriaHash(issue) &&
+          recovery.pending(view.state, lifecycle, head);
+        if (plan) {
+          const git = require("./ordinary-recovery-evidence.cjs");
+          // A lost response may have delivered the saved commit. Leave that
+          // branch to CI. For an unsent update, check before funding a worker.
+          if (resume || !await git.current(reader, plan, head)) return { hold: "WORKER_BUSY" };
+          if (!await git.publicationEvidence(reader, plan)) return { hold: "HOLD_ORDINARY_RECOVERY" };
           resume = lifecycle;
           continue;
         }
