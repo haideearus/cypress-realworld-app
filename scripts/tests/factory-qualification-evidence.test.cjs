@@ -81,28 +81,31 @@ for (const action of ["opened", "synchronize"]) {
 }
 
 test("regular pickup on the renewed controller requires every authentic #443 handoff", t =>
-  replayActivation(t, "opened", true));
+  replayActivation(t, "opened", { renewed: true }));
 
 test("regular pickup on the handoff controller requires every authentic #457 receipt", t =>
-  replayActivation(t, "opened", false, true));
+  replayActivation(t, "opened", { balance: true }));
 
 test("regular pickup after the pagination fix still requires the complete #457 review and both CI receipts", t =>
-  replayActivation(t, "opened", false, true, true));
+  replayActivation(t, "opened", { balance: true, pagination: true }));
 
 test("calendar recovery activation requires a complete new checkpoint, review, protected merge and landing", t =>
-  replayActivation(t, "opened", false, false, false, true));
+  replayActivation(t, "opened", { terminal: true }));
 
 test("weekly pickup roles require fresh bounded coding, independent review, merge and landing CI", t =>
-  replayActivation(t, "opened", false, false, false, false, true));
+  replayActivation(t, "opened", { weekly: true }));
 
 test("display worker requires new protected review, checkpoint and main CI on this exact permit", t =>
-  replayActivation(t, "opened", false, false, false, false, false, true));
+  replayActivation(t, "opened", { display: true }));
 
-async function replayActivation(t, action, renewed = false, balance = false, pagination = false, terminal = false, weekly = false, display = false) {
+test("receiver role installation requires the same measured controller, fresh review and protected landing", t =>
+  replayActivation(t, "opened", { receiver: true }));
+
+async function replayActivation(t, action, { renewed, balance, pagination, terminal, weekly, display, receiver } = {}) {
   const profiles = require("../factory/qualification-exercise.cjs");
-  const q = display ? profiles.display : weekly ? profiles.bounds : terminal ? profiles.calendar : balance ? profiles.balance : renewed ? profiles.renewal : profiles;
+  const q = receiver ? profiles.receiver ?? profiles.receiverFor(512) : display ? profiles.display : weekly ? profiles.bounds : terminal ? profiles.calendar : balance ? profiles.balance : renewed ? profiles.renewal : profiles;
   const receipts = require("../factory/qualification-evidence.cjs");
-  const evidence = display ? receipts.display : weekly ? receipts.weekly : terminal ? receipts.terminal : pagination ? receipts.pagination : balance ? receipts.balance : renewed ? receipts.renewal : receipts;
+  const evidence = receiver ? receipts.correction.forIssue(q.issue) : display ? receipts.display : weekly ? receipts.weekly : terminal ? receipts.terminal : pagination ? receipts.pagination : balance ? receipts.balance : renewed ? receipts.renewal : receipts;
   const updating = action === "synchronize";
   const prior = updating ? require("./helpers/qualification-publication.cjs")() : null;
   const { companionId } = require("../factory/metered-completion-contract.cjs");
@@ -112,11 +115,11 @@ async function replayActivation(t, action, renewed = false, balance = false, pag
   const initial = require("../factory/initial-review-check.cjs");
   const transport = require("../factory/stage-transport.cjs");
   const resource = require("../factory/resource-policy.cjs");
-  const workflowBlob = display ? ix.RECEIPT_CI_BLOB : weekly ? ix.WEEKLY_CI_BLOB : terminal ? ix.MEASURED_CI_BLOB : pagination ? ix.PAGINATION_CI_BLOB : balance ? ix.HANDOFF_CI_455_BLOB : renewed ? ix.RENEW_CI_WORKFLOW_BLOB : updating ? ix.PUBLICATION_CI_WORKFLOW_BLOB : ix.QUALIFICATION_CI_WORKFLOW_BLOB;
-  const permit = evidence.permitRecord(display || weekly || terminal || balance ? {
-    ...input, report: { ...report, source: { ...report.source, commit: display || weekly || terminal || pagination ? base : "3f912500a776b49cd771f10b17111f958c96a357" } },
-    receipt: { ...receipt, head: display || weekly || terminal || pagination ? base : "3f912500a776b49cd771f10b17111f958c96a357",
-      base: display ? owner.RECEIPT_BASE : weekly ? owner.WEEKLY_BASE : terminal ? owner.MEASUREMENT_BASE : pagination ? owner.PAGINATION_BASE : owner.CONTINUOUS_BASE, pull: display ? 501 : weekly ? 484 : terminal ? 466 : pagination ? 460 : 456, workflowBlob },
+  const workflowBlob = receiver ? ix.CORRECTION_CI_BLOB : display ? ix.RECEIPT_CI_BLOB : weekly ? ix.WEEKLY_CI_BLOB : terminal ? ix.MEASURED_CI_BLOB : pagination ? ix.PAGINATION_CI_BLOB : balance ? ix.HANDOFF_CI_455_BLOB : renewed ? ix.RENEW_CI_WORKFLOW_BLOB : updating ? ix.PUBLICATION_CI_WORKFLOW_BLOB : ix.QUALIFICATION_CI_WORKFLOW_BLOB;
+  const permit = evidence.permitRecord(receiver || display || weekly || terminal || balance ? {
+    ...input, report: { ...report, source: { ...report.source, commit: receiver || display || weekly || terminal || pagination ? base : "3f912500a776b49cd771f10b17111f958c96a357" } },
+    receipt: { ...receipt, head: receiver || display || weekly || terminal || pagination ? base : "3f912500a776b49cd771f10b17111f958c96a357",
+      base: receiver ? owner.CORRECTION_BASE : display ? owner.RECEIPT_BASE : weekly ? owner.WEEKLY_BASE : terminal ? owner.MEASUREMENT_BASE : pagination ? owner.PAGINATION_BASE : owner.CONTINUOUS_BASE, pull: receiver ? 511 : display ? 501 : weekly ? 484 : terminal ? 466 : pagination ? 460 : 456, workflowBlob },
   } : renewed ? {
     ...input, receipt: { ...receipt, base: owner.RENEW_BASE, pull: 444, workflowBlob },
   } : updating ? {
@@ -140,7 +143,7 @@ async function replayActivation(t, action, renewed = false, balance = false, pag
     grants.code.claudeUsageMicroUsd = q.formattedAllowance;
     grants.review.claudeUsageMicroUsd -= q.debit(ticket);
   }
-  const number = updating ? q.failedPull : display ? 506 : weekly ? 486 : terminal ? 468 : pagination ? 462 : balance ? 459 : renewed ? 446 : 421, request = { event: "pull_request", head, headBranch: "agent/factory-" + q.issue };
+  const number = updating ? q.failedPull : receiver ? q.issue + 2 : display ? 506 : weekly ? 486 : terminal ? 468 : pagination ? 462 : balance ? 459 : renewed ? 446 : 421, request = { event: "pull_request", head, headBranch: "agent/factory-" + q.issue };
   const key = ix.routeKey(request), mainKey = ix.routeKey({ event: "push", head: merged, headBranch: "main" });
   const work = (id, phase, runId, source) => {
     const identity = { head: source, workflowSha: tested, requestKey: id, workflowPath: STAGE_WORKFLOW };
@@ -165,7 +168,7 @@ async function replayActivation(t, action, renewed = false, balance = false, pag
   const route = {
     target: { ...request, actorId: app, repositoryId, workflowSha: tested, workflowBlob, pullRequest: updating ? number : null },
     lifecycleId: q.lifecycleId, publication: { grantId: "code", base: tested },
-    initialReview: { workflowBlob: display ? initial.RECEIPT_REVIEW_BLOB : weekly ? initial.WEEKLY_REVIEW_BLOB : terminal ? initial.MEASURED_REVIEW_BLOB : pagination ? initial.PAGINATION_REVIEW_BLOB : balance ? initial.HANDOFF_REVIEW_455_BLOB : renewed ? initial.RENEW_REVIEW_WORKFLOW_BLOB : updating ? initial.PUBLICATION_REVIEW_WORKFLOW_BLOB : initial.QUALIFICATION_REVIEW_WORKFLOW_BLOB, grantId: "gate" },
+    initialReview: { workflowBlob: receiver ? initial.CORRECTION_REVIEW_BLOB : display ? initial.RECEIPT_REVIEW_BLOB : weekly ? initial.WEEKLY_REVIEW_BLOB : terminal ? initial.MEASURED_REVIEW_BLOB : pagination ? initial.PAGINATION_REVIEW_BLOB : balance ? initial.HANDOFF_REVIEW_455_BLOB : renewed ? initial.RENEW_REVIEW_WORKFLOW_BLOB : updating ? initial.PUBLICATION_REVIEW_WORKFLOW_BLOB : initial.QUALIFICATION_REVIEW_WORKFLOW_BLOB, grantId: "gate" },
     attempts: { 1: { pullRequest: number, runId: "202" } },
   };
   const main = { lifecycleId: release.id, attempts: { 1: { runId: "204" } },
@@ -225,8 +228,8 @@ async function replayActivation(t, action, renewed = false, balance = false, pag
     c.hash({ kind: "merged", pullRequest: number, head, release: merged })) });
   const pairedId = "completion-settle:" + c.hash(pair);
   record(pairedId, {});
-  const setup = { pull: updating ? 429 : display ? 505 : weekly ? 485 : terminal ? 467 : pagination ? 461 : balance ? 458 : renewed ? 445 : 420,
-    branch: display ? owner.RECEIPT_PERMIT_BRANCH : weekly ? "codex/482-bind-pickup-measurement" : terminal ? "codex/463-bind-calendar-measurement" : pagination ? "codex/459-bind-balance-measurement" : balance ? "codex/455-bind-balance-exercise" : renewed ? "codex/442-bind-label-exercise" : updating ? owner.PUBLICATION_PERMIT_BRANCH : owner.EXERCISE_PERMIT_BRANCH,
+  const setup = { pull: updating ? 429 : receiver ? q.issue + 1 : display ? 505 : weekly ? 485 : terminal ? 467 : pagination ? 461 : balance ? 458 : renewed ? 445 : 420,
+    branch: receiver ? owner.CORRECTION_PERMIT_BRANCH : display ? owner.RECEIPT_PERMIT_BRANCH : weekly ? "codex/482-bind-pickup-measurement" : terminal ? "codex/463-bind-calendar-measurement" : pagination ? "codex/459-bind-balance-measurement" : balance ? "codex/455-bind-balance-exercise" : renewed ? "codex/442-bind-label-exercise" : updating ? owner.PUBLICATION_PERMIT_BRANCH : owner.EXERCISE_PERMIT_BRANCH,
     base: permit.proof.hostedEvidence.checkout, head: "e".repeat(40), tree: "f".repeat(40) };
   const repo = { id: Number(repositoryId), private: false, full_name: "haideearus/cypress-realworld-app",
     url: "https://api.github.com/repos/haideearus/cypress-realworld-app" };
@@ -277,6 +280,32 @@ async function replayActivation(t, action, renewed = false, balance = false, pag
   const candidate = () => evidence.activationRecord({ api, store, snapshot, head: merged, permit });
   const sealed = await candidate();
   assert.ok(sealed);
+  if (receiver) {
+    const file = "scripts/factory/runtime-capabilities.json";
+    const records = [...require("../factory/runtime-capabilities.json").records.slice(0, 30), permit];
+    const proposed = [...records, sealed];
+    const registration = { request: async (method, url) => {
+      if (!url.includes("/contents/" + file + "?ref=")) return api.request(method, url);
+      assert.equal(method, "GET");
+      const prior = url.endsWith("?ref=" + merged);
+      return { type: "file", path: file, sha: prior ? merged : head, encoding: "base64",
+        content: Buffer.from(JSON.stringify({version: 1, records: prior ? records : proposed})).toString("base64") };
+    } };
+    const register = () => receipts.correction.verifyCandidate({
+      api: registration, subject: { base: merged, head, pull: number + 1 }, activation: true,
+      files: [{ filename: file, sha: head, status: "modified" }], context: { snapshot, store },
+    });
+    assert.equal(await register(), true);
+    const changed = structuredClone(sealed);
+    changed.proof.roles = ["review"];
+    changed.digest = c.hash(changed.proof);
+    proposed[31] = changed;
+    assert.equal(await register(), false);
+    proposed[31] = sealed;
+    review.outcome = "rework";
+    assert.equal(await register(), false);
+    review.outcome = "passed";
+  }
   const originalLatest = latest;
   for (const invalid of [{ ok: false }, { ...latest, run: { runId: "205", runAttempt: 1 } },
     { ...latest, run: { runId: "204", runAttempt: 2 } }]) {

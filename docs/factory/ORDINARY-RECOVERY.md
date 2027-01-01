@@ -106,19 +106,25 @@ This PR contains no role records, no live exercise and no app change.
    `ordinary-recovery-permit` owner procedure. It must append exactly one
    permit after the 30 existing records. No issue number supplied to a
    workflow can install that permit.
-4. Only after the permit is installed, pin the approved issue in the
-   isolated qualification procedure. The first coding session submits a
-   regression. Its continuation can edit the source and evidence only.
-   The independent reviewer must review the exact result. Preserve the
-   exercise's separate usage receipts, both checks, the protected merge
-   and the first green CI on the resulting main commit.
+4. After the permit is installed, follow
+   [Running the single exercise](V3-QUALIFICATION.md#running-the-single-exercise)
+   using the new issue number for `FACTORY_ORDINARY_PILOT_ISSUE`. Recheck
+   the source and issue text before adding `factory-ready`. The hosted
+   scheduler skips numeric pins. Use the trusted operator's funded
+   supervision window, with regular pickup paused and no paid API path.
+   The first coding session submits a test. Its continuation can edit the
+   source and evidence only. Require a passing independent review on the
+   exact commit and both protected checks. The separate merge-only window
+   permits no model sessions. After the protected squash, account for its
+   first green main CI and restore paused controls. Keep every receipt.
 5. Use `correction.forIssue(number).prepareActivation` to reconstruct the
    two role proofs from the exercise. On
    `codex/510-install-recovery-roles`, the
    `ordinary-recovery-install` procedure admits only the verified registry
    append. Both registry changes require separate review and both checks.
-   Only restore regular pickup after this build has both installed roles,
-   one slot, working cost controls and the manual deployment hold.
+   Clear the exercise pin before resuming normal work. Only restore regular
+   pickup after this build has both installed roles, one slot, working cost
+   controls and the manual deployment hold.
 
 ## Local verification
 
@@ -133,5 +139,7 @@ its test as UTF-8 bytes with LF endings and apply `repairTest` from the case
 list. With only the six tests overlaid, all six files failed locally and
 20 of 27 tests failed. Overlaying the six original implementation blobs
 made all 27 pass. Type checking and lint passed. The full prepared app
-suite passed 204 tests and skipped two. These local results do not replace
+suite passed 204 tests and skipped two. Each test file also passed with
+only its own app fix present (4, 3, 4, 3, 4 and 9 cases in table order).
+These local results do not replace
 the required GitHub checks.

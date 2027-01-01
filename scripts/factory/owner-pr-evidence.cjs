@@ -337,6 +337,7 @@ const correctionPaths = new Map([
   ["scripts/tests/factory-native-ci-gate.test.cjs", "modified"],
   ["scripts/tests/factory-ordinary-recovery.test.cjs", "added"],
   ["scripts/tests/factory-owner-pr-bootstrap-workflows.test.cjs", "modified"],
+  ["scripts/tests/factory-qualification-evidence.test.cjs", "modified"],
 ]);
 
 async function testedInstallation(api, subject, { store, snapshot }) {
