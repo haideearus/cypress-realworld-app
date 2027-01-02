@@ -12,7 +12,9 @@ export const notificationsMachine = dataMachine("notifications").withConfig({
       return resp.data;
     },
     updateData: async (ctx, event: any) => {
-      const payload = omit("type", event);
+      // Prefer the update the machine queued for this save; falling back to the
+      // triggering event keeps behavior unchanged for a plain, un-queued update.
+      const payload = ctx.pendingUpdate ?? omit("type", event);
       const resp = await httpClient.patch(`/notifications/${payload.id}`, payload);
       return resp.data;
     },

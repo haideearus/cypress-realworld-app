@@ -1,5 +1,5 @@
 import { Machine, assign } from "xstate";
-import { concat } from "lodash/fp";
+import { concat, omit } from "lodash/fp";
 
 export interface DataSchema {
   states: {
@@ -33,6 +33,12 @@ export interface DataContext {
   pageData?: object;
   results?: any[];
   message?: string;
+  // The update currently being saved (sent to the `updateData` service).
+  pendingUpdate?: any;
+  // Additional UPDATE requests accepted while a prior update is still saving.
+  // These are processed one at a time, in order, once the in-flight save settles,
+  // so an accepted dismissal is never silently dropped.
+  updateQueue?: any[];
 }
 
 export const dataMachine = (machineId: string) =>
@@ -44,13 +50,15 @@ export const dataMachine = (machineId: string) =>
         pageData: {},
         results: [],
         message: undefined,
+        pendingUpdate: undefined,
+        updateQueue: [],
       },
       states: {
         idle: {
           on: {
             FETCH: "loading",
             CREATE: "creating",
-            UPDATE: "updating",
+            UPDATE: { target: "updating", actions: "setPendingUpdate" },
             DELETE: "deleting",
           },
         },
@@ -64,8 +72,24 @@ export const dataMachine = (machineId: string) =>
         updating: {
           invoke: {
             src: "updateData",
-            onDone: { target: "loading" },
-            onError: { target: "failure", actions: "setMessage" },
+            onDone: [
+              { target: "updating", cond: "hasQueuedUpdates", actions: "dequeueUpdate" },
+              { target: "loading" },
+            ],
+            onError: [
+              {
+                target: "updating",
+                cond: "hasQueuedUpdates",
+                actions: ["dequeueUpdate", "setMessage"],
+              },
+              { target: "failure", actions: "setMessage" },
+            ],
+          },
+          on: {
+            // A second (or later) UPDATE accepted while a save is already in flight
+            // must not be dropped: queue it instead of transitioning away, which
+            // would otherwise cancel/replace the in-flight invocation and lose it.
+            UPDATE: { actions: "enqueueUpdate" },
           },
         },
         creating: {
@@ -87,7 +111,7 @@ export const dataMachine = (machineId: string) =>
           on: {
             FETCH: "loading",
             CREATE: "creating",
-            UPDATE: "updating",
+            UPDATE: { target: "updating", actions: "setPendingUpdate" },
             DELETE: "deleting",
           },
           initial: "unknown",
@@ -106,7 +130,7 @@ export const dataMachine = (machineId: string) =>
           on: {
             FETCH: "loading",
             CREATE: "creating",
-            UPDATE: "updating",
+            UPDATE: { target: "updating", actions: "setPendingUpdate" },
             DELETE: "deleting",
           },
         },
@@ -127,9 +151,21 @@ export const dataMachine = (machineId: string) =>
         setMessage: assign((ctx, event: any) => ({
           message: event.data?.message ?? event.message,
         })),
+
+        setPendingUpdate: assign((ctx: DataContext, event: any) => ({
+          pendingUpdate: omit("type", event),
+        })),
+        enqueueUpdate: assign((ctx: DataContext, event: any) => ({
+          updateQueue: concat(ctx.updateQueue || [], [omit("type", event)]),
+        })),
+        dequeueUpdate: assign((ctx: DataContext) => ({
+          pendingUpdate: (ctx.updateQueue || [])[0],
+          updateQueue: (ctx.updateQueue || []).slice(1),
+        })),
       },
       guards: {
         hasData: (ctx: DataContext, event) => !!ctx.results && ctx.results.length > 0,
+        hasQueuedUpdates: (ctx: DataContext) => !!ctx.updateQueue && ctx.updateQueue.length > 0,
       },
     }
   );
