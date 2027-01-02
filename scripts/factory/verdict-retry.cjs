@@ -23,6 +23,20 @@ function validRequest(request) {
     [request.reviewRunId, request.ciRunId, request.gateRunId].every(ci.numericId);
 }
 
+function sameHeadRoute(state, lifecycle) {
+  const route = normalReviewRoute(state, lifecycle);
+  if (!route || route.reviewRetry) return null;
+  // normalReviewRoute verifies the pinned repair plan, original publication,
+  // criteria and correction receipt. A matching workflow pair alone is insufficient.
+  if (route.correction) {
+    return route.target.workflowBlob === ci.CORRECTION_CI_BLOB &&
+      route.initialReview?.workflowBlob === initial.CORRECTION_REVIEW_BLOB &&
+      route.target.pullRequest === route.attempts[1]?.pullRequest ? route : null;
+  }
+  return route.target.workflowBlob === ci.PUBLICATION_CI_WORKFLOW_BLOB &&
+    route.initialReview?.workflowBlob === initial.PUBLICATION_REVIEW_WORKFLOW_BLOB ? route : null;
+}
+
 async function observe(store, request) {
   const { api } = store;
   if (!owner(await api.authenticatedUser())) return null;
@@ -42,14 +56,16 @@ async function observe(store, request) {
     return null;
 
   const { lifecycle } = await store.load(lifecycleId, snapshot);
-  const route = normalReviewRoute(state, lifecycle);
+  const route = sameHeadRoute(state, lifecycle);
   const grants = lifecycle.runnerBudget.grants;
-  const remaining = resource.availableClaudeUsage(lifecycle.runnerBudget, "review");
+  const metered = evidence.observerReceipts
+    ? route?.correction && require("./correction-observer-charge.cjs").withCharge(lifecycle, evidence)
+    : lifecycle;
+  if (!metered) return null;
+  const remaining = resource.availableClaudeUsage(metered.runnerBudget, "review");
   if (!admittedTicket(lifecycle, state) || lifecycle.issue !== issue ||
       resource.selectProfile("ticket").digest !== lifecycle.policyId ||
-      route?.target.workflowBlob !== ci.PUBLICATION_CI_WORKFLOW_BLOB ||
-      route.initialReview?.workflowBlob !== initial.PUBLICATION_REVIEW_WORKFLOW_BLOB ||
-      route.reviewRetry || !c.exact(route.attempts, ["1"]) || route.attempts[1].runId !== ciRunId ||
+      !route || !c.exact(route.attempts, ["1"]) || route.attempts[1].runId !== ciRunId ||
       Object.values(grants).filter(g => g.phase === "review").length !== 1 ||
       !Number.isSafeInteger(remaining) || remaining < 1 ||
       resource.available(lifecycle, "review") <
@@ -163,4 +179,4 @@ if (require.main === module)
     process.exitCode = 1;
   });
 
-module.exports = { inspectVerdictRetry, verifiedVerdictRetry, command };
+module.exports = { sameHeadRoute, inspectVerdictRetry, verifiedVerdictRetry, command };
