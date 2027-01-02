@@ -354,9 +354,13 @@ async function readHeldReviewRetryEvidence({ store, api, lifecycleId, releaseRef
       }));
     const modelFailed = !expired && attempt.conclusion === "failure" &&
       stage?.conclusion === "failure" && observer?.conclusion === "skipped";
+    const observerFailed = requireVerdictFailure === true && !expired &&
+      attempt.conclusion === "failure" && stage?.conclusion === "success" &&
+      observer?.conclusion === "failure" && !observer.runnerless && route.correction && !route.reviewRetry &&
+      accounted.tokenCoverage === "none" && Object.keys(accounted.tokenEvents).length === 0;
     if (
       !terminal.ok || !matchesStageRun(attempt, original.run, owner.dispatch, { terminal: true }) ||
-      (!expiredObserver && !modelFailed) || definition?.path !== original.run.workflowPath ||
+      (!expiredObserver && !modelFailed && !observerFailed) || definition?.path !== original.run.workflowPath ||
       definition.type !== "file" || definition.sha !== owner.dispatch.workflowBlob ||
       stage?.runnerless ||
       !positive(hosted?.runner_id) || !same(accounted.terminalModelJobIds, [stage.jobId]) ||
@@ -374,14 +378,25 @@ async function readHeldReviewRetryEvidence({ store, api, lifecycleId, releaseRef
     ) return hold();
 
     const rawStage = await read(`/actions/jobs/${stage.jobId}`);
+    const producerResult = expiredObserver || observerFailed ? "success" : "failure";
     const steps = providerSteps(rawStage, stage, original.run, hosted.runner_id,
-      ["success", expiredObserver ? "success" : "failure", "skipped", "skipped"],
-      expiredObserver ? "success" : "failure");
+      ["success", producerResult, "skipped", "skipped"], producerResult);
     if (!steps || (await store.read()).ref !== current.ref) return hold();
     // A rebase and an unchanged-head retry have different prerequisites. For
     // the latter, reconstruct the entire settled grant from the original job.
-    let failureUsageDigest;
-    if (requireVerdictFailure) {
+    let failureUsageDigest, observerReceipts;
+    if (observerFailed) {
+      // Reconstruct exactly what was charged before consulting the observer.
+      // Never credit a failed observer with a completed independent review.
+      const settlement = resource.settleGrant({ lifecycle: prior, grantId, terminalEvidence: timing });
+      if (!settlement.settled || settlement.replayed ||
+          !same(settlement.lifecycle.runnerBudget.grants[grantId], accounted)) return hold();
+      observerReceipts = await require("./correction-observer-charge.cjs").observerDebit({
+        store, api, before, prior, original, owner, route, stage, observer, rawStage, roster,
+      });
+      if (!observerReceipts || (await store.read()).ref !== current.ref) return hold();
+      failureUsageDigest = c.hash(observerReceipts);
+    } else if (requireVerdictFailure) {
       if (!modelFailed || route.reviewRetry || !resource.hasReportedModelUsage(accounted))
         return hold();
       const worker = require("./stage-transport.cjs").installedWorker({
@@ -409,6 +424,7 @@ async function readHeldReviewRetryEvidence({ store, api, lifecycleId, releaseRef
       criteriaHash: lifecycle.criteriaHash, pullRequest, grantId, run: structuredClone(original.run),
       terminalDigest: accounted.terminalDigest, receiptDigest: marker.digest, failedStepsDigest: c.hash(steps),
       ...(failureUsageDigest ? { failureUsageDigest } : {}),
+      ...(observerReceipts ? { observerReceipts } : {}),
       ...(continuation ? { continuation } : {}),
     } });
     return { ok: true, proof };

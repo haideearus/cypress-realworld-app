@@ -2021,8 +2021,14 @@ class LifecycleStore {
       route?.target.workflowSha !== evidence.base ||
       route.attempts[1]?.pullRequest !== evidence.pullRequest
     ) return hold();
+    if (evidence.observerReceipts &&
+        (!heldResult || !checkRetrySource || rework || targetSource !== undefined || !route.correction))
+      return hold();
     if (!targetSource) {
-      const next = { ...lifecycle, status: "queued", reason: retry.queuedReason };
+      const metered = evidence.observerReceipts
+        ? require("./correction-observer-charge.cjs").withCharge(lifecycle, evidence) : lifecycle;
+      if (!metered) return hold();
+      const next = { ...metered, status: "queued", reason: retry.queuedReason };
       const saved = await this.#persist(snapshot, next, mutationId, "update", { intentDigest, checkRetrySource });
       return { ok: true, mutationId, ...saved };
     }

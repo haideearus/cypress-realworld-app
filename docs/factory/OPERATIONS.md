@@ -872,13 +872,26 @@ identities must still match. Only a first unusable review qualifies. A prior
 review on an earlier head still counts. This procedure never grants an
 additional correction, changes the original coding attempt or renews the cap.
 
-The original ticket must still be ready, open and unchanged. Its first ordinary
-review must have a verified failed stage, a skipped observer, a single
+The original ticket must still be ready, open and unchanged. Normally its
+first review must have a verified failed stage, a skipped observer, a single
 `HOLD_NORMAL_REVIEW_VERDICT` record with a final usage report, and a settled
 ledger charge matching that report. A changes-requested verdict, missing
 accounting or prior retry cannot use this permission. The same bot PR must
 still have passing CI and its original waiting review check on the same base
 and head. If either commit moved, use the separate source recovery procedure.
+
+The only other supported failure is the [first review of #479](https://github.com/haideearus/cypress-realworld-app/actions/runs/53256976316).
+Its model step ran successfully. The observer failed with
+`HOLD_STAGE_JOB_PROVENANCE` and recorded no usable verdict or usage.
+The operator command authenticates that exact pair of jobs, the two original
+approvals, workflow, ledger release, CI, policy and the hash of the packet
+passed to the observer by GitHub. Missing logs or a mismatch keep it held.
+The command never prints the packet or saves the review. It can only append
+the reported usage to the original settled grant and queue one fresh review
+in the same ledger update. The original failed outcome, runner time, usage
+cap and prior events remain in place. The command cannot set a passing gate.
+The new review must independently pass on that head. All other observer
+failures stay held.
 
 Use full commit IDs. RELEASE is the commit on `factory/state` that first
 recorded the failed review's stage release. REVIEW, CI and GATE are the GitHub

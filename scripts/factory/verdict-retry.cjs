@@ -58,7 +58,11 @@ async function observe(store, request) {
   const { lifecycle } = await store.load(lifecycleId, snapshot);
   const route = sameHeadRoute(state, lifecycle);
   const grants = lifecycle.runnerBudget.grants;
-  const remaining = resource.availableClaudeUsage(lifecycle.runnerBudget, "review");
+  const metered = evidence.observerReceipts
+    ? route?.correction && require("./correction-observer-charge.cjs").withCharge(lifecycle, evidence)
+    : lifecycle;
+  if (!metered) return null;
+  const remaining = resource.availableClaudeUsage(metered.runnerBudget, "review");
   if (!admittedTicket(lifecycle, state) || lifecycle.issue !== issue ||
       resource.selectProfile("ticket").digest !== lifecycle.policyId ||
       !route || !c.exact(route.attempts, ["1"]) || route.attempts[1].runId !== ciRunId ||
