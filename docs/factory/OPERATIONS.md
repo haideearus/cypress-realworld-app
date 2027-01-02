@@ -865,6 +865,13 @@ For this procedure require V3, an empty run list, no pending dispatch or
 completion, no unresolved merge, and a free worker slot. If work is running,
 let it finish. Run the stop command above and confirm the durable stop.
 
+For an ordinary correction such as [#477](https://github.com/haideearus/cypress-realworld-app/pull/477),
+use the corrected head and its own CI and waiting gate. The original bot
+publication, pinned plan, criteria, correction receipt and both workflow
+identities must still match. Only a first unusable review qualifies. A prior
+review on an earlier head still counts. This procedure never grants an
+additional correction, changes the original coding attempt or renews the cap.
+
 The original ticket must still be ready, open and unchanged. Its first ordinary
 review must have a verified failed stage, a skipped observer, a single
 `HOLD_NORMAL_REVIEW_VERDICT` record with a final usage report, and a settled

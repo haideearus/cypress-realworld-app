@@ -139,7 +139,9 @@ const { normalReviewPublicationMatches } = require("../factory/factory-pr-identi
 function fixture(number = 470, { retired = true, usage = 500000 } = {}) {
   const plan = lookup(number);
   const denied = number === 451;
-  const code = denied
+  const code = number === 473
+    ? "pickup:0d2147a811edc8d4914db97bd2756bd48dc1703318b64b229c6bac2a9157a948"
+    : denied
     ? "pickup:f31e93ccc2c3ae283277fe543ddd65b9f11b7b0baf40a579ac183858906b03e7"
     : "pickup:10cbfc17bc050d245f9403c14151bfd024915c7f4c51128d40c604bf6d87ee93";
   let ticket = initialLifecycle(number, plan.criteriaHash, plan.base, resources.selectProfile("ticket").profile);
@@ -187,6 +189,46 @@ function fixture(number = 470, { retired = true, usage = 500000 } = {}) {
   assert.ok(normalReviewPublicationMatches(ticket, route, state));
   return { plan, ticket, route, key, state };
 }
+
+test("#477 keeps its corrected CI and review gate eligible only with the original correction receipt", async () => {
+  const recovery = require("../factory/ordinary-recovery.cjs");
+  const { sameHeadRoute } = require("../factory/verdict-retry.cjs");
+  const { ticket, state, plan, key } = fixture(473);
+  const workflow = { request: async (_, path) => path.includes("factory-ci.yml")
+    ? { path: ci.CI_WORKFLOW, type: "file", sha: ci.CORRECTION_CI_BLOB }
+    : { path: gate.WORKFLOW, type: "file", sha: gate.CORRECTION_REVIEW_BLOB } };
+  const { lifecycle, record } = await recovery.reservePair(workflow, state, ticket, plan, base, next);
+  const corrected = ci.routeKey(record.target);
+  record.attempts[1] = { runId: "53236822313", workflowId: "414781558",
+    triggeringActorId: String(bot.id), pullRequest: plan.pr };
+  state.nativeCI[corrected] = record;
+  state.stopped = true;
+  const receipt = recovery.mutationId(plan);
+  state.mutations[receipt] = { lifecycleId: lifecycle.id, operation: "update" };
+  const held = { ...lifecycle, phase: "review", status: "held-evidence",
+    reason: "NORMAL_REVIEW_RESULT_UNAVAILABLE" };
+  assert.ok(normalReviewPublicationMatches(held, record, state));
+  assert.equal(sameHeadRoute(state, held), record);
+  for (const change of [
+    (s, r) => { delete r.correction; },
+    (s, r) => { r.correction.issue = 470; },
+    (s, r) => { r.correction.planDigest = c.hash("other"); },
+    (s, r) => { r.target.workflowBlob = ci.PUBLICATION_CI_WORKFLOW_BLOB; },
+    (s, r) => { r.initialReview.workflowBlob = gate.PUBLICATION_REVIEW_WORKFLOW_BLOB; },
+    (s, r) => { r.reviewRetry = { priorKey: key }; },
+    (s, r) => { r.target.pullRequest++; },
+    (s, r) => { r.attempts[1].pullRequest++; },
+    s => { delete s.nativeCI[key]; },
+    s => { delete s.mutations[receipt]; },
+    s => { s.nativeCI[key].attempts[1].runId = "111"; },
+  ]) {
+    const altered = structuredClone(state);
+    change(altered, altered.nativeCI[corrected]);
+    assert.equal(sameHeadRoute(altered, held), null);
+  }
+  assert.equal(sameHeadRoute(state, { ...held, head: plan.head }), null);
+  assert.equal(sameHeadRoute(state, { ...held, criteriaHash: c.hash("changed") }), null);
+});
 
 test("a successor reserves CI and its gate once on the same ledger, never a new model budget", async () => {
   for (const number of [451, 470]) {
