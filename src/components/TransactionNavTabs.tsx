@@ -1,29 +1,29 @@
 import React from "react";
 import { Tabs, Tab } from "@mui/material";
-import { Link, useRouteMatch } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 
 export default function TransactionNavTabs() {
-  const match = useRouteMatch();
+  const location = useLocation();
 
-  // Route Lookup for tabs
-  const navUrls: any = {
+  // Route Lookup for tabs. Keyed on the pathname only so that query
+  // strings and hashes do not affect which tab is selected.
+  const navUrls: Record<string, number> = {
     "/": 0,
     "/public": 0,
     "/contacts": 1,
     "/personal": 2,
   };
 
-  // Set selected tab based on url
-  const [value, setValue] = React.useState(navUrls[match.url]);
-
-  const handleChange = (event: React.SyntheticEvent<{}>, newValue: number) => {
-    setValue(newValue);
-  };
+  // Derive the selected tab directly from the current location on every
+  // render (including the initial one, browser Back/Forward and direct
+  // links) instead of caching it in local state, which previously relied
+  // on a nearest-ancestor route match that is always "/" in this app's
+  // layout and therefore never updated the selection.
+  const value = navUrls[location.pathname] ?? 0;
 
   return (
     <Tabs
       value={value}
-      onChange={handleChange}
       indicatorColor="secondary"
       textColor="inherit"
       centered
